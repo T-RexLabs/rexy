@@ -7,6 +7,7 @@ use crate::{
     edits::{Action as EditAction, Edits},
     history::{Jump, Search},
     models,
+    queue::{Action as QueueAction, Queue},
     references::{self, Target},
     ui::{State, Ui},
 };
@@ -41,6 +42,7 @@ pub(crate) struct App {
     pub(crate) scroll_through: i64,
     pub(crate) jump: Option<Jump>,
     pub(crate) search: Option<Search>,
+    pub(crate) queue: Option<Queue>,
     pub(crate) title: Option<String>,
     pub(crate) conversation: Option<rexy_protocol::Conversation>,
     pub(crate) result: Option<ResultView>,
@@ -236,6 +238,7 @@ impl App {
             scroll_through: 0,
             jump: None,
             search: None,
+            queue: None,
             command_draft: None,
             return_palette: None,
             return_result: None,
@@ -297,6 +300,7 @@ impl App {
         self.slash = None;
         self.models = None;
         self.search = None;
+        self.queue = None;
         self.references = None;
         self.reference_target = None;
     }
@@ -337,6 +341,15 @@ impl App {
                     }
                     Call::SessionRename { .. } => {
                         self.unanswered.remove(&Unanswered::Rename);
+                    }
+                    Call::SessionQueue { session } | Call::QueueRevise { session, .. }
+                        if self.session.as_ref() == Some(&session) =>
+                    {
+                        if let Some(queue) = &mut self.queue {
+                            queue.waiting = false;
+                            queue.failure = Some(error.message);
+                            return Ok(());
+                        }
                     }
                     Call::SharedRead { .. } if self.result.is_none() => {
                         self.result = self.return_result.take();
@@ -434,6 +447,9 @@ impl App {
                 self.model_select_reply(&session, model, &result);
             }
             Call::Send { .. } => self.send_reply(connection)?,
+            Call::SessionQueue { session } | Call::QueueRevise { session, .. } => {
+                self.queue_reply(&session, result, connection)?;
+            }
             Call::Events { .. } => {
                 self.unanswered.remove(&Unanswered::History);
                 let page: EventPage = serde_json::from_value(result)?;
@@ -647,6 +663,7 @@ impl App {
         self.scroll_through = 0;
         self.jump = None;
         self.search = None;
+        self.queue = None;
         self.transcript.clear();
         self.references = None;
         self.reference_target = None;
@@ -905,6 +922,12 @@ impl App {
                 }
                 Ok(false)
             }
+            Input::Paste(text) if self.queue.is_some() => {
+                if let Some(queue) = &mut self.queue {
+                    queue.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                }
+                Ok(false)
+            }
             Input::Paste(text) if self.picker.is_some() => {
                 if let Some(picker) = &mut self.picker {
                     if !self.unanswered.contains(&Unanswered::Rename) {
@@ -950,12 +973,8 @@ impl App {
             self.erase_active_word();
             return Ok(false);
         }
-        if self.search.is_some() {
-            self.search_key(key, connection)?;
-            if key.code == KeyCode::Esc && self.search.is_none() {
-                self.palette = self.return_palette.take();
-                self.refresh_slash();
-            }
+        if self.search.is_some() || self.queue.is_some() {
+            self.history_or_queue_key(key, connection)?;
             return Ok(false);
         }
         if self.activity.position.is_some() {
@@ -1037,6 +1056,12 @@ impl App {
     fn erase_active_word(&mut self) {
         if let Some(search) = &mut self.search {
             search.erase_word();
+            return;
+        }
+        if let Some(queue) = &mut self.queue {
+            if let Some(editor) = queue.editor.as_mut().filter(|_| !queue.waiting) {
+                editor.erase_word();
+            }
             return;
         }
         if self.activity.position.is_some()
@@ -1159,6 +1184,7 @@ impl App {
     fn has_surface(&self) -> bool {
         self.picker.is_some()
             || self.search.is_some()
+            || self.queue.is_some()
             || self.result.is_some()
             || self.models.is_some()
             || self.palette.is_some()
@@ -1173,6 +1199,77 @@ impl App {
             self.slash = None;
             self.search = Some(Search::default());
         }
+    }
+
+    fn history_or_queue_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        if self.search.is_some() {
+            self.search_key(key, connection)?;
+        } else {
+            self.queue_key(key, connection)?;
+        }
+        if key.code == KeyCode::Esc && !self.has_surface() {
+            self.palette = self.return_palette.take();
+            self.refresh_slash();
+        }
+        Ok(())
+    }
+
+    fn show_queue(&mut self, connection: &Connection) -> io::Result<()> {
+        if let Some(session) = self.session.clone() {
+            connection.send(Call::SessionQueue { session })?;
+            self.slash = None;
+            self.queue = Some(Queue {
+                waiting: true,
+                ..Queue::default()
+            });
+        }
+        Ok(())
+    }
+
+    fn queue_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        let (Some(queue), Some(session)) = (&mut self.queue, &self.session) else {
+            return Ok(());
+        };
+        let call = match queue.key(key) {
+            QueueAction::None => return Ok(()),
+            QueueAction::Close => {
+                self.queue = None;
+                return Ok(());
+            }
+            QueueAction::Refresh => Call::SessionQueue {
+                session: session.clone(),
+            },
+            QueueAction::Revise(change) => {
+                let Some(row) = queue.selected() else {
+                    return Ok(());
+                };
+                Call::QueueRevise {
+                    session: session.clone(),
+                    ordinal: row.ordinal,
+                    revision: row.revision,
+                    change,
+                }
+            }
+        };
+        connection.send(call)?;
+        queue.waiting = true;
+        queue.failure = None;
+        Ok(())
+    }
+
+    fn queue_reply(
+        &mut self,
+        session: &str,
+        result: Value,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        if self.session.as_deref() == Some(session) {
+            if let Some(queue) = &mut self.queue {
+                queue.load(serde_json::from_value(result)?);
+            }
+            self.refresh(connection)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn searchable_through(&self) -> i64 {
@@ -1560,6 +1657,7 @@ impl App {
         match command.action {
             Action::Models => self.show_models(connection)?,
             Action::History => self.show_search(),
+            Action::Queue => self.show_queue(connection)?,
             Action::Context => {
                 if let Some(session) = self.session.clone() {
                     connection.send(Call::SessionContext { session })?;

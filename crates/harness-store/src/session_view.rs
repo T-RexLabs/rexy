@@ -33,7 +33,7 @@ impl Store {
     pub fn session_details(&self, actor: &str) -> Result<Vec<SessionDetails>, Error> {
         let mut query = self.connection.prepare(
             "SELECT s.id, t.title,
-                (SELECT substr(p.bytes, 1, 512) FROM inbox i JOIN payloads p ON p.digest = i.payload_digest
+                (SELECT substr(p.bytes, 1, 512) FROM deliverable_inbox i JOIN payloads p ON p.digest = i.payload_digest
                  WHERE i.session_id = s.id AND i.kind = 'message' ORDER BY i.ordinal LIMIT 1),
                 NULLIF(MAX(
                     COALESCE((SELECT MAX(at_ms) FROM events WHERE session_id = s.id), 0),
@@ -121,13 +121,13 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         let waiting: i64 = transaction.query_row(
-            "SELECT COUNT(*) FROM inbox WHERE session_id = ?1 AND kind = 'message'
+            "SELECT COUNT(*) FROM deliverable_inbox WHERE session_id = ?1 AND kind = 'message'
              AND (consumed_sequence IS NULL OR consumed_sequence > ?2)",
             params![session, source_through],
             |row| row.get(0),
         )?;
         let mut inbox_query = transaction.prepare(
-            "SELECT substr(p.bytes, 1, 256) FROM inbox i JOIN payloads p ON p.digest = i.payload_digest
+            "SELECT substr(p.bytes, 1, 256) FROM deliverable_inbox i JOIN payloads p ON p.digest = i.payload_digest
              WHERE i.session_id = ?1 AND i.kind = 'message'
              AND (i.consumed_sequence IS NULL OR i.consumed_sequence > ?2)
              ORDER BY i.ordinal LIMIT 5",

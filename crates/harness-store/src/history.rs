@@ -205,7 +205,7 @@ impl Store {
                                 WHEN c.inbox_ordinal IS NOT NULL THEN 'child_result' ELSE inbox.kind END,
                     inbox.actor, inbox.message_id, inbox.ordinal, ?3, inbox.payload_digest,
                     COALESCE(a.goal_id, link.parent_goal, inbox.timer_goal_id)
-             FROM inbox CROSS JOIN previous
+             FROM deliverable_inbox inbox CROSS JOIN previous
              LEFT JOIN goal_attempts a ON a.retry_inbox = inbox.ordinal
              LEFT JOIN child_results c ON c.inbox_ordinal = inbox.ordinal
              LEFT JOIN child_sessions link ON link.child_goal = c.child_goal
@@ -215,7 +215,9 @@ impl Store {
         transaction.execute(
             "UPDATE inbox
              SET consumed_sequence = (SELECT sequence FROM events WHERE inbox_ordinal = inbox.ordinal)
-             WHERE session_id = ?1 AND consumed_sequence IS NULL",
+             WHERE session_id = ?1 AND consumed_sequence IS NULL
+               AND ordinal IN (SELECT ordinal FROM deliverable_inbox
+                               WHERE session_id = ?1 AND consumed_sequence IS NULL)",
             [lease.session()],
         )?;
         transaction.commit()?;

@@ -1,8 +1,8 @@
 //! Verifies durable session behavior through the real server process.
 
 use rexy_protocol::{
-    read_frame, write_frame, ActivityItem, Call, ContextReport, Event, EventItem, EventPage, Reply,
-    ReplyBody, ToolOutcome, WorkStep, JSON_RPC, VERSION,
+    read_frame, write_frame, ActivityItem, Call, ContextReport, Event, EventItem, EventPage,
+    QueueChange, QueuedPrompt, Reply, ReplyBody, ToolOutcome, WorkStep, JSON_RPC, VERSION,
 };
 use serde_json::{json, Value};
 use std::{
@@ -142,6 +142,88 @@ fn ended(events: &[Event]) -> bool {
     events
         .iter()
         .any(|event| matches!(event.item, EventItem::Ended))
+}
+
+#[test]
+fn only_the_latest_queued_revisions_are_delivered_after_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 1000)?;
+    let session = "main".to_owned();
+    server.open(&session)?;
+    server.send(&session, "initial", "Pause during this turn")?;
+    server.until(&session, 0, |page, _| page.draft.is_some())?;
+    let pause = server.call(&Call::Interrupt {
+        session: session.clone(),
+    })?;
+    assert_eq!(pause["accepted"], true);
+    let (paused_at, _) = server.until(&session, 0, |_, events| ended(events))?;
+    server.send(&session, "one", "Original text")?;
+    server.send(&session, "two", "Withdraw this")?;
+    let queue = Call::SessionQueue {
+        session: session.clone(),
+    };
+    let queued: Vec<QueuedPrompt> = serde_json::from_value(server.call(&queue)?)?;
+    let [edit, withdraw] = queued.as_slice() else {
+        return Err("expected two queued prompts".into());
+    };
+    let revise = Call::QueueRevise {
+        session: session.clone(),
+        ordinal: edit.ordinal,
+        revision: edit.revision,
+        change: QueueChange::Edit {
+            text: "Updated text\nSecond line".into(),
+        },
+    };
+    server.call(&revise)?;
+    assert!(matches!(server.reply(&revise)?, ReplyBody::Failure { .. }));
+    server.call(&Call::QueueRevise {
+        session: session.clone(),
+        ordinal: withdraw.ordinal,
+        revision: withdraw.revision,
+        change: QueueChange::Withdraw,
+    })?;
+    assert_eq!(
+        server.send(&session, "two", "Withdraw this")?["added"],
+        false
+    );
+    drop(server);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let queued: Vec<QueuedPrompt> = serde_json::from_value(server.call(&queue)?)?;
+    let [saved] = queued.as_slice() else {
+        return Err("expected one revised prompt".into());
+    };
+    assert_eq!(saved.ordinal, edit.ordinal);
+    assert_eq!(saved.revision, edit.revision + 1);
+    assert_eq!(saved.text, "Updated text\nSecond line");
+    server.call(&Call::Resume {
+        session: session.clone(),
+    })?;
+    let (_, events) = server.until(&session, paused_at, |page, events| {
+        ended(events)
+            && page
+                .conversation
+                .as_ref()
+                .is_some_and(|view| view.waiting == 0)
+    })?;
+    let messages: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.item {
+            EventItem::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages, ["Updated text\nSecond line"]);
+    assert!(matches!(
+        server.reply(&Call::QueueRevise {
+            session,
+            ordinal: saved.ordinal,
+            revision: saved.revision,
+            change: QueueChange::Withdraw,
+        })?,
+        ReplyBody::Failure { .. }
+    ));
+    Ok(())
 }
 
 #[test]

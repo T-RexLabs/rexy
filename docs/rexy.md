@@ -115,6 +115,8 @@ Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter 
 
 Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider.
 
+When a reply is in progress, Enter queues the next prompt. Run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. Once the worker imports a prompt, it uses that version.
+
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
 The composer reports current work, such as waiting for the model, writing a reply, or reading the workspace. Tool results appear as a summary per turn. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain tool outcomes stay visible. Review requests remain available with F2 or F3.

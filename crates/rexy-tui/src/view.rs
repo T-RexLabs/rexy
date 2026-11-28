@@ -142,6 +142,12 @@ fn modal_rows(app: &App) -> usize {
         }
     } else if app.search.is_some() {
         app.transcript.len().clamp(4, 11) + 3
+    } else if let Some(queue) = &app.queue {
+        if queue.editor.is_some() {
+            9
+        } else {
+            queue.rows.len().clamp(3, 8) + 2
+        }
     } else if let Some(picker) = &app.picker {
         if picker.rename.is_some() {
             5
@@ -190,6 +196,8 @@ fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
         model_view(frame, app, picker, menu);
     } else if let Some(search) = &app.search {
         history_view(frame, app, search, menu);
+    } else if let Some(queue) = &app.queue {
+        queue_view(frame, queue, menu);
     } else if let Some(picker) = &app.picker {
         picker_view(frame, picker, app, menu);
     } else if let Some(position) = app.activity.position {
@@ -310,6 +318,91 @@ fn history_view(frame: &mut Frame, app: &App, search: &crate::history::Search, m
         lines,
         &list_hint(count, search.position, rows, action),
     );
+}
+
+fn queue_view(frame: &mut Frame, queue: &crate::queue::Queue, menu: Menu) {
+    if let Some(composer) = &queue.editor {
+        queue_editor(frame, queue, composer, menu);
+        return;
+    }
+
+    let mut lines = vec![Line::styled(
+        "Queued prompts",
+        accent().add_modifier(Modifier::BOLD),
+    )];
+    let rows = menu
+        .rows()
+        .saturating_sub(1 + usize::from(queue.failure.is_some()));
+    if queue.rows.is_empty() && queue.failure.is_none() {
+        let status = if queue.waiting {
+            "Loading…"
+        } else {
+            "No prompts waiting for delivery"
+        };
+        lines.push(Line::styled(status, muted()));
+    }
+    lines.extend(menu_entries(
+        queue
+            .rows
+            .iter()
+            .map(|row| (single_line(&row.text), String::new())),
+        queue.position,
+        rows,
+        menu.width(),
+    ));
+    if let Some(error) = &queue.failure {
+        lines.push(Line::styled(
+            trim_menu_text(&single_line(error), menu.width()),
+            Style::new().fg(Color::LightRed),
+        ));
+    }
+    let controls = if queue.waiting {
+        "Updating…"
+    } else if queue.rows.is_empty() {
+        "F5 Refresh  Esc Back"
+    } else {
+        "↑↓ Move  Enter Edit  Del Withdraw  F5 Refresh  Esc Back"
+    };
+    menu.paint(frame, lines, controls);
+}
+
+fn queue_editor(frame: &mut Frame, queue: &crate::queue::Queue, composer: &Composer, menu: Menu) {
+    let mut lines = vec![Line::styled(
+        "Edit queued prompt",
+        accent().add_modifier(Modifier::BOLD),
+    )];
+    let width = u16::try_from(menu.width()).unwrap_or_default();
+    let editor = Editor::new(composer, width);
+    let rows = menu
+        .rows()
+        .saturating_sub(1 + usize::from(queue.failure.is_some()));
+    let offset = (editor.row + 1).saturating_sub(rows);
+    lines.extend(
+        editor
+            .rows
+            .iter()
+            .skip(offset)
+            .take(rows)
+            .map(|row| Line::raw(clean(row)).style(Style::new().bg(SEARCH_BG))),
+    );
+    if let Some(error) = &queue.failure {
+        lines.push(Line::styled(
+            trim_menu_text(&single_line(error), menu.width()),
+            Style::new().fg(Color::LightRed),
+        ));
+    }
+    let hint = if queue.waiting {
+        "Saving…"
+    } else {
+        "Enter Save  Alt+Enter New line  Esc Back"
+    };
+    menu.paint(frame, lines, hint);
+    if rows > 0 && width > 0 && !queue.waiting {
+        let x = menu.area.x + MENU_PADDING + editor.column.min(width - 1);
+        let y =
+            menu.area.y + 2 + u16::try_from(editor.row.saturating_sub(offset)).unwrap_or_default();
+        frame.set_cursor_position((x, y));
+    }
 }
 
 struct Suggestions {

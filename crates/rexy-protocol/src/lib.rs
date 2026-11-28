@@ -171,6 +171,24 @@ pub enum Call {
         /// User's message.
         text: String,
     },
+    /// List prompts that the worker has not imported.
+    #[serde(rename = "session.queue")]
+    SessionQueue {
+        /// Session that owns the queue.
+        session: String,
+    },
+    /// Edit or withdraw a prompt before delivery.
+    #[serde(rename = "session.queue_revise")]
+    QueueRevise {
+        /// Session that owns the queue.
+        session: String,
+        /// Ordinal selected for revision.
+        ordinal: i64,
+        /// Revision shown to the user.
+        revision: i64,
+        /// Requested change.
+        change: QueueChange,
+    },
     /// Read the next page of durable session events.
     #[serde(rename = "session.events")]
     Events {
@@ -446,6 +464,30 @@ pub struct EventPage {
     pub commands: Vec<CommandSummary>,
     /// Recent edit requests for this session, including all pending edits.
     pub edits: Vec<EditSummary>,
+}
+
+/// One editable prompt in the session queue.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct QueuedPrompt {
+    /// Stable position in the durable inbox.
+    pub ordinal: i64,
+    /// Version of the prompt currently in the queue.
+    pub revision: i64,
+    /// Full current prompt text.
+    pub text: String,
+}
+
+/// A change that the session owner can make before delivery.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueChange {
+    /// Replace the prompt at its current position.
+    Edit {
+        /// Updated prompt text.
+        text: String,
+    },
+    /// Remove the prompt from delivery.
+    Withdraw,
 }
 
 /// Context recorded for the latest model request.

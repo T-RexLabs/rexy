@@ -11,6 +11,7 @@ mod edits;
 mod history;
 mod markdown;
 mod models;
+mod queue;
 mod references;
 mod setup;
 mod ui;

@@ -7,6 +7,7 @@ pub(crate) enum Action {
     Sessions,
     History,
     Context,
+    Queue,
     Extensions,
     Workspace,
     SwitchWorkspace,
@@ -72,6 +73,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         action: Action::Context,
         name: "context",
         description: "Inspect the latest saved model context",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::Queue,
+        name: "queue",
+        description: "Edit or withdraw a queued prompt",
         arguments: None,
     },
     Builtin {
@@ -222,6 +229,7 @@ impl From<&Builtin> for Entry {
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
             Action::Context => ("Inspect model context", "Session", None),
+            Action::Queue => ("Manage queued prompts", "Session", None),
             Pause => ("Pause response", "Session", Some("Ctrl+C")),
             Resume => ("Resume response", "Session", Some("Ctrl+R")),
             Tag => ("Add session tag", "Session", None),
@@ -278,7 +286,8 @@ impl Priority {
         entries.sort_by_key(|entry| match entry.name.as_str() {
             name if name == suggested => 0,
             "models" | "sessions" => 1,
-            "workspace" | "extensions" | "memory" | "activity" | "history" | "context" => 2,
+            "workspace" | "extensions" | "memory" | "activity" | "history" | "context"
+            | "queue" => 2,
             "pause" | "resume" => 4,
             _ => 3,
         });

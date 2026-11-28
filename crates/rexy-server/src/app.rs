@@ -6,8 +6,8 @@ use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
     read_frame, write_frame, Call, ContextRecord, ContextReport, Event, EventItem, EventPage,
-    Generation, RemoteError, Reply, ReplyBody, Request, ServerInfo, SessionSummary, SharedMessage,
-    ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
+    Generation, QueueChange, QueuedPrompt, RemoteError, Reply, ReplyBody, Request, ServerInfo,
+    SessionSummary, SharedMessage, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -220,6 +220,13 @@ impl Server {
                 message_id,
                 text,
             } => self.send(&session, &message_id, &text),
+            Call::SessionQueue { session } => self.queue(&session),
+            Call::QueueRevise {
+                session,
+                ordinal,
+                revision,
+                change,
+            } => self.revise_queue(&session, ordinal, revision, &change),
             Call::Events { session, after } => self.events(&session, after),
             Call::Interrupt { session } => {
                 self.require_owner(&session)?;
@@ -674,9 +681,7 @@ impl Server {
     fn send(&mut self, session: &str, message_id: &str, text: &str) -> Result<Value, RemoteError> {
         require_id(session)?;
         require_id(message_id)?;
-        if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES {
-            return Err(rpc_error(-32602, "Enter a message of up to 4 KiB"));
-        }
+        validate_prompt(text)?;
         let message = Message {
             session,
             id: message_id,
@@ -694,6 +699,51 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         self.worker.unpark();
         Ok(json!({ "message_id": message_id, "added": added }))
+    }
+
+    fn queue(&self, session: &str) -> Result<Value, RemoteError> {
+        require_id(session)?;
+        let messages = self
+            .store
+            .queued_messages(session, ACTOR, 32)
+            .map_err(|error| store_error(&error))?;
+        let prompts: Vec<_> = messages
+            .into_iter()
+            .map(|message| QueuedPrompt {
+                ordinal: message.ordinal,
+                revision: message.revision,
+                text: String::from_utf8_lossy(&message.payload).into_owned(),
+            })
+            .collect();
+        encode(prompts)
+    }
+
+    fn revise_queue(
+        &mut self,
+        session: &str,
+        ordinal: i64,
+        revision: i64,
+        change: &QueueChange,
+    ) -> Result<Value, RemoteError> {
+        require_id(session)?;
+        let payload = match change {
+            QueueChange::Edit { text } => {
+                validate_prompt(text)?;
+                Some(text.as_bytes())
+            }
+            QueueChange::Withdraw => None,
+        };
+        let updated = self
+            .store
+            .revise_queued_message(session, ACTOR, ordinal, revision, payload, crate::now_ms())
+            .map_err(|error| store_error(&error))?;
+        if !updated {
+            return Err(rpc_error(
+                -32004,
+                "The prompt has changed or the worker has taken it",
+            ));
+        }
+        self.queue(session)
     }
 
     fn events(&self, session: &str, after: i64) -> Result<Value, RemoteError> {
@@ -899,6 +949,13 @@ fn excerpt(bytes: &[u8]) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn validate_prompt(text: &str) -> Result<(), RemoteError> {
+    if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES {
+        return Err(rpc_error(-32602, "Enter a message of up to 4 KiB"));
+    }
+    Ok(())
 }
 
 fn display_text(text: &str) -> String {

@@ -62,7 +62,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 23);
+    assert_eq!(version, 24);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -81,7 +81,9 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(previous);
     let metadata = Connection::open(&path)?;
     metadata.execute_batch(
-        "DROP TABLE conversation_prefix;
+        "DROP VIEW deliverable_inbox;
+         DROP TABLE message_revisions;
+         DROP TABLE conversation_prefix;
          DROP TABLE conversation_forks;
          DROP INDEX model_turns_by_response;
          ALTER TABLE model_turns DROP COLUMN response_duration_ms;
@@ -95,7 +97,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 23);
+    assert_eq!(upgraded.schema_version()?, 24);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
