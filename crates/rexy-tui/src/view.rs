@@ -70,10 +70,14 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         editor_rows + 1 + 2 * u16::from(area.height >= 18)
     };
     let activity = activity_status(app);
-    let activity_rows = u16::from(composer_rows > 0 && (area.height >= 18 || !activity.is_empty()));
-    let spare = area
+    let available = area
         .height
-        .saturating_sub(header_rows + composer_rows + activity_rows + status_rows);
+        .saturating_sub(header_rows + composer_rows + status_rows);
+    let show_activity = composer_rows > 0 && !activity.is_empty();
+    let activity_padding = u16::from(show_activity && available >= 6);
+    let activity_rows =
+        u16::from(show_activity || (composer_rows > 0 && area.height >= 18)) + 2 * activity_padding;
+    let spare = available.saturating_sub(activity_rows);
     let inline_rows = suggestions.as_ref().map_or(0, |menu| {
         let rows = menu.height().min(spare.saturating_sub(1));
         if rows > INLINE_MENU_CHROME {
@@ -115,14 +119,13 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
             Some(panel) => panel_view(frame, app, panel, body),
             None => transcript_view(frame, app, body),
         }
-        let activity_area = inset_row(activity_area);
-        if !activity.is_empty() && !activity_area.is_empty() {
-            let label = trim_menu_text(&activity, usize::from(activity_area.width));
-            frame.render_widget(
-                Paragraph::new(label).style(phase_style(&app.phase)),
-                activity_area,
-            );
-        }
+        render_activity(
+            frame,
+            &activity,
+            &app.phase,
+            activity_area,
+            activity_padding,
+        );
         let focused = dialog_rows == 0
             && app.references.is_none()
             && !matches!(app.phase, Phase::Connecting | Phase::Disconnected);
@@ -137,6 +140,20 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     if dialog_rows > 0 {
         draw_dialog(frame, app, scene, dialog_rows);
     }
+}
+
+fn render_activity(frame: &mut Frame, label: &str, phase: &Phase, area: Rect, padding: u16) {
+    let area = inset_row(area);
+    if label.is_empty() || area.is_empty() {
+        return;
+    }
+    let label = trim_menu_text(label, usize::from(area.width));
+    let row = Rect {
+        y: area.y + padding,
+        height: 1,
+        ..area
+    };
+    frame.render_widget(Paragraph::new(label).style(phase_style(phase)), row);
 }
 
 fn modal_rows(app: &App, scene: Rect) -> usize {
@@ -1661,7 +1678,7 @@ fn phase_style(phase: &Phase) -> Style {
     match phase {
         Phase::Disconnected | Phase::Stopped(_) => Style::new().fg(Color::LightRed),
         Phase::Paused | Phase::Pausing => Style::new().fg(Color::Yellow),
-        Phase::Running | Phase::Queued => accent(),
+        Phase::Running | Phase::Queued => Style::new().fg(ACCENT),
         _ => muted(),
     }
 }
@@ -2459,6 +2476,18 @@ mod tests {
         );
         app.ui.model_alignment = ModelAlignment::Right;
         app.phase = Phase::Running;
+        app.transcript.push(TranscriptLine::message(
+            1,
+            1,
+            LineKind::Assistant,
+            "Prior reply\n".repeat(32),
+            MessageMetadata::default(),
+        ));
+        app.activity.legacy_tool(
+            2,
+            "workspace.read".into(),
+            rexy_protocol::ToolOutcome::Succeeded,
+        );
         for (width, height) in [(65, 22), (25, 14)] {
             let display = screen(&app, width, height)?;
             let rows: Vec<_> = display.lines().collect();
@@ -2466,8 +2495,11 @@ mod tests {
                 .iter()
                 .position(|row| row.trim_start().starts_with('▏'))
                 .ok_or_else(|| io::Error::other("missing composer surface"))?;
-            assert!(start > 0, "{display}");
-            assert_eq!(rows[start - 1].trim(), "Working", "{display}");
+            assert!(start >= 4, "{display}");
+            assert!(rows[start - 1].trim().is_empty(), "{display}");
+            assert_eq!(rows[start - 2].trim(), "Working", "{display}");
+            assert!(rows[start - 3].trim().is_empty(), "{display}");
+            assert!(rows[start - 4].contains("1 file read"), "{display}");
             assert!(
                 rows[start..]
                     .iter()
