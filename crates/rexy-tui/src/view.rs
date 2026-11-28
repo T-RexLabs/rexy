@@ -7,7 +7,7 @@ use crate::{
 };
 use chrono::{DateTime, Local, NaiveDate};
 use ratatui::{
-    layout::{Alignment, Constraint, Layout, Position, Rect},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+mod dialog;
 mod session_popup;
 
 const ACCENT: Color = Color::LightCyan;
@@ -34,7 +35,6 @@ const MESSAGE_DETAILS: Color = Color::Rgb(132, 145, 159);
 const INLINE_INSET: u16 = 2;
 const COLUMN_WIDTH: u16 = 176;
 const REPLY_WIDTH: u16 = 132;
-const DIALOG_WIDTH: u16 = 68;
 const INLINE_MENU_WIDTH: u16 = 92;
 const MENU_PADDING: u16 = 2;
 const INLINE_MENU_CHROME: u16 = 2;
@@ -51,13 +51,18 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let area = centered(outer, COLUMN_WIDTH);
     let editor = Editor::new(&app.composer, area.width.saturating_sub(INLINE_INSET * 2));
     let editor_rows = editor.height(area.height);
-    let dialog_rows = if auxiliary { 0 } else { modal_rows(app) };
+    let header_rows = if outer.height >= 15 { 2 } else { 1 };
+    let scene = Rect {
+        y: outer.y + header_rows,
+        height: outer.height - header_rows,
+        ..outer
+    };
+    let dialog_rows = if auxiliary { 0 } else { modal_rows(app, scene) };
     let suggestions = if auxiliary || dialog_rows > 0 || app.phase == Phase::Disconnected {
         None
     } else {
         Suggestions::from_app(app)
     };
-    let header_rows = if outer.height >= 15 { 2 } else { 1 };
     let status_rows = 1 + u16::from(feedback(app).is_some());
     let composer_rows = if auxiliary {
         0
@@ -120,36 +125,34 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         footer(frame, app, inset_row(status));
     }
     if dialog_rows > 0 {
-        let scene = Rect {
-            y: header.bottom(),
-            height: area.height - header.height,
-            ..area
-        };
         draw_dialog(frame, app, scene, dialog_rows);
     }
 }
 
-fn modal_rows(app: &App) -> usize {
+fn modal_rows(app: &App, scene: Rect) -> usize {
     if app.search.is_some() || app.context.is_some() || app.queue.is_some() {
         return 1;
     }
-    let content = if app.palette.is_some() {
-        8 + 4
+    let limit = dialog::list_capacity(scene);
+    let input = usize::from(dialog::input_rows(scene));
+    let content = if let Some(palette) = &app.palette {
+        app.command_entries(palette.priority).len().clamp(1, limit) + input + 3
     } else if let Some(picker) = &app.models {
         if picker.manual.is_some() {
-            5
+            input + 4
         } else {
             picker
                 .choices
                 .as_ref()
-                .map_or(2, |choices| choices.models.len().clamp(2, 7))
-                + 5
+                .map_or(2, |choices| choices.models.len().clamp(2, limit))
+                + input
+                + 4
         }
     } else if let Some(picker) = &app.picker {
         if picker.rename.is_some() {
-            5
+            input + 4
         } else {
-            picker.sessions.len().clamp(1, 6) * 2 + 4
+            picker.sessions.len().clamp(1, limit / 2) * 2 + input + 3
         }
     } else if let Some(position) = app.activity.position {
         let turns = app.activity.turns(i64::MAX);
@@ -157,7 +160,7 @@ fn modal_rows(app: &App) -> usize {
             .get(position)
             .filter(|turn| app.activity.is_expanded(turn.id))
             .map_or(0, |turn| turn.details().len());
-        turns.len().clamp(1, 6) + details.min(6) + 2
+        turns.len().clamp(1, limit) + details.min(limit / 2) + 3
     } else {
         return 0;
     };
@@ -171,25 +174,21 @@ fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
     let area = if scene.width < 58 || scene.height < 11 {
         scene
     } else {
-        let height = u16::try_from(rows)
-            .unwrap_or(u16::MAX)
-            .min(scene.height - 2);
+        let height = dialog::height(scene, u16::try_from(rows).unwrap_or(u16::MAX));
         frame
             .buffer_mut()
             .set_style(scene, Style::new().add_modifier(Modifier::DIM));
-        // A few columns beside each edge only show fragments of the transcript.
-        let width = if scene.width < DIALOG_WIDTH + 12 {
-            scene
-        } else {
-            centered(scene, DIALOG_WIDTH)
-        };
         Rect {
             y: scene.y + (scene.height - height) / 2,
             height,
-            ..width
+            ..dialog::horizontal(scene)
         }
     };
-    let menu = Menu { area, dialog: true };
+    let menu = Menu {
+        area,
+        dialog: true,
+        input_rows: dialog::input_rows(scene),
+    };
     if let Some(palette) = &app.palette {
         palette_view(frame, app, palette, menu);
     } else if let Some(picker) = &app.models {
@@ -267,7 +266,7 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, menu: Menu) {
         frame,
         menu,
         "Commands",
-        (&palette.query, "Search commands"),
+        &dialog::Input::new(&palette.query, "Search commands"),
         lines,
         &hint,
     );
@@ -326,6 +325,7 @@ impl Suggestions {
         let menu = Menu {
             area,
             dialog: false,
+            input_rows: 0,
         };
         let rows = menu
             .rows()
@@ -406,7 +406,7 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
             frame,
             menu,
             "Enter model ID",
-            (input, "Exact provider model ID"),
+            &dialog::Input::new(input, "Exact provider model ID"),
             detail,
             "Enter Switch  Esc Back",
         );
@@ -439,7 +439,7 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
         frame,
         menu,
         "Switch model",
-        (&picker.query, "Search models"),
+        &dialog::Input::new(&picker.query, "Search models"),
         detail,
         &hint,
     );
@@ -533,62 +533,34 @@ fn search_menu(
     frame: &mut Frame,
     menu: Menu,
     title: &str,
-    input: (&str, &str),
+    input: &dialog::Input<'_>,
     entries: Vec<Line<'static>>,
     hint: &str,
 ) {
-    let (query, placeholder) = input;
-    let width = menu.width();
-    let room = width.saturating_sub(3);
-    let first = query
-        .graphemes(true)
-        .rev()
-        .scan(0, |columns, grapheme| {
-            *columns += grapheme.width();
-            (*columns <= room).then_some(grapheme)
-        })
-        .count();
-    let start = query
-        .grapheme_indices(true)
-        .rev()
-        .nth(first.saturating_sub(1))
-        .map_or(query.len(), |(index, _)| index);
-    let visible = if first == 0 { "" } else { &query[start..] };
-    let value = if query.is_empty() {
-        format!(" {}", trim_menu_text(placeholder, room.saturating_sub(1)))
-    } else {
-        visible.to_owned()
-    };
-    let fill = width.saturating_sub(2 + value.width());
-    let input_style = if query.is_empty() {
-        muted()
-    } else {
-        Style::new().fg(SURFACE_TEXT)
-    };
-    let mut lines = vec![
-        Line::styled(title.to_owned(), accent().add_modifier(Modifier::BOLD)),
-        Line::from(vec![
-            Span::styled("› ", muted()),
-            Span::styled(value, input_style),
-            Span::raw(" ".repeat(fill)),
-        ])
-        .style(Style::new().bg(SEARCH_BG)),
-    ];
-    if menu.search_rows() > 2 {
-        lines.push(Line::default());
-    }
+    let mut lines = vec![Line::styled(
+        title.to_owned(),
+        accent().add_modifier(Modifier::BOLD),
+    )];
+    lines.resize(menu.search_rows(), Line::default());
     lines.extend(entries);
     menu.paint(frame, lines, hint);
-    if menu.rows() >= 2 && room > 0 {
-        let column = MENU_PADDING + 2 + u16::try_from(visible.width()).unwrap_or_default();
-        frame.set_cursor_position(Position::new(menu.area.x + column, menu.area.y + 2));
-    }
+    let body = menu.body();
+    let height = menu.input_rows.min(body.height.saturating_sub(1));
+    input.paint(
+        frame,
+        Rect {
+            y: body.y + 1,
+            height,
+            ..body
+        },
+    );
 }
 
 #[derive(Clone, Copy)]
 struct Menu {
     area: Rect,
     dialog: bool,
+    input_rows: u16,
 }
 
 impl Menu {
@@ -606,11 +578,21 @@ impl Menu {
     }
 
     fn search_rows(self) -> usize {
-        2 + usize::from(self.rows() >= 7)
+        let rows = 1 + usize::from(self.input_rows);
+        rows + usize::from(self.rows() >= rows + 4)
     }
 
     fn width(self) -> usize {
         usize::from(self.area.width.saturating_sub(MENU_PADDING * 2))
+    }
+
+    fn body(self) -> Rect {
+        Rect::new(
+            self.area.x + MENU_PADDING.min(self.area.width),
+            self.area.y + 1,
+            self.area.width.saturating_sub(MENU_PADDING * 2),
+            u16::try_from(self.rows()).unwrap_or_default(),
+        )
     }
 
     fn paint(self, frame: &mut Frame, lines: Vec<Line<'_>>, hint: &str) {
@@ -623,12 +605,7 @@ impl Menu {
         } else {
             Borders::TOP
         };
-        let body = Rect::new(
-            area.x + MENU_PADDING.min(area.width),
-            area.y + 1,
-            area.width.saturating_sub(MENU_PADDING * 2),
-            u16::try_from(self.rows()).unwrap_or_default(),
-        );
+        let body = self.body();
         frame.render_widget(Clear, area);
         frame.render_widget(
             Block::new()
@@ -659,12 +636,12 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
         .get(position)
         .filter(|turn| app.activity.is_expanded(turn.id));
     let details = expanded.map_or_else(Vec::new, crate::activity::Turn::details);
-    let rows = turns.len().clamp(1, 8);
+    let rows = turns.len().max(1);
     let width = menu.width();
     let available = menu.rows().saturating_sub(2);
     let rows = rows.min(
         available
-            .saturating_sub(2 * usize::from(!details.is_empty()))
+            .saturating_sub(details.len().min(available / 3))
             .max(1),
     );
     let mut lines = vec![
@@ -1191,21 +1168,16 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
             .map(|error| Line::styled(clean(error), Style::new().fg(Color::LightRed)))
             .into_iter()
             .collect();
+        let mut input = dialog::Input::new(&draft.text, "Session title");
+        input.cursor = draft.cursor;
         search_menu(
             frame,
             menu,
             "Rename session",
-            (&draft.text, "Session title"),
+            &input,
             lines,
             "Enter Save  Esc Back",
         );
-        let column = draft.text[..draft.cursor].width() + usize::from(MENU_PADDING) + 2;
-        if draft.text.width() + 3 < menu.width() && menu.rows() >= 2 {
-            frame.set_cursor_position((
-                menu.area.x + u16::try_from(column).unwrap_or_default(),
-                menu.area.y + 2,
-            ));
-        }
         return;
     }
     let width = menu.width();
@@ -1238,7 +1210,7 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
         frame,
         menu,
         "Sessions",
-        (&picker.query, "Search this workspace"),
+        &dialog::Input::new(&picker.query, "Search this workspace"),
         lines,
         &hint,
     );
@@ -1698,6 +1670,61 @@ mod tests {
     }
 
     #[test]
+    fn history_uses_extra_rows_and_columns_on_a_large_terminal() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        for sequence in 1..=14 {
+            app.transcript.push(TranscriptLine::message(
+                sequence,
+                sequence,
+                LineKind::User,
+                format!("Saved message {sequence}"),
+                MessageMetadata::default(),
+            ));
+        }
+        app.search = Some(crate::history::Search::new(14));
+        let compact = screen(&app, 44, 14)?;
+        let compact_results = compact
+            .lines()
+            .filter(|row| row.contains("You   Saved message"))
+            .count();
+        assert!((1..14).contains(&compact_results), "{compact}");
+        assert!(
+            compact.contains("Enter Jump") && compact.contains("Esc Back"),
+            "{compact}"
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(212, 64))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<_> = buffer
+            .content
+            .chunks(212)
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.contains("You   Saved message"))
+                .count(),
+            14
+        );
+        let input_row = rows
+            .iter()
+            .position(|row| row.contains("Search messages"))
+            .ok_or_else(|| io::Error::other("missing history search field"))?;
+        let field = &buffer.content[212 * input_row..212 * (input_row + 1)];
+        assert!(field.iter().filter(|cell| cell.bg == SEARCH_BG).count() > 130);
+        for row in input_row - 1..=input_row + 1 {
+            assert_eq!(buffer.content[212 * row + 106].bg, SEARCH_BG);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn context_dialog_shows_saved_content_and_keeps_the_composer_in_view() -> io::Result<()> {
         let mut app = App::new(None, crate::ui::Ui::default());
         app.phase = Phase::Ready;
@@ -1854,13 +1881,13 @@ mod tests {
         };
         let (top, left) =
             border(&opened).ok_or_else(|| io::Error::other("dialog outline missing"))?;
-        assert_eq!(left, usize::from((width - DIALOG_WIDTH) / 2));
+        assert_eq!(left, 35);
         assert!(top > 2);
         let bottom = opened
             .lines()
             .position(|row| row.contains('╰'))
             .ok_or_else(|| io::Error::other("dialog bottom edge missing"))?;
-        assert_eq!(bottom - top + 1, 17, "{opened}");
+        assert!(bottom - top + 1 > 17, "{opened}");
         assert_eq!(
             opened
                 .lines()

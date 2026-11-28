@@ -1,6 +1,6 @@
 use super::{
-    centered, clean, message_time, muted, single_line, trim_menu_text, App, Editor, LineKind,
-    ACCENT, MENU_BG, MENU_EDGE, SEARCH_BG, SELECTION_BG, SURFACE_TEXT,
+    clean, dialog, message_time, muted, single_line, trim_menu_text, App, Editor, LineKind, ACCENT,
+    MENU_BG, MENU_EDGE, SEARCH_BG, SELECTION_BG, SURFACE_TEXT,
 };
 use crate::{
     app::Line as Message,
@@ -17,12 +17,10 @@ use ratatui::{
     Frame,
 };
 use rexy_protocol::ContextRecord;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 const BACK: (&str, &str) = ("Esc", "Back");
 const MOVE: (&str, &str) = ("↑↓", "Move");
-const WIDTH: u16 = 82;
 
 pub(super) fn draw(frame: &mut Frame, app: &App, scene: Rect) -> bool {
     if let Some(search) = &app.search {
@@ -49,22 +47,14 @@ fn sheet(
     detail: &str,
     actions: &[(&str, &str)],
 ) -> Rect {
-    let mut area = if scene.width < WIDTH + 12 {
-        scene
-    } else {
-        centered(scene, WIDTH)
-    };
+    let mut area = dialog::horizontal(scene);
     let inset = if area.width >= 30 { 2 } else { 1 };
     let width = area.width.saturating_sub(inset * 2);
     let footer_limit = if scene.height >= 10 { 2 } else { 1 };
     let hints = action_rows(actions, usize::from(width), footer_limit);
     let footer_rows = u16::try_from(hints.len()).unwrap_or_default();
     let padding = u16::from(scene.height >= 16);
-    area.height = (rows + 3 + padding * 2 + footer_rows).min(
-        scene
-            .height
-            .saturating_sub(u16::from(scene.height >= 14) * 2),
-    );
+    area.height = dialog::height(scene, rows + 3 + padding * 2 + footer_rows);
     area.y += scene.height.saturating_sub(area.height.max(16)) / 2;
     if area.is_empty() {
         return area;
@@ -169,17 +159,30 @@ fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
         }
         actions.push(MOVE);
     }
-    let width = scene.width.min(WIDTH).saturating_sub(6);
-    let preview = selected.and_then(|line| history_preview(search, line, width));
+    let width = dialog::horizontal(scene).width.saturating_sub(6);
+    let preview_limit = (scene.height / 6).clamp(4, 12);
+    let preview = selected.and_then(|line| history_preview(search, line, width, preview_limit));
     let preview_rows = preview
         .as_ref()
-        .map_or(0, |preview| preview_height(preview, width));
-    let rows = u16::try_from(messages.len().clamp(1, 7)).unwrap_or_default()
-        + 2
+        .map_or(0, |preview| preview_height(preview, width, preview_limit));
+    let input_rows = dialog::input_rows(scene);
+    let list_count = messages.len().clamp(1, dialog::list_capacity(scene));
+    let rows = u16::try_from(list_count).unwrap_or_default()
+        + input_rows
+        + 1
         + preview_rows
         + u16::from(preview_rows > 0);
     let body = sheet(frame, scene, rows, "Conversation history", &count, &actions);
-    let content = search_field(frame, body, &search.query);
+    let height = input_rows
+        .min(body.height.saturating_sub(1).max(1))
+        .min(body.height);
+    dialog::Input::new(&search.query, "Search messages").paint(frame, Rect { height, ..body });
+    let used = height + u16::from(body.height >= height + 4);
+    let content = Rect {
+        y: body.y + used,
+        height: body.height - used,
+        ..body
+    };
     if selected.is_none() {
         let note = if search.query.trim().is_empty() {
             "No saved messages yet"
@@ -216,7 +219,12 @@ fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
     }
 }
 
-fn history_preview(search: &Search, message: &Message, width: u16) -> Option<Paragraph<'static>> {
+fn history_preview(
+    search: &Search,
+    message: &Message,
+    width: u16,
+    rows: u16,
+) -> Option<Paragraph<'static>> {
     let width = usize::from(width);
     if !message.text.contains('\n') && message.text.width() <= width.saturating_sub(18) {
         return None;
@@ -238,7 +246,7 @@ fn history_preview(search: &Search, message: &Message, width: u16) -> Option<Par
             lines.extend(
                 rest.lines()
                     .skip(1)
-                    .take(3)
+                    .take(usize::from(rows.saturating_sub(1)))
                     .map(|line| Line::raw(clean(line))),
             );
         }
@@ -255,56 +263,13 @@ fn message_role(message: &Message) -> &'static str {
     }
 }
 
-fn search_field(frame: &mut Frame, area: Rect, query: &str) -> Rect {
-    if area.is_empty() {
-        return area;
-    }
-    let field = Rect { height: 1, ..area };
-    let width = usize::from(field.width.saturating_sub(3));
-    let tail = take_tail(query, width);
-    let input = if query.is_empty() {
-        Span::styled(trim_menu_text("Search messages", width), muted())
-    } else {
-        Span::raw(tail)
-    };
-    let line = Line::from(vec![Span::styled("› ", Style::new().fg(ACCENT)), input]);
-    frame.render_widget(
-        Paragraph::new(line).style(Style::new().bg(SEARCH_BG)),
-        field,
-    );
-    if width > 0 {
-        let column = u16::try_from(tail.width()).unwrap_or_default();
-        frame.set_cursor_position((field.x + 2 + column, field.y));
-    }
-    let gap = 1 + u16::from(area.height >= 5);
-    Rect {
-        y: area.y + gap,
-        height: area.height.saturating_sub(gap),
-        ..area
-    }
-}
-
-fn take_tail(text: &str, width: usize) -> &str {
-    let mut remaining = width;
-    let mut start = text.len();
-    for (index, grapheme) in text.grapheme_indices(true).rev() {
-        let size = grapheme.width();
-        if size > remaining {
-            break;
-        }
-        remaining -= size;
-        start = index;
-    }
-    &text[start..]
-}
-
 fn search_excerpt(search: &Search, text: &str, width: usize) -> Vec<Span<'static>> {
     let Some(hit) = search.match_range(text) else {
         return vec![Span::raw(trim_menu_text(text, width))];
     };
     let before = &text[..hit.start];
     let left = if before.width() > width / 3 {
-        let tail = take_tail(before, (width / 3).saturating_sub(1));
+        let tail = dialog::tail(before, (width / 3).saturating_sub(1));
         if width >= 3 {
             format!("…{tail}")
         } else {
@@ -345,15 +310,15 @@ fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect) {
             MOVE,
         ];
     }
-    let width = scene.width.min(WIDTH).saturating_sub(6);
+    let width = dialog::horizontal(scene).width.saturating_sub(6);
     let preview = queue
         .selected()
         .filter(|item| item.text.contains('\n') || item.text.width() > usize::from(width))
         .map(|item| Paragraph::new(super::text_rows(&item.text)).wrap(Wrap { trim: false }));
-    let preview_rows = preview
-        .as_ref()
-        .map_or(0, |preview| preview_height(preview, width));
-    let rows = u16::try_from(count.clamp(1, 7)).unwrap_or_default()
+    let preview_rows = preview.as_ref().map_or(0, |preview| {
+        preview_height(preview, width, (scene.height / 6).clamp(4, 12))
+    });
+    let rows = u16::try_from(count.clamp(1, dialog::list_capacity(scene))).unwrap_or_default()
         + 1
         + preview_rows
         + u16::from(preview_rows > 0);
@@ -387,12 +352,25 @@ fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect) {
 
 fn queue_editor(frame: &mut Frame, queue: &Queue, composer: &Composer, scene: Rect) {
     let actions = [("Enter", "Save"), BACK, ("Alt+Enter", "New line")];
-    let body = sheet(frame, scene, 6, "Edit queued prompt", "", &actions);
+    let body = sheet(
+        frame,
+        scene,
+        (scene.height / 4).clamp(6, 16),
+        "Edit queued prompt",
+        "",
+        &actions,
+    );
     let (field, _) = queue_feedback(frame, body, queue);
     if field.is_empty() || field.width <= 2 {
         return;
     }
-    let text_area = Rect::new(field.x + 1, field.y, field.width - 2, field.height);
+    let padding = u16::from(field.height >= 5);
+    let text_area = Rect::new(
+        field.x + 1,
+        field.y + padding,
+        field.width - 2,
+        field.height - padding * 2,
+    );
     let editor = Editor::new(composer, text_area.width);
     let offset = (editor.row + 1).saturating_sub(usize::from(text_area.height));
     let lines = editor
@@ -464,7 +442,8 @@ fn context_report(frame: &mut Frame, app: &App, context: &Context, scene: Rect) 
     if selected.is_some() {
         actions.insert(0, ("Enter", "Jump"));
     }
-    let rows = u16::try_from(report.records.len().clamp(2, 10)).unwrap_or_default() + 5;
+    let limit = dialog::list_capacity(scene).max(10);
+    let rows = u16::try_from(report.records.len().clamp(2, limit)).unwrap_or_default() + 5;
     let body = sheet(
         frame,
         scene,
@@ -581,10 +560,10 @@ fn first_line(text: &str) -> String {
     )
 }
 
-fn preview_height(preview: &Paragraph<'_>, width: u16) -> u16 {
+fn preview_height(preview: &Paragraph<'_>, width: u16, limit: u16) -> u16 {
     u16::try_from(preview.line_count(width))
         .unwrap_or(u16::MAX)
-        .min(4)
+        .min(limit)
 }
 
 fn preview_layout(area: Rect, rows: u16) -> (Rect, Rect) {

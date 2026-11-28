@@ -109,7 +109,7 @@ Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy
 
 Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
 
-The command palette and the model, session, and activity pickers open over the conversation. On small terminals they use the full conversation area. Slash commands and file suggestions appear directly above the composer.
+The command palette and the model, session, and activity pickers open over the conversation. Dialogs grow with the terminal. Taller terminals show more results and give search fields extra padding. Slash commands and file suggestions appear directly above the composer.
 
 Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter to jump to a result, then use Page Up or Page Down to read around it. Esc returns to the latest reply. Select a saved reply and press Ctrl+B to fork into a new session in the same workspace. The fork inherits the conversation through that reply and starts with fresh tool approvals, actions, and the workspace's default model. Its next model request includes the inherited messages that fit within the context limit.
 
