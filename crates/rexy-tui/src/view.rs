@@ -1368,6 +1368,10 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
             "provider_http_status" | "provider_response_failed" | "provider_transport" => {
                 "Provider request failed. Press Ctrl+R to retry."
             }
+            "tool_call_limit" => "Run reached its tool-call limit. Press Ctrl+R to continue.",
+            "model_call_limit" => "Run reached its model-call limit. Press Ctrl+R to continue.",
+            "token_limit" => "Run reached its token limit. Press Ctrl+R to continue.",
+            "time_limit" => "Run reached its time limit. Press Ctrl+R to continue.",
             "provider_selection_changed" => {
                 "The saved request uses a different model configuration."
             }
@@ -1593,6 +1597,12 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
 }
 
 fn composer_status(app: &App) -> Cow<'_, str> {
+    if app.sending_prompt() {
+        return "Sending prompt…".into();
+    }
+    if app.submission == crate::app::Submission::Acknowledged {
+        return "Prompt queued".into();
+    }
     if app.replaying {
         return "Restoring history…".into();
     }
@@ -1852,6 +1862,51 @@ mod tests {
         ] {
             assert!(display.contains(label), "{display}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn queued_prompt_has_feedback_before_the_history_reply() -> io::Result<()> {
+        use crate::{
+            app::Input,
+            connection::{Connection, Notice},
+        };
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use rexy_protocol::Call;
+        use serde_json::json;
+
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("fixture".into());
+        app.phase = Phase::Running;
+        app.composer = Composer::at_end("Queued follow-up".into());
+        app.refresh(&connection)?;
+        let earlier_history = calls.try_recv().map_err(io::Error::other)?;
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        let send = calls.try_recv().map_err(io::Error::other)?;
+        assert!(matches!(send, Call::Send { .. }));
+        assert!(screen(&app, 90, 22)?.contains("Sending prompt…"));
+        let snapshot = json!({
+            "through": 0, "more": false, "paused": false, "events": [], "commands": [], "edits": []
+        });
+        app.notice(
+            Notice::Reply(earlier_history, snapshot.clone()),
+            &connection,
+        )?;
+        assert!(screen(&app, 90, 22)?.contains("Sending prompt…"));
+
+        app.notice(Notice::Reply(send, json!({ "added": true })), &connection)?;
+        assert!(screen(&app, 90, 22)?.contains("Prompt queued"));
+        let history = calls.try_recv().map_err(io::Error::other)?;
+        assert!(matches!(history, Call::Events { .. }));
+        app.notice(Notice::Reply(history, snapshot), &connection)?;
+        assert!(!screen(&app, 90, 22)?.contains("Prompt queued"));
+
+        app.phase = Phase::Stopped("tool_call_limit".into());
+        assert!(screen(&app, 90, 22)?.contains("Run reached its tool-call limit"));
         Ok(())
     }
 

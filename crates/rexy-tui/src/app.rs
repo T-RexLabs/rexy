@@ -53,6 +53,7 @@ pub(crate) struct App {
     pub(crate) conversation: Option<rexy_protocol::Conversation>,
     pub(crate) result: Option<ResultView>,
     pub(crate) status: Option<String>,
+    pub(crate) submission: Submission,
     command_draft: Option<Composer>,
     return_palette: Option<Palette>,
     return_result: Option<ResultView>,
@@ -78,6 +79,13 @@ pub(crate) struct App {
     paused: bool,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Submission {
+    Idle,
+    Sending,
+    Acknowledged,
+}
+
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Unanswered {
     History,
@@ -86,7 +94,6 @@ enum Unanswered {
     Rename,
     ModelCatalog,
     ModelSelect,
-    Send,
 }
 
 #[derive(Eq, PartialEq)]
@@ -267,6 +274,7 @@ impl App {
             conversation: None,
             result: None,
             status: None,
+            submission: Submission::Idle,
             session_drafts: BTreeMap::new(),
             picker: None,
             palette: None,
@@ -307,6 +315,7 @@ impl App {
 
     fn disconnected(&mut self) {
         self.phase = Phase::Disconnected;
+        self.submission = Submission::Idle;
         self.replaying = false;
         self.result = None;
         self.return_palette = None;
@@ -324,6 +333,10 @@ impl App {
         self.queue = None;
         self.references = None;
         self.reference_target = None;
+    }
+
+    pub(crate) fn sending_prompt(&self) -> bool {
+        self.submission == Submission::Sending
     }
 
     pub(crate) fn refresh(&mut self, connection: &Connection) -> io::Result<()> {
@@ -407,9 +420,7 @@ impl App {
                     }
                     Call::CommandDecide { .. } => self.commands.deciding = false,
                     Call::EditDecide { .. } => self.edits.deciding = false,
-                    Call::Send { .. } => {
-                        self.unanswered.remove(&Unanswered::Send);
-                    }
+                    Call::Send { .. } => self.submission = Submission::Idle,
                     Call::ModelCatalog { .. } => {
                         self.unanswered.remove(&Unanswered::ModelCatalog);
                         self.models = None;
@@ -432,7 +443,6 @@ impl App {
                 Ok(())
             }
             Notice::Closed(reason) => {
-                self.unanswered.remove(&Unanswered::Send);
                 self.disconnected();
                 self.error = Some(reason);
                 Ok(())
@@ -498,7 +508,7 @@ impl App {
             Call::ModelSelect { session, model } => {
                 self.model_select_reply(&session, model, &result);
             }
-            Call::Send { .. } => self.send_reply(connection)?,
+            Call::Send { .. } => self.send_reply(&result, connection)?,
             call @ (Call::SessionQueue { .. } | Call::QueueRevise { .. }) => {
                 self.queue_reply(call, result, connection)?;
             }
@@ -641,8 +651,12 @@ impl App {
         Ok(true)
     }
 
-    fn send_reply(&mut self, connection: &Connection) -> io::Result<()> {
-        self.unanswered.remove(&Unanswered::Send);
+    fn send_reply(&mut self, reply: &Value, connection: &Connection) -> io::Result<()> {
+        self.submission = if reply["added"] == true {
+            Submission::Acknowledged
+        } else {
+            Submission::Idle
+        };
         self.composer = Composer::default();
         self.pending_send = None;
         self.scroll = 0;
@@ -801,6 +815,7 @@ impl App {
         self.result = None;
         self.return_result = None;
         self.status = None;
+        self.submission = Submission::Idle;
         self.current_model = None;
         self.models = None;
         self.cursor = 0;
@@ -1097,6 +1112,9 @@ impl App {
         self.cursor = page.through;
         self.paused = page.paused;
         self.replaying = page.more;
+        if !page.more && self.submission == Submission::Acknowledged {
+            self.submission = Submission::Idle;
+        }
         if self.draft.as_ref().map(|draft| &draft.text) != page.draft.as_ref() {
             self.draft = page.draft.map(Draft::new);
         }
@@ -1121,7 +1139,7 @@ impl App {
     }
 
     fn observe_sent_draft(&mut self, message_id: &str) {
-        if self.unanswered.contains(&Unanswered::Send) {
+        if self.sending_prompt() {
             return;
         }
         if let Some((id, text)) = &self.pending_send {
@@ -1185,7 +1203,7 @@ impl App {
                     && !self.show_workspace
                     && !self.commands.visible
                     && !self.edits.visible
-                    && !self.unanswered.contains(&Unanswered::Send) =>
+                    && !self.sending_prompt() =>
             {
                 self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
                 Ok(false)
@@ -1328,7 +1346,7 @@ impl App {
         } else if let Some(palette) = &mut self.palette {
             composer::erase_word(&mut palette.query);
             palette.position = 0;
-        } else if !self.unanswered.contains(&Unanswered::Send) {
+        } else if !self.sending_prompt() {
             self.composer.erase_word();
             self.references = None;
             self.refresh_slash();
@@ -1505,7 +1523,7 @@ impl App {
     }
 
     fn use_queue_draft(&mut self) {
-        if self.unanswered.contains(&Unanswered::Send) {
+        if self.sending_prompt() {
             return;
         }
         if let Some(editor) = self.queue.take().and_then(|queue| queue.editor) {
@@ -1749,7 +1767,7 @@ impl App {
             KeyCode::Char('g') => self.show_queue(connection)?,
             KeyCode::End => self.follow_latest(),
             KeyCode::Char('n') => self.new_session(connection)?,
-            KeyCode::Char('z') if !self.unanswered.contains(&Unanswered::Send) => {
+            KeyCode::Char('z') if !self.sending_prompt() => {
                 self.composer.undo();
                 self.refresh_slash();
             }
@@ -1987,9 +2005,7 @@ impl App {
     }
 
     fn request_session_catalog(&mut self, connection: &Connection) -> io::Result<()> {
-        if !self.unanswered.contains(&Unanswered::List)
-            && !self.unanswered.contains(&Unanswered::Send)
-        {
+        if !self.unanswered.contains(&Unanswered::List) && !self.sending_prompt() {
             self.unanswered.insert(Unanswered::List);
             connection.send(Call::SessionCatalog)?;
         }
@@ -2169,9 +2185,7 @@ impl App {
     }
 
     fn new_session(&mut self, connection: &Connection) -> io::Result<()> {
-        if self.unanswered.contains(&Unanswered::Send)
-            || self.unanswered.contains(&Unanswered::Open)
-        {
+        if self.sending_prompt() || self.unanswered.contains(&Unanswered::Open) {
             return Ok(());
         }
         self.picker = None;
@@ -2261,7 +2275,7 @@ impl App {
         if !key
             .modifiers
             .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
-            && !self.unanswered.contains(&Unanswered::Send)
+            && !self.sending_prompt()
             && self.slash_key(key.code, connection)?
         {
             return Ok(());
@@ -2293,7 +2307,7 @@ impl App {
             KeyCode::Esc if self.command_draft.is_some() => self.restore_command_draft(),
             KeyCode::Esc if self.jump.is_some() => self.follow_latest(),
             _ if self.phase == Phase::Connecting => {}
-            _ if self.unanswered.contains(&Unanswered::Send) => {}
+            _ if self.sending_prompt() => {}
             KeyCode::Enter
                 if key
                     .modifiers
@@ -2391,7 +2405,7 @@ impl App {
                 message_id: id,
                 text,
             })?;
-            self.unanswered.insert(Unanswered::Send);
+            self.submission = Submission::Sending;
         }
         Ok(())
     }

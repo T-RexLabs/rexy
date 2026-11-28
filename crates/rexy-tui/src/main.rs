@@ -300,6 +300,7 @@ fn interact(
             }
         }
         while let Some(notice) = connection.receive() {
+            let sending = app.sending_prompt();
             let replay_page = app.replaying
                 && matches!(
                     &notice,
@@ -317,6 +318,10 @@ fn interact(
                 }
                 notice => app.notice(notice, connection)?,
             }
+            if sending && !app.sending_prompt() {
+                next_draw = Instant::now();
+                break;
+            }
             if replay_page {
                 break;
             }
@@ -333,7 +338,9 @@ fn interact(
             })?;
             next_draw = Instant::now() + Duration::from_millis(40);
         }
-        let wait = if app.replaying || (app.phase == app::Phase::Connecting && app.error.is_none())
+        let wait = if app.sending_prompt()
+            || app.replaying
+            || (app.phase == app::Phase::Connecting && app.error.is_none())
         {
             Duration::from_millis(5)
         } else {
