@@ -14,7 +14,7 @@ make doctor
 
 The default `make` target prints help. The CLI creates its SQLite database on first use. Use `--db PATH` to select a different database. For a provider-backed session, configure the key in the worker process environment and follow the [CLI guide](docs/cli.md). Git ignores local `.env` files.
 
-For an interactive local session, run `./target/debug/rexy --offline` after building. See the [Rexy terminal guide](docs/rexy.md) for model configuration and keyboard controls.
+Run `make tui-smoke` on macOS or Linux to try Rexy in a temporary offline workspace. See the [Rexy terminal guide](docs/rexy.md) for things to try, model configuration, and keyboard controls.
 
 ## Integrate with an application
 

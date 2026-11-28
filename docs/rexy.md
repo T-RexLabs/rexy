@@ -1,5 +1,20 @@
 # Rexy terminal client
 
+## Try Rexy locally
+
+Run `make tui-smoke` from the repository root on macOS or Linux. It builds Rexy and opens a fresh offline session with `sample.txt` in a temporary workspace. Press Ctrl+Q to quit and remove the test files and session history.
+
+| Try this | Expected result |
+|---|---|
+| `hello` | The reply streams in and finishes as `Received: hello`. |
+| `:read sample.txt` | Rexy shows the original text `before`. |
+| `:edit {"path":"sample.txt","content":"after"}` | Press F3 and Enter to see the diff. Press A to apply it. Read the file again to see `after`. |
+| `:run ["/usr/bin/printf","%s","two words"]` | With a ready sandbox, press F2 and Enter to review the command. Press A to approve it. Open the result to see `two words`. |
+
+Press F1 to check sandbox status. See the [native sandbox setup](#native-sandbox) if command execution is unavailable.
+
+## Start a session
+
 Build both local executables with `make build`. Start Rexy in the directory you want to open.
 
 ```sh
