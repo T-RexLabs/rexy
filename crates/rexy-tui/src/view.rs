@@ -21,6 +21,11 @@ const ACCENT: Color = Color::LightCyan;
 const MUTED: Color = Color::Gray;
 const MENU_BG: Color = Color::Rgb(32, 37, 46);
 const SELECTION_BG: Color = Color::Rgb(60, 73, 88);
+const PROMPT_BG: Color = Color::Rgb(28, 37, 44);
+const USER_BG: Color = Color::Rgb(32, 40, 49);
+const SURFACE_TEXT: Color = Color::Rgb(227, 232, 240);
+const SURFACE_MUTED: Color = Color::Rgb(168, 177, 190);
+const INLINE_INSET: u16 = 2;
 
 pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let outer = frame.area();
@@ -28,11 +33,21 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         frame.render_widget(Paragraph::new("Enlarge terminal"), outer);
         return;
     }
-    let area = centered(outer, 96);
-    let editor = Editor::new(&app.composer, area.width.saturating_sub(3));
-    let editor_rows = editor.height(area.height);
     let auxiliary =
         app.edits.visible || app.commands.visible || app.show_workspace || app.result.is_some();
+    let area = if auxiliary {
+        centered(outer, 96)
+    } else {
+        let gutter = if outer.width >= 72 { 2 } else { 1 };
+        Rect::new(
+            outer.x + gutter,
+            outer.y,
+            outer.width - gutter * 2,
+            outer.height,
+        )
+    };
+    let editor = Editor::new(&app.composer, area.width.saturating_sub(INLINE_INSET * 2));
+    let editor_rows = editor.height(area.height);
     let dialog = app.palette.is_some()
         || app.models.is_some()
         || app.picker.is_some()
@@ -42,15 +57,15 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let status_rows = if compact_dialog {
         0
     } else {
-        2 + u16::from(!dialog && feedback(app).is_some())
+        1 + u16::from(!dialog && feedback(app).is_some())
     };
     let [header, body, composer, status] = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(if outer.height >= 10 { 2 } else { 1 }),
         Constraint::Min(1),
         Constraint::Length(if auxiliary || compact_dialog {
             0
         } else {
-            editor_rows + 1
+            editor_rows + 1 + 2 * u16::from(area.height >= 14)
         }),
         Constraint::Length(status_rows),
     ])
@@ -81,7 +96,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
                 Some(panel) => panel_view(frame, app, panel, body),
                 None => transcript_view(frame, app, body),
             }
-            editor.draw(frame, composer, editor_rows, focused);
+            editor.draw(frame, app, composer, editor_rows, focused);
             if dialog && app.references.is_none() {
                 frame
                     .buffer_mut()
@@ -556,94 +571,159 @@ fn header_view(frame: &mut Frame, app: &App, area: Rect) {
             })
         })
         .unwrap_or("Untitled session");
-    let columns = usize::from(area.width.saturating_sub(6));
+    if area.is_empty() {
+        return;
+    }
+    let row = Rect { height: 1, ..area };
     let project = project.map_or_else(String::new, |name| {
-        format!(
-            "  ·  {}",
-            trim_menu_text(&single_line(name), (columns / 3).min(24))
-        )
+        trim_menu_text(&single_line(name), usize::from(area.width / 3).min(24))
     });
-    let label = format!(
-        "{}{project}",
-        trim_menu_text(&single_line(title), columns.saturating_sub(project.width()))
+    let project_width = u16::try_from(project.width()).unwrap_or_default();
+    let available = row
+        .width
+        .saturating_sub(project_width + u16::from(!project.is_empty()) * 2);
+    let title = trim_menu_text(&single_line(title), usize::from(available));
+    frame.render_widget(
+        Paragraph::new(title).style(Style::new().add_modifier(Modifier::BOLD)),
+        Rect {
+            width: available,
+            ..row
+        },
     );
-    let line = Line::from(vec![Span::styled("Rexy  ", accent()), Span::raw(label)]);
-    frame.render_widget(Paragraph::new(line), area);
+    if project_width != 0 {
+        frame.render_widget(
+            Paragraph::new(project).style(muted()),
+            Rect::new(row.right() - project_width, row.y, project_width, 1),
+        );
+    }
 }
 
 fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
-    let body = area;
-    if body.is_empty() {
+    if area.is_empty() {
         return;
     }
-    if app.transcript.is_empty()
-        && app.draft.is_none()
-        && app
-            .conversation
-            .as_ref()
-            .is_none_or(|view| view.waiting == 0)
-    {
-        let (title, detail) = match app.phase {
-            Phase::Connecting => ("Opening workspace", ""),
-            Phase::Disconnected => ("Server connection closed", "Press Ctrl+Q to exit."),
-            _ if app.mode == ConnectionMode::Offline => {
-                ("Offline session", "Type hello to try a local reply.")
-            }
-            _ => (
-                "What would you like to work on?",
-                "Type a message and press Enter.",
-            ),
-        };
-        let text = vec![
-            Line::styled(title, Style::new().add_modifier(Modifier::BOLD)),
-            Line::styled(detail, muted()),
-        ];
-        let inset = u16::from(body.width >= 36);
-        let space = u16::from(body.height >= 5);
-        let body = Rect::new(
-            body.x + inset,
-            body.y + space,
-            body.width - inset,
-            body.height - space,
-        );
-        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), body);
+    let blocks = transcript_blocks(app, area);
+    if blocks.is_empty() {
+        empty_transcript(frame, app, area);
         return;
     }
-    let views = transcript_blocks(app, body.width);
-    let total = views
+    let total = blocks
         .iter()
-        .map(|(_, height)| height)
+        .map(|block| block.height() + 1)
         .sum::<usize>()
         .saturating_sub(1);
-    let oldest = total.saturating_sub(usize::from(body.height));
-    let mut skip = oldest.saturating_sub(app.scroll);
-    let mut drawing = body;
-    for (paragraph, height) in views {
-        if skip >= height {
-            skip -= height;
+    let mut skip = total
+        .saturating_sub(usize::from(area.height))
+        .saturating_sub(app.scroll);
+    let mut remaining = area;
+    for block in blocks {
+        let height = block.height();
+        if skip > height {
+            skip -= height + 1;
             continue;
         }
-        let offset = u16::try_from(skip).unwrap_or(u16::MAX);
         let shown = u16::try_from(height - skip)
             .unwrap_or(u16::MAX)
-            .min(drawing.height);
-        frame.render_widget(
-            paragraph.scroll((offset, 0)),
-            Rect {
-                height: shown,
-                ..drawing
-            },
-        );
-        drawing.y += shown;
-        drawing.height -= shown;
+            .min(remaining.height);
+        if shown != 0 {
+            block.draw(
+                frame,
+                Rect {
+                    height: shown,
+                    ..remaining
+                },
+                skip,
+            );
+        }
+        let used = shown.saturating_add(1).min(remaining.height);
+        remaining.y += used;
+        remaining.height -= used;
         skip = 0;
-        if drawing.height == 0 {
+        if remaining.height == 0 {
             break;
         }
     }
 }
 
-fn transcript_blocks(app: &App, width: u16) -> Vec<(Paragraph<'static>, usize)> {
+fn empty_transcript(frame: &mut Frame, app: &App, area: Rect) {
+    let text = match app.phase {
+        Phase::Connecting => "Opening workspace…",
+        Phase::Disconnected => "Server connection closed.",
+        _ if app.mode == ConnectionMode::Offline => {
+            "Offline session. Type hello to try a local reply."
+        }
+        _ => return,
+    };
+    frame.render_widget(
+        Paragraph::new(text)
+            .style(muted())
+            .wrap(Wrap { trim: true }),
+        inset_row(area),
+    );
+}
+
+fn inset_row(area: Rect) -> Rect {
+    Rect {
+        x: area.x + INLINE_INSET.min(area.width),
+        width: area.width.saturating_sub(INLINE_INSET * 2),
+        ..area
+    }
+}
+
+struct TranscriptBlock {
+    paragraph: Paragraph<'static>,
+    rows: usize,
+    padding: usize,
+    user: bool,
+}
+
+impl TranscriptBlock {
+    fn new(text: String, kind: LineKind, area: Rect) -> Self {
+        let user = matches!(kind, LineKind::User);
+        let padding = usize::from(user && area.height >= 8);
+        let style = match kind {
+            LineKind::User => Style::new().fg(SURFACE_TEXT),
+            LineKind::Assistant => Style::new(),
+            LineKind::Tool => muted(),
+        };
+        let paragraph = Paragraph::new(text).style(style).wrap(Wrap { trim: false });
+        let rows = paragraph.line_count(inset_row(area).width.min(96));
+        Self {
+            paragraph,
+            rows,
+            padding,
+            user,
+        }
+    }
+
+    fn height(&self) -> usize {
+        self.rows + self.padding * 2
+    }
+
+    fn draw(self, frame: &mut Frame, area: Rect, skip: usize) {
+        if self.user {
+            paint_surface(frame, area, USER_BG, Color::Rgb(102, 141, 150));
+        }
+        let blank = u16::try_from(self.padding.saturating_sub(skip))
+            .unwrap_or_default()
+            .min(area.height);
+        let offset = skip.saturating_sub(self.padding);
+        let mut text = inset_row(area);
+        text.y += blank;
+        text.width = text.width.min(96);
+        text.height = (area.height - blank)
+            .min(u16::try_from(self.rows.saturating_sub(offset)).unwrap_or(u16::MAX));
+        if !text.is_empty() {
+            frame.render_widget(
+                self.paragraph
+                    .scroll((u16::try_from(offset).unwrap_or(u16::MAX), 0)),
+                text,
+            );
+        }
+    }
+}
+
+fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
     let boundary = app.conversation.as_ref().map(|view| view.source_through);
     let mut messages: Vec<_> = app
         .transcript
@@ -655,51 +735,49 @@ fn transcript_blocks(app: &App, width: u16) -> Vec<(Paragraph<'static>, usize)> 
         })
         .collect();
     messages.sort_by_key(|entry| (entry.anchor, entry.sequence));
-    let queued = app
-        .conversation
-        .as_ref()
-        .filter(|view| view.waiting > 0 && app.scroll == 0)
-        .map(|view| {
+    let mut blocks: Vec<_> = messages
+        .into_iter()
+        .map(|entry| {
+            let text = clean(&entry.text);
+            let text = if matches!(entry.kind, LineKind::Tool) {
+                format!("└─  {text}")
+            } else {
+                text
+            };
+            TranscriptBlock::new(text, entry.kind, area)
+        })
+        .collect();
+    if app.scroll == 0 {
+        if let Some(draft) = &app.draft {
+            blocks.push(TranscriptBlock::new(
+                clean(draft),
+                LineKind::Assistant,
+                area,
+            ));
+        }
+        if let Some(view) = app.conversation.as_ref().filter(|view| view.waiting > 0) {
             let mut text = format!("Queued ({})", view.waiting);
             for preview in &view.previews {
                 text.push('\n');
-                text.push_str(preview);
+                text.push_str(&single_line(preview));
             }
-            text
-        });
-    messages
-        .into_iter()
-        .map(|entry| (entry.kind, entry.text.as_str()))
-        .chain(
-            app.draft
-                .as_deref()
-                .filter(|_| app.scroll == 0)
-                .map(|draft| (LineKind::Assistant, draft)),
+            blocks.push(TranscriptBlock::new(text, LineKind::Tool, area));
+        }
+    }
+    blocks
+}
+
+fn paint_surface(frame: &mut Frame, area: Rect, background: Color, rail: Color) {
+    frame.render_widget(Block::new().style(Style::new().bg(background)), area);
+    if !area.is_empty() {
+        let rail_area = Rect { width: 1, ..area };
+        let lines = std::iter::repeat_n(
+            Line::styled("▏", Style::new().fg(rail)),
+            usize::from(area.height),
         )
-        .chain(queued.as_deref().map(|text| (LineKind::Tool, text)))
-        .map(|(kind, text)| {
-            let text = clean(text);
-            let mut lines = match kind {
-                LineKind::Tool => text
-                    .split('\n')
-                    .map(|line| Line::styled(line.to_owned(), muted()))
-                    .collect(),
-                LineKind::User | LineKind::Assistant => {
-                    let heading = match kind {
-                        LineKind::User => Line::styled("You", accent()),
-                        _ => Line::styled("Rexy", Style::new().add_modifier(Modifier::BOLD)),
-                    };
-                    let mut lines = vec![heading];
-                    lines.extend(text.split('\n').map(|line| Line::raw(line.to_owned())));
-                    lines
-                }
-            };
-            lines.push(Line::raw(""));
-            let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-            let height = paragraph.line_count(width);
-            (paragraph, height)
-        })
-        .collect()
+        .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(lines), rail_area);
+    }
 }
 
 fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App, area: Rect) {
@@ -952,29 +1030,8 @@ fn footer(frame: &mut Frame, app: &App, area: Rect, dialog: bool) {
     if dialog {
         return;
     }
-    let [context, hints, message] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(area);
-    let phase = app.phase.label();
-    let text = app.current_model.as_deref().or_else(|| {
-        app.info.as_ref().map(|info| {
-            info.model
-                .split_once(" (ChatGPT: ")
-                .map_or(info.model.as_str(), |(model, _)| model)
-        })
-    });
-    let context_line = if let Some(model) = text {
-        format!("{phase}  ·  {}", clean(model))
-    } else {
-        phase.into()
-    };
-    frame.render_widget(
-        Paragraph::new(context_line).style(phase_style(&app.phase)),
-        context,
-    );
+    let [hints, message] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let shortcuts = if app.edits.visible {
         app.edits.shortcuts()
     } else if app.commands.visible {
@@ -1008,7 +1065,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect, dialog: bool) {
     } else if area.width < 58 {
         "Ctrl+P Menu  Ctrl+S Sessions  Ctrl+L Model"
     } else {
-        "Enter Send  Ctrl+L Model  Ctrl+S Sessions  Ctrl+P Commands"
+        "Ctrl+P Commands  Ctrl+S Sessions  Ctrl+L Model"
     };
     frame.render_widget(Paragraph::new(shortcuts).style(muted()), hints);
     if let Some((text, style)) = feedback(app) {
@@ -1080,32 +1137,124 @@ impl Editor {
             .min(limit)
     }
 
-    fn draw(&self, frame: &mut Frame, area: Rect, height: u16, focused: bool) {
-        let block = Block::new()
-            .title(" Message ")
-            .borders(Borders::TOP)
-            .border_style(if focused { accent() } else { muted() });
-        let body = block.inner(area);
-        frame.render_widget(block, area);
-        if body.is_empty() {
+    fn draw(&self, frame: &mut Frame, app: &App, area: Rect, height: u16, focused: bool) {
+        if area.is_empty() {
             return;
         }
-        let offset = (self.row + 1).saturating_sub(usize::from(height));
-        let lines: Vec<_> = self
-            .rows
-            .iter()
-            .skip(offset)
-            .take(height.into())
-            .map(|row| Line::from(vec![Span::styled("›  ", accent()), Span::raw(row.as_str())]))
-            .collect();
-        frame.render_widget(Paragraph::new(lines), body);
-        if focused {
+        paint_surface(
+            frame,
+            area,
+            PROMPT_BG,
+            if focused { ACCENT } else { SURFACE_MUTED },
+        );
+        let padding = u16::from(area.height > height + 1);
+        let inner = inset_row(area);
+        let [input, context] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(Rect {
+                y: inner.y + padding,
+                height: inner.height.saturating_sub(padding * 2),
+                ..inner
+            });
+        let offset = (self.row + 1).saturating_sub(usize::from(input.height));
+        let lines: Vec<_> = if focused && app.composer.text.is_empty() {
+            let placeholder = if app.transcript.is_empty() {
+                "Write a prompt"
+            } else {
+                "Write a follow-up"
+            };
+            vec![Line::styled(
+                format!(" {placeholder}"),
+                Style::new().fg(SURFACE_MUTED),
+            )]
+        } else {
+            self.rows
+                .iter()
+                .skip(offset)
+                .take(input.height.into())
+                .map(|row| Line::raw(row.as_str()))
+                .collect()
+        };
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::new().fg(SURFACE_TEXT)),
+            input,
+        );
+        if !context.is_empty() {
+            composer_context(frame, app, context, focused);
+        }
+        if focused && !input.is_empty() {
             frame.set_cursor_position((
-                (body.x + 3 + self.column).min(body.right() - 1),
-                (body.y + u16::try_from(self.row - offset).unwrap_or_default())
-                    .min(body.bottom() - 1),
+                (input.x + self.column).min(input.right() - 1),
+                (input.y + u16::try_from(self.row.saturating_sub(offset)).unwrap_or_default())
+                    .min(input.bottom() - 1),
             ));
         }
+    }
+}
+
+fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
+    let model = app.current_model.as_deref().or_else(|| {
+        app.info.as_ref().map(|info| {
+            info.model
+                .split_once(" (ChatGPT: ")
+                .map_or(info.model.as_str(), |(model, _)| model)
+        })
+    });
+    let action = match app.phase {
+        Phase::Ready if focused => "Enter send",
+        Phase::Queued | Phase::Running | Phase::Pausing if focused => "Enter queue",
+        _ => "",
+    };
+    let action_width = if area.width >= 42 {
+        u16::try_from(action.width()).unwrap_or_default()
+    } else {
+        0
+    };
+    let available = usize::from(
+        area.width
+            .saturating_sub(action_width + u16::from(action_width > 0) * 2),
+    );
+    let phase = app.phase.label();
+    let status = if app.phase == Phase::Ready { "" } else { phase };
+    let separator = if status.is_empty() { "" } else { "  ·  " };
+    let model_width = available.saturating_sub(status.width() + separator.width());
+    let model = model
+        .filter(|_| model_width >= 5)
+        .map_or_else(String::new, |model| {
+            trim_menu_text(&single_line(model), model_width)
+        });
+    let show_provider = provider.filter(|provider| {
+        !model.is_empty()
+            && *provider != model
+            && status.is_empty()
+            && model.width() + provider.width() + 2 <= available
+    });
+    let mut spans = Vec::new();
+    if !status.is_empty() {
+        spans.push(Span::styled(status, phase_style(&app.phase)));
+        if !model.is_empty() {
+            spans.push(Span::raw(separator));
+        }
+    }
+    spans.push(Span::styled(
+        model,
+        Style::new().fg(SURFACE_TEXT).add_modifier(Modifier::BOLD),
+    ));
+    if let Some(provider) = show_provider {
+        spans.push(Span::styled(
+            format!("  {}", single_line(provider)),
+            Style::new().fg(SURFACE_MUTED),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::new().fg(SURFACE_MUTED)),
+        area,
+    );
+    if action_width != 0 {
+        frame.render_widget(
+            Paragraph::new(action).style(Style::new().fg(SURFACE_MUTED)),
+            Rect::new(area.right() - action_width, area.y, action_width, 1),
+        );
     }
 }
 
@@ -1171,7 +1320,7 @@ mod tests {
         });
         let display = screen(&app, 44, 13)?;
         assert!(display.contains("This is the latest reply."), "{display}");
-        assert!(display.contains("Message"));
+        assert!(display.contains("Write a follow-up"));
         assert!(display.contains("Ctrl+P Menu"));
         Ok(())
     }
@@ -1202,10 +1351,62 @@ mod tests {
         let palette = screen(&app, 100, 22)?;
         assert!(palette.contains("Search memory"), "{palette}");
         assert!(
-            palette.contains("Reply still visible") && palette.contains("›  /mod"),
+            palette.contains("Reply still visible") && palette.contains("/mod"),
             "{palette}"
         );
         assert!(!palette.contains("/models"), "{palette}");
+        Ok(())
+    }
+
+    #[test]
+    fn conversation_and_composer_share_the_left_edge_and_keep_model_context_inside(
+    ) -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        app.current_model = Some("fixture-model".into());
+        app.composer.insert("My draft");
+        app.transcript = vec![
+            TranscriptLine {
+                sequence: 1,
+                anchor: 1,
+                kind: LineKind::User,
+                text: "My question".into(),
+            },
+            TranscriptLine {
+                sequence: 2,
+                anchor: 2,
+                kind: LineKind::Tool,
+                text: "Read the checklist".into(),
+            },
+            TranscriptLine {
+                sequence: 3,
+                anchor: 3,
+                kind: LineKind::Assistant,
+                text: "My answer".into(),
+            },
+        ];
+        for width in [48, 88, 160] {
+            let display = screen(&app, width, 23)?;
+            let prompt = display
+                .lines()
+                .find(|line| line.contains("My question") && line.contains('▏'))
+                .ok_or_else(|| io::Error::other("prompt was not rendered"))?;
+            let draft = display
+                .lines()
+                .find(|line| line.contains("My draft"))
+                .ok_or_else(|| io::Error::other("draft was not rendered"))?;
+            let rail = prompt.chars().position(|ch| ch == '▏');
+            assert!(rail.is_some_and(|column| column < 3), "{display}");
+            assert_eq!(rail, draft.chars().position(|ch| ch == '▏'));
+            assert!(
+                display.contains("└─  Read the checklist") && display.contains("My answer"),
+                "{display}"
+            );
+            assert!(display
+                .lines()
+                .any(|line| line.contains('▏') && line.contains("fixture-model")));
+            assert!(!display.contains("Ready  ·"));
+        }
         Ok(())
     }
 
