@@ -17,6 +17,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 
 Run `cargo test --workspace` while editing for quick feedback. Run the complete gate before promotion. Tests should cover observable properties and failure modes such as duplicate wake-ups, replay, invalid transitions, and stale evidence.
 
+`make build`, `make tui`, `make tui-smoke`, and `make doctor` share one Cargo build. Cargo compiles missing or changed build units before the launch targets run their binaries. Set `CARGO_TARGET_DIR` to use a different build directory. `make check` also builds the test and documentation outputs.
+
 - [Cargo workspace lint inheritance](https://doc.rust-lang.org/cargo/reference/workspaces.html#the-lints-table)
 - [Clippy checks and warnings](https://doc.rust-lang.org/clippy/usage.html)
 - [Toolchain selection](https://rust-lang.github.io/rustup/overrides.html)

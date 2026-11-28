@@ -1,5 +1,10 @@
 .PHONY: help build tui tui-smoke doctor check macos-sandbox windows-sandbox
 
+export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
+target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
+export REXY_BUILD_BIN_DIR = $(CARGO_TARGET_DIR)$(target_subdir)/debug
+exe_suffix = $(if $(filter Windows_NT,$(OS)),.exe)
+
 help:
 	@printf '%s\n' 'Harness commands' \
 		'  make build   Build Rexy and the harness CLI.' \
@@ -14,7 +19,7 @@ build:
 	cargo build --locked -p harness-cli -p rexy-server -p rexy-tui
 
 tui: build
-	cargo run --locked -p rexy-tui
+	"$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)"
 
 tui-smoke: build
 	@set -eu; \
@@ -30,11 +35,11 @@ tui-smoke: build
 	mkdir "$$fixture/project"; \
 	printf '%s\n' 'before' > "$$fixture/project/sample.txt"; \
 	printf '%s\n' 'Try hello or :read sample.txt. Press Ctrl+Q to quit.'; \
-	TMPDIR="$$fixture" ./target/debug/rexy --offline --offline-delay-ms 1200 \
+	TMPDIR="$$fixture" "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" --offline --offline-delay-ms 1200 \
 		--workspace "$$fixture/project" --state-dir "$$fixture/state" --session smoke
 
-doctor:
-	cargo run --locked -p harness-cli -- doctor
+doctor: build
+	"$$REXY_BUILD_BIN_DIR/harness-cli$(exe_suffix)" doctor
 
 check:
 	./scripts/quality.sh
