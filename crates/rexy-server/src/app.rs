@@ -1,0 +1,285 @@
+use harness_runtime::model;
+use harness_store::{Error, EventKind, Message, Store};
+use rexy_protocol::{
+    read_frame, write_frame, Call, Event, EventItem, EventPage, RemoteError, Reply, ReplyBody,
+    Request, ServerInfo, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
+};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{
+    io::{self, BufRead, Write},
+    thread::Thread,
+};
+
+const ACTOR: &str = "rexy-user";
+const PAGE_SIZE: u32 = 16;
+const DISPLAY_BYTES: usize = 24 * 1024;
+
+pub(crate) struct Server {
+    store: Store,
+    info: ServerInfo,
+    worker: Thread,
+    initialized: bool,
+}
+
+impl Server {
+    pub(crate) fn new(store: Store, info: ServerInfo, worker: Thread) -> Self {
+        Self {
+            store,
+            info,
+            worker,
+            initialized: false,
+        }
+    }
+
+    pub(crate) fn serve(
+        &mut self,
+        reader: &mut impl BufRead,
+        writer: &mut impl Write,
+    ) -> io::Result<()> {
+        while let Some(frame) = read_frame(reader)? {
+            let (id, result) = match serde_json::from_slice::<Value>(&frame) {
+                Ok(value) => match serde_json::from_value::<Request>(value) {
+                    Ok(request) => (Some(request.id), self.request(&request)),
+                    Err(_) => (None, Err(rpc_error(-32600, "Invalid request envelope"))),
+                },
+                Err(_) => (None, Err(rpc_error(-32700, "Invalid JSON"))),
+            };
+            let body = match result {
+                Ok(result) => ReplyBody::Success { result },
+                Err(error) => ReplyBody::Failure { error },
+            };
+            write_frame(
+                writer,
+                &Reply {
+                    jsonrpc: JSON_RPC.into(),
+                    id,
+                    body,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn request(&mut self, request: &Request) -> Result<Value, RemoteError> {
+        if request.jsonrpc != JSON_RPC {
+            return Err(rpc_error(-32600, "Use JSON-RPC 2.0"));
+        }
+        let params = if request.method == "session.list" && matches!(&request.params, Value::Null) {
+            json!({ "method": request.method })
+        } else {
+            json!({ "method": request.method, "params": request.params })
+        };
+        let call = serde_json::from_value::<Call>(params).map_err(|error| {
+            if error.to_string().starts_with("unknown variant") {
+                rpc_error(-32601, "Unknown method")
+            } else {
+                rpc_error(-32602, "Invalid method parameters")
+            }
+        })?;
+        if let Call::Initialize { version } = call {
+            if version != VERSION {
+                return Err(rpc_error(-32001, "Rexy protocol version is incompatible"));
+            }
+            self.initialized = true;
+            return encode(&self.info);
+        }
+        if !self.initialized {
+            return Err(rpc_error(-32001, "Initialize the Rexy protocol first"));
+        }
+        self.dispatch(call)
+    }
+
+    fn dispatch(&mut self, call: Call) -> Result<Value, RemoteError> {
+        match call {
+            Call::List => encode(
+                self.store
+                    .owned_sessions(ACTOR)
+                    .map_err(|error| store_error(&error))?,
+            ),
+            Call::Open { session } => {
+                require_id(&session)?;
+                let created = self
+                    .store
+                    .open_session(&session, ACTOR)
+                    .map_err(|error| store_error(&error))?;
+                Ok(json!({ "session": session, "created": created }))
+            }
+            Call::Send {
+                session,
+                message_id,
+                text,
+            } => self.send(&session, &message_id, &text),
+            Call::Events { session, after } => self.events(&session, after),
+            Call::Interrupt { session } => {
+                self.require_owner(&session)?;
+                let accepted = self
+                    .store
+                    .request_worker_pause(&session, super::now_ms())
+                    .map_err(|error| store_error(&error))?;
+                Ok(json!({ "accepted": accepted }))
+            }
+            Call::Resume { session } => {
+                self.require_owner(&session)?;
+                let accepted = self
+                    .store
+                    .resume_worker(&session, super::now_ms())
+                    .map_err(|error| store_error(&error))?;
+                self.worker.unpark();
+                Ok(json!({ "accepted": accepted }))
+            }
+            Call::Initialize { .. } => Err(rpc_error(-32600, "Invalid session method")),
+        }
+    }
+
+    fn require_owner(&self, session: &str) -> Result<(), RemoteError> {
+        require_id(session)?;
+        if self
+            .store
+            .session_owner(session)
+            .map_err(|error| store_error(&error))?
+            .as_deref()
+            == Some(ACTOR)
+        {
+            Ok(())
+        } else {
+            Err(rpc_error(-32002, "Session is unavailable"))
+        }
+    }
+
+    fn send(&mut self, session: &str, message_id: &str, text: &str) -> Result<Value, RemoteError> {
+        require_id(session)?;
+        require_id(message_id)?;
+        if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES {
+            return Err(rpc_error(-32602, "Enter a message of up to 4 KiB"));
+        }
+        let message = Message {
+            session,
+            id: message_id,
+            actor: ACTOR,
+            payload: text.as_bytes(),
+        };
+        let now = super::now_ms();
+        let added = self
+            .store
+            .enqueue_owned(&message, now)
+            .map_err(|error| store_error(&error))?;
+        // A failure between these writes leaves an admitted message for reconciliation.
+        self.store
+            .activate(session, now)
+            .map_err(|error| store_error(&error))?;
+        self.worker.unpark();
+        Ok(json!({ "message_id": message_id, "added": added }))
+    }
+
+    fn events(&self, session: &str, after: i64) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        if after < 0 {
+            return Err(rpc_error(-32602, "Event cursor must be nonnegative"));
+        }
+        let page = self
+            .store
+            .events_page(session, after, PAGE_SIZE)
+            .map_err(|error| store_error(&error))?;
+        let through = page.last().map_or(after, |event| event.sequence);
+        let more = page.len() >= PAGE_SIZE as usize;
+        let paused = self
+            .store
+            .worker_pause_requested(session)
+            .map_err(|error| store_error(&error))?;
+        let mut events = Vec::new();
+        for event in page {
+            if let Some(item) = self.project(&event)? {
+                events.push(Event {
+                    sequence: event.sequence,
+                    item,
+                });
+            }
+        }
+        encode(EventPage {
+            through,
+            more,
+            paused,
+            events,
+        })
+    }
+
+    fn project(&self, event: &harness_store::Event) -> Result<Option<EventItem>, RemoteError> {
+        let payload = || {
+            self.store
+                .payload(&event.payload_digest)
+                .map_err(|error| store_error(&error))
+        };
+        let item = match event.kind {
+            EventKind::Message => EventItem::User {
+                message_id: event.message_id.clone().unwrap_or_default(),
+                text: display_text(&String::from_utf8_lossy(&payload()?)),
+            },
+            EventKind::ModelOutput => {
+                let response = serde_json::from_slice::<model::Response>(&payload()?)
+                    .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
+                if let model::Content::Reply { text } = response.content {
+                    EventItem::Assistant {
+                        text: display_text(&text),
+                    }
+                } else {
+                    return Ok(None);
+                }
+            }
+            EventKind::RunStarted => EventItem::Started,
+            EventKind::RunEnded => EventItem::Ended,
+            EventKind::RunSuspended => EventItem::Suspended {
+                reason: display_text(&String::from_utf8_lossy(&payload()?)),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(item))
+    }
+}
+
+fn display_text(text: &str) -> String {
+    let mut end = DISPLAY_BYTES.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end < text.len() {
+        format!("{}\n[Display limit reached]", &text[..end])
+    } else {
+        text.into()
+    }
+}
+
+fn require_id(id: &str) -> Result<(), RemoteError> {
+    if !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Ok(())
+    } else {
+        Err(rpc_error(-32602, "Invalid session or message ID"))
+    }
+}
+
+fn encode(value: impl Serialize) -> Result<Value, RemoteError> {
+    serde_json::to_value(value).map_err(|_| rpc_error(-32603, "Could not encode response"))
+}
+
+fn rpc_error(code: i32, message: &str) -> RemoteError {
+    RemoteError {
+        code,
+        message: message.into(),
+    }
+}
+
+fn store_error(error: &Error) -> RemoteError {
+    match error {
+        Error::GoalUnavailable => rpc_error(-32002, "Session is unavailable"),
+        Error::IdempotencyConflict => rpc_error(-32003, "Message ID already has different content"),
+        _ => {
+            eprintln!("Session storage: {error}");
+            rpc_error(-32603, "Session storage failed")
+        }
+    }
+}

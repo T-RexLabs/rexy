@@ -1,0 +1,147 @@
+//! Rexy terminal client.
+
+mod app;
+mod composer;
+mod connection;
+mod view;
+
+use app::{App, Input};
+use clap::Parser;
+use connection::Connection;
+use crossterm::{
+    event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
+    execute,
+    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::DefaultTerminal;
+use std::{
+    io,
+    path::PathBuf,
+    process::{Command, ExitCode},
+    time::{Duration, Instant},
+};
+
+#[derive(Parser)]
+#[command(about = "Work with a local coding agent")]
+struct Args {
+    /// Directory to open. Defaults to the current directory.
+    #[arg(long, default_value = ".")]
+    workspace: PathBuf,
+    /// Open a named session.
+    #[arg(long)]
+    session: Option<String>,
+    /// Directory for Rexy's databases.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+    /// `OpenAI` model name. Can also be supplied as `REXY_OPENAI_MODEL`.
+    #[arg(long, conflicts_with = "offline")]
+    model: Option<String>,
+    /// Use a deterministic local provider.
+    #[arg(long)]
+    offline: bool,
+    /// Path to the Rexy server executable.
+    #[arg(long)]
+    server: Option<PathBuf>,
+    #[arg(long, requires = "offline", hide = true)]
+    offline_delay_ms: Option<u64>,
+}
+
+impl Args {
+    fn command(&self) -> io::Result<Command> {
+        let server = self.server.clone().map_or_else(server_executable, Ok)?;
+        let mut command = Command::new(server);
+        command.arg("--workspace").arg(&self.workspace);
+        if let Some(path) = &self.state_dir {
+            command.arg("--state-dir").arg(path);
+        }
+        if let Some(model) = &self.model {
+            command.arg("--model").arg(model);
+        }
+        if self.offline {
+            command.arg("--offline");
+            if let Some(delay) = self.offline_delay_ms {
+                command.arg("--offline-delay-ms").arg(delay.to_string());
+            }
+        }
+        Ok(command)
+    }
+}
+
+fn server_executable() -> io::Result<PathBuf> {
+    Ok(std::env::current_exe()?
+        .with_file_name(format!("rexy-server{}", std::env::consts::EXE_SUFFIX)))
+}
+
+fn main() -> ExitCode {
+    match run(Args::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Rexy: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: Args) -> io::Result<()> {
+    let mut connection = Connection::start(args.command()?)?;
+    let mut app = App::new(args.session);
+    App::initialize(&connection)?;
+    let screen = Screen::enter()?;
+    let mut terminal = DefaultTerminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
+    let result = interact(&mut terminal, &mut app, &connection);
+    drop(terminal);
+    drop(screen);
+    connection.close();
+    result
+}
+
+struct Screen;
+
+impl Screen {
+    fn enter() -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        let screen = Self;
+        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+        Ok(screen)
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+fn interact(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    connection: &Connection,
+) -> io::Result<()> {
+    let mut next_refresh = Instant::now();
+    loop {
+        while let Some(notice) = connection.receive() {
+            app.notice(notice, connection)?;
+        }
+        if Instant::now() >= next_refresh {
+            app.refresh(connection)?;
+            next_refresh = Instant::now() + Duration::from_millis(200);
+        }
+        terminal.draw(|frame| view::draw(frame, app))?;
+        if event::poll(Duration::from_millis(40))? {
+            let input = match event::read()? {
+                Event::Key(key) => Input::Key(key),
+                Event::Paste(text) => Input::Paste(text),
+                _ => continue,
+            };
+            if app.input(input, connection)? {
+                return Ok(());
+            }
+        }
+    }
+}

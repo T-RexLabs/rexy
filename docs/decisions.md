@@ -27,3 +27,9 @@ The host owns request interpretation, goal classification, tool registration, mo
 Schema 13 accepts host-defined goal identifiers while retaining the existing goal rows and their pins. The default CLI builds without workload adapters. The default OpenAI policy uses a new replay identity. A host that restores saved work must supply the provider and policy revision used to record it.
 
 Exercise the boundary with a host that registers a tool, a collector, and a contract for a goal type it defines itself. Keep migration and pinned-artifact checks as regressions. [Integration guide](integration.md)
+
+## Rexy local client and server
+
+Rexy is a host application in the same Rust workspace. The TUI starts a local child process and communicates through versioned JSON-RPC frames on its standard input and output. The server assembles the model and worker. It projects the shared harness event history for display and uses the original sequence as the replay cursor. This keeps the client independent of the database and provider APIs.
+
+Schema 14 adds a session pause record. The scheduler filters paused sessions and the active worker checks the record at model and tool boundaries. Resuming clears the pause and queues work in one transaction. Existing sessions start with no pause record. Model requests run outside database write transactions.

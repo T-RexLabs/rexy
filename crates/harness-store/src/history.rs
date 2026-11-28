@@ -222,12 +222,25 @@ impl Store {
     ///
     /// Returns an error if the history cannot be read.
     pub fn events(&self, session: &str, after: i64) -> Result<Vec<Event>, Error> {
+        self.read_events(session, after, -1)
+    }
+
+    /// Reads a bounded page of events after the given sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the history cannot be read.
+    pub fn events_page(&self, session: &str, after: i64, limit: u32) -> Result<Vec<Event>, Error> {
+        self.read_events(session, after, i64::from(limit))
+    }
+
+    fn read_events(&self, session: &str, after: i64, limit: i64) -> Result<Vec<Event>, Error> {
         let mut statement = self.connection.prepare(
             "SELECT sequence, schema_version, run_id, kind, actor, message_id, at_ms, payload_digest,
                     goal_id, action_id
-             FROM events WHERE session_id = ?1 AND sequence > ?2 ORDER BY sequence",
+             FROM events WHERE session_id = ?1 AND sequence > ?2 ORDER BY sequence LIMIT ?3",
         )?;
-        let rows = statement.query_map(params![session, after], |row| {
+        let rows = statement.query_map(params![session, after, limit], |row| {
             Ok(Event {
                 sequence: row.get(0)?,
                 schema_version: row.get(1)?,

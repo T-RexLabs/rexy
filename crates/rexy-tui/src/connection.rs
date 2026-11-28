@@ -1,0 +1,179 @@
+use rexy_protocol::{read_frame, write_frame, Call, Reply, ReplyBody, JSON_RPC};
+use serde_json::Value;
+use std::{
+    io::{self, BufReader, Read},
+    process::{Child, Command, Stdio},
+    sync::{
+        mpsc::{self, Receiver, SyncSender},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(crate) enum Notice {
+    Reply(Call, Value),
+    Rejected(Call, String),
+    Closed(String),
+}
+
+pub(crate) struct Connection {
+    child: Child,
+    requests: Option<SyncSender<Call>>,
+    notices: Receiver<Notice>,
+}
+
+impl Connection {
+    pub(crate) fn start(mut command: Command) -> io::Result<Self> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Could not start rexy-server: {error}"),
+                )
+            })?;
+        let result = Self::pipes(&mut child);
+        match result {
+            Ok((requests, notices)) => Ok(Self {
+                child,
+                requests: Some(requests),
+                notices,
+            }),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
+    fn pipes(child: &mut Child) -> io::Result<(SyncSender<Call>, Receiver<Notice>)> {
+        let mut input = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("server input is unavailable"))?;
+        let mut output = BufReader::new(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("server output is unavailable"))?,
+        );
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| io::Error::other("server diagnostics are unavailable"))?;
+        let diagnostics = Arc::new(Mutex::new(String::new()));
+        let stderr_text = diagnostics.clone();
+        let stderr_reader = thread::Builder::new()
+            .name("rexy-server-diagnostics".into())
+            .spawn(move || {
+                let mut stderr = stderr;
+                let mut chunk = [0; 1024];
+                while let Ok(size @ 1..) = stderr.read(&mut chunk) {
+                    if let Ok(mut text) = stderr_text.lock() {
+                        text.push_str(&String::from_utf8_lossy(&chunk[..size]));
+                        let mut trim = text.len().saturating_sub(2048);
+                        while !text.is_char_boundary(trim) {
+                            trim += 1;
+                        }
+                        text.drain(..trim);
+                    }
+                }
+            })?;
+        let (request_tx, request_rx) = mpsc::sync_channel(16);
+        let (notice_tx, notice_rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("rexy-transport".into())
+            .spawn(move || {
+                let mut id = 0_u64;
+                while let Ok(call) = request_rx.recv() {
+                    id += 1;
+                    let exchange = exchange(id, &call, &mut input, &mut output);
+                    let notice = match exchange {
+                        Ok(ReplyBody::Success { result }) => Notice::Reply(call, result),
+                        Ok(ReplyBody::Failure { error }) => Notice::Rejected(call, error.message),
+                        Err(error) => {
+                            drop(input);
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+                            ) {
+                                let _ = stderr_reader.join();
+                            }
+                            let detail = diagnostics
+                                .lock()
+                                .ok()
+                                .map(|text| text.trim().to_owned())
+                                .unwrap_or_default();
+                            let message = if detail.is_empty() {
+                                error.to_string()
+                            } else {
+                                detail
+                            };
+                            let _ = notice_tx.send(Notice::Closed(message));
+                            return;
+                        }
+                    };
+                    if notice_tx.send(notice).is_err() {
+                        return;
+                    }
+                }
+            })?;
+        Ok((request_tx, notice_rx))
+    }
+
+    pub(crate) fn send(&self, call: Call) -> io::Result<()> {
+        self.requests
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Server connection is closed"))?
+            .try_send(call)
+            .map_err(|error| io::Error::other(error.to_string()))
+    }
+
+    pub(crate) fn receive(&self) -> Option<Notice> {
+        self.notices.try_recv().ok()
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.requests.take();
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        // Closing stdin asks the server to record a safe pause. Return the
+        // terminal promptly while a bounded provider call finishes.
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < deadline {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn exchange(
+    id: u64,
+    call: &Call,
+    input: &mut impl io::Write,
+    output: &mut impl io::BufRead,
+) -> io::Result<ReplyBody> {
+    let mut request = serde_json::to_value(call)?;
+    request["jsonrpc"] = JSON_RPC.into();
+    request["id"] = id.into();
+    write_frame(input, &request)?;
+    let frame = read_frame(output)?.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::UnexpectedEof, "Server closed the connection")
+    })?;
+    let reply: Reply = serde_json::from_slice(&frame)?;
+    if reply.id != Some(id) || reply.jsonrpc != JSON_RPC {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid server response",
+        ));
+    }
+    Ok(reply.body)
+}

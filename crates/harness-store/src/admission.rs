@@ -353,6 +353,19 @@ impl Store {
         Ok(added == 1)
     }
 
+    /// Lists the sessions owned by an actor, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database rejects the read.
+    pub fn owned_sessions(&self, actor: &str) -> Result<Vec<String>, Error> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id FROM sessions WHERE owner = ?1 ORDER BY rowid DESC")?;
+        let rows = statement.query_map([actor], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Creates a conversation session with no goal, or confirms its existing owner.
     ///
     /// # Errors

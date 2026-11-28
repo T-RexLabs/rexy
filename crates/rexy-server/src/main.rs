@@ -1,0 +1,92 @@
+//! Local workspace server for Rexy.
+
+mod app;
+mod config;
+
+use clap::Parser;
+use harness_runtime::{
+    gateway::Gateway,
+    worker::{Limits, Outcome, Worker},
+};
+use harness_store::Store;
+use std::{
+    io::{self, BufReader, BufWriter},
+    process::ExitCode,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+type Failure = Box<dyn std::error::Error>;
+
+fn main() -> ExitCode {
+    match run(config::Args::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Rexy server: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: config::Args) -> Result<(), Failure> {
+    let config = args.resolve()?;
+    let store = Store::open(&config.database)?;
+    let mut worker_store = Store::open(&config.database)?;
+    let mut limits = Limits {
+        context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
+        ..Limits::default()
+    };
+    if let Some(budget) = config.run_budget_ms {
+        limits.duration_ms = budget;
+    }
+    let worker = Worker::new(limits)?;
+    let mut provider = config.provider;
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let handle = thread::Builder::new()
+        .name("rexy-worker".into())
+        .spawn(move || {
+            let mut gateway = Gateway::new();
+            while !worker_stop.load(Ordering::Relaxed) {
+                match worker.run_next_until(
+                    &mut worker_store,
+                    &mut *provider,
+                    &mut gateway,
+                    &now_ms,
+                    None,
+                    &|| worker_stop.load(Ordering::Relaxed),
+                ) {
+                    Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("Worker stopped a run: {error}");
+                        thread::park_timeout(Duration::from_secs(1));
+                    }
+                }
+            }
+        })?;
+    let mut server = app::Server::new(store, config.info, handle.thread().clone());
+    let result = server.serve(
+        &mut BufReader::new(io::stdin().lock()),
+        &mut BufWriter::new(io::stdout().lock()),
+    );
+    stop.store(true, Ordering::Relaxed);
+    handle.thread().unpark();
+    handle
+        .join()
+        .map_err(|_| "worker thread stopped unexpectedly")?;
+    result?;
+    Ok(())
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .unwrap_or_default()
+}

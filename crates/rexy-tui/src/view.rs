@@ -1,0 +1,437 @@
+use crate::{
+    app::{clean, App, Phase, Picker},
+    composer::Composer,
+};
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Paragraph, Wrap},
+    Frame,
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+const ACCENT: Color = Color::LightCyan;
+const MUTED: Color = Color::Gray;
+
+pub(crate) fn draw(frame: &mut Frame, app: &App) {
+    let outer = frame.area();
+    if outer.width < 12 || outer.height < 6 {
+        frame.render_widget(Paragraph::new("Enlarge terminal"), outer);
+        return;
+    }
+    let margin = u16::from(outer.width >= 40);
+    let area = Rect::new(
+        outer.x + margin,
+        outer.y,
+        outer.width - 2 * margin,
+        outer.height,
+    );
+    let editor = Editor::new(&app.composer, area.width.saturating_sub(3));
+    let editor_rows = editor.height(area.height);
+    let status_rows = if app.error.is_some() || matches!(app.phase, Phase::Stopped(_)) {
+        2
+    } else {
+        1
+    };
+    let header_rows = u16::from(area.width >= 48) + 1;
+    let [header, body, composer, status] = Layout::vertical([
+        Constraint::Length(header_rows),
+        Constraint::Min(1),
+        Constraint::Length(editor_rows + 1),
+        Constraint::Length(status_rows),
+    ])
+    .areas(area);
+    header_view(frame, app, header);
+    if let Some(picker) = &app.picker {
+        picker_view(frame, picker, app.session.as_deref(), body);
+    } else {
+        transcript_view(frame, app, body);
+    }
+    let composer_focused = app.picker.is_none() && app.phase != Phase::Disconnected;
+    editor.draw(frame, composer, editor_rows, composer_focused);
+    footer(frame, app, status);
+}
+
+fn header_view(frame: &mut Frame, app: &App, area: Rect) {
+    let session = app.session.as_deref().unwrap_or("Opening workspace");
+    let phase = app.phase.label();
+    let title = Line::from(vec![
+        Span::styled("REXY", accent()),
+        Span::styled(
+            format!("  {session}"),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    let phase_width = u16::try_from(phase.width())
+        .unwrap_or_default()
+        .min(area.width / 2);
+    let title_area = Rect::new(
+        area.x,
+        area.y,
+        area.width.saturating_sub(phase_width + 2),
+        1,
+    );
+    let phase_area = Rect::new(
+        area.right().saturating_sub(phase_width),
+        area.y,
+        phase_width,
+        1,
+    );
+    frame.render_widget(Paragraph::new(title), title_area);
+    frame.render_widget(
+        Paragraph::new(phase).style(phase_style(&app.phase)),
+        phase_area,
+    );
+    if area.height == 2 {
+        if let Some(info) = &app.info {
+            let detail = crop(&clean(&info.workspace), usize::from(area.width / 2));
+            let model = crop(&clean(&info.model), 24);
+            let context = Line::styled(format!("{detail}  /  {model}"), muted());
+            frame.render_widget(
+                Paragraph::new(context),
+                Rect::new(area.x, area.y + 1, area.width, 1),
+            );
+        }
+    }
+}
+
+fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
+    let block = Block::new().borders(Borders::TOP).border_style(muted());
+    let body = block.inner(area);
+    frame.render_widget(block, area);
+    if body.is_empty() {
+        return;
+    }
+    if app.transcript.is_empty() {
+        let (title, detail) = match app.phase {
+            Phase::Connecting => ("Opening workspace", ""),
+            Phase::Disconnected => ("Server connection closed", "Press Ctrl+Q to exit."),
+            _ => (
+                "What would you like to work on?",
+                "Type a message and press Enter.",
+            ),
+        };
+        let text = vec![
+            Line::styled(title, Style::new().add_modifier(Modifier::BOLD)),
+            Line::styled(detail, muted()),
+        ];
+        let inset = u16::from(body.width >= 36);
+        let space = u16::from(body.height >= 5);
+        let body = Rect::new(
+            body.x + inset,
+            body.y + space,
+            body.width - inset,
+            body.height - space,
+        );
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), body);
+        return;
+    }
+    let views: Vec<_> = app
+        .transcript
+        .iter()
+        .map(|entry| {
+            let (name, style) = if entry.user {
+                ("You", accent())
+            } else {
+                ("Rexy", Style::new().add_modifier(Modifier::BOLD))
+            };
+            let text = clean(&entry.text);
+            let mut lines = vec![Line::styled(name, style)];
+            lines.extend(text.split('\n').map(|line| Line::raw(line.to_owned())));
+            lines.push(Line::raw(""));
+            let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+            let height = paragraph.line_count(body.width);
+            (paragraph, height)
+        })
+        .collect();
+    let total = views
+        .iter()
+        .map(|(_, height)| height)
+        .sum::<usize>()
+        .saturating_sub(1);
+    let oldest = total.saturating_sub(usize::from(body.height));
+    let mut skip = oldest.saturating_sub(app.scroll);
+    let mut drawing = body;
+    for (paragraph, height) in views {
+        if skip >= height {
+            skip -= height;
+            continue;
+        }
+        let offset = u16::try_from(skip).unwrap_or(u16::MAX);
+        let shown = u16::try_from(height - skip)
+            .unwrap_or(u16::MAX)
+            .min(drawing.height);
+        frame.render_widget(
+            paragraph.scroll((offset, 0)),
+            Rect {
+                height: shown,
+                ..drawing
+            },
+        );
+        drawing.y += shown;
+        drawing.height -= shown;
+        skip = 0;
+        if drawing.height == 0 {
+            break;
+        }
+    }
+}
+
+fn picker_view(frame: &mut Frame, picker: &Picker, current: Option<&str>, area: Rect) {
+    let block = Block::new()
+        .title(" Sessions ")
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(ACCENT));
+    let body = block.inner(area);
+    frame.render_widget(block, area);
+    let offset = (picker.position + 1).saturating_sub(usize::from(body.height));
+    let items = std::iter::once("New session").chain(picker.sessions.iter().map(String::as_str));
+    let lines: Vec<_> = items
+        .enumerate()
+        .skip(offset)
+        .take(body.height.into())
+        .map(|(index, name)| {
+            let selected = index == picker.position;
+            let indicator = if selected { "› " } else { "  " };
+            let current = if index > 0 && current == Some(name) {
+                "  (open)"
+            } else {
+                ""
+            };
+            let style = if selected {
+                accent().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::new()
+            };
+            Line::styled(format!("{indicator}{name}{current}"), style)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), body);
+}
+
+fn footer(frame: &mut Frame, app: &App, area: Rect) {
+    let mut row = area.y;
+    let failure = app.error.as_deref().or(match &app.phase {
+        Phase::Stopped(reason) => Some(reason.as_str()),
+        _ => None,
+    });
+    if let Some(error) = failure {
+        let first = error.lines().next().unwrap_or_default();
+        frame.render_widget(
+            Paragraph::new(clean(first)).style(Style::new().fg(Color::LightRed)),
+            Rect::new(area.x, row, area.width, 1),
+        );
+        row += 1;
+    }
+    let short = area.width < 67;
+    let shortcuts = if app.picker.is_some() {
+        "↑↓ Move   Enter Open   Esc Back"
+    } else if app.phase == Phase::Disconnected {
+        "Ctrl+Q Quit"
+    } else if matches!(app.phase, Phase::Paused | Phase::Stopped(_)) {
+        if short {
+            "Ctrl+R Resume  Ctrl+S Sessions  Ctrl+Q Quit"
+        } else {
+            "Enter Queue message   Ctrl+R Resume   Ctrl+S Sessions   Ctrl+Q Quit"
+        }
+    } else if short {
+        "Enter Send  Ctrl+S Sessions  Ctrl+Q Quit"
+    } else if matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing) {
+        "Enter Send   Ctrl+C Pause   Ctrl+S Sessions   Ctrl+Q Quit"
+    } else {
+        "Enter Send   Alt+Enter Line break   Ctrl+S Sessions   Ctrl+Q Quit"
+    };
+    if row < area.bottom() {
+        frame.render_widget(
+            Paragraph::new(shortcuts).style(muted()),
+            Rect::new(area.x, row, area.width, 1),
+        );
+    }
+}
+
+struct Editor {
+    rows: Vec<String>,
+    row: usize,
+    column: u16,
+}
+
+impl Editor {
+    fn new(composer: &Composer, width: u16) -> Self {
+        let max = usize::from(width.max(1));
+        let mut rows = vec![String::new()];
+        let mut column = 0;
+        let mut cursor = None;
+        for (position, grapheme) in composer.text.grapheme_indices(true) {
+            let size = grapheme.width();
+            if grapheme != "\n" && column != 0 && column + size > max {
+                rows.push(String::new());
+                column = 0;
+            }
+            if position == composer.cursor {
+                cursor = Some((rows.len() - 1, column));
+            }
+            if grapheme == "\n" {
+                rows.push(String::new());
+                column = 0;
+            } else if let Some(row) = rows.last_mut() {
+                row.push_str(grapheme);
+                column += size;
+            }
+        }
+        if cursor.is_none() && column >= max {
+            rows.push(String::new());
+            column = 0;
+        }
+        let (row, column) = cursor.unwrap_or((rows.len() - 1, column));
+        Self {
+            rows,
+            row,
+            column: u16::try_from(column.min(max)).unwrap_or(width),
+        }
+    }
+
+    fn height(&self, terminal_height: u16) -> u16 {
+        let limit = (terminal_height / 4).clamp(1, 5);
+        u16::try_from(self.rows.len())
+            .unwrap_or(u16::MAX)
+            .min(limit)
+    }
+
+    fn draw(&self, frame: &mut Frame, area: Rect, height: u16, focused: bool) {
+        let block = Block::new()
+            .title(" Message ")
+            .borders(Borders::TOP)
+            .border_style(if focused { accent() } else { muted() });
+        let body = block.inner(area);
+        frame.render_widget(block, area);
+        if body.is_empty() {
+            return;
+        }
+        let offset = (self.row + 1).saturating_sub(usize::from(height));
+        let lines: Vec<_> = self
+            .rows
+            .iter()
+            .skip(offset)
+            .take(height.into())
+            .map(|row| Line::from(vec![Span::styled("›  ", accent()), Span::raw(row.as_str())]))
+            .collect();
+        frame.render_widget(Paragraph::new(lines), body);
+        if focused {
+            frame.set_cursor_position((
+                (body.x + 3 + self.column).min(body.right() - 1),
+                (body.y + u16::try_from(self.row - offset).unwrap_or_default())
+                    .min(body.bottom() - 1),
+            ));
+        }
+    }
+}
+
+fn accent() -> Style {
+    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+}
+
+fn muted() -> Style {
+    Style::new().fg(MUTED)
+}
+
+fn phase_style(phase: &Phase) -> Style {
+    match phase {
+        Phase::Disconnected | Phase::Stopped(_) => Style::new().fg(Color::LightRed),
+        Phase::Paused | Phase::Pausing => Style::new().fg(Color::Yellow),
+        Phase::Running | Phase::Queued => accent(),
+        _ => muted(),
+    }
+}
+
+fn crop(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut display = String::from("…");
+    let mut available = width.saturating_sub(1);
+    let mut start = text.len();
+    for (position, grapheme) in text.grapheme_indices(true).rev() {
+        let Some(remaining) = available.checked_sub(grapheme.width()) else {
+            break;
+        };
+        available = remaining;
+        start = position;
+    }
+    display.push_str(&text[start..]);
+    display
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Line as TranscriptLine;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn screen(app: &App, width: u16, height: u16) -> io::Result<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+        terminal.draw(|frame| draw(frame, app))?;
+        let buffer = terminal.backend().buffer();
+        Ok(buffer
+            .content
+            .chunks(usize::from(width))
+            .map(|line| {
+                line.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    use std::io;
+
+    #[test]
+    fn renders_latest_reply_and_controls_on_small_terminal() -> io::Result<()> {
+        let mut app = App::new(None);
+        app.session = Some("main".into());
+        app.phase = Phase::Ready;
+        for _ in 0..20 {
+            app.transcript.push(TranscriptLine {
+                user: true,
+                text: "Earlier request".into(),
+            });
+        }
+        app.transcript.push(TranscriptLine {
+            user: false,
+            text: "This is the latest reply.".into(),
+        });
+        let display = screen(&app, 44, 13)?;
+        assert!(display.contains("This is the latest reply."), "{display}");
+        assert!(display.contains("Message"));
+        assert!(display.contains("Ctrl+Q Quit"));
+        Ok(())
+    }
+
+    #[test]
+    fn picker_shows_selected_session_and_quit_restores_composer() -> io::Result<()> {
+        let mut app = App::new(None);
+        app.session = Some("main".into());
+        app.picker = Some(Picker {
+            sessions: vec!["main".into()],
+            position: 1,
+        });
+        let display = screen(&app, 64, 16)?;
+        assert!(display.contains("New session"));
+        assert!(display.contains("main  (open)"));
+        assert!(display.contains("Esc Back"));
+        Ok(())
+    }
+
+    #[test]
+    fn layout_preserves_a_wide_grapheme_and_cursor() {
+        let composer = Composer {
+            text: "a界b".into(),
+            cursor: "a界".len(),
+        };
+        let editor = Editor::new(&composer, 3);
+        assert_eq!(editor.rows, ["a界", "b"]);
+        assert_eq!((editor.row, editor.column), (1, 0));
+    }
+}

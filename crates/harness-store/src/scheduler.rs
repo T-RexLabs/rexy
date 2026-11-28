@@ -104,6 +104,8 @@ impl Store {
                  WHERE a.status = 'pending' AND a.ready_at_ms <= ?1 AND NOT EXISTS (
                      SELECT 1 FROM runs r WHERE r.session_id = a.session_id
                      AND r.status = 'leased' AND r.expires_at_ms > ?1
+                 ) AND NOT EXISTS (
+                     SELECT 1 FROM worker_pauses p WHERE p.session_id = a.session_id
                  )
                  ORDER BY a.ready_at_ms, a.session_id LIMIT 1",
                 [now_ms],

@@ -1,0 +1,443 @@
+use crate::{
+    composer::Composer,
+    connection::{Connection, Notice},
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use rexy_protocol::{Call, EventItem, EventPage, ServerInfo, VERSION};
+use serde_json::Value;
+use std::{collections::BTreeSet, fmt::Write as _, io};
+
+pub(crate) enum Input {
+    Key(KeyEvent),
+    Paste(String),
+}
+
+pub(crate) struct App {
+    pub(crate) info: Option<ServerInfo>,
+    pub(crate) session: Option<String>,
+    pub(crate) transcript: Vec<Line>,
+    pub(crate) composer: Composer,
+    pub(crate) phase: Phase,
+    pub(crate) error: Option<String>,
+    pub(crate) scroll: usize,
+    pub(crate) picker: Option<Picker>,
+    requested_session: Option<String>,
+    cursor: i64,
+    replaying: bool,
+    unanswered: BTreeSet<Unanswered>,
+    pending_send: Option<(String, String)>,
+    paused: bool,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Unanswered {
+    History,
+    Open,
+    List,
+    Send,
+}
+
+pub(crate) struct Picker {
+    pub(crate) sessions: Vec<String>,
+    pub(crate) position: usize,
+}
+
+pub(crate) struct Line {
+    pub(crate) user: bool,
+    pub(crate) text: String,
+}
+
+#[derive(Eq, PartialEq)]
+pub(crate) enum Phase {
+    Connecting,
+    Ready,
+    Queued,
+    Running,
+    Pausing,
+    Paused,
+    Stopped(String),
+    Disconnected,
+}
+
+impl Phase {
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Self::Connecting => "Connecting",
+            Self::Ready => "Ready",
+            Self::Queued => "Queued",
+            Self::Running => "Working",
+            Self::Pausing => "Pausing",
+            Self::Paused => "Paused",
+            Self::Stopped(_) => "Stopped",
+            Self::Disconnected => "Disconnected",
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn new(requested_session: Option<String>) -> Self {
+        Self {
+            info: None,
+            session: None,
+            transcript: Vec::new(),
+            composer: Composer::default(),
+            phase: Phase::Connecting,
+            error: None,
+            scroll: 0,
+            picker: None,
+            requested_session,
+            cursor: 0,
+            replaying: false,
+            unanswered: BTreeSet::new(),
+            pending_send: None,
+            paused: false,
+        }
+    }
+
+    pub(crate) fn initialize(connection: &Connection) -> io::Result<()> {
+        connection.send(Call::Initialize { version: VERSION })
+    }
+
+    pub(crate) fn refresh(&mut self, connection: &Connection) -> io::Result<()> {
+        if let Some(session) = &self.session {
+            if self.phase != Phase::Disconnected
+                && !self.unanswered.contains(&Unanswered::History)
+                && !self.unanswered.contains(&Unanswered::Open)
+            {
+                connection.send(Call::Events {
+                    session: session.clone(),
+                    after: self.cursor,
+                })?;
+                self.unanswered.insert(Unanswered::History);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
+        match notice {
+            Notice::Reply(call, result) => self.reply(call, result, connection),
+            Notice::Rejected(call, reason) => {
+                match call {
+                    Call::Events { .. } => {
+                        self.unanswered.remove(&Unanswered::History);
+                        self.phase = Phase::Disconnected;
+                    }
+                    Call::Open { .. } => {
+                        self.unanswered.remove(&Unanswered::Open);
+                    }
+                    Call::List => {
+                        self.unanswered.remove(&Unanswered::List);
+                    }
+                    Call::Send { .. } => {
+                        self.unanswered.remove(&Unanswered::Send);
+                    }
+                    Call::Initialize { .. } => {
+                        self.phase = Phase::Disconnected;
+                    }
+                    _ => {}
+                }
+                self.error = Some(reason);
+                Ok(())
+            }
+            Notice::Closed(reason) => {
+                self.unanswered.remove(&Unanswered::Send);
+                self.phase = Phase::Disconnected;
+                self.error = Some(reason);
+                Ok(())
+            }
+        }
+    }
+
+    fn reply(&mut self, call: Call, result: Value, connection: &Connection) -> io::Result<()> {
+        match call {
+            Call::Initialize { .. } => {
+                let info: ServerInfo = serde_json::from_value(result)?;
+                if info.version != VERSION {
+                    return Err(io::Error::other("Rexy protocol version is incompatible"));
+                }
+                self.info = Some(info);
+                if let Some(session) = self.requested_session.take() {
+                    self.open(session, connection)?;
+                } else {
+                    connection.send(Call::List)?;
+                }
+            }
+            Call::List => {
+                let sessions: Vec<String> = serde_json::from_value(result)?;
+                self.unanswered.remove(&Unanswered::List);
+                if self.session.is_none() {
+                    self.open(
+                        sessions.into_iter().next().unwrap_or_else(|| "main".into()),
+                        connection,
+                    )?;
+                } else {
+                    let position = sessions
+                        .iter()
+                        .position(|id| Some(id) == self.session.as_ref())
+                        .map_or(0, |p| p + 1);
+                    self.picker = Some(Picker { sessions, position });
+                }
+            }
+            Call::Open { session } => {
+                self.session = Some(session);
+                self.cursor = 0;
+                self.transcript.clear();
+                self.scroll = 0;
+                self.paused = false;
+                self.replaying = true;
+                self.unanswered.remove(&Unanswered::Open);
+                self.phase = Phase::Ready;
+                self.refresh(connection)?;
+            }
+            Call::Send { .. } => {
+                self.unanswered.remove(&Unanswered::Send);
+                self.composer = Composer::default();
+                self.pending_send = None;
+                self.scroll = 0;
+                if !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
+                    self.phase = Phase::Queued;
+                }
+                self.refresh(connection)?;
+            }
+            Call::Events { .. } => {
+                self.unanswered.remove(&Unanswered::History);
+                let page: EventPage = serde_json::from_value(result)?;
+                self.events(page, connection)?;
+            }
+            Call::Interrupt { .. } => {
+                if result["accepted"] == true {
+                    self.paused = true;
+                    self.phase = if self.phase == Phase::Running {
+                        Phase::Pausing
+                    } else {
+                        Phase::Paused
+                    };
+                    self.refresh(connection)?;
+                }
+            }
+            Call::Resume { .. } => {
+                if result["accepted"] == true {
+                    self.paused = false;
+                    self.phase = Phase::Queued;
+                    self.refresh(connection)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn events(&mut self, page: EventPage, connection: &Connection) -> io::Result<()> {
+        if page.through < self.cursor {
+            return Err(io::Error::other(
+                "Server returned an invalid history cursor",
+            ));
+        }
+        for event in page.events {
+            if event.sequence <= self.cursor || event.sequence > page.through {
+                return Err(io::Error::other(
+                    "Server returned an invalid event sequence",
+                ));
+            }
+            self.cursor = event.sequence;
+            match event.item {
+                EventItem::User { text, .. } => self.transcript.push(Line { user: true, text }),
+                EventItem::Assistant { text } => self.transcript.push(Line { user: false, text }),
+                EventItem::Started => self.phase = Phase::Running,
+                EventItem::Ended if matches!(self.phase, Phase::Running | Phase::Pausing) => {
+                    self.phase = Phase::Ready;
+                }
+                EventItem::Ended => {}
+                EventItem::Suspended { reason } if reason == "user_paused" => {
+                    self.phase = Phase::Paused;
+                }
+                EventItem::Suspended { reason } if reason == "shutdown_requested" => {
+                    self.phase = Phase::Queued;
+                }
+                EventItem::Suspended { reason } => self.phase = Phase::Stopped(reason),
+            }
+        }
+        self.cursor = page.through;
+        self.paused = page.paused;
+        self.replaying = page.more;
+        if page.more {
+            self.refresh(connection)?;
+        } else if self.paused {
+            self.phase = match self.phase {
+                Phase::Running | Phase::Pausing => Phase::Pausing,
+                _ => Phase::Paused,
+            };
+        } else if self.phase == Phase::Paused {
+            self.phase = Phase::Ready;
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, session: String, connection: &Connection) -> io::Result<()> {
+        self.error = None;
+        self.unanswered.insert(Unanswered::Open);
+        connection.send(Call::Open { session })
+    }
+
+    pub(crate) fn input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
+        match input {
+            Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
+            Input::Paste(text)
+                if self.picker.is_none() && !self.unanswered.contains(&Unanswered::Send) =>
+            {
+                self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
+        if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Ok(true);
+        }
+        if self.picker.is_some() {
+            self.picker_key(key.code, connection)?;
+        } else if key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.control_key(key.code, connection)?;
+        } else {
+            self.editor_key(key, connection)?;
+        }
+        Ok(false)
+    }
+
+    fn control_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
+        if self.phase == Phase::Disconnected
+            || self.info.is_none()
+            || self.unanswered.contains(&Unanswered::Open)
+        {
+            return Ok(());
+        }
+        match key {
+            KeyCode::Char('s')
+                if !self.unanswered.contains(&Unanswered::List)
+                    && !self.unanswered.contains(&Unanswered::Send) =>
+            {
+                self.unanswered.insert(Unanswered::List);
+                connection.send(Call::List)?;
+            }
+            KeyCode::Char('c' | 'r') => {
+                if let Some(session) = &self.session {
+                    let session = session.clone();
+                    let call = if key == KeyCode::Char('c') {
+                        Call::Interrupt { session }
+                    } else {
+                        Call::Resume { session }
+                    };
+                    connection.send(call)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn picker_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
+        let Some(picker) = &mut self.picker else {
+            return Ok(());
+        };
+        match key {
+            KeyCode::Up => picker.position = picker.position.saturating_sub(1),
+            KeyCode::Down => picker.position = (picker.position + 1).min(picker.sessions.len()),
+            KeyCode::Esc => self.picker = None,
+            KeyCode::Enter => {
+                let session = if picker.position == 0 {
+                    format!("session-{}", identifier(5)?)
+                } else {
+                    picker.sessions[picker.position - 1].clone()
+                };
+                self.picker = None;
+                if self.session.as_ref() != Some(&session) {
+                    self.open(session, connection)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn editor_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        match key.code {
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_add(8),
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(8),
+            _ if self.unanswered.contains(&Unanswered::Send) => {}
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                self.insert("\n");
+            }
+            KeyCode::Enter => self.send(connection)?,
+            KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::ALT) => {
+                self.insert(character.encode_utf8(&mut [0; 4]));
+            }
+            KeyCode::Left => self.composer.left(),
+            KeyCode::Right => self.composer.right(),
+            KeyCode::Home => self.composer.home(),
+            KeyCode::End => self.composer.end(),
+            KeyCode::Backspace => self.composer.backspace(),
+            KeyCode::Delete => self.composer.delete(),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, text: &str) {
+        if !self.composer.insert(&clean(text)) {
+            self.error = Some("Message limit is 4 KiB".into());
+        }
+    }
+
+    fn send(&mut self, connection: &Connection) -> io::Result<()> {
+        if self.phase == Phase::Disconnected
+            || self.unanswered.contains(&Unanswered::Open)
+            || self.replaying
+            || self.composer.text.trim().is_empty()
+        {
+            return Ok(());
+        }
+        if let Some(session) = &self.session {
+            let text = self.composer.text.clone();
+            let id = match &self.pending_send {
+                Some((id, previous)) if previous == &text => id.clone(),
+                _ => identifier(16)?,
+            };
+            self.pending_send = Some((id.clone(), text.clone()));
+            self.error = None;
+            connection.send(Call::Send {
+                session: session.clone(),
+                message_id: id,
+                text,
+            })?;
+            self.unanswered.insert(Unanswered::Send);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn clean(text: &str) -> String {
+    text.chars()
+        .filter_map(|ch| match ch {
+            '\n' => Some('\n'),
+            '\t' => Some(' '),
+            ch if ch.is_control() => None,
+            ch => Some(ch),
+        })
+        .collect()
+}
+
+fn identifier(length: usize) -> io::Result<String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes[..length]).map_err(|error| io::Error::other(error.to_string()))?;
+    let mut id = String::with_capacity(length * 2);
+    for byte in &bytes[..length] {
+        write!(id, "{byte:02x}").map_err(io::Error::other)?;
+    }
+    Ok(id)
+}

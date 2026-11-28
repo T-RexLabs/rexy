@@ -356,18 +356,53 @@ impl Store {
         Ok(())
     }
 
+    /// Pauses scheduling and asks an active worker to stop at its next boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database rejects the request.
+    pub fn request_worker_pause(&mut self, session: &str, now_ms: i64) -> Result<bool, Error> {
+        Ok(self.connection.execute(
+            "INSERT INTO worker_pauses (session_id, requested_at_ms)
+             SELECT id, ?2 FROM sessions WHERE id = ?1 AND (
+                 EXISTS (SELECT 1 FROM activations WHERE session_id = ?1 AND status = 'pending')
+                 OR EXISTS (SELECT 1 FROM runs WHERE session_id = ?1 AND status = 'leased')
+             )
+             ON CONFLICT (session_id) DO NOTHING",
+            params![session, now_ms],
+        )? == 1)
+    }
+
+    /// Returns whether the worker must pause this session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database rejects the read.
+    pub fn worker_pause_requested(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM worker_pauses WHERE session_id = ?1)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Wakes an existing session after a reviewed suspension.
     ///
     /// # Errors
     ///
     /// Returns an error if the database rejects the wake-up.
     pub fn resume_worker(&mut self, session: &str, now_ms: i64) -> Result<bool, Error> {
-        queue_activation(
-            &self.connection,
+        let transaction = self.write()?;
+        let cleared =
+            transaction.execute("DELETE FROM worker_pauses WHERE session_id = ?1", [session])?;
+        let queued = queue_activation(
+            &transaction,
             session,
             now_ms,
             ActivationReason::WorkerResume,
-        )
+        )?;
+        transaction.commit()?;
+        Ok(cleared != 0 || queued)
     }
 }
 

@@ -1,0 +1,221 @@
+//! Versioned JSON-RPC messages for the local Rexy client and server.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::io::{self, BufRead, Read, Write};
+
+/// JSON-RPC envelope version.
+pub const JSON_RPC: &str = "2.0";
+/// Rexy application protocol version.
+pub const VERSION: u32 = 1;
+/// Maximum byte length of a user message.
+pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
+const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// One client request. IDs correlate replies within a connection.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// JSON-RPC envelope version.
+    pub jsonrpc: String,
+    /// Client-assigned request ID.
+    pub id: u64,
+    /// Method name.
+    pub method: String,
+    /// Parameters for this method.
+    #[serde(default)]
+    pub params: Value,
+}
+
+/// Supported local methods and their parameters.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "method", content = "params", deny_unknown_fields)]
+pub enum Call {
+    /// Select the application protocol version.
+    #[serde(rename = "initialize")]
+    Initialize {
+        /// Client application protocol version.
+        version: u32,
+    },
+    /// List the workspace's sessions, newest first.
+    #[serde(rename = "session.list")]
+    List,
+    /// Open a session or create it when it does not exist.
+    #[serde(rename = "session.open")]
+    Open {
+        /// Stable session ID.
+        session: String,
+    },
+    /// Admit a user message once by its stable ID.
+    #[serde(rename = "session.send")]
+    Send {
+        /// Destination session.
+        session: String,
+        /// Stable ID to reuse on retry.
+        message_id: String,
+        /// User's message.
+        text: String,
+    },
+    /// Read the next page of durable session events.
+    #[serde(rename = "session.events")]
+    Events {
+        /// Session to read.
+        session: String,
+        /// Last scanned sequence, or zero for the start of history.
+        after: i64,
+    },
+    /// Ask an active run to pause at the next safe boundary.
+    #[serde(rename = "session.interrupt")]
+    Interrupt {
+        /// Session to interrupt.
+        session: String,
+    },
+    /// Wake a suspended session without admitting a second message.
+    #[serde(rename = "session.resume")]
+    Resume {
+        /// Session to wake.
+        session: String,
+    },
+}
+
+/// A correlated JSON-RPC response.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Reply {
+    /// JSON-RPC envelope version.
+    pub jsonrpc: String,
+    /// Matching request ID, absent for an invalid envelope.
+    pub id: Option<u64>,
+    /// The method result or its error.
+    #[serde(flatten)]
+    pub body: ReplyBody,
+}
+
+/// The outcome of a request.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ReplyBody {
+    /// Successfully handled request.
+    Success {
+        /// Method-specific result.
+        result: Value,
+    },
+    /// Rejected request.
+    Failure {
+        /// Credential-free reason for the rejection.
+        error: RemoteError,
+    },
+}
+
+/// A structured JSON-RPC error.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct RemoteError {
+    /// Stable error code.
+    pub code: i32,
+    /// User-facing description.
+    pub message: String,
+}
+
+/// The server's workspace and capability information.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ServerInfo {
+    /// Negotiated application protocol version.
+    pub version: u32,
+    /// Canonical workspace display path.
+    pub workspace: String,
+    /// Selected model.
+    pub model: String,
+    /// Reason command execution is unavailable, if any.
+    pub commands_unavailable: Option<String>,
+}
+
+/// The result of scanning a page, including events hidden from the client.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct EventPage {
+    /// Cursor to use on the next request.
+    pub through: i64,
+    /// Whether the client should request the next page immediately.
+    pub more: bool,
+    /// Whether the owner requested a pause for this session.
+    pub paused: bool,
+    /// Displayable events in durable order.
+    pub events: Vec<Event>,
+}
+
+/// An event projected from the harness session history.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Event {
+    /// Original sequence in the session.
+    pub sequence: i64,
+    /// The UI-relevant part of this event.
+    #[serde(flatten)]
+    pub item: EventItem,
+}
+
+/// Types of events shown in Rexy.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EventItem {
+    /// An imported user message.
+    User {
+        /// Stable admission ID.
+        message_id: String,
+        /// Message text.
+        text: String,
+    },
+    /// A committed assistant reply.
+    Assistant {
+        /// Reply text.
+        text: String,
+    },
+    /// The worker claimed the session.
+    Started,
+    /// The worker finished the run.
+    Ended,
+    /// The worker recorded a suspension.
+    Suspended {
+        /// Credential-free reason code.
+        reason: String,
+    },
+}
+
+/// Reads one newline-terminated frame without allocating past the frame limit.
+///
+/// # Errors
+///
+/// Returns an error on I/O failure or a partial or oversized frame. The caller
+/// closes the stream on an error so a partial frame cannot become a request.
+pub fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    reader
+        .take((MAX_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', &mut bytes)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.len() > MAX_FRAME_BYTES || bytes.pop() != Some(b'\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid frame length",
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+/// Writes and flushes one complete frame.
+///
+/// # Errors
+///
+/// Returns an error if serialization fails, the frame is too large, or
+/// the transport rejects the write.
+pub fn write_frame(writer: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+    let mut frame = serde_json::to_vec(message)?;
+    if frame.len() >= MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
+    }
+    frame.push(b'\n');
+    writer.write_all(&frame)?;
+    writer.flush()
+}

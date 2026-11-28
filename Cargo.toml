@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/harness-core", "crates/harness-store", "crates/harness-runtime", "crates/harness-cli"]
+members = ["crates/harness-core", "crates/harness-store", "crates/harness-runtime", "crates/harness-cli", "crates/rexy-protocol", "crates/rexy-server", "crates/rexy-tui"]
 default-members = ["crates/harness-cli"]
 resolver = "2"
 

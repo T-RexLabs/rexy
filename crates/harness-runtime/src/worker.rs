@@ -197,7 +197,7 @@ impl Worker {
         let Some(lease) = store.claim_next(now, duration + 5_000)? else {
             return Ok(Outcome::Idle);
         };
-        if !stopping() {
+        if !stopping() && !store.worker_pause_requested(lease.session())? {
             gateway.recover_before(store, &lease, clock, Some(deadline))?;
         }
         let mut run = Run {
@@ -244,8 +244,8 @@ pub const SHUTDOWN_REQUESTED: &str = "shutdown_requested";
 impl Run<'_, '_> {
     fn advance(&mut self) -> Result<Outcome, Error> {
         loop {
-            if (self.stopping)() {
-                return self.suspend(SHUTDOWN_REQUESTED);
+            if let Some(reason) = self.stop_requested()? {
+                return self.suspend(reason);
             }
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
@@ -283,8 +283,8 @@ impl Run<'_, '_> {
     }
 
     fn finish(&mut self) -> Result<Outcome, Error> {
-        if (self.stopping)() {
-            return self.suspend(SHUTDOWN_REQUESTED);
+        if let Some(reason) = self.stop_requested()? {
+            return self.suspend(reason);
         }
         if let Some(finalizer) = self.finalizer.as_deref_mut() {
             if !finalizer.finish(self.store, &self.lease, self.clock, self.deadline)? {
@@ -366,7 +366,7 @@ impl Run<'_, '_> {
     }
 
     fn start_turn(&mut self, through: i64, request: &Request) -> Result<Step, Error> {
-        if let Some(reason) = self.model_limit() {
+        if let Some(reason) = self.model_limit()? {
             return Ok(Step::Stop(reason));
         }
         let Some(payload) = encode(request)? else {
@@ -390,7 +390,7 @@ impl Run<'_, '_> {
             }
             return self.handle_response(turn, output_sequence, &request, &response.content);
         }
-        if let Some(reason) = self.model_limit() {
+        if let Some(reason) = self.model_limit()? {
             return Ok(Step::Stop(reason));
         }
         if request.selection != self.provider.selection() {
@@ -404,10 +404,21 @@ impl Run<'_, '_> {
         self.call_model(turn.input_sequence, &request)
     }
 
-    fn model_limit(&self) -> Option<&'static str> {
+    fn stop_requested(&self) -> Result<Option<&'static str>, Error> {
         if (self.stopping)() {
-            Some(SHUTDOWN_REQUESTED)
-        } else if (self.clock)() >= self.deadline {
+            return Ok(Some(SHUTDOWN_REQUESTED));
+        }
+        Ok(self
+            .store
+            .worker_pause_requested(self.lease.session())?
+            .then_some("user_paused"))
+    }
+
+    fn model_limit(&self) -> Result<Option<&'static str>, Error> {
+        if let Some(reason) = self.stop_requested()? {
+            return Ok(Some(reason));
+        }
+        Ok(if (self.clock)() >= self.deadline {
             Some("time_limit")
         } else if self.turns_left == 0 {
             Some("model_call_limit")
@@ -415,7 +426,7 @@ impl Run<'_, '_> {
             Some("token_limit")
         } else {
             None
-        }
+        })
     }
 
     fn call_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
@@ -530,8 +541,8 @@ impl Run<'_, '_> {
         calls: &[Proposal],
     ) -> Result<Option<&'static str>, Error> {
         for (index, proposal) in calls.iter().enumerate() {
-            if (self.stopping)() {
-                return Ok(Some(SHUTDOWN_REQUESTED));
+            if let Some(reason) = self.stop_requested()? {
+                return Ok(Some(reason));
             }
             let id = format!("model:{}:{output}:{index}", self.lease.session());
             if let Some(prior) = self.store.action(&id)? {
