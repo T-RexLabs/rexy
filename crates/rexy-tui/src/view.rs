@@ -1,7 +1,7 @@
 use crate::{
     actions::{self, Palette},
     app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase, Picker},
-    composer::Composer,
+    composer::{Composer, WrapLayout},
     models::Picker as ModelPicker,
     ui::{ModelAlignment, Panel, Placement, UserAlignment},
 };
@@ -49,7 +49,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let auxiliary =
         app.edits.visible || app.commands.visible || app.show_workspace || app.result.is_some();
     let area = centered(outer, COLUMN_WIDTH);
-    let editor = Editor::new(&app.composer, area.width.saturating_sub(INLINE_INSET * 2));
+    let editor = Editor::new(&app.composer, composer_width(outer.width));
     let editor_rows = editor.height(area.height);
     let header_rows = if outer.height >= 15 { 2 } else { 1 };
     let scene = Rect {
@@ -208,6 +208,10 @@ pub(crate) fn centered(area: Rect, limit: u16) -> Rect {
         width,
         ..area
     }
+}
+
+pub(crate) fn composer_width(columns: u16) -> u16 {
+    inset_row(centered(Rect::new(0, 0, columns, 1), COLUMN_WIDTH)).width
 }
 
 pub(crate) fn review_areas(area: Rect) -> Option<[Rect; 3]> {
@@ -1414,36 +1418,15 @@ struct Editor {
 
 impl Editor {
     fn new(composer: &Composer, width: u16) -> Self {
-        let max = usize::from(width.max(1));
-        let mut rows = vec![String::new()];
-        let mut column = 0;
-        let mut cursor = None;
-        for (position, grapheme) in composer.text.grapheme_indices(true) {
-            let size = grapheme.width();
-            if grapheme != "\n" && column != 0 && column + size > max {
-                rows.push(String::new());
-                column = 0;
-            }
-            if position == composer.cursor {
-                cursor = Some((rows.len() - 1, column));
-            }
-            if grapheme == "\n" {
-                rows.push(String::new());
-                column = 0;
-            } else if let Some(row) = rows.last_mut() {
-                row.push_str(grapheme);
-                column += size;
-            }
-        }
-        if cursor.is_none() && column >= max {
-            rows.push(String::new());
-            column = 0;
-        }
-        let (row, column) = cursor.unwrap_or((rows.len() - 1, column));
+        let layout = WrapLayout::new(composer, width);
         Self {
-            rows,
-            row,
-            column: u16::try_from(column.min(max)).unwrap_or(width),
+            rows: layout
+                .rows
+                .into_iter()
+                .map(|row| composer.text[row].to_owned())
+                .collect(),
+            row: layout.row,
+            column: u16::try_from(layout.column).unwrap_or(width).min(width),
         }
     }
 
@@ -1820,10 +1803,7 @@ mod tests {
         app.phase = Phase::Ready;
         let text = "First line\nSecond line";
         app.queue = Some(crate::queue::Queue {
-            editor: Some(Composer {
-                text: text.into(),
-                cursor: text.len(),
-            }),
+            editor: Some(Composer::at_end(text.into())),
             failure: Some("The worker has taken this prompt".into()),
             ..crate::queue::Queue::default()
         });
@@ -2519,10 +2499,7 @@ mod tests {
 
     #[test]
     fn layout_preserves_a_wide_grapheme_and_cursor() {
-        let composer = Composer {
-            text: "a界b".into(),
-            cursor: "a界".len(),
-        };
+        let composer = Composer::from_draft("a界b".into(), "a界".len());
         let editor = Editor::new(&composer, 3);
         assert_eq!(editor.rows, ["a界", "b"]);
         assert_eq!((editor.row, editor.column), (1, 0));

@@ -1,60 +1,158 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rexy_protocol::MAX_MESSAGE_BYTES;
+use std::{
+    collections::VecDeque,
+    ops::Range,
+    time::{Duration, Instant},
+};
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
 pub(crate) struct Composer {
     pub(crate) text: String,
     pub(crate) cursor: usize,
+    undo: VecDeque<(String, usize)>,
+    preferred_column: Option<usize>,
+    last_typing: Option<Instant>,
 }
 
 impl Composer {
+    pub(crate) fn at_end(text: String) -> Self {
+        let cursor = text.len();
+        Self::from_draft(text, cursor)
+    }
+
+    pub(crate) fn from_draft(text: String, cursor: usize) -> Self {
+        Self {
+            text,
+            cursor,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn insert(&mut self, text: &str) -> bool {
-        if self.text.len() + text.len() > MAX_MESSAGE_BYTES {
+        self.replace(self.cursor..self.cursor, text)
+    }
+
+    pub(crate) fn type_text(&mut self, text: &str) -> bool {
+        let now = Instant::now();
+        let merge = self
+            .last_typing
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(500));
+        let inserted = self.edit(self.cursor..self.cursor, text, merge);
+        if inserted {
+            self.last_typing = Some(now);
+        }
+        inserted
+    }
+
+    pub(crate) fn replace(&mut self, range: Range<usize>, text: &str) -> bool {
+        self.edit(range, text, false)
+    }
+
+    fn edit(&mut self, range: Range<usize>, text: &str, merge: bool) -> bool {
+        if self.text.len() - range.len() + text.len() > MAX_MESSAGE_BYTES {
             return false;
         }
-        self.text.insert_str(self.cursor, text);
-        self.cursor += text.len();
+        let end = range.start + text.len();
+        if self.text[range.clone()] != *text {
+            if !merge {
+                if self.undo.len() == 64 {
+                    self.undo.pop_front();
+                }
+                self.undo.push_back((self.text.clone(), self.cursor));
+            }
+            self.text.replace_range(range, text);
+        }
+        self.cursor = end;
+        self.preferred_column = None;
+        self.last_typing = None;
         true
+    }
+
+    pub(crate) fn undo(&mut self) {
+        self.last_typing = None;
+        if let Some((text, cursor)) = self.undo.pop_back() {
+            self.text = text;
+            self.cursor = cursor;
+            self.preferred_column = None;
+        }
     }
 
     pub(crate) fn left(&mut self) {
         self.cursor = self.previous();
+        self.preferred_column = None;
+        self.last_typing = None;
     }
 
     pub(crate) fn right(&mut self) {
         self.cursor = self.next();
+        self.preferred_column = None;
+        self.last_typing = None;
     }
 
     pub(crate) fn backspace(&mut self) {
-        let previous = self.previous();
-        self.text.drain(previous..self.cursor);
-        self.cursor = previous;
+        self.replace(self.previous()..self.cursor, "");
     }
 
     pub(crate) fn erase_word(&mut self) {
         let start = previous_word(&self.text[..self.cursor]);
-        self.text.drain(start..self.cursor);
-        self.cursor = start;
+        self.replace(start..self.cursor, "");
     }
 
     pub(crate) fn delete(&mut self) {
-        self.text.drain(self.cursor..self.next());
+        self.replace(self.cursor..self.next(), "");
     }
 
     pub(crate) fn home(&mut self) {
         self.cursor = self.text[..self.cursor]
             .rfind('\n')
             .map_or(0, |position| position + 1);
+        self.preferred_column = None;
+        self.last_typing = None;
     }
 
     pub(crate) fn end(&mut self) {
         self.cursor += self.text[self.cursor..]
             .find('\n')
             .unwrap_or(self.text.len() - self.cursor);
+        self.preferred_column = None;
+        self.last_typing = None;
+    }
+
+    pub(crate) fn move_wrapped(&mut self, width: u16, down: bool) {
+        self.last_typing = None;
+        let layout = WrapLayout::new(self, width);
+        let target = if down {
+            Some(layout.row + 1)
+        } else {
+            layout.row.checked_sub(1)
+        };
+        let Some(target) = target.filter(|target| *target < layout.rows.len()) else {
+            return;
+        };
+        let column = *self.preferred_column.get_or_insert(layout.column);
+        let row = layout.rows[target].clone();
+        let continues = layout
+            .rows
+            .get(target + 1)
+            .is_some_and(|next| next.start == row.end);
+        let mut used = 0;
+        let mut cursor = row.start;
+        for (offset, grapheme) in self.text[row.clone()].grapheme_indices(true) {
+            let end = row.start + offset + grapheme.len();
+            used += grapheme.width();
+            if used > column || (continues && end == row.end) {
+                break;
+            }
+            cursor = end;
+        }
+        self.cursor = cursor;
     }
 
     pub(crate) fn move_line(&mut self, down: bool) {
+        self.last_typing = None;
         let start = self.text[..self.cursor]
             .rfind('\n')
             .map_or(0, |index| index + 1);
@@ -95,6 +193,48 @@ impl Composer {
     }
 }
 
+pub(crate) struct WrapLayout {
+    pub(crate) rows: Vec<Range<usize>>,
+    pub(crate) row: usize,
+    pub(crate) column: usize,
+}
+
+impl WrapLayout {
+    pub(crate) fn new(composer: &Composer, width: u16) -> Self {
+        let width = usize::from(width.max(1));
+        let mut rows = Vec::new();
+        let mut start = 0;
+        let mut column = 0;
+        let mut cursor = None;
+        for (position, grapheme) in composer.text.grapheme_indices(true) {
+            let size = grapheme.width();
+            if grapheme != "\n" && column > 0 && column + size > width {
+                rows.push(start..position);
+                start = position;
+                column = 0;
+            }
+            if cursor.is_none() && composer.cursor < position + grapheme.len() {
+                cursor = Some((rows.len(), column));
+            }
+            if grapheme == "\n" {
+                rows.push(start..position);
+                start = position + 1;
+                column = 0;
+            } else {
+                column += size;
+            }
+        }
+        let end = composer.text.len();
+        rows.push(start..end);
+        if column >= width {
+            rows.push(end..end);
+            column = 0;
+        }
+        let (row, column) = cursor.unwrap_or((rows.len() - 1, column));
+        Self { rows, row, column }
+    }
+}
+
 pub(crate) fn is_word_erase(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('w') && key.modifiers == KeyModifiers::CONTROL
 }
@@ -122,10 +262,7 @@ mod tests {
     #[test]
     fn erase_word_respects_the_cursor_and_unicode_whitespace() {
         let prefix = "alpha\u{2003}blåbär  ";
-        let mut composer = Composer {
-            text: format!("{prefix}tail"),
-            cursor: prefix.len(),
-        };
+        let mut composer = Composer::from_draft(format!("{prefix}tail"), prefix.len());
         composer.erase_word();
         assert_eq!(composer.text, "alpha\u{2003}tail");
         assert_eq!(composer.cursor, "alpha\u{2003}".len());
@@ -134,6 +271,20 @@ mod tests {
         composer.erase_word();
         assert_eq!(composer.text, "tail");
         assert_eq!(composer.cursor, 0);
+    }
+
+    #[test]
+    fn vertical_editing_uses_wrapped_rows_and_undo_restores_the_cursor() {
+        let mut composer = Composer::at_end("ab界cd\nx\nhey".into());
+        composer.move_wrapped(4, false);
+        assert_eq!(composer.cursor, "ab界cd\nx".len());
+        composer.move_wrapped(4, false);
+        assert_eq!(&composer.text[composer.cursor..], "\nx\nhey");
+        composer.move_wrapped(4, false);
+        assert_eq!(&composer.text[composer.cursor..], "界cd\nx\nhey");
+        composer.insert("å");
+        composer.undo();
+        assert_eq!(&composer.text[composer.cursor..], "界cd\nx\nhey");
     }
 
     #[test]

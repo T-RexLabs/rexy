@@ -7,6 +7,7 @@ mod command_view;
 mod commands;
 mod composer;
 mod connection;
+mod drafts;
 mod edits;
 mod history;
 mod keys;
@@ -122,6 +123,17 @@ impl Args {
         self.server.clone().map_or_else(server_executable, Ok)
     }
 
+    fn draft_store(&self, target: &Path, attached: bool) -> Option<drafts::Store> {
+        let mode = if attached {
+            "attached"
+        } else if self.offline {
+            "offline"
+        } else {
+            "workspace"
+        };
+        drafts::Store::new(self.state_dir.as_deref(), target, mode).ok()
+    }
+
     fn command(&self, workspace: &Path, trust_project: bool) -> io::Result<Command> {
         let server = self.server_path()?;
         let mut command = Command::new(server);
@@ -191,6 +203,10 @@ fn run_client(terminal: &mut DefaultTerminal, mut args: Args) -> io::Result<()> 
         };
         let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
         let mut app = App::new(args.session.clone(), ui);
+        app.draft_store = args.draft_store(
+            args.attach.as_deref().unwrap_or(&args.workspace),
+            args.attach.is_some(),
+        );
         if args.attach.is_some() {
             app.mode = ConnectionMode::Attached;
         } else if args.offline {
@@ -264,6 +280,7 @@ fn interact(
                     let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
                     let mut fresh = App::new(None, ui);
                     fresh.mode = next.mode;
+                    fresh.draft_store = next.draft_store;
                     match fresh.notice(notice, &next.connection) {
                         Ok(()) if fresh.info.is_some() => {
                             *app = fresh;
@@ -334,12 +351,13 @@ fn interact(
 struct PendingWorkspace {
     connection: Connection,
     mode: ConnectionMode,
+    draft_store: Option<drafts::Store>,
     deadline: Instant,
 }
 
 impl PendingWorkspace {
     fn start(request: Switch, args: &Args, app: &App) -> io::Result<Option<Self>> {
-        let (connection, mode) = match request {
+        let (connection, mode, draft_store) = match request {
             Switch::Workspace(path) => {
                 let path = path.canonicalize()?;
                 if !path.is_dir() {
@@ -359,14 +377,20 @@ impl PendingWorkspace {
                     } else {
                         ConnectionMode::Stdio
                     },
+                    args.draft_store(&path, false),
                 )
             }
-            Switch::Endpoint(path) => (Connection::attach(&path)?, ConnectionMode::Attached),
+            Switch::Endpoint(path) => (
+                Connection::attach(&path)?,
+                ConnectionMode::Attached,
+                args.draft_store(&path, true),
+            ),
         };
         App::initialize(&connection)?;
         Ok(Some(Self {
             connection,
             mode,
+            draft_store,
             deadline: Instant::now() + Duration::from_secs(15),
         }))
     }

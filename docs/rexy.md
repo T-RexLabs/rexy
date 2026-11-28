@@ -86,7 +86,9 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 |---|---|
 | Enter | Send the message. |
 | Alt+Enter | Insert a line break. |
+| Up or Down | Move between lines in a multiline prompt. |
 | Ctrl+W | Delete the previous word in the active text field. |
+| Ctrl+Z | Undo the last edit in the composer or queued-prompt editor. |
 | Page Up or Page Down | Scroll the transcript. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
 | Ctrl+P | Open the command palette from the composer. Press Esc to close it. |
@@ -105,6 +107,8 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+Q | Quit. |
 
 The server keeps a separate database for each canonical workspace path. The default state directory is `$XDG_STATE_HOME/rexy` when that variable names an absolute path on Unix. Otherwise, it is `~/Library/Application Support/Rexy` on macOS, `~/.local/state/rexy` on Linux, and `%LOCALAPPDATA%\Rexy` on Windows. Use `--state-dir PATH` to select a different location.
+
+Rexy saves unsent prompts locally under `drafts` in the state directory. Reopen the same workspace and session to recover the prompt and cursor position.
 
 Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy connects to the new server before releasing the old connection. The new server loads user settings. To allow a project's `.rexy/config.lua`, start Rexy for that directory with `--workspace-config`. In attached mode, use `/attach ENDPOINT` to connect to another running workspace server.
 

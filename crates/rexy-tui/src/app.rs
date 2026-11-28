@@ -4,6 +4,7 @@ use crate::{
     commands::{Action as CommandAction, CommandPanel},
     composer::{self, Composer},
     connection::{Connection, Notice},
+    drafts,
     edits::{Action as EditAction, Edits},
     history::{Context, Jump, Search},
     keys, models,
@@ -36,6 +37,9 @@ pub(crate) struct App {
     pub(crate) draft: Option<Draft>,
     pub(crate) mode: ConnectionMode,
     pub(crate) composer: Composer,
+    composer_width: u16,
+    pub(crate) draft_store: Option<drafts::Store>,
+    saved_composer: Option<drafts::Saved>,
     pub(crate) phase: Phase,
     pub(crate) error: Option<String>,
     pub(crate) scroll: usize,
@@ -51,7 +55,7 @@ pub(crate) struct App {
     command_draft: Option<Composer>,
     return_palette: Option<Palette>,
     return_result: Option<ResultView>,
-    session_drafts: BTreeMap<String, Composer>,
+    session_drafts: BTreeMap<String, SessionDraft>,
     pub(crate) picker: Option<Picker>,
     pub(crate) palette: Option<Palette>,
     pub(crate) slash: Option<usize>,
@@ -89,6 +93,12 @@ pub(crate) enum ConnectionMode {
     Stdio,
     Offline,
     Attached,
+}
+
+struct SessionDraft {
+    composer: Composer,
+    pending: Option<(String, String)>,
+    saved: Option<drafts::Saved>,
 }
 
 pub(crate) struct ResultView {
@@ -233,6 +243,9 @@ impl App {
             draft: None,
             mode: ConnectionMode::Stdio,
             composer: Composer::default(),
+            composer_width: 76,
+            draft_store: None,
+            saved_composer: None,
             phase: Phase::Connecting,
             error: None,
             scroll: 0,
@@ -276,10 +289,7 @@ impl App {
     }
 
     pub(crate) fn reconnect(&mut self, connection: &Connection) -> io::Result<()> {
-        self.restore_command_draft();
-        if let Some(session) = self.session.take() {
-            self.session_drafts
-                .insert(session.clone(), std::mem::take(&mut self.composer));
+        if let Some(session) = self.park_draft() {
             self.requested_session = Some(session);
         }
         self.unanswered.clear();
@@ -325,6 +335,12 @@ impl App {
     }
 
     pub(crate) fn notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
+        let result = self.handle_notice(notice, connection);
+        self.persist_draft();
+        result
+    }
+
+    fn handle_notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
         match notice {
             Notice::Reply(call, result) => self.reply(call, result, connection),
             Notice::Rejected(Call::SessionCatalog, error) if error.code == -32601 => {
@@ -641,20 +657,9 @@ impl App {
     }
 
     fn open_reply(&mut self, session: String, connection: &Connection) -> io::Result<()> {
-        self.restore_command_draft();
+        self.park_draft();
+        self.recover_draft(&session);
         self.return_palette = None;
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|previous| previous != &session)
-        {
-            self.pending_send = None;
-        }
-        if let Some(previous) = self.session.take() {
-            self.session_drafts
-                .insert(previous, std::mem::take(&mut self.composer));
-        }
-        self.composer = self.session_drafts.remove(&session).unwrap_or_default();
         self.session = Some(session);
         self.refresh_slash();
         self.title = None;
@@ -683,6 +688,67 @@ impl App {
         self.unanswered.remove(&Unanswered::Open);
         self.phase = Phase::Ready;
         self.refresh(connection)
+    }
+
+    fn persist_draft(&mut self) {
+        let (Some(store), Some(info), Some(session)) =
+            (&self.draft_store, &self.info, &self.session)
+        else {
+            return;
+        };
+        let active = self.command_draft.as_ref().unwrap_or(&self.composer);
+        let current = drafts::Saved::current(active, self.pending_send.as_ref());
+        if current == self.saved_composer {
+            return;
+        }
+        match store.save(
+            &info.workspace,
+            session,
+            self.saved_composer.as_ref(),
+            current.as_ref(),
+        ) {
+            Ok(()) => self.saved_composer = current,
+            Err(error) => {
+                self.error
+                    .get_or_insert_with(|| format!("Could not save draft. {error}"));
+            }
+        }
+    }
+
+    fn park_draft(&mut self) -> Option<String> {
+        self.restore_command_draft();
+        self.persist_draft();
+        let session = self.session.take()?;
+        self.session_drafts.insert(
+            session.clone(),
+            SessionDraft {
+                composer: std::mem::take(&mut self.composer),
+                pending: self.pending_send.take(),
+                saved: self.saved_composer.take(),
+            },
+        );
+        Some(session)
+    }
+
+    fn recover_draft(&mut self, session: &str) {
+        if let Some(cached) = self.session_drafts.remove(session) {
+            self.composer = cached.composer;
+            self.pending_send = cached.pending;
+            self.saved_composer = cached.saved;
+            return;
+        }
+        let (Some(store), Some(info)) = (&self.draft_store, &self.info) else {
+            return;
+        };
+        match store.load(&info.workspace, session) {
+            Ok(Some(saved)) => {
+                self.composer = Composer::from_draft(saved.text.clone(), saved.cursor);
+                self.pending_send = saved.pending_id.clone().map(|id| (id, saved.text.clone()));
+                self.saved_composer = Some(saved);
+            }
+            Ok(None) => {}
+            Err(error) => self.error = Some(format!("Could not read draft. {error}")),
+        }
     }
 
     fn session_catalog(
@@ -749,15 +815,10 @@ impl App {
 
     fn insert_reference(&mut self, target: &Target, reference: &Reference) {
         let insertion = Target::insertion(reference);
-        let text = &mut self.composer.text;
-        if text.len() + insertion.len() - (target.end - target.start)
-            > rexy_protocol::MAX_MESSAGE_BYTES
-        {
+        if !self.composer.replace(target.start..target.end, &insertion) {
             self.error = Some("Message limit is 4 KiB".into());
             return;
         }
-        text.replace_range(target.start..target.end, &insertion);
-        self.composer.cursor = target.start + insertion.len();
         self.error = None;
     }
 
@@ -863,13 +924,16 @@ impl App {
                 generation: event.generation,
             };
             match event.item {
-                EventItem::User { text, .. } => self.transcript.push(Line::message(
-                    sequence,
-                    anchor,
-                    LineKind::User,
-                    text,
-                    metadata,
-                )),
+                EventItem::User { message_id, text } => {
+                    self.observe_sent_draft(&message_id);
+                    self.transcript.push(Line::message(
+                        sequence,
+                        anchor,
+                        LineKind::User,
+                        text,
+                        metadata,
+                    ));
+                }
                 EventItem::Assistant { text } => self.transcript.push(Line::message(
                     sequence,
                     anchor,
@@ -922,7 +986,29 @@ impl App {
         connection.send(Call::Open { session })
     }
 
+    fn observe_sent_draft(&mut self, message_id: &str) {
+        if self.unanswered.contains(&Unanswered::Send) {
+            return;
+        }
+        if let Some((id, text)) = &self.pending_send {
+            if id == message_id {
+                let editor = self.command_draft.as_mut().unwrap_or(&mut self.composer);
+                if editor.text == *text {
+                    *editor = Composer::default();
+                    self.refresh_slash();
+                }
+                self.pending_send = None;
+            }
+        }
+    }
+
     pub(crate) fn input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
+        let result = self.handle_input(input, connection);
+        self.persist_draft();
+        result
+    }
+
+    fn handle_input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
         match input {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
             Input::Paste(text) if self.search.is_some() => {
@@ -1473,6 +1559,10 @@ impl App {
             KeyCode::Char('l') => self.show_models(connection)?,
             KeyCode::Char('f') => self.show_search(),
             KeyCode::Char('n') => self.new_session(connection)?,
+            KeyCode::Char('z') if !self.unanswered.contains(&Unanswered::Send) => {
+                self.composer.undo();
+                self.refresh_slash();
+            }
             KeyCode::Char('s') => {
                 self.run_builtin("sessions", "", connection)?;
             }
@@ -1863,6 +1953,7 @@ impl App {
     }
 
     pub(crate) fn update_ui(&mut self, columns: u16, rows: u16) {
+        self.composer_width = crate::view::composer_width(columns);
         self.ui.update(State {
             workspace: self.info.as_ref().map(|info| info.workspace.clone()),
             session: self.session.clone(),
@@ -1930,13 +2021,7 @@ impl App {
             if key.code == KeyCode::Char('e') {
                 if let Some(item) = selected {
                     let text = item.title.clone().unwrap_or_default();
-                    picker.rename = Some((
-                        item.session.clone(),
-                        Composer {
-                            cursor: text.len(),
-                            text,
-                        },
-                    ));
+                    picker.rename = Some((item.session.clone(), Composer::at_end(text)));
                 }
             }
             return Ok(());
@@ -2018,10 +2103,15 @@ impl App {
             KeyCode::Enter => self.send(connection)?,
             KeyCode::Tab => self.complete(connection)?,
             KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                self.insert(character.encode_utf8(&mut [0; 4]));
+                if !character.is_control() {
+                    let inserted = self.composer.type_text(character.encode_utf8(&mut [0; 4]));
+                    self.finish_insert(inserted);
+                }
             }
             KeyCode::Left => self.composer.left(),
             KeyCode::Right => self.composer.right(),
+            KeyCode::Up => self.composer.move_wrapped(self.composer_width, false),
+            KeyCode::Down => self.composer.move_wrapped(self.composer_width, true),
             KeyCode::Home => self.composer.home(),
             KeyCode::End => self.composer.end(),
             KeyCode::Backspace => {
@@ -2038,7 +2128,12 @@ impl App {
     }
 
     fn insert(&mut self, text: &str) {
-        if self.composer.insert(&clean(text)) {
+        let inserted = self.composer.insert(&clean(text));
+        self.finish_insert(inserted);
+    }
+
+    fn finish_insert(&mut self, inserted: bool) {
+        if inserted {
             self.refresh_slash();
         } else {
             self.error = Some("Message limit is 4 KiB".into());
@@ -2071,7 +2166,7 @@ impl App {
         if self.replaying {
             return Ok(());
         }
-        if let Some(session) = &self.session {
+        if let Some(session) = self.session.clone() {
             let text = self.composer.text.clone();
             let id = match &self.pending_send {
                 Some((id, previous)) if previous == &text => id.clone(),
@@ -2081,8 +2176,9 @@ impl App {
             self.error = None;
             self.status = None;
             self.activity.edit_notice = None;
+            self.persist_draft();
             connection.send(Call::Send {
-                session: session.clone(),
+                session,
                 message_id: id,
                 text,
             })?;

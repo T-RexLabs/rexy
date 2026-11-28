@@ -4,6 +4,7 @@ mod command;
 mod edit;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod local;
+pub mod state;
 #[cfg(windows)]
 pub mod windows_local;
 

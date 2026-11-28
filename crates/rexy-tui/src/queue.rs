@@ -63,10 +63,7 @@ impl Queue {
             }
             KeyCode::Enter => {
                 if let Some(item) = self.selected() {
-                    self.editor = Some(Composer {
-                        cursor: item.text.len(),
-                        text: item.text.clone(),
-                    });
+                    self.editor = Some(Composer::at_end(item.text.clone()));
                     self.failure = None;
                     self.status = None;
                 }
@@ -85,6 +82,9 @@ impl Queue {
             return Action::None;
         };
         if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('z') && key.modifiers == KeyModifiers::CONTROL {
+                editor.undo();
+            }
             return Action::None;
         }
         match key.code {
@@ -114,7 +114,11 @@ impl Queue {
             KeyCode::Backspace => editor.backspace(),
             KeyCode::Delete => editor.delete(),
             KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                self.insert(ch.encode_utf8(&mut [0; 4]));
+                self.failure = if editor.type_text(ch.encode_utf8(&mut [0; 4])) {
+                    None
+                } else {
+                    Some("A prompt can contain up to 4 KiB".into())
+                };
             }
             _ => {}
         }

@@ -184,28 +184,7 @@ pub(crate) fn workspace_identity(path: &std::path::Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
-pub(crate) fn default_state_dir() -> Result<PathBuf, super::Failure> {
-    if cfg!(windows) {
-        return env::var_os("LOCALAPPDATA")
-            .map(|path| PathBuf::from(path).join("Rexy"))
-            .ok_or_else(|| "set LOCALAPPDATA or pass --state-dir".into());
-    }
-    if let Some(state) = env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-    {
-        return Ok(state.join("rexy"));
-    }
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or("set HOME or pass --state-dir")?;
-    let subdir = if cfg!(target_os = "macos") {
-        "Library/Application Support/Rexy"
-    } else {
-        ".local/state/rexy"
-    };
-    Ok(home.join(subdir))
-}
+pub(crate) use rexy_protocol::state::default_state_dir;
 
 fn create_state_dir(path: &std::path::Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
