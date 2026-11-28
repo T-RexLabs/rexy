@@ -5,7 +5,7 @@ use crate::{
     composer::{self, Composer},
     connection::{Connection, Notice},
     edits::{Action as EditAction, Edits},
-    history::{Jump, Search},
+    history::{Context, Jump, Search},
     models,
     queue::{Action as QueueAction, Queue},
     references::{self, Target},
@@ -42,6 +42,7 @@ pub(crate) struct App {
     pub(crate) scroll_through: i64,
     pub(crate) jump: Option<Jump>,
     pub(crate) search: Option<Search>,
+    pub(crate) context: Option<Context>,
     pub(crate) queue: Option<Queue>,
     pub(crate) title: Option<String>,
     pub(crate) conversation: Option<rexy_protocol::Conversation>,
@@ -189,7 +190,7 @@ impl Line {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum LineKind {
     User,
     Assistant,
@@ -238,6 +239,7 @@ impl App {
             scroll_through: 0,
             jump: None,
             search: None,
+            context: None,
             queue: None,
             command_draft: None,
             return_palette: None,
@@ -300,6 +302,7 @@ impl App {
         self.slash = None;
         self.models = None;
         self.search = None;
+        self.context = None;
         self.queue = None;
         self.references = None;
         self.reference_target = None;
@@ -447,8 +450,8 @@ impl App {
                 self.model_select_reply(&session, model, &result);
             }
             Call::Send { .. } => self.send_reply(connection)?,
-            Call::SessionQueue { session } | Call::QueueRevise { session, .. } => {
-                self.queue_reply(&session, result, connection)?;
+            call @ (Call::SessionQueue { .. } | Call::QueueRevise { .. }) => {
+                self.queue_reply(call, result, connection)?;
             }
             Call::Events { .. } => {
                 self.unanswered.remove(&Unanswered::History);
@@ -502,8 +505,10 @@ impl App {
 
     fn context_reply(&mut self, session: &str, result: Value) -> io::Result<()> {
         if self.session.as_deref() == Some(session) && !self.has_surface() {
-            let report: Option<rexy_protocol::ContextReport> = serde_json::from_value(result)?;
-            self.show_result("Model context", context_text(report));
+            self.context = Some(Context {
+                report: serde_json::from_value(result)?,
+                position: 0,
+            });
         }
         Ok(())
     }
@@ -663,6 +668,7 @@ impl App {
         self.scroll_through = 0;
         self.jump = None;
         self.search = None;
+        self.context = None;
         self.queue = None;
         self.transcript.clear();
         self.references = None;
@@ -714,6 +720,9 @@ impl App {
             || Target::at(&self.composer.text, self.composer.cursor).as_ref() != Some(&target)
             || self.picker.is_some()
             || self.palette.is_some()
+            || self.search.is_some()
+            || self.context.is_some()
+            || self.queue.is_some()
             || self.show_workspace
             || self.commands.visible
             || self.edits.visible
@@ -948,6 +957,7 @@ impl App {
             Input::Paste(text)
                 if self.picker.is_none()
                     && self.result.is_none()
+                    && self.context.is_none()
                     && self.activity.position.is_none()
                     && self.references.is_none()
                     && !self.show_workspace
@@ -973,8 +983,8 @@ impl App {
             self.erase_active_word();
             return Ok(false);
         }
-        if self.search.is_some() || self.queue.is_some() {
-            self.history_or_queue_key(key, connection)?;
+        if self.search.is_some() || self.context.is_some() || self.queue.is_some() {
+            self.session_dialog_key(key, connection)?;
             return Ok(false);
         }
         if self.activity.position.is_some() {
@@ -1082,7 +1092,7 @@ impl App {
             }
             return;
         }
-        if self.result.is_some() {
+        if self.result.is_some() || self.context.is_some() {
             return;
         }
         if let Some(picker) = &mut self.models {
@@ -1184,6 +1194,7 @@ impl App {
     fn has_surface(&self) -> bool {
         self.picker.is_some()
             || self.search.is_some()
+            || self.context.is_some()
             || self.queue.is_some()
             || self.result.is_some()
             || self.models.is_some()
@@ -1192,18 +1203,21 @@ impl App {
             || self.show_workspace
             || self.edits.visible
             || self.commands.visible
+            || self.activity.position.is_some()
     }
 
     fn show_search(&mut self) {
         if self.session.is_some() {
             self.slash = None;
-            self.search = Some(Search::default());
+            self.search = Some(Search::new(self.cursor));
         }
     }
 
-    fn history_or_queue_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+    fn session_dialog_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         if self.search.is_some() {
             self.search_key(key, connection)?;
+        } else if self.context.is_some() {
+            self.context_key(key);
         } else {
             self.queue_key(key, connection)?;
         }
@@ -1254,18 +1268,33 @@ impl App {
         connection.send(call)?;
         queue.waiting = true;
         queue.failure = None;
+        queue.status = None;
         Ok(())
     }
 
     fn queue_reply(
         &mut self,
-        session: &str,
+        call: Call,
         result: Value,
         connection: &Connection,
     ) -> io::Result<()> {
-        if self.session.as_deref() == Some(session) {
+        let (session, status) = match call {
+            Call::SessionQueue { session } => (session, None),
+            Call::QueueRevise {
+                session, change, ..
+            } => {
+                let label = match change {
+                    rexy_protocol::QueueChange::Edit { .. } => "Prompt updated",
+                    rexy_protocol::QueueChange::Withdraw => "Prompt withdrawn",
+                };
+                (session, Some(label))
+            }
+            _ => return Ok(()),
+        };
+        if self.session.as_ref() == Some(&session) {
             if let Some(queue) = &mut self.queue {
                 queue.load(serde_json::from_value(result)?);
+                queue.status = status;
             }
             self.refresh(connection)?;
         }
@@ -1276,6 +1305,51 @@ impl App {
         self.conversation
             .as_ref()
             .map_or(i64::MAX, |view| view.source_through)
+    }
+
+    pub(crate) fn context_message(&self, record: &rexy_protocol::ContextRecord) -> Option<&Line> {
+        let kind = match record.kind.as_str() {
+            "message" => LineKind::User,
+            "model_output" => LineKind::Assistant,
+            _ => return None,
+        };
+        self.transcript
+            .iter()
+            .find(|line| line.sequence == record.sequence && line.kind == kind)
+    }
+
+    fn context_key(&mut self, key: KeyEvent) {
+        let Some(context) = &self.context else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.context = None,
+            KeyCode::Enter => {
+                if let Some(line) = context
+                    .selected()
+                    .and_then(|record| self.context_message(record))
+                {
+                    self.jump_to(line.sequence);
+                    self.context = None;
+                }
+            }
+            _ => {
+                if let Some(context) = &mut self.context {
+                    context.move_selection(key.code);
+                }
+            }
+        }
+    }
+
+    fn jump_to(&mut self, sequence: i64) {
+        self.jump = Some(Jump {
+            sequence,
+            offset: 0,
+        });
+        self.scroll_through = self.cursor;
+        self.scroll = 0;
+        self.return_palette = None;
+        self.status = None;
     }
 
     fn search_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
@@ -1317,15 +1391,8 @@ impl App {
                     .matches(&self.transcript, through)
                     .nth(search.position);
                 if let Some(line) = selected {
-                    self.jump = Some(Jump {
-                        sequence: line.sequence,
-                        offset: 0,
-                    });
-                    self.scroll_through = self.cursor;
-                    self.scroll = 0;
+                    self.jump_to(line.sequence);
                     self.search = None;
-                    self.return_palette = None;
-                    self.status = None;
                 }
             }
             _ => {
@@ -2058,33 +2125,6 @@ pub(crate) fn clean(text: &str) -> String {
             ch => Some(ch),
         })
         .collect()
-}
-
-fn context_text(report: Option<rexy_protocol::ContextReport>) -> String {
-    let Some(report) = report else {
-        return "No model request has been saved in this session.".into();
-    };
-    let mut text = format!(
-        "Request #{} · {}\n{} history records · {} memory entries\n",
-        report.request,
-        report.model,
-        report.records.len(),
-        report.memory
-    );
-    if let Some(tokens) = report.input_tokens {
-        let _ = writeln!(text, "{tokens} input tokens");
-    }
-    let _ = writeln!(text, "{} max output tokens\n", report.output_limit);
-    for record in report.records {
-        let note = if record.truncated { " · clipped" } else { "" };
-        let kind = match record.kind.as_str() {
-            "message" => "user".into(),
-            "model_output" => "model output".into(),
-            other => other.replace('_', " "),
-        };
-        let _ = writeln!(text, "#{}  {kind}{note}", record.sequence);
-    }
-    text
 }
 
 fn identifier(length: usize) -> io::Result<String> {

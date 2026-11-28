@@ -9,6 +9,7 @@ pub(crate) struct Queue {
     pub(crate) editor: Option<Composer>,
     pub(crate) waiting: bool,
     pub(crate) failure: Option<String>,
+    pub(crate) status: Option<&'static str>,
 }
 
 pub(crate) enum Action {
@@ -67,6 +68,7 @@ impl Queue {
                         text: item.text.clone(),
                     });
                     self.failure = None;
+                    self.status = None;
                 }
             }
             KeyCode::Up => self.position = self.position.saturating_sub(1),
@@ -105,6 +107,8 @@ impl Queue {
             KeyCode::Enter => self.failure = Some("Enter prompt text or press Esc".into()),
             KeyCode::Left => editor.left(),
             KeyCode::Right => editor.right(),
+            KeyCode::Up => editor.move_line(false),
+            KeyCode::Down => editor.move_line(true),
             KeyCode::Home => editor.home(),
             KeyCode::End => editor.end(),
             KeyCode::Backspace => editor.backspace(),

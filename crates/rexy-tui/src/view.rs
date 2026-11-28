@@ -18,6 +18,8 @@ use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+mod session_popup;
+
 const ACCENT: Color = Color::LightCyan;
 const MUTED: Color = Color::Gray;
 const MENU_BG: Color = Color::Rgb(24, 30, 38);
@@ -128,6 +130,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
 }
 
 fn modal_rows(app: &App) -> usize {
+    if app.search.is_some() || app.context.is_some() || app.queue.is_some() {
+        return 1;
+    }
     let content = if app.palette.is_some() {
         8 + 4
     } else if let Some(picker) = &app.models {
@@ -139,14 +144,6 @@ fn modal_rows(app: &App) -> usize {
                 .as_ref()
                 .map_or(2, |choices| choices.models.len().clamp(2, 7))
                 + 5
-        }
-    } else if app.search.is_some() {
-        app.transcript.len().clamp(4, 11) + 3
-    } else if let Some(queue) = &app.queue {
-        if queue.editor.is_some() {
-            9
-        } else {
-            queue.rows.len().clamp(3, 8) + 2
         }
     } else if let Some(picker) = &app.picker {
         if picker.rename.is_some() {
@@ -168,6 +165,9 @@ fn modal_rows(app: &App) -> usize {
 }
 
 fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
+    if session_popup::draw(frame, app, scene) {
+        return;
+    }
     let area = if scene.width < 58 || scene.height < 11 {
         scene
     } else {
@@ -194,10 +194,6 @@ fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
         palette_view(frame, app, palette, menu);
     } else if let Some(picker) = &app.models {
         model_view(frame, app, picker, menu);
-    } else if let Some(search) = &app.search {
-        history_view(frame, app, search, menu);
-    } else if let Some(queue) = &app.queue {
-        queue_view(frame, queue, menu);
     } else if let Some(picker) = &app.picker {
         picker_view(frame, picker, app, menu);
     } else if let Some(position) = app.activity.position {
@@ -275,134 +271,6 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, menu: Menu) {
         lines,
         &hint,
     );
-}
-
-fn history_view(frame: &mut Frame, app: &App, search: &crate::history::Search, menu: Menu) {
-    let matches = search.matches(&app.transcript, app.searchable_through());
-    let count = matches.clone().count();
-    let rows = menu.rows().saturating_sub(menu.search_rows());
-    let assistant = matches
-        .clone()
-        .nth(search.position)
-        .is_some_and(|line| matches!(line.kind, LineKind::Assistant));
-    let lines = if count == 0 {
-        vec![Line::styled("No matching messages", muted())]
-    } else {
-        menu_entries(
-            matches.map(|line| {
-                let role = if matches!(line.kind, LineKind::Assistant) {
-                    "Rexy"
-                } else {
-                    "You"
-                };
-                (
-                    search.preview(&line.text).trim().into(),
-                    format!("{role}  #{}", line.sequence),
-                )
-            }),
-            search.position,
-            rows,
-            menu.width(),
-        )
-    };
-    let action = if assistant {
-        "Enter Jump  Ctrl+B Fork"
-    } else {
-        "Enter Jump"
-    };
-    search_menu(
-        frame,
-        menu,
-        "Conversation history",
-        (&search.query, "Find a message"),
-        lines,
-        &list_hint(count, search.position, rows, action),
-    );
-}
-
-fn queue_view(frame: &mut Frame, queue: &crate::queue::Queue, menu: Menu) {
-    if let Some(composer) = &queue.editor {
-        queue_editor(frame, queue, composer, menu);
-        return;
-    }
-
-    let mut lines = vec![Line::styled(
-        "Queued prompts",
-        accent().add_modifier(Modifier::BOLD),
-    )];
-    let rows = menu
-        .rows()
-        .saturating_sub(1 + usize::from(queue.failure.is_some()));
-    if queue.rows.is_empty() && queue.failure.is_none() {
-        let status = if queue.waiting {
-            "Loading…"
-        } else {
-            "No prompts waiting for delivery"
-        };
-        lines.push(Line::styled(status, muted()));
-    }
-    lines.extend(menu_entries(
-        queue
-            .rows
-            .iter()
-            .map(|row| (single_line(&row.text), String::new())),
-        queue.position,
-        rows,
-        menu.width(),
-    ));
-    if let Some(error) = &queue.failure {
-        lines.push(Line::styled(
-            trim_menu_text(&single_line(error), menu.width()),
-            Style::new().fg(Color::LightRed),
-        ));
-    }
-    let controls = if queue.waiting {
-        "Updating…"
-    } else if queue.rows.is_empty() {
-        "F5 Refresh  Esc Back"
-    } else {
-        "↑↓ Move  Enter Edit  Del Withdraw  F5 Refresh  Esc Back"
-    };
-    menu.paint(frame, lines, controls);
-}
-
-fn queue_editor(frame: &mut Frame, queue: &crate::queue::Queue, composer: &Composer, menu: Menu) {
-    let mut lines = vec![Line::styled(
-        "Edit queued prompt",
-        accent().add_modifier(Modifier::BOLD),
-    )];
-    let width = u16::try_from(menu.width()).unwrap_or_default();
-    let editor = Editor::new(composer, width);
-    let rows = menu
-        .rows()
-        .saturating_sub(1 + usize::from(queue.failure.is_some()));
-    let offset = (editor.row + 1).saturating_sub(rows);
-    lines.extend(
-        editor
-            .rows
-            .iter()
-            .skip(offset)
-            .take(rows)
-            .map(|row| Line::raw(clean(row)).style(Style::new().bg(SEARCH_BG))),
-    );
-    if let Some(error) = &queue.failure {
-        lines.push(Line::styled(
-            trim_menu_text(&single_line(error), menu.width()),
-            Style::new().fg(Color::LightRed),
-        ));
-    }
-    let hint = if queue.waiting {
-        "Saving…"
-    } else {
-        "Enter Save  Alt+Enter New line  Esc Back"
-    };
-    menu.paint(frame, lines, hint);
-    if rows > 0 && width > 0 && !queue.waiting {
-        let x = menu.area.x + MENU_PADDING + editor.column.min(width - 1);
-        let y =
-            menu.area.y + 2 + u16::try_from(editor.row.saturating_sub(offset)).unwrap_or_default();
-        frame.set_cursor_position((x, y));
-    }
 }
 
 struct Suggestions {
@@ -977,7 +845,7 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
         bottom.saturating_sub(app.scroll)
     };
     let mut remaining = area;
-    for (_, block) in blocks {
+    for (sequence, block) in blocks {
         let height = block.height();
         if skip > height {
             skip -= height + 1;
@@ -987,6 +855,10 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
             .unwrap_or(u16::MAX)
             .min(remaining.height);
         if shown != 0 {
+            let selected = app
+                .jump
+                .as_ref()
+                .is_some_and(|jump| jump.sequence == sequence);
             block.draw(
                 frame,
                 Rect {
@@ -994,6 +866,7 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
                     ..remaining
                 },
                 skip,
+                selected,
             );
         }
         let used = shown.saturating_add(1).min(remaining.height);
@@ -1077,11 +950,13 @@ impl TranscriptBlock {
         self.rows + self.padding * 2
     }
 
-    fn draw(self, frame: &mut Frame, area: Rect, skip: usize) {
+    fn draw(self, frame: &mut Frame, area: Rect, skip: usize, selected: bool) {
         let right = self.user == Some(UserAlignment::Right);
         let shows_content =
             skip < self.padding + self.rows && skip + usize::from(area.height) > self.padding;
-        if self.user.is_some() && shows_content {
+        if selected && shows_content {
+            paint_surface(frame, area, PROMPT_BG, ACCENT, right);
+        } else if self.user.is_some() && shows_content {
             paint_surface(frame, area, USER_BG, Color::Rgb(102, 141, 150), right);
         }
         let blank = u16::try_from(self.padding.saturating_sub(skip))
@@ -1114,15 +989,7 @@ fn transcript_width(kind: LineKind, area: Rect) -> u16 {
 
 fn message_details(metadata: MessageMetadata, today: NaiveDate) -> Option<Line<'static>> {
     let mut parts = Vec::new();
-    if let Some(timestamp) = metadata.at_ms.and_then(DateTime::from_timestamp_millis) {
-        let local = timestamp.with_timezone(&Local);
-        let format = if local.date_naive() == today {
-            "%H:%M"
-        } else {
-            "%Y-%m-%d %H:%M"
-        };
-        parts.push(local.format(format).to_string());
-    }
+    parts.extend(message_time(metadata, today));
     if let Some(generation) = metadata.generation {
         parts.push(format!("{} tok", generation.output_tokens));
         if let Some(duration) = generation.duration_ms.filter(|ms| *ms > 0) {
@@ -1131,6 +998,17 @@ fn message_details(metadata: MessageMetadata, today: NaiveDate) -> Option<Line<'
         }
     }
     (!parts.is_empty()).then(|| Line::styled(parts.join("  ·  "), Style::new().fg(MESSAGE_DETAILS)))
+}
+
+fn message_time(metadata: MessageMetadata, today: NaiveDate) -> Option<String> {
+    let timestamp = DateTime::from_timestamp_millis(metadata.at_ms?)?;
+    let local = timestamp.with_timezone(&Local);
+    let format = if local.date_naive() == today {
+        "%H:%M"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    Some(local.format(format).to_string())
 }
 
 fn text_rows(text: &str) -> Vec<Line<'static>> {
@@ -1796,6 +1674,97 @@ mod tests {
     use std::io;
 
     #[test]
+    fn narrow_history_shows_a_match_near_the_end_of_a_long_line() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        app.transcript.push(TranscriptLine::message(
+            2,
+            2,
+            LineKind::Assistant,
+            format!("{} Återställning klar", " Earlier detail".repeat(9)),
+            MessageMetadata::default(),
+        ));
+        let mut search = crate::history::Search::new(2);
+        search.insert("återställning");
+        app.search = Some(search);
+
+        let display = screen(&app, 44, 14)?;
+        assert!(display.contains("Återställning"), "{display}");
+        assert!(
+            display.contains("Enter Jump") && display.contains("Ctrl+B Fork"),
+            "{display}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn context_dialog_shows_saved_content_and_keeps_the_composer_in_view() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        app.composer.insert("Preserve this draft");
+        app.transcript.push(TranscriptLine::message(
+            2,
+            2,
+            LineKind::User,
+            "Review the change".into(),
+            MessageMetadata::default(),
+        ));
+        app.context = Some(crate::history::Context {
+            report: Some(rexy_protocol::ContextReport {
+                request: 3,
+                model: "Example model".into(),
+                memory: 1,
+                output_limit: 4096,
+                input_tokens: Some(103),
+                records: vec![rexy_protocol::ContextRecord {
+                    sequence: 2,
+                    kind: "message".into(),
+                    truncated: true,
+                }],
+            }),
+            position: 0,
+        });
+        let display = screen(&app, 100, 25)?;
+        for label in [
+            "Preserve this draft",
+            "Model context",
+            "Review the change",
+            "Clipped",
+            "Enter Jump",
+        ] {
+            assert!(display.contains(label), "{display}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_queue_editor_keeps_text_error_and_controls_visible() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        let text = "First line\nSecond line";
+        app.queue = Some(crate::queue::Queue {
+            editor: Some(Composer {
+                text: text.into(),
+                cursor: text.len(),
+            }),
+            failure: Some("The worker has taken this prompt".into()),
+            ..crate::queue::Queue::default()
+        });
+        let display = screen(&app, 42, 14)?;
+        for label in [
+            "Edit queued prompt",
+            "Second line",
+            "The worker has taken this prompt",
+            "Enter Save",
+            "Esc Back",
+            "Alt+Enter New line",
+        ] {
+            assert!(display.contains(label), "{display}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn renders_latest_reply_and_controls_on_small_terminal() -> io::Result<()> {
         let mut app = App::new(None, crate::ui::Ui::default());
         app.session = Some("main".into());
@@ -1967,7 +1936,7 @@ mod tests {
             UserAlignment::Left,
         );
         let skip = block.height() - 1;
-        terminal.draw(|frame| block.draw(frame, frame.area(), skip))?;
+        terminal.draw(|frame| block.draw(frame, frame.area(), skip, false))?;
         assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), " ");
         Ok(())
     }

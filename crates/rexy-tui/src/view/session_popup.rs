@@ -1,0 +1,656 @@
+use super::{
+    centered, clean, message_time, muted, single_line, trim_menu_text, App, Editor, LineKind,
+    ACCENT, MENU_BG, MENU_EDGE, SEARCH_BG, SELECTION_BG, SURFACE_TEXT,
+};
+use crate::{
+    app::Line as Message,
+    composer::Composer,
+    history::{Context, Search},
+    queue::Queue,
+};
+use chrono::Local;
+use ratatui::{
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    Frame,
+};
+use rexy_protocol::ContextRecord;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+const BACK: (&str, &str) = ("Esc", "Back");
+const MOVE: (&str, &str) = ("↑↓", "Move");
+const WIDTH: u16 = 82;
+
+pub(super) fn draw(frame: &mut Frame, app: &App, scene: Rect) -> bool {
+    if let Some(search) = &app.search {
+        history(frame, app, search, scene);
+    } else if let Some(context) = &app.context {
+        context_report(frame, app, context, scene);
+    } else if let Some(queue) = &app.queue {
+        if let Some(composer) = &queue.editor {
+            queue_editor(frame, queue, composer, scene);
+        } else {
+            queue_list(frame, queue, scene);
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
+fn sheet(
+    frame: &mut Frame,
+    scene: Rect,
+    rows: u16,
+    title: &str,
+    detail: &str,
+    actions: &[(&str, &str)],
+) -> Rect {
+    let mut area = if scene.width < WIDTH + 12 {
+        scene
+    } else {
+        centered(scene, WIDTH)
+    };
+    let inset = if area.width >= 30 { 2 } else { 1 };
+    let width = area.width.saturating_sub(inset * 2);
+    let footer_limit = if scene.height >= 10 { 2 } else { 1 };
+    let hints = action_rows(actions, usize::from(width), footer_limit);
+    let footer_rows = u16::try_from(hints.len()).unwrap_or_default();
+    let padding = u16::from(scene.height >= 16);
+    area.height = (rows + 3 + padding * 2 + footer_rows).min(
+        scene
+            .height
+            .saturating_sub(u16::from(scene.height >= 14) * 2),
+    );
+    area.y += scene.height.saturating_sub(area.height.max(16)) / 2;
+    if area.is_empty() {
+        return area;
+    }
+    if scene.width < 58 || scene.height < 11 {
+        frame.render_widget(Clear, scene);
+    } else {
+        frame
+            .buffer_mut()
+            .set_style(scene, Style::new().add_modifier(Modifier::DIM));
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::TOP)
+            .border_style(Style::new().fg(MENU_EDGE))
+            .style(Style::new().bg(MENU_BG).fg(SURFACE_TEXT)),
+        area,
+    );
+
+    let top = area.y + 1;
+    let x = area.x + inset;
+    let end = area.bottom();
+    let header = Rect::new(x, top, width, u16::from(top < end));
+    let body_y = (top + 1 + padding).min(end);
+    let footer_y = end.saturating_sub(footer_rows + padding).max(body_y);
+    frame.render_widget(
+        Paragraph::new(two_columns(
+            title,
+            detail,
+            usize::from(width),
+            Style::new().add_modifier(Modifier::BOLD),
+        )),
+        header,
+    );
+    frame.render_widget(
+        Paragraph::new(hints),
+        Rect::new(x, footer_y, width, end - footer_y),
+    );
+    Rect::new(x, body_y, width, footer_y.saturating_sub(body_y + 1))
+}
+
+fn action_rows(actions: &[(&str, &str)], width: usize, limit: usize) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    let mut spans = Vec::new();
+    let mut used = 0;
+    for &(key, label) in actions {
+        let size = key.width() + 1 + label.width();
+        let gap = usize::from(used > 0) * 2;
+        if size > width {
+            continue;
+        }
+        if used + gap + size > width {
+            rows.push(Line::from(std::mem::take(&mut spans)));
+            if rows.len() == limit {
+                break;
+            }
+            used = 0;
+        }
+        if used > 0 {
+            spans.push(Span::raw("  "));
+            used += 2;
+        }
+        spans.push(Span::styled(key.to_owned(), Style::new().fg(ACCENT)));
+        spans.push(Span::styled(format!(" {label}"), muted()));
+        used += size;
+    }
+    if !spans.is_empty() && rows.len() < limit {
+        rows.push(Line::from(spans));
+    }
+    rows
+}
+
+fn two_columns(left: &str, right: &str, width: usize, style: Style) -> Line<'static> {
+    let right = trim_menu_text(right, width.saturating_sub(18));
+    let gap = usize::from(!right.is_empty()) * 2;
+    let room = width.saturating_sub(right.width() + gap);
+    let left = trim_menu_text(left, room);
+    let gap = width.saturating_sub(left.width() + right.width());
+    Line::from(vec![
+        Span::styled(left, style),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(right, muted()),
+    ])
+}
+
+fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
+    let messages: Vec<_> = search
+        .matches(&app.transcript, app.searchable_through())
+        .collect();
+    let selected = messages.get(search.position).copied();
+    let count = if search.query.trim().is_empty() {
+        count_label(messages.len(), "message", "messages")
+    } else {
+        count_label(messages.len(), "match", "matches")
+    };
+    let mut actions = vec![BACK];
+    if let Some(line) = selected {
+        actions.insert(0, ("Enter", "Jump"));
+        if line.kind == LineKind::Assistant {
+            actions.push(("Ctrl+B", "Fork"));
+        }
+        actions.push(MOVE);
+    }
+    let width = scene.width.min(WIDTH).saturating_sub(6);
+    let preview = selected.and_then(|line| history_preview(search, line, width));
+    let preview_rows = preview
+        .as_ref()
+        .map_or(0, |preview| preview_height(preview, width));
+    let rows = u16::try_from(messages.len().clamp(1, 7)).unwrap_or_default()
+        + 2
+        + preview_rows
+        + u16::from(preview_rows > 0);
+    let body = sheet(frame, scene, rows, "Conversation history", &count, &actions);
+    let content = search_field(frame, body, &search.query);
+    if selected.is_none() {
+        let note = if search.query.trim().is_empty() {
+            "No saved messages yet"
+        } else {
+            "No matching messages"
+        };
+        frame.render_widget(Paragraph::new(note).style(muted()), content);
+        return;
+    }
+    let (list, preview_area) = preview_layout(content, preview_rows);
+    let window = list_window(messages.len(), search.position, list.height);
+    let today = Local::now().date_naive();
+    let lines = window
+        .map(|index| {
+            let message = messages[index];
+            let right = if list.width >= 46 {
+                message_time(message.metadata, today).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let text = single_line(search.preview(&message.text));
+            choice(
+                list.width,
+                index == search.position,
+                message_role(message),
+                &right,
+                |width| search_excerpt(search, text.trim(), width),
+            )
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), list);
+    if let Some(preview) = preview {
+        draw_preview(frame, preview_area, preview);
+    }
+}
+
+fn history_preview(search: &Search, message: &Message, width: u16) -> Option<Paragraph<'static>> {
+    let width = usize::from(width);
+    if !message.text.contains('\n') && message.text.width() <= width.saturating_sub(18) {
+        return None;
+    }
+    let lines = if search.query.trim().is_empty() {
+        if let Some(markdown) = &message.markdown {
+            markdown.lines(width)
+        } else {
+            super::text_rows(&message.text)
+        }
+    } else {
+        let hit = search.preview(&message.text);
+        let mut lines = vec![Line::from(search_excerpt(
+            search,
+            single_line(hit).trim(),
+            width,
+        ))];
+        if let Some((_, rest)) = message.text.split_once(hit) {
+            lines.extend(
+                rest.lines()
+                    .skip(1)
+                    .take(3)
+                    .map(|line| Line::raw(clean(line))),
+            );
+        }
+        lines
+    };
+    Some(Paragraph::new(lines).wrap(Wrap { trim: false }))
+}
+
+fn message_role(message: &Message) -> &'static str {
+    if message.kind == LineKind::Assistant {
+        "Rexy"
+    } else {
+        "You"
+    }
+}
+
+fn search_field(frame: &mut Frame, area: Rect, query: &str) -> Rect {
+    if area.is_empty() {
+        return area;
+    }
+    let field = Rect { height: 1, ..area };
+    let width = usize::from(field.width.saturating_sub(3));
+    let tail = take_tail(query, width);
+    let input = if query.is_empty() {
+        Span::styled(trim_menu_text("Search messages", width), muted())
+    } else {
+        Span::raw(tail)
+    };
+    let line = Line::from(vec![Span::styled("› ", Style::new().fg(ACCENT)), input]);
+    frame.render_widget(
+        Paragraph::new(line).style(Style::new().bg(SEARCH_BG)),
+        field,
+    );
+    if width > 0 {
+        let column = u16::try_from(tail.width()).unwrap_or_default();
+        frame.set_cursor_position((field.x + 2 + column, field.y));
+    }
+    let gap = 1 + u16::from(area.height >= 5);
+    Rect {
+        y: area.y + gap,
+        height: area.height.saturating_sub(gap),
+        ..area
+    }
+}
+
+fn take_tail(text: &str, width: usize) -> &str {
+    let mut remaining = width;
+    let mut start = text.len();
+    for (index, grapheme) in text.grapheme_indices(true).rev() {
+        let size = grapheme.width();
+        if size > remaining {
+            break;
+        }
+        remaining -= size;
+        start = index;
+    }
+    &text[start..]
+}
+
+fn search_excerpt(search: &Search, text: &str, width: usize) -> Vec<Span<'static>> {
+    let Some(hit) = search.match_range(text) else {
+        return vec![Span::raw(trim_menu_text(text, width))];
+    };
+    let before = &text[..hit.start];
+    let left = if before.width() > width / 3 {
+        let tail = take_tail(before, (width / 3).saturating_sub(1));
+        if width >= 3 {
+            format!("…{tail}")
+        } else {
+            String::new()
+        }
+    } else {
+        before.into()
+    };
+    let matched = trim_menu_text(&text[hit.clone()], width.saturating_sub(left.width()));
+    let right = trim_menu_text(
+        &text[hit.end..],
+        width.saturating_sub(left.width() + matched.width()),
+    );
+    vec![
+        Span::raw(left),
+        Span::styled(
+            matched,
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(right),
+    ]
+}
+
+fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect) {
+    let count = queue.rows.len();
+    let detail = if count == 32 {
+        "32 shown".into()
+    } else {
+        count_label(count, "waiting", "waiting")
+    };
+    let mut actions = vec![BACK, ("F5", "Refresh")];
+    if count > 0 {
+        actions = vec![
+            ("Enter", "Edit"),
+            BACK,
+            ("Del", "Withdraw"),
+            ("F5", "Refresh"),
+            MOVE,
+        ];
+    }
+    let width = scene.width.min(WIDTH).saturating_sub(6);
+    let preview = queue
+        .selected()
+        .filter(|item| item.text.contains('\n') || item.text.width() > usize::from(width))
+        .map(|item| Paragraph::new(super::text_rows(&item.text)).wrap(Wrap { trim: false }));
+    let preview_rows = preview
+        .as_ref()
+        .map_or(0, |preview| preview_height(preview, width));
+    let rows = u16::try_from(count.clamp(1, 7)).unwrap_or_default()
+        + 1
+        + preview_rows
+        + u16::from(preview_rows > 0);
+    let body = sheet(frame, scene, rows, "Queued prompts", &detail, &actions);
+    let (body, feedback) = queue_feedback(frame, body, queue);
+    if count == 0 {
+        if !feedback {
+            frame.render_widget(
+                Paragraph::new("No prompts waiting for delivery")
+                    .style(muted())
+                    .wrap(Wrap { trim: true }),
+                body,
+            );
+        }
+        return;
+    }
+    let (list, preview_area) = preview_layout(body, preview_rows);
+    let lines = list_window(count, queue.position, list.height)
+        .map(|index| {
+            let item = &queue.rows[index];
+            choice(list.width, index == queue.position, "", "", |width| {
+                vec![Span::raw(trim_menu_text(&first_line(&item.text), width))]
+            })
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), list);
+    if let Some(preview) = preview {
+        draw_preview(frame, preview_area, preview);
+    }
+}
+
+fn queue_editor(frame: &mut Frame, queue: &Queue, composer: &Composer, scene: Rect) {
+    let actions = [("Enter", "Save"), BACK, ("Alt+Enter", "New line")];
+    let body = sheet(frame, scene, 6, "Edit queued prompt", "", &actions);
+    let (field, _) = queue_feedback(frame, body, queue);
+    if field.is_empty() || field.width <= 2 {
+        return;
+    }
+    let text_area = Rect::new(field.x + 1, field.y, field.width - 2, field.height);
+    let editor = Editor::new(composer, text_area.width);
+    let offset = (editor.row + 1).saturating_sub(usize::from(text_area.height));
+    let lines = editor
+        .rows
+        .iter()
+        .skip(offset)
+        .take(usize::from(text_area.height))
+        .map(|row| Line::raw(clean(row)))
+        .collect::<Vec<_>>();
+    frame.render_widget(Block::new().style(Style::new().bg(SEARCH_BG)), field);
+    frame.render_widget(Paragraph::new(lines), text_area);
+    if !queue.waiting {
+        let x = text_area.x + editor.column.min(text_area.width - 1);
+        let y = text_area.y + u16::try_from(editor.row - offset).unwrap_or_default();
+        frame.set_cursor_position((x, y));
+    }
+}
+
+fn queue_feedback(frame: &mut Frame, mut body: Rect, queue: &Queue) -> (Rect, bool) {
+    let feedback = if let Some(error) = &queue.failure {
+        Some((error.as_str(), Style::new().fg(Color::LightRed)))
+    } else if queue.waiting {
+        let text = if queue.editor.is_some() {
+            "Saving…"
+        } else {
+            "Updating queue…"
+        };
+        Some((text, muted()))
+    } else {
+        queue
+            .status
+            .map(|status| (status, Style::new().fg(Color::LightGreen)))
+    };
+    if let Some((text, style)) = feedback.filter(|_| !body.is_empty()) {
+        let note = Paragraph::new(clean(text))
+            .style(style)
+            .wrap(Wrap { trim: true });
+        let rows = u16::try_from(note.line_count(body.width)).unwrap_or_default();
+        let rows = rows.min(body.height.min(2));
+        body.height -= rows;
+        frame.render_widget(
+            note,
+            Rect {
+                y: body.bottom(),
+                height: rows,
+                ..body
+            },
+        );
+        return (body, true);
+    }
+    (body, false)
+}
+
+fn context_report(frame: &mut Frame, app: &App, context: &Context, scene: Rect) {
+    let Some(report) = &context.report else {
+        let body = sheet(frame, scene, 2, "Model context", "", &[BACK]);
+        frame.render_widget(
+            Paragraph::new("No model request saved yet")
+                .style(muted())
+                .wrap(Wrap { trim: true }),
+            body,
+        );
+        return;
+    };
+    let selected = context
+        .selected()
+        .and_then(|record| app.context_message(record));
+    let mut actions = vec![BACK, MOVE];
+    if selected.is_some() {
+        actions.insert(0, ("Enter", "Jump"));
+    }
+    let rows = u16::try_from(report.records.len().clamp(2, 10)).unwrap_or_default() + 5;
+    let body = sheet(
+        frame,
+        scene,
+        rows,
+        "Model context",
+        &format!("Request #{}", report.request),
+        &actions,
+    );
+    if body.height < 2 || body.width == 0 {
+        return;
+    }
+    let model = two_columns(
+        &single_line(&report.model),
+        "",
+        usize::from(body.width),
+        Style::new().add_modifier(Modifier::BOLD),
+    );
+    frame.render_widget(Paragraph::new(model), Rect { height: 1, ..body });
+    let mut stats = vec![
+        format!("{} max output tokens", report.output_limit),
+        count_label(report.memory, "memory entry", "memory entries"),
+    ];
+    if let Some(tokens) = report.input_tokens {
+        stats.insert(0, format!("{tokens} input tokens"));
+    }
+    let stats = context_stats(&stats, usize::from(body.width));
+    let stats_rows = u16::try_from(stats.len())
+        .unwrap_or_default()
+        .min(body.height.saturating_sub(2).min(3));
+    frame.render_widget(
+        Paragraph::new(stats).style(muted()),
+        Rect {
+            y: body.y + 1,
+            height: stats_rows,
+            ..body
+        },
+    );
+    let gap = u16::from(body.height > stats_rows + 4);
+    let used = 1 + stats_rows + gap;
+    let mut list = Rect {
+        y: body.y + used,
+        height: body.height.saturating_sub(used),
+        ..body
+    };
+    if list.height >= 3 {
+        let label = count_label(report.records.len(), "included record", "included records");
+        frame.render_widget(
+            Paragraph::new(label).style(muted()),
+            Rect { height: 1, ..list },
+        );
+        list.y += 1;
+        list.height -= 1;
+    }
+    let count = report.records.len();
+    let lines = list_window(count, context.position, list.height)
+        .map(|index| {
+            context_record(
+                app,
+                &report.records[count - 1 - index],
+                list.width,
+                index == context.position,
+            )
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), list);
+}
+
+fn context_stats(values: &[String], width: usize) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for value in values {
+        if !row.is_empty() && row.width() + 4 + value.width() > width {
+            rows.push(Line::raw(std::mem::take(&mut row)));
+        }
+        if !row.is_empty() {
+            row.push_str("  · ");
+        }
+        row.push_str(&trim_menu_text(value, width));
+    }
+    if !row.is_empty() {
+        rows.push(Line::raw(row));
+    }
+    rows
+}
+
+fn context_record(app: &App, record: &ContextRecord, width: u16, focused: bool) -> Line<'static> {
+    let (label, text) = if let Some(message) = app.context_message(record) {
+        (message_role(message), first_line(&message.text))
+    } else {
+        ("", record.kind.replace('_', " "))
+    };
+    let detail = match (width >= 38, record.truncated) {
+        (true, true) => format!("#{} · Clipped", record.sequence),
+        (true, false) => format!("#{}", record.sequence),
+        (false, true) => "Clipped".into(),
+        (false, false) => String::new(),
+    };
+    choice(width, focused, label, &detail, |width| {
+        vec![Span::raw(trim_menu_text(&text, width))]
+    })
+}
+
+fn count_label(n: usize, singular: &str, plural: &str) -> String {
+    let noun = if n == 1 { singular } else { plural };
+    format!("{n} {noun}")
+}
+
+fn first_line(text: &str) -> String {
+    single_line(
+        text.lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .trim(),
+    )
+}
+
+fn preview_height(preview: &Paragraph<'_>, width: u16) -> u16 {
+    u16::try_from(preview.line_count(width))
+        .unwrap_or(u16::MAX)
+        .min(4)
+}
+
+fn preview_layout(area: Rect, rows: u16) -> (Rect, Rect) {
+    if rows == 0 || area.height < 4 {
+        return (area, Rect::default());
+    }
+    let height = rows.min(area.height / 2);
+    let list = Rect {
+        height: area.height - height - 1,
+        ..area
+    };
+    let preview = Rect {
+        y: list.bottom() + 1,
+        height,
+        ..area
+    };
+    (list, preview)
+}
+
+fn draw_preview(frame: &mut Frame, area: Rect, preview: Paragraph<'_>) {
+    if area.width <= 2 || area.height == 0 {
+        return;
+    }
+    let text = Rect::new(area.x + 1, area.y, area.width - 2, area.height);
+    frame.render_widget(Block::new().style(Style::new().bg(SEARCH_BG)), area);
+    frame.render_widget(preview, text);
+}
+
+fn list_window(total: usize, position: usize, rows: u16) -> std::ops::Range<usize> {
+    let rows = usize::from(rows);
+    let start = position
+        .saturating_sub(rows / 2)
+        .min(total.saturating_sub(rows));
+    start..(start + rows).min(total)
+}
+
+fn choice(
+    width: u16,
+    focused: bool,
+    label: &str,
+    detail: &str,
+    content: impl FnOnce(usize) -> Vec<Span<'static>>,
+) -> Line<'static> {
+    let width = usize::from(width);
+    let marker = if focused { "› " } else { "  " };
+    let label = if label.is_empty() || width < 20 {
+        String::new()
+    } else {
+        format!("{label:4}  ")
+    };
+    let detail = trim_menu_text(detail, width.saturating_sub(22));
+    let available = width.saturating_sub(marker.width() + label.width() + detail.width() + 2);
+    let text = content(available);
+    let used = text.iter().map(Span::width).sum::<usize>();
+    let gap = width.saturating_sub(marker.width() + label.width() + used + detail.width());
+    let mut spans = vec![
+        Span::styled(marker, Style::new().fg(ACCENT)),
+        Span::styled(label, muted()),
+    ];
+    spans.extend(text);
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.push(Span::styled(detail, muted()));
+    let style = if focused {
+        Style::new().bg(SELECTION_BG)
+    } else {
+        Style::new()
+    };
+    Line::from(spans).style(style)
+}

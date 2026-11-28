@@ -54,6 +54,32 @@ impl Composer {
             .unwrap_or(self.text.len() - self.cursor);
     }
 
+    pub(crate) fn move_line(&mut self, down: bool) {
+        let start = self.text[..self.cursor]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        let column = self.text[start..self.cursor].graphemes(true).count();
+        let next = if down {
+            let Some(end) = self.text[self.cursor..].find('\n') else {
+                return;
+            };
+            self.cursor + end + 1
+        } else if let Some(previous) = start.checked_sub(1) {
+            self.text[..previous]
+                .rfind('\n')
+                .map_or(0, |index| index + 1)
+        } else {
+            return;
+        };
+        let tail = &self.text[next..];
+        let line = &tail[..tail.find('\n').unwrap_or(tail.len())];
+        let offset = line
+            .grapheme_indices(true)
+            .nth(column)
+            .map_or(line.len(), |(index, _)| index);
+        self.cursor = next + offset;
+    }
+
     fn previous(&self) -> usize {
         self.text[..self.cursor]
             .grapheme_indices(true)

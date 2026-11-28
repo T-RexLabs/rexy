@@ -1,24 +1,36 @@
 use crate::app::{Line, LineKind};
 use crate::{actions, composer};
 use crossterm::event::KeyCode;
+use rexy_protocol::{ContextRecord, ContextReport};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Default)]
 pub(crate) struct Search {
     pub(crate) query: String,
     pub(crate) position: usize,
+    through: i64,
 }
 
 impl Search {
+    pub(crate) fn new(through: i64) -> Self {
+        Self {
+            query: String::new(),
+            position: 0,
+            through,
+        }
+    }
+
     pub(crate) fn matches<'a>(
         &self,
         transcript: &'a [Line],
         through: i64,
-    ) -> impl Iterator<Item = &'a Line> + Clone {
+    ) -> impl Iterator<Item = &'a Line> {
         let query = self.query.trim().to_lowercase();
+        let end = self.through;
         transcript.iter().rev().filter(move |line| {
-            (matches!(line.kind, LineKind::Assistant)
-                || (matches!(line.kind, LineKind::User) && line.sequence <= through))
+            line.sequence <= end
+                && (matches!(line.kind, LineKind::Assistant)
+                    || (matches!(line.kind, LineKind::User) && line.sequence <= through))
                 && (query.is_empty() || line.text.to_lowercase().contains(&query))
         })
     }
@@ -56,9 +68,59 @@ impl Search {
             .find(|line| !line.trim().is_empty() && line.to_lowercase().contains(&query))
             .unwrap_or(text)
     }
+
+    pub(crate) fn match_range(&self, text: &str) -> Option<Range<usize>> {
+        let query = self.query.trim().to_lowercase();
+        if query.is_empty() {
+            return None;
+        }
+        let hit = text.to_lowercase().find(&query)?;
+        let mut lowered_offset = 0;
+        let mut start = None;
+        for (offset, character) in text.char_indices() {
+            lowered_offset += character.to_lowercase().map(char::len_utf8).sum::<usize>();
+            if lowered_offset > hit && start.is_none() {
+                start = Some(offset);
+            }
+            if lowered_offset >= hit + query.len() {
+                return start.map(|start| start..offset + character.len_utf8());
+            }
+        }
+        None
+    }
 }
 
 pub(crate) struct Jump {
     pub(crate) sequence: i64,
     pub(crate) offset: isize,
+}
+
+pub(crate) struct Context {
+    pub(crate) report: Option<ContextReport>,
+    pub(crate) position: usize,
+}
+
+impl Context {
+    pub(crate) fn selected(&self) -> Option<&ContextRecord> {
+        self.report
+            .as_ref()?
+            .records
+            .iter()
+            .rev()
+            .nth(self.position)
+    }
+
+    pub(crate) fn move_selection(&mut self, key: KeyCode) {
+        let last = self
+            .report
+            .as_ref()
+            .map_or(0, |report| report.records.len().saturating_sub(1));
+        self.position = match key {
+            KeyCode::Up => self.position.saturating_sub(1),
+            KeyCode::Down => (self.position + 1).min(last),
+            KeyCode::PageUp => self.position.saturating_sub(7),
+            KeyCode::PageDown => (self.position + 7).min(last),
+            _ => self.position,
+        };
+    }
 }
