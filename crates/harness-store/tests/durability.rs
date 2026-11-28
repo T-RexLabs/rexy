@@ -163,7 +163,9 @@ fn run_boundaries_commit_with_the_claim_and_release() -> TestResult {
          BEGIN SELECT RAISE(ABORT, 'end unavailable'); END;",
     )?;
     assert!(store.finish_run(&lease, RunOutcome::Succeeded, 8).is_err());
-    assert!(store.run_timings("fixture-session")?[0].ended_at_ms.is_none());
+    assert!(store.run_timings("fixture-session")?[0]
+        .ended_at_ms
+        .is_none());
     assert_eq!(store.import_inbox(&lease, 9)?, 1);
     inspector.execute_batch("DROP TRIGGER reject_end;")?;
     store.finish_run(&lease, RunOutcome::Succeeded, 10)?;
@@ -411,9 +413,15 @@ fn timer_occurrences_enter_the_inbox_once_across_restarts() -> TestResult {
     assert_eq!(reopened.import_inbox(&run, 16)?, 3);
     let history = reopened.events("fixture-session", 0)?;
     assert_eq!(history[2].kind, EventKind::Timer);
-    assert_eq!(history[2].message_id.as_deref(), Some("fixture-reminder:10"));
+    assert_eq!(
+        history[2].message_id.as_deref(),
+        Some("fixture-reminder:10")
+    );
     assert_eq!(history[3].kind, EventKind::Timer);
-    assert_eq!(history[3].message_id.as_deref(), Some("fixture-reminder:15"));
+    assert_eq!(
+        history[3].message_id.as_deref(),
+        Some("fixture-reminder:15")
+    );
     assert_eq!(
         reopened.payload(&history[3].payload_digest)?,
         b"review request"

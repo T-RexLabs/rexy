@@ -76,7 +76,7 @@ The local CLI exposes session admission, message intake, worker operation, lifec
 
 The coordinator passes a versioned observation to a separately built verifier executable. The request includes goal ID, contract digest, evidence schema, and observed values. The response includes a verdict, check IDs, and a bounded diagnostic. Reject unknown fields or versions where their meaning affects the verdict. Enforce process timeout and output limits. A crash, invalid response, mismatched digest, or absent evidence yields NeedsReview and an error event.
 
-One example Bend contract must have an approved law, its proof, a pass fixture, and a fail fixture. Build and check it with the pinned Bend version. A formal checker proves a rule over its declared inputs. Connect the executable rule to observed values collected by Rust. The contract approval record must be stored outside the candidate extension's write path. The rule and evidence schema must be reviewed together.
+The Bend assertion test has laws and proofs for pass, fail, and review. Run `bash scripts/check-bend.sh` with the pinned Bend version to build the checker and verify observations collected by an independent Rust host. A formal checker proves a rule over its declared inputs. The contract approval record must be stored outside the candidate extension's write path. Review the rule and evidence schema together.
 
 Bend documents `LAWS.bend`, `PROOF.bend`, and `bend PROOF.bend --verdict`. Its proof guarantee applies to Bend semantics. It does not prove the Rust evidence collector or external API. The first implementation records that boundary in its verification result.
 
