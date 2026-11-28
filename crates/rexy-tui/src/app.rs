@@ -1892,6 +1892,7 @@ impl App {
                     connection.send(Call::SessionCatalog)?;
                 }
             }
+            Action::NewSession => self.new_session(connection)?,
             Action::Extensions => connection.send(Call::ExtensionCatalog)?,
             Action::Workspace => self.show_workspace = self.info.is_some(),
             Action::SwitchWorkspace | Action::Attach => {
@@ -2018,7 +2019,7 @@ impl App {
     }
 
     pub(crate) fn update_ui(&mut self, columns: u16, rows: u16) {
-        self.composer_width = crate::view::composer_width(columns);
+        self.composer_width = crate::view::composer_width(columns, self.ui.max_width);
         self.ui.update(State {
             workspace: self.info.as_ref().map(|info| info.workspace.clone()),
             session: self.session.clone(),
@@ -2295,6 +2296,31 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_session_from_the_palette_keeps_the_previous_session_draft() -> io::Result<()> {
+        let (connection, requests) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.open_reply("saved".into(), &connection)?;
+        assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+
+        app.composer = Composer::at_end("Unsent in saved session".into());
+        app.palette = Some(Palette::default());
+        app.input(Input::Paste("new session".into()), &connection)?;
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        let Ok(Call::Open { session }) = requests.try_recv() else {
+            return Err(io::Error::other("New session did not request an open"));
+        };
+        assert_ne!(session, "saved");
+        app.open_reply(session, &connection)?;
+        assert!(app.composer.text.is_empty());
+        app.open_reply("saved".into(), &connection)?;
+        assert_eq!(app.composer.text, "Unsent in saved session");
+        Ok(())
+    }
 
     #[test]
     fn enter_sends_to_the_open_session_during_history_restore() -> io::Result<()> {

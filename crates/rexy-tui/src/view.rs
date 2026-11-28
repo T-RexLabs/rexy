@@ -3,7 +3,7 @@ use crate::{
     app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase, Picker},
     composer::{Composer, WrapLayout},
     models::Picker as ModelPicker,
-    ui::{ModelAlignment, Panel, Placement, UserAlignment},
+    ui::{ModelAlignment, Panel, Placement, Ui, UserAlignment},
 };
 use chrono::{DateTime, Local, NaiveDate};
 use ratatui::{
@@ -48,8 +48,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     }
     let auxiliary =
         app.edits.visible || app.commands.visible || app.show_workspace || app.result.is_some();
-    let area = centered(outer, COLUMN_WIDTH);
-    let editor = Editor::new(&app.composer, composer_width(outer.width));
+    let area = conversation_area(outer, app.ui.max_width);
+    let editor = Editor::new(&app.composer, inset_row(area).width);
     let editor_rows = editor.height(area.height);
     let header_rows = if outer.height >= 15 { 2 } else { 1 };
     let scene = Rect {
@@ -211,8 +211,12 @@ pub(crate) fn centered(area: Rect, limit: u16) -> Rect {
     }
 }
 
-pub(crate) fn composer_width(columns: u16) -> u16 {
-    inset_row(centered(Rect::new(0, 0, columns, 1), COLUMN_WIDTH)).width
+fn conversation_area(outer: Rect, max_width: Option<u16>) -> Rect {
+    centered(outer, max_width.unwrap_or(COLUMN_WIDTH))
+}
+
+pub(crate) fn composer_width(columns: u16, max_width: Option<u16>) -> u16 {
+    inset_row(conversation_area(Rect::new(0, 0, columns, 1), max_width)).width
 }
 
 pub(crate) fn review_areas(area: Rect) -> Option<[Rect; 3]> {
@@ -911,13 +915,8 @@ struct TranscriptBlock {
 }
 
 impl TranscriptBlock {
-    fn new(
-        lines: Vec<Line<'static>>,
-        kind: LineKind,
-        area: Rect,
-        alignment: UserAlignment,
-    ) -> Self {
-        let user = matches!(kind, LineKind::User).then_some(alignment);
+    fn new(lines: Vec<Line<'static>>, kind: LineKind, area: Rect, ui: &Ui) -> Self {
+        let user = matches!(kind, LineKind::User).then_some(ui.user_alignment);
         let padding = usize::from(user.is_some() && area.height >= 12);
         let style = match kind {
             LineKind::User => Style::new().fg(SURFACE_TEXT),
@@ -933,7 +932,7 @@ impl TranscriptBlock {
             .style(style)
             .alignment(text_alignment)
             .wrap(Wrap { trim: false });
-        let width = transcript_width(kind, area);
+        let width = transcript_width(kind, area, ui.max_width);
         let rows = paragraph.line_count(width);
         Self {
             paragraph,
@@ -976,10 +975,10 @@ impl TranscriptBlock {
     }
 }
 
-fn transcript_width(kind: LineKind, area: Rect) -> u16 {
+fn transcript_width(kind: LineKind, area: Rect, max_width: Option<u16>) -> u16 {
     let width = inset_row(area).width;
     if matches!(kind, LineKind::Assistant) {
-        width.min(REPLY_WIDTH)
+        width.min(max_width.unwrap_or(REPLY_WIDTH))
     } else {
         width
     }
@@ -1040,8 +1039,11 @@ fn transcript_blocks(
     } else {
         app.scroll_through
     };
-    let width = usize::from(transcript_width(LineKind::Assistant, area));
-    let alignment = app.ui.user_alignment;
+    let width = usize::from(transcript_width(
+        LineKind::Assistant,
+        area,
+        app.ui.max_width,
+    ));
     let today = Local::now().date_naive();
     let mut messages: Vec<_> = app
         .transcript
@@ -1089,7 +1091,7 @@ fn transcript_blocks(
             }
             TranscriptEntry::Activity(text) => (LineKind::Tool, tool_rows(&text)),
         };
-        (sequence, TranscriptBlock::new(lines, kind, area, alignment))
+        (sequence, TranscriptBlock::new(lines, kind, area, &app.ui))
     });
     let draft = app
         .draft
@@ -1099,7 +1101,7 @@ fn transcript_blocks(
             let lines = draft.markdown.lines(width);
             (
                 i64::MAX,
-                TranscriptBlock::new(lines, LineKind::Assistant, area, alignment),
+                TranscriptBlock::new(lines, LineKind::Assistant, area, &app.ui),
             )
         });
     let queued = app
@@ -1115,7 +1117,7 @@ fn transcript_blocks(
             );
             (
                 i64::MAX,
-                TranscriptBlock::new(preview, LineKind::Tool, area, alignment),
+                TranscriptBlock::new(preview, LineKind::Tool, area, &app.ui),
             )
         });
     blocks.chain(draft).chain(queued)
@@ -2046,7 +2048,7 @@ mod tests {
             text_rows("A user message"),
             LineKind::User,
             Rect::new(0, 0, 40, 20),
-            UserAlignment::Left,
+            &Ui::default(),
         );
         let skip = block.height() - 1;
         terminal.draw(|frame| block.draw(frame, frame.area(), skip, false))?;
@@ -2227,6 +2229,42 @@ mod tests {
             rows[composer + 1].contains("▏  Write a follow-up"),
             "{display}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn layout_width_controls_reply_and_composer_wrapping() -> io::Result<()> {
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        let reply = format!("Reply start {}reply end", "word ".repeat(30));
+        let prompt = format!("Prompt start {}prompt end", "word ".repeat(35));
+        app.composer = Composer::at_end(prompt.clone());
+        app.transcript.push(TranscriptLine::message(
+            1,
+            1,
+            LineKind::Assistant,
+            reply.clone(),
+            MessageMetadata::default(),
+        ));
+
+        let default = screen(&app, 220, 25)?;
+        assert!(!default.contains(&reply));
+        assert!(!default.contains(&prompt));
+        assert!(default.contains("reply end") && default.contains("prompt end"));
+
+        app.ui.max_width = Some(u16::MAX);
+        let full = screen(&app, 220, 25)?;
+        assert!(full.contains(&reply) && full.contains(&prompt));
+        assert_eq!(composer_width(220, app.ui.max_width), 212);
+
+        app.ui.max_width = Some(80);
+        let capped = screen(&app, 220, 25)?;
+        let composer_x = capped.lines().find_map(|row| row.find('▏'));
+        assert_eq!(composer_x, Some(70));
+        assert_eq!(composer_width(220, app.ui.max_width), 76);
+        assert_eq!(composer_width(60, app.ui.max_width), 54);
+        assert!(!capped.contains(&reply) && !capped.contains(&prompt));
+        assert!(capped.contains("reply end") && capped.contains("prompt end"));
         Ok(())
     }
 

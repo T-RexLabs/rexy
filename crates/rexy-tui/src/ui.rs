@@ -21,11 +21,25 @@ pub(crate) struct Ui {
     script: Option<Script>,
     snapshot: Option<State>,
     pub(crate) panel: Option<Panel>,
+    pub(crate) max_width: Option<u16>,
     pub(crate) user_alignment: UserAlignment,
     pub(crate) model_alignment: ModelAlignment,
     pub(crate) tools: ToolVisibility,
     pub(crate) activity_notices: bool,
     pub(crate) error: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LayoutSettings {
+    max_width: Option<WidthValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WidthValue {
+    Columns(u16),
+    Keyword(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -64,6 +78,7 @@ impl Default for Ui {
             script: None,
             snapshot: None,
             panel: None,
+            max_width: None,
             user_alignment: UserAlignment::default(),
             model_alignment: ModelAlignment::default(),
             tools: ToolVisibility::default(),
@@ -74,6 +89,7 @@ impl Default for Ui {
 }
 
 struct Script {
+    max_width: Option<u16>,
     transcript: TranscriptSettings,
     composer: ComposerSettings,
     engine: Engine,
@@ -134,6 +150,7 @@ impl Ui {
         };
         match Script::load(path) {
             Ok(script) => Self {
+                max_width: script.max_width,
                 user_alignment: script.transcript.user_alignment,
                 model_alignment: script.composer.model_alignment,
                 tools: script.transcript.tools,
@@ -225,6 +242,17 @@ impl Script {
     fn from_source(source: &[u8], path: &Path) -> mlua::Result<Self> {
         let engine = Engine::new()?;
         let config: Table = engine.lua().unpack(engine.evaluate_value(source, path)?)?;
+        let layout: Option<LayoutSettings> = engine.lua().from_value(config.get("layout")?)?;
+        let max_width = match layout.and_then(|layout| layout.max_width) {
+            None => None,
+            Some(WidthValue::Columns(columns @ 12..)) => Some(columns),
+            Some(WidthValue::Keyword(value)) if value == "full" => Some(u16::MAX),
+            _ => {
+                return Err(mlua::Error::runtime(
+                    "Set layout.max_width to 12–65535 columns or 'full'",
+                ))
+            }
+        };
         let transcript: Option<TranscriptSettings> =
             engine.lua().from_value(config.get("transcript")?)?;
         let composer: Option<ComposerSettings> =
@@ -274,6 +302,7 @@ impl Script {
             }
         }
         Ok(Self {
+            max_width,
             transcript: transcript.unwrap_or_default(),
             composer: composer.unwrap_or_default(),
             engine,
@@ -403,6 +432,31 @@ mod tests {
             script.update(&state, None)?.map(|panel| panel.lines),
             Some(vec!["1".into()])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn loads_default_capped_and_full_width_layouts() -> mlua::Result<()> {
+        let path = Path::new("ui.lua");
+        for (source, width) in [
+            ("return {}", None),
+            ("return { layout = { max_width = 120 } }", Some(120)),
+            ("return { layout = { max_width = 'full' } }", Some(u16::MAX)),
+        ] {
+            assert_eq!(
+                Script::from_source(source.as_bytes(), path)?.max_width,
+                width
+            );
+        }
+        for source in [
+            "return { layout = { max_width = 0 } }",
+            "return { layout = { max_width = 'wide' } }",
+        ] {
+            assert!(
+                Script::from_source(source.as_bytes(), path).is_err(),
+                "{source}"
+            );
+        }
         Ok(())
     }
 

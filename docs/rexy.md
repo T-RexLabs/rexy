@@ -113,6 +113,8 @@ The server keeps a separate database for each canonical workspace path. The defa
 
 Rexy saves unsent prompts locally under `drafts` in the state directory. Reopen the same workspace and session to recover the prompt and cursor position.
 
+Press Ctrl+P and select **New session** to start a conversation in the same workspace. You can also use `/new-session`.
+
 Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy connects to the new server before releasing the old connection. The new server loads user settings. To allow a project's `.rexy/config.lua`, start Rexy for that directory with `--workspace-config`. In attached mode, use `/attach ENDPOINT` to connect to another running workspace server.
 
 Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
@@ -141,6 +143,7 @@ Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use
 
 ```lua
 return {
+  layout = { max_width = "full" },
   transcript = {
     user_alignment = "right",
     tools = "summary",
@@ -170,6 +173,8 @@ return {
   end,
 }
 ```
+
+Set `layout.max_width` to `"full"` to use the terminal width with the usual edge padding. Set it to a number of columns, such as `120`, to cap the width of the conversation and composer. Replies wrap within that width. Omit the setting to use the default 176-column layout and 132-column reply wrap.
 
 User messages align to the left by default. Set `transcript.user_alignment` to `"right"` to place them on the right. The setting applies to sent messages in the transcript. Set `transcript.tools` to `"summary"`, `"expanded"`, or `"hidden"` for the startup tool view. Set `transcript.activity_notices` to `false` to start with routine notices hidden. Palette changes apply until Rexy exits. Restart Rexy to load Lua changes.
 

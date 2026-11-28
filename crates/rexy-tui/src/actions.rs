@@ -5,6 +5,7 @@ use rexy_protocol::Call;
 pub(crate) enum Action {
     Models,
     Sessions,
+    NewSession,
     History,
     Context,
     Queue,
@@ -61,6 +62,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         action: Sessions,
         name: "sessions",
         description: "Open the session picker",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::NewSession,
+        name: "new-session",
+        description: "Start a session in this workspace",
         arguments: None,
     },
     Builtin {
@@ -227,6 +234,7 @@ impl From<&Builtin> for Entry {
         let (title, group, shortcut) = match builtin.action {
             Action::Models => ("Switch model", "Session", Some("Ctrl+L")),
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
+            Action::NewSession => ("New session", "Session", Some("Ctrl+N")),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
             Action::Context => ("Inspect model context", "Session", None),
             Action::Queue => ("Manage queued prompts", "Session", Some("Ctrl+G")),
@@ -285,7 +293,7 @@ impl Priority {
         };
         entries.sort_by_key(|entry| match entry.name.as_str() {
             name if name == suggested => 0,
-            "models" | "sessions" => 1,
+            "models" | "sessions" | "new-session" => 1,
             "workspace" | "extensions" | "memory" | "activity" | "history" | "context"
             | "queue" => 2,
             "pause" | "resume" => 4,
