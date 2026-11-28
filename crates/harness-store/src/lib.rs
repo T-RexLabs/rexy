@@ -9,6 +9,7 @@ mod activations;
 mod admission;
 mod attempts;
 mod children;
+mod conversation_forks;
 mod goals;
 mod history;
 mod memory;

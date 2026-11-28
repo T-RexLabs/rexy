@@ -140,6 +140,8 @@ fn modal_rows(app: &App) -> usize {
                 .map_or(2, |choices| choices.models.len().clamp(2, 7))
                 + 5
         }
+    } else if app.search.is_some() {
+        app.transcript.len().clamp(4, 11) + 3
     } else if let Some(picker) = &app.picker {
         if picker.rename.is_some() {
             5
@@ -186,6 +188,8 @@ fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
         palette_view(frame, app, palette, menu);
     } else if let Some(picker) = &app.models {
         model_view(frame, app, picker, menu);
+    } else if let Some(search) = &app.search {
+        history_view(frame, app, search, menu);
     } else if let Some(picker) = &app.picker {
         picker_view(frame, picker, app, menu);
     } else if let Some(position) = app.activity.position {
@@ -262,6 +266,49 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, menu: Menu) {
         (&palette.query, "Search commands"),
         lines,
         &hint,
+    );
+}
+
+fn history_view(frame: &mut Frame, app: &App, search: &crate::history::Search, menu: Menu) {
+    let matches = search.matches(&app.transcript, app.searchable_through());
+    let count = matches.clone().count();
+    let rows = menu.rows().saturating_sub(menu.search_rows());
+    let assistant = matches
+        .clone()
+        .nth(search.position)
+        .is_some_and(|line| matches!(line.kind, LineKind::Assistant));
+    let lines = if count == 0 {
+        vec![Line::styled("No matching messages", muted())]
+    } else {
+        menu_entries(
+            matches.map(|line| {
+                let role = if matches!(line.kind, LineKind::Assistant) {
+                    "Rexy"
+                } else {
+                    "You"
+                };
+                (
+                    search.preview(&line.text).trim().into(),
+                    format!("{role}  #{}", line.sequence),
+                )
+            }),
+            search.position,
+            rows,
+            menu.width(),
+        )
+    };
+    let action = if assistant {
+        "Enter Jump  Ctrl+B Fork"
+    } else {
+        "Enter Jump"
+    };
+    search_menu(
+        frame,
+        menu,
+        "Conversation history",
+        (&search.query, "Find a message"),
+        lines,
+        &list_hint(count, search.position, rows, action),
     );
 }
 
@@ -822,14 +869,22 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
     }
     let total = blocks
         .iter()
-        .map(|block| block.height() + 1)
+        .map(|(_, block)| block.height() + 1)
         .sum::<usize>()
         .saturating_sub(1);
-    let mut skip = total
-        .saturating_sub(usize::from(area.height))
-        .saturating_sub(app.scroll);
+    let bottom = total.saturating_sub(usize::from(area.height));
+    let mut skip = if let Some(jump) = &app.jump {
+        let start = blocks
+            .iter()
+            .take_while(|(sequence, _)| *sequence != jump.sequence)
+            .map(|(_, block)| block.height() + 1)
+            .sum::<usize>();
+        start.saturating_add_signed(jump.offset).min(bottom)
+    } else {
+        bottom.saturating_sub(app.scroll)
+    };
     let mut remaining = area;
-    for block in blocks {
+    for (_, block) in blocks {
         let height = block.height();
         if skip > height {
             skip -= height + 1;
@@ -997,9 +1052,10 @@ fn tool_rows(text: &str) -> Vec<Line<'static>> {
     text_rows(&format!("└─  {indented}"))
 }
 
-fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
+fn transcript_blocks(app: &App, area: Rect) -> Vec<(i64, TranscriptBlock)> {
     let boundary = app.conversation.as_ref().map(|view| view.source_through);
-    let through = if app.scroll == 0 {
+    let following = app.scroll == 0 && app.jump.is_none();
+    let through = if following {
         i64::MAX
     } else {
         app.scroll_through
@@ -1049,15 +1105,16 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
         },
     ));
     messages.sort_by_key(|(anchor, sequence, _)| (*anchor, *sequence));
-    let mut blocks: Vec<_> = messages.into_iter().map(|(_, _, block)| block).collect();
-    if app.scroll == 0 {
+    let mut blocks: Vec<_> = messages
+        .into_iter()
+        .map(|(_, sequence, block)| (sequence, block))
+        .collect();
+    if following {
         if let Some(draft) = &app.draft {
             let lines = draft.markdown.lines(width);
-            blocks.push(TranscriptBlock::new(
-                lines,
-                LineKind::Assistant,
-                area,
-                alignment,
+            blocks.push((
+                i64::MAX,
+                TranscriptBlock::new(lines, LineKind::Assistant, area, alignment),
             ));
         }
         if let Some(view) = app.conversation.as_ref().filter(|view| view.waiting > 0) {
@@ -1067,11 +1124,9 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
                     .iter()
                     .map(|text| Line::raw(single_line(text))),
             );
-            blocks.push(TranscriptBlock::new(
-                preview,
-                LineKind::Tool,
-                area,
-                alignment,
+            blocks.push((
+                i64::MAX,
+                TranscriptBlock::new(preview, LineKind::Tool, area, alignment),
             ));
         }
     }
@@ -1363,6 +1418,8 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         }
     } else if app.slash.is_some() {
         "↑↓ Move  Tab Fill"
+    } else if app.jump.is_some() {
+        "PgUp/PgDn Scroll  Esc Latest"
     } else if app.phase == Phase::Disconnected {
         if app.mode == ConnectionMode::Attached {
             "Ctrl+R Reconnect  Ctrl+Q Quit"

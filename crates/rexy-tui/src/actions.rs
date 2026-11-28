@@ -5,6 +5,8 @@ use rexy_protocol::Call;
 pub(crate) enum Action {
     Models,
     Sessions,
+    History,
+    Context,
     Extensions,
     Workspace,
     SwitchWorkspace,
@@ -58,6 +60,18 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         action: Sessions,
         name: "sessions",
         description: "Open the session picker",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::History,
+        name: "history",
+        description: "Find a message or branch from a reply",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::Context,
+        name: "context",
+        description: "Inspect the latest saved model context",
         arguments: None,
     },
     Builtin {
@@ -206,6 +220,8 @@ impl From<&Builtin> for Entry {
         let (title, group, shortcut) = match builtin.action {
             Action::Models => ("Switch model", "Session", Some("Ctrl+L")),
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
+            Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
+            Action::Context => ("Inspect model context", "Session", None),
             Pause => ("Pause response", "Session", Some("Ctrl+C")),
             Resume => ("Resume response", "Session", Some("Ctrl+R")),
             Tag => ("Add session tag", "Session", None),
@@ -262,7 +278,7 @@ impl Priority {
         entries.sort_by_key(|entry| match entry.name.as_str() {
             name if name == suggested => 0,
             "models" | "sessions" => 1,
-            "workspace" | "extensions" | "memory" | "activity" => 2,
+            "workspace" | "extensions" | "memory" | "activity" | "history" | "context" => 2,
             "pause" | "resume" => 4,
             _ => 3,
         });

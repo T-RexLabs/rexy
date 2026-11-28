@@ -125,6 +125,23 @@ pub struct Event {
     pub action_id: Option<String>,
 }
 
+impl Event {
+    pub(crate) fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            sequence: row.get(0)?,
+            schema_version: row.get(1)?,
+            run_id: row.get(2)?,
+            kind: EventKind::read(row, 3)?,
+            actor: row.get(4)?,
+            message_id: row.get(5)?,
+            at_ms: row.get(6)?,
+            payload_digest: row.get(7)?,
+            goal_id: row.get(8)?,
+            action_id: row.get(9)?,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RunEvent<'a> {
     pub kind: &'static str,
@@ -274,20 +291,7 @@ impl Store {
                     goal_id, action_id
              FROM events WHERE session_id = ?1 AND sequence > ?2 ORDER BY sequence LIMIT ?3",
         )?;
-        let rows = statement.query_map(params![session, after, limit], |row| {
-            Ok(Event {
-                sequence: row.get(0)?,
-                schema_version: row.get(1)?,
-                run_id: row.get(2)?,
-                kind: EventKind::read(row, 3)?,
-                actor: row.get(4)?,
-                message_id: row.get(5)?,
-                at_ms: row.get(6)?,
-                payload_digest: row.get(7)?,
-                goal_id: row.get(8)?,
-                action_id: row.get(9)?,
-            })
-        })?;
+        let rows = statement.query_map(params![session, after, limit], Event::read)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -325,7 +329,9 @@ pub(crate) fn append_session_event(
     Ok(transaction.query_row(
         "INSERT INTO events (session_id, sequence, schema_version, run_id, kind, at_ms,
                              payload_digest, actor, goal_id, action_id)
-         SELECT ?1, COALESCE(MAX(sequence), 0) + 1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+         SELECT ?1, COALESCE(MAX(sequence),
+             (SELECT through_sequence FROM conversation_forks WHERE session_id = ?1), 0) + 1,
+             1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
          FROM events WHERE session_id = ?1 RETURNING sequence",
         params![
             session,

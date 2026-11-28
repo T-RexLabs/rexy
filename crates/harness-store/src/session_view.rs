@@ -100,13 +100,19 @@ impl Store {
     ) -> Result<ConversationView, Error> {
         let transaction = self.connection.unchecked_transaction()?;
         let source_through = transaction.query_row(
-            "SELECT COALESCE(MAX(source_through), 0) FROM model_turns
-             WHERE session_id = ?1 AND input_sequence <= ?2",
+            "SELECT MAX(COALESCE(MAX(source_through), 0),
+                 COALESCE((SELECT MIN(through_sequence, ?2) FROM conversation_forks
+                           WHERE session_id = ?1), 0))
+             FROM model_turns WHERE session_id = ?1 AND input_sequence <= ?2",
             params![session, through],
             |row| row.get(0),
         )?;
         let mut reply_query = transaction.prepare(
-            "SELECT output_sequence, source_through FROM model_turns
+            "SELECT t.output_sequence, t.source_through FROM conversation_prefix prefix
+             JOIN model_turns t ON t.session_id = prefix.origin_session AND t.output_sequence = prefix.sequence
+             WHERE prefix.session_id = ?1 AND prefix.sequence > ?2 AND prefix.sequence <= ?3
+             UNION ALL
+             SELECT output_sequence, source_through FROM model_turns
              WHERE session_id = ?1 AND output_sequence > ?2 AND output_sequence <= ?3",
         )?;
         let replies = reply_query

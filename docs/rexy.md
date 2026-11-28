@@ -92,6 +92,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+P | Open or close the searchable command palette. |
 | Ctrl+L | Open the model picker. |
 | Ctrl+T | Open activity for the current session. |
+| Ctrl+F | Search messages in the current conversation. |
 | Ctrl+N | Start a new session. Use it from the composer or session picker. |
 | Tab | Fill in the selected slash command. |
 | Ctrl+S | Search and open sessions in the current workspace. Use Ctrl+E in the picker to rename the highlighted session. |
@@ -109,6 +110,10 @@ Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy
 Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
 
 The command palette and the model, session, and activity pickers open over the conversation. On small terminals they use the full conversation area. Slash commands and file suggestions appear directly above the composer.
+
+Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter to jump to a result, then use Page Up or Page Down to read around it. Esc returns to the latest reply. Select a saved reply and press Ctrl+B to fork into a new session in the same workspace. The fork inherits the conversation through that reply and starts with fresh tool approvals, actions, and the workspace's default model. Its next model request includes the inherited messages that fit within the context limit.
+
+Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider.
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 

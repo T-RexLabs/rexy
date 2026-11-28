@@ -8,6 +8,7 @@ mod commands;
 mod composer;
 mod connection;
 mod edits;
+mod history;
 mod markdown;
 mod models;
 mod references;

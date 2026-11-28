@@ -133,6 +133,11 @@ impl Store {
             map_context,
         )?;
         let mut prior = prior_rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let unused = available
+            - u32::try_from(prior.len()).map_err(|_| Error::InvalidInput("context limit"))?;
+        if unused > 0 {
+            prior.extend(self.inherited_context(session, unused, bytes_per_record)?);
+        }
         prior.extend(next);
         prior.sort_unstable_by_key(|record| record.sequence);
         Ok(prior)

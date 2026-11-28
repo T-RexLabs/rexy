@@ -131,6 +131,22 @@ pub enum Call {
         /// Display title.
         title: String,
     },
+    /// Start a separate session from an earlier saved reply in this workspace.
+    #[serde(rename = "session.fork")]
+    SessionFork {
+        /// Session that contains the reply.
+        session: String,
+        /// Saved reply sequence.
+        through: i64,
+        /// Stable ID for the new session, reused when retrying the request.
+        target: String,
+    },
+    /// Inspect the most recent saved model request in a session.
+    #[serde(rename = "session.context")]
+    SessionContext {
+        /// Owned session identifier.
+        session: String,
+    },
     /// List models and the selection for a session.
     #[serde(rename = "model.catalog")]
     ModelCatalog {
@@ -430,6 +446,34 @@ pub struct EventPage {
     pub commands: Vec<CommandSummary>,
     /// Recent edit requests for this session, including all pending edits.
     pub edits: Vec<EditSummary>,
+}
+
+/// Context recorded for the latest model request.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ContextReport {
+    /// Sequence of the saved model request.
+    pub request: i64,
+    /// Requested model ID.
+    pub model: String,
+    /// Number of retrieved memory items.
+    pub memory: usize,
+    /// Maximum output tokens requested from the provider.
+    pub output_limit: u32,
+    /// Measured input tokens, if returned by the provider.
+    pub input_tokens: Option<u32>,
+    /// Committed event records supplied in the request.
+    pub records: Vec<ContextRecord>,
+}
+
+/// An event included in the saved model context.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ContextRecord {
+    /// Event sequence within the conversation.
+    pub sequence: i64,
+    /// Type of event.
+    pub kind: String,
+    /// Whether the context included only a prefix of the event payload.
+    pub truncated: bool,
 }
 
 /// Activity reported with a page of conversation events.

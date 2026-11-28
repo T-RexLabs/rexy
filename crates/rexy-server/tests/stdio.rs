@@ -1,8 +1,8 @@
 //! Verifies durable session behavior through the real server process.
 
 use rexy_protocol::{
-    read_frame, write_frame, ActivityItem, Call, Event, EventItem, EventPage, Reply, ReplyBody,
-    ToolOutcome, WorkStep, JSON_RPC, VERSION,
+    read_frame, write_frame, ActivityItem, Call, ContextReport, Event, EventItem, EventPage, Reply,
+    ReplyBody, ToolOutcome, WorkStep, JSON_RPC, VERSION,
 };
 use serde_json::{json, Value};
 use std::{
@@ -142,6 +142,101 @@ fn ended(events: &[Event]) -> bool {
     events
         .iter()
         .any(|event| matches!(event.item, EventItem::Ended))
+}
+
+#[test]
+fn forks_keep_only_the_selected_conversation_and_consume_own_messages() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("main")?;
+    server.send("main", "one", "Keep this prompt")?;
+    let (cursor, first) = server.until("main", 0, |_, events| ended(events))?;
+    let kept_prompt = first
+        .iter()
+        .find(|event| matches!(event.item, EventItem::User { .. }))
+        .ok_or("missing first user prompt")?
+        .sequence;
+    let kept_reply = first
+        .iter()
+        .find(|event| matches!(event.item, EventItem::Assistant { .. }))
+        .ok_or("missing first reply")?
+        .sequence;
+    server.send("main", "two", "Exclude this later prompt")?;
+    server.until("main", cursor, |_, events| ended(events))?;
+    let fork = Call::SessionFork {
+        session: "main".into(),
+        through: kept_reply,
+        target: "branch".into(),
+    };
+    let invalid = Call::SessionFork {
+        session: "main".into(),
+        through: kept_prompt,
+        target: "invalid".into(),
+    };
+    assert!(matches!(server.reply(&invalid)?, ReplyBody::Failure { .. }));
+    server.call(&fork)?;
+    server.call(&fork)?;
+    drop(server);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let branch = server.history("branch", 0)?;
+    assert_eq!(branch.through, kept_reply);
+    assert_eq!(branch.title.as_deref(), Some("Fork of main"));
+    assert_eq!(
+        branch
+            .events
+            .iter()
+            .map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        [kept_prompt, kept_reply]
+    );
+    assert!(branch.edits.is_empty() && branch.commands.is_empty());
+    assert_eq!(
+        branch
+            .conversation
+            .ok_or("missing conversation view")?
+            .waiting,
+        0
+    );
+    let context = Call::SessionContext {
+        session: "branch".into(),
+    };
+    assert!(server.call(&context)?.is_null());
+
+    server.send("branch", "one", "A separate follow-up")?;
+    let (_, followup) = server.until("branch", kept_reply, |_, events| ended(events))?;
+    let own_prompt = followup
+        .iter()
+        .find(|event| matches!(event.item, EventItem::User { .. }))
+        .ok_or("missing branch prompt")?
+        .sequence;
+    assert!(own_prompt > kept_reply);
+    let report: ContextReport = serde_json::from_value(server.call(&context)?)?;
+    assert_eq!(
+        report
+            .records
+            .iter()
+            .map(|record| record.sequence)
+            .collect::<Vec<_>>(),
+        [kept_prompt, kept_reply, own_prompt]
+    );
+    assert_eq!(report.records[0].kind, "message");
+    assert_eq!(report.records[1].kind, "model_output");
+    assert!(report.request > own_prompt);
+
+    server.call(&Call::SessionFork {
+        session: "branch".into(),
+        through: kept_reply,
+        target: "another-branch".into(),
+    })?;
+    assert_eq!(server.history("another-branch", 0)?.through, kept_reply);
+    let mut elsewhere = Server::in_workspace(root.path(), "elsewhere", 0, &[])?;
+    assert!(matches!(elsewhere.reply(&fork)?, ReplyBody::Failure { .. }));
+    assert!(matches!(
+        elsewhere.reply(&context)?,
+        ReplyBody::Failure { .. }
+    ));
+    Ok(())
 }
 
 #[test]

@@ -5,6 +5,7 @@ use crate::{
     composer::{self, Composer},
     connection::{Connection, Notice},
     edits::{Action as EditAction, Edits},
+    history::{Jump, Search},
     models,
     references::{self, Target},
     ui::{State, Ui},
@@ -38,6 +39,8 @@ pub(crate) struct App {
     pub(crate) error: Option<String>,
     pub(crate) scroll: usize,
     pub(crate) scroll_through: i64,
+    pub(crate) jump: Option<Jump>,
+    pub(crate) search: Option<Search>,
     pub(crate) title: Option<String>,
     pub(crate) conversation: Option<rexy_protocol::Conversation>,
     pub(crate) result: Option<ResultView>,
@@ -231,6 +234,8 @@ impl App {
             error: None,
             scroll: 0,
             scroll_through: 0,
+            jump: None,
+            search: None,
             command_draft: None,
             return_palette: None,
             return_result: None,
@@ -291,6 +296,7 @@ impl App {
         self.palette = None;
         self.slash = None;
         self.models = None;
+        self.search = None;
         self.references = None;
         self.reference_target = None;
     }
@@ -323,7 +329,7 @@ impl App {
                         self.unanswered.remove(&Unanswered::History);
                         self.disconnected();
                     }
-                    Call::Open { .. } => {
+                    Call::Open { .. } | Call::SessionFork { .. } => {
                         self.unanswered.remove(&Unanswered::Open);
                     }
                     Call::List | Call::SessionCatalog => {
@@ -410,6 +416,10 @@ impl App {
                 self.reference_reply(&prefix, serde_json::from_value(result)?);
             }
             Call::Open { session } => self.open_reply(session, connection)?,
+            Call::SessionFork { target, .. } => self.open_reply(target, connection)?,
+            Call::SessionContext { session } => {
+                self.context_reply(&session, result)?;
+            }
             Call::SessionRename { session, .. } => self.rename_reply(&session, &result),
             Call::ModelCatalog { session } => {
                 self.unanswered.remove(&Unanswered::ModelCatalog);
@@ -423,16 +433,7 @@ impl App {
             Call::ModelSelect { session, model } => {
                 self.model_select_reply(&session, model, &result);
             }
-            Call::Send { .. } => {
-                self.unanswered.remove(&Unanswered::Send);
-                self.composer = Composer::default();
-                self.pending_send = None;
-                self.scroll = 0;
-                if !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
-                    self.phase = Phase::Queued;
-                }
-                self.refresh(connection)?;
-            }
+            Call::Send { .. } => self.send_reply(connection)?,
             Call::Events { .. } => {
                 self.unanswered.remove(&Unanswered::History);
                 let page: EventPage = serde_json::from_value(result)?;
@@ -467,6 +468,26 @@ impl App {
             | Call::MemorySave { .. }
             | Call::MemoryForget { .. }
             | Call::MemoryShare { .. }) => self.memory_reply(call, result)?,
+        }
+        Ok(())
+    }
+
+    fn send_reply(&mut self, connection: &Connection) -> io::Result<()> {
+        self.unanswered.remove(&Unanswered::Send);
+        self.composer = Composer::default();
+        self.pending_send = None;
+        self.scroll = 0;
+        self.jump = None;
+        if !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
+            self.phase = Phase::Queued;
+        }
+        self.refresh(connection)
+    }
+
+    fn context_reply(&mut self, session: &str, result: Value) -> io::Result<()> {
+        if self.session.as_deref() == Some(session) && !self.has_surface() {
+            let report: Option<rexy_protocol::ContextReport> = serde_json::from_value(result)?;
+            self.show_result("Model context", context_text(report));
         }
         Ok(())
     }
@@ -624,6 +645,8 @@ impl App {
         self.models = None;
         self.cursor = 0;
         self.scroll_through = 0;
+        self.jump = None;
+        self.search = None;
         self.transcript.clear();
         self.references = None;
         self.reference_target = None;
@@ -876,6 +899,12 @@ impl App {
     pub(crate) fn input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
         match input {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
+            Input::Paste(text) if self.search.is_some() => {
+                if let Some(search) = &mut self.search {
+                    search.insert(&text);
+                }
+                Ok(false)
+            }
             Input::Paste(text) if self.picker.is_some() => {
                 if let Some(picker) = &mut self.picker {
                     if !self.unanswered.contains(&Unanswered::Rename) {
@@ -919,6 +948,14 @@ impl App {
         }
         if composer::is_word_erase(key) {
             self.erase_active_word();
+            return Ok(false);
+        }
+        if self.search.is_some() {
+            self.search_key(key, connection)?;
+            if key.code == KeyCode::Esc && self.search.is_none() {
+                self.palette = self.return_palette.take();
+                self.refresh_slash();
+            }
             return Ok(false);
         }
         if self.activity.position.is_some() {
@@ -998,6 +1035,10 @@ impl App {
     }
 
     fn erase_active_word(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.erase_word();
+            return;
+        }
         if self.activity.position.is_some()
             || self.edits.visible
             || self.commands.visible
@@ -1117,6 +1158,7 @@ impl App {
 
     fn has_surface(&self) -> bool {
         self.picker.is_some()
+            || self.search.is_some()
             || self.result.is_some()
             || self.models.is_some()
             || self.palette.is_some()
@@ -1124,6 +1166,82 @@ impl App {
             || self.show_workspace
             || self.edits.visible
             || self.commands.visible
+    }
+
+    fn show_search(&mut self) {
+        if self.session.is_some() {
+            self.slash = None;
+            self.search = Some(Search::default());
+        }
+    }
+
+    pub(crate) fn searchable_through(&self) -> i64 {
+        self.conversation
+            .as_ref()
+            .map_or(i64::MAX, |view| view.source_through)
+    }
+
+    fn search_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        if self.unanswered.contains(&Unanswered::Open) {
+            return Ok(());
+        }
+        let through = self.searchable_through();
+        let Some(search) = &mut self.search else {
+            return Ok(());
+        };
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('b') {
+            let reply = search
+                .matches(&self.transcript, through)
+                .nth(search.position);
+            if let Some(line) = reply.filter(|line| matches!(line.kind, LineKind::Assistant)) {
+                if let Some(session) = self.session.clone() {
+                    let target = format!("session-{}", identifier(8)?);
+                    connection.send(Call::SessionFork {
+                        session,
+                        through: line.sequence,
+                        target,
+                    })?;
+                    self.error = None;
+                    self.unanswered.insert(Unanswered::Open);
+                }
+            }
+            return Ok(());
+        }
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return Ok(());
+        }
+        match key.code {
+            KeyCode::Esc => self.search = None,
+            KeyCode::Enter => {
+                let selected = search
+                    .matches(&self.transcript, through)
+                    .nth(search.position);
+                if let Some(line) = selected {
+                    self.jump = Some(Jump {
+                        sequence: line.sequence,
+                        offset: 0,
+                    });
+                    self.scroll_through = self.cursor;
+                    self.scroll = 0;
+                    self.search = None;
+                    self.return_palette = None;
+                    self.status = None;
+                }
+            }
+            _ => {
+                let count = match key.code {
+                    KeyCode::Down | KeyCode::PageDown => {
+                        search.matches(&self.transcript, through).count()
+                    }
+                    _ => 0,
+                };
+                search.key(key.code, count);
+            }
+        }
+        Ok(())
     }
 
     fn command_action(&self, action: CommandAction, connection: &Connection) -> io::Result<()> {
@@ -1190,6 +1308,7 @@ impl App {
                 });
             }
             KeyCode::Char('l') => self.show_models(connection)?,
+            KeyCode::Char('f') => self.show_search(),
             KeyCode::Char('n') => self.new_session(connection)?,
             KeyCode::Char('s') => {
                 self.run_builtin("sessions", "", connection)?;
@@ -1286,7 +1405,7 @@ impl App {
                     || self.unanswered.contains(&Unanswered::List)
                     || matches!(
                         entry.name.as_str(),
-                        "extensions" | "memory" | "shared" | "read-shared"
+                        "extensions" | "memory" | "shared" | "read-shared" | "context"
                     )
                 {
                     self.return_palette = palette;
@@ -1440,6 +1559,12 @@ impl App {
         self.status = None;
         match command.action {
             Action::Models => self.show_models(connection)?,
+            Action::History => self.show_search(),
+            Action::Context => {
+                if let Some(session) = self.session.clone() {
+                    connection.send(Call::SessionContext { session })?;
+                }
+            }
             Action::Sessions => {
                 if !self.unanswered.contains(&Unanswered::List)
                     && !self.unanswered.contains(&Unanswered::Send)
@@ -1700,13 +1825,27 @@ impl App {
             KeyCode::F(2) if self.session.is_some() => self.commands.open(),
             KeyCode::F(3) if self.session.is_some() => self.edits.open(),
             KeyCode::PageUp => {
-                if self.scroll == 0 {
-                    self.scroll_through = self.cursor;
+                if let Some(jump) = &mut self.jump {
+                    jump.offset = jump.offset.saturating_sub(8);
+                } else {
+                    if self.scroll == 0 {
+                        self.scroll_through = self.cursor;
+                    }
+                    self.scroll = self.scroll.saturating_add(8);
                 }
-                self.scroll = self.scroll.saturating_add(8);
+            }
+            KeyCode::PageDown => {
+                if let Some(jump) = &mut self.jump {
+                    jump.offset = jump.offset.saturating_add(8);
+                } else {
+                    self.scroll = self.scroll.saturating_sub(8);
+                }
             }
             KeyCode::Esc if self.command_draft.is_some() => self.restore_command_draft(),
-            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(8),
+            KeyCode::Esc if self.jump.is_some() => {
+                self.jump = None;
+                self.scroll = 0;
+            }
             _ if self.unanswered.contains(&Unanswered::Send) => {}
             KeyCode::Enter
                 if key
@@ -1821,6 +1960,33 @@ pub(crate) fn clean(text: &str) -> String {
             ch => Some(ch),
         })
         .collect()
+}
+
+fn context_text(report: Option<rexy_protocol::ContextReport>) -> String {
+    let Some(report) = report else {
+        return "No model request has been saved in this session.".into();
+    };
+    let mut text = format!(
+        "Request #{} · {}\n{} history records · {} memory entries\n",
+        report.request,
+        report.model,
+        report.records.len(),
+        report.memory
+    );
+    if let Some(tokens) = report.input_tokens {
+        let _ = writeln!(text, "{tokens} input tokens");
+    }
+    let _ = writeln!(text, "{} max output tokens\n", report.output_limit);
+    for record in report.records {
+        let note = if record.truncated { " · clipped" } else { "" };
+        let kind = match record.kind.as_str() {
+            "message" => "user".into(),
+            "model_output" => "model output".into(),
+            other => other.replace('_', " "),
+        };
+        let _ = writeln!(text, "#{}  {kind}{note}", record.sequence);
+    }
+    text
 }
 
 fn identifier(length: usize) -> io::Result<String> {

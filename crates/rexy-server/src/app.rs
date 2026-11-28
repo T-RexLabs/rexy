@@ -5,9 +5,9 @@ use crate::{
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
-    read_frame, write_frame, Call, Event, EventItem, EventPage, Generation, RemoteError, Reply,
-    ReplyBody, Request, ServerInfo, SessionSummary, SharedMessage, ToolOutcome, JSON_RPC,
-    MAX_MESSAGE_BYTES, VERSION,
+    read_frame, write_frame, Call, ContextRecord, ContextReport, Event, EventItem, EventPage,
+    Generation, RemoteError, Reply, ReplyBody, Request, ServerInfo, SessionSummary, SharedMessage,
+    ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -197,6 +197,12 @@ impl Server {
             Call::References { prefix } => self.references(&prefix),
             Call::ExtensionCatalog => encode(self.workspace.extensions.catalog()),
             Call::Open { session } => self.open(&session),
+            Call::SessionFork {
+                session,
+                through,
+                target,
+            } => self.fork(&session, through, &target),
+            Call::SessionContext { session } => self.context(&session),
             Call::SessionRename { session, title } => {
                 self.require_owner(&session)?;
                 self.store.rename_session(&session, ACTOR, &title).map_err(
@@ -411,6 +417,62 @@ impl Server {
         Ok(json!({ "session": session, "created": created }))
     }
 
+    fn fork(&mut self, source: &str, through: i64, target: &str) -> Result<Value, RemoteError> {
+        require_id(source)?;
+        require_id(target)?;
+        self.store
+            .fork_conversation(ACTOR, source, through, target)
+            .map_err(|error| store_error(&error))?;
+        crate::pin_tools(&mut self.store, target, &self.workspace.extensions)
+            .map_err(|error| store_error(&error))?;
+        Ok(json!({ "session": target }))
+    }
+
+    fn context(&self, session: &str) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        let turn = self
+            .store
+            .latest_model_turn(session)
+            .map_err(|error| store_error(&error))?;
+        let Some(turn) = turn else {
+            return Ok(Value::Null);
+        };
+        let saved = self
+            .store
+            .event_payload(session, turn.input_sequence)
+            .map_err(|error| store_error(&error))?;
+        let request: model::Request = serde_json::from_slice(&saved)
+            .map_err(|_| rpc_error(-32603, "Invalid stored model request"))?;
+
+        let input_tokens = if let Some(output) = turn.output_sequence {
+            let saved = self
+                .store
+                .event_payload(session, output)
+                .map_err(|error| store_error(&error))?;
+            let response: model::Response = serde_json::from_slice(&saved)
+                .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
+            Some(response.usage.input_tokens).filter(|tokens| *tokens > 0)
+        } else {
+            None
+        };
+        encode(ContextReport {
+            request: turn.input_sequence,
+            model: request.selection.model,
+            memory: request.memory.len(),
+            output_limit: request.max_output_tokens,
+            input_tokens,
+            records: request
+                .messages
+                .into_iter()
+                .map(|message| ContextRecord {
+                    sequence: message.sequence,
+                    kind: message.kind,
+                    truncated: message.truncated,
+                })
+                .collect(),
+        })
+    }
+
     fn memory_search(&self, query: &str) -> Result<Value, RemoteError> {
         let scope = MemoryScope {
             actor: ACTOR,
@@ -518,15 +580,21 @@ impl Server {
             .store
             .event_cursor(session)
             .map_err(|error| store_error(&error))?;
+        let boundary = boundary.max(
+            self.store
+                .fork_boundary(session)
+                .map_err(|error| store_error(&error))?
+                .unwrap_or_default(),
+        );
         let mut after = 0;
         let mut messages = Vec::new();
         let mut bytes = 0_usize;
         for _ in 0..64 {
-            let page = self
-                .store
-                .events_page(session, after, 128)
-                .map_err(|error| store_error(&error))?;
-            for event in page.iter().take_while(|event| event.sequence <= boundary) {
+            let page = self.conversation_events(session, after, 128)?;
+            for (_, event) in page
+                .iter()
+                .take_while(|(_, event)| event.sequence <= boundary)
+            {
                 after = event.sequence;
                 if !matches!(event.kind, EventKind::Message | EventKind::ModelOutput) {
                     continue;
@@ -634,11 +702,8 @@ impl Server {
             return Err(rpc_error(-32602, "Event cursor must be nonnegative"));
         }
         let draft = self.drafts.get(session);
-        let page = self
-            .store
-            .events_page(session, after, PAGE_SIZE)
-            .map_err(|error| store_error(&error))?;
-        let through = page.last().map_or(after, |event| event.sequence);
+        let page = self.conversation_events(session, after, PAGE_SIZE)?;
+        let through = page.last().map_or(after, |(_, event)| event.sequence);
         let more = page.len() >= PAGE_SIZE as usize;
         let paused = self
             .store
@@ -657,11 +722,15 @@ impl Server {
         };
         let mut events = Vec::new();
         let mut records = Vec::new();
-        for event in page {
-            let projected = self.project(session, &event)?;
+        for (origin, event) in page {
+            let source = origin.as_deref().unwrap_or(session);
+            let projected = self.project(source, &event)?;
             let item = projected.as_ref().map(|event| &event.item);
-            if let Some(record) = crate::activity::project(&self.store, session, &event, item)? {
-                records.push(record);
+            if origin.is_none() {
+                if let Some(record) = crate::activity::project(&self.store, session, &event, item)?
+                {
+                    records.push(record);
+                }
             }
             events.extend(projected);
         }
@@ -712,6 +781,31 @@ impl Server {
                 .list(session)
                 .map_err(|error| edit_error(&error))?,
         })
+    }
+
+    fn conversation_events(
+        &self,
+        session: &str,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<(Option<String>, harness_store::Event)>, RemoteError> {
+        let prefix = self
+            .store
+            .inherited_conversation_page(session, after, limit)
+            .map_err(|error| store_error(&error))?;
+        let consumed = u32::try_from(prefix.len()).unwrap_or(limit);
+        let mut events: Vec<_> = prefix
+            .into_iter()
+            .map(|(origin, event)| (Some(origin), event))
+            .collect();
+        if consumed < limit {
+            let own = self
+                .store
+                .events_page(session, after, limit - consumed)
+                .map_err(|error| store_error(&error))?;
+            events.extend(own.into_iter().map(|event| (None, event)));
+        }
+        Ok(events)
     }
 
     fn project(
