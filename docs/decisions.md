@@ -33,3 +33,9 @@ Exercise the boundary with a host that registers a tool, a collector, and a cont
 Rexy is a host application in the same Rust workspace. The TUI starts a local child process and communicates through versioned JSON-RPC frames on its standard input and output. The server assembles the model and worker. It projects the shared harness event history for display and uses the original sequence as the replay cursor. This keeps the client independent of the database and provider APIs.
 
 Schema 14 adds a session pause record. The scheduler filters paused sessions and the active worker checks the record at model and tool boundaries. Resuming clears the pause and queues work in one transaction. Existing sessions start with no pause record. Model requests run outside database write transactions.
+
+## Tool authority for ordinary turns
+
+Hosts can pin tool names and versions for an owned session. The worker advertises those tools in the exact saved model request. A tool proposal identifies a name. The worker derives the turn identity and owner from trusted state. The gateway commits the dispatch and releases its write transaction before calling the adapter.
+
+Schema 15 adds session tool pins and lets the existing action ledger refer to a model input sequence. Existing goal actions retain their identity and attempt. Turn actions use the same lease and outcome audit events. The host can reconcile an interrupted action by its original ID. Legacy model requests keep their existing representation when the session has no turn tools.

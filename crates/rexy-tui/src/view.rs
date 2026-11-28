@@ -1,5 +1,5 @@
 use crate::{
-    app::{clean, App, Phase, Picker},
+    app::{clean, App, LineKind, Phase, Picker},
     composer::Composer,
 };
 use ratatui::{
@@ -132,14 +132,19 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
         .transcript
         .iter()
         .map(|entry| {
-            let (name, style) = if entry.user {
-                ("You", accent())
-            } else {
-                ("Rexy", Style::new().add_modifier(Modifier::BOLD))
-            };
             let text = clean(&entry.text);
-            let mut lines = vec![Line::styled(name, style)];
-            lines.extend(text.split('\n').map(|line| Line::raw(line.to_owned())));
+            let mut lines = match entry.kind {
+                LineKind::Tool => vec![Line::styled(text, muted())],
+                LineKind::User | LineKind::Assistant => {
+                    let heading = match entry.kind {
+                        LineKind::User => Line::styled("You", accent()),
+                        _ => Line::styled("Rexy", Style::new().add_modifier(Modifier::BOLD)),
+                    };
+                    let mut lines = vec![heading];
+                    lines.extend(text.split('\n').map(|line| Line::raw(line.to_owned())));
+                    lines
+                }
+            };
             lines.push(Line::raw(""));
             let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
             let height = paragraph.line_count(body.width);
@@ -394,12 +399,12 @@ mod tests {
         app.phase = Phase::Ready;
         for _ in 0..20 {
             app.transcript.push(TranscriptLine {
-                user: true,
+                kind: LineKind::User,
                 text: "Earlier request".into(),
             });
         }
         app.transcript.push(TranscriptLine {
-            user: false,
+            kind: LineKind::Assistant,
             text: "This is the latest reply.".into(),
         });
         let display = screen(&app, 44, 13)?;

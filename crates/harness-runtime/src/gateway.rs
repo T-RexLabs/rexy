@@ -4,6 +4,11 @@ use harness_store::{Action, ActionIntent, ActionOutcome, ActionStart, GoalStatus
 use serde_json::{json, Value};
 use std::fmt;
 
+mod turn;
+
+pub(crate) use turn::TurnGrant;
+pub use turn::{TurnContext, TurnTool};
+
 const MAX_PAYLOAD_BYTES: usize = 65_536;
 
 pub use harness_store::ToolPin as Capability;
@@ -144,6 +149,7 @@ pub enum Error {
 #[derive(Default)]
 pub struct Gateway<'a> {
     tools: Vec<Box<dyn Tool + 'a>>,
+    turn_tools: Vec<Box<dyn TurnTool + 'a>>,
 }
 
 impl<'a> Gateway<'a> {
@@ -238,7 +244,9 @@ impl<'a> Gateway<'a> {
             store,
         };
         let outcome = tool.execute(&context, &call.arguments);
-        let saved = record_outcome(store, lease, call.id, outcome, clock())?;
+        let saved = record_outcome(outcome, |record| {
+            store.record_action_outcome(lease, call.id, record, clock())
+        })?;
         store.finish_cancellations(lease, clock())?;
         Ok(saved)
     }
@@ -287,7 +295,9 @@ impl<'a> Gateway<'a> {
                 .find_tool(capability)
                 .and_then(|tool| tool.reconcile(&context))
                 .unwrap_or(Outcome::Unknown("no_confirmed_outcome"));
-            recovered.push(record_outcome(store, lease, &action.id, outcome, clock())?);
+            recovered.push(record_outcome(outcome, |record| {
+                store.record_action_outcome(lease, &action.id, record, clock())
+            })?);
         }
         store.finish_cancellations(lease, clock())?;
         Ok(recovered)
@@ -307,13 +317,10 @@ impl<'a> Gateway<'a> {
     }
 }
 
-fn record_outcome(
-    store: &mut Store,
-    lease: &Lease,
-    id: &str,
+fn record_outcome<T>(
     outcome: Outcome,
-    now_ms: i64,
-) -> Result<Action, Error> {
+    persist: impl FnOnce(ActionOutcome<'_>) -> Result<T, harness_store::Error>,
+) -> Result<T, Error> {
     let bytes;
     let recorded = match outcome {
         Outcome::Succeeded(output) => {
@@ -333,5 +340,5 @@ fn record_outcome(
             ActionOutcome::Unknown(&bytes)
         }
     };
-    Ok(store.record_action_outcome(lease, id, recorded, now_ms)?)
+    Ok(persist(recorded)?)
 }

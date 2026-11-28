@@ -6,6 +6,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+cap-fs-ext = "=4.0.3"
+cap-std = "=4.0.3"
 clap = { version = "4.5.28", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 harness-runtime = { path = "../harness-runtime" }
 harness-store = { path = "../harness-store" }

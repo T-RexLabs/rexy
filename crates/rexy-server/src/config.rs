@@ -1,3 +1,4 @@
+use crate::workspace::Workspace;
 use clap::Parser;
 use harness_runtime::model::{self, OpenAi, Provider};
 use rexy_protocol::{ServerInfo, VERSION};
@@ -29,6 +30,7 @@ pub(crate) struct Args {
 
 pub(crate) struct Config {
     pub(crate) database: PathBuf,
+    pub(crate) workspace: Workspace,
     pub(crate) info: ServerInfo,
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) provider: Box<dyn Provider + Send>,
@@ -68,6 +70,7 @@ impl Args {
         };
         Ok(Config {
             database,
+            workspace: Workspace::open(&workspace)?,
             info,
             run_budget_ms: self.offline_run_budget_ms,
             provider,
@@ -142,15 +145,106 @@ impl Provider for Offline {
         }
         Ok(model::Response {
             schema: model::SCHEMA,
-            request_id: format!("offline-{}", message.sequence),
+            request_id: format!(
+                "offline-{}",
+                request
+                    .messages
+                    .last()
+                    .map_or(message.sequence, |entry| entry.sequence)
+            ),
             model: self.selection().model,
-            content: model::Content::Reply {
-                text: format!("Received: {}", message.text),
-            },
+            content: offline_content(request, message),
             usage: model::Usage {
                 input_tokens: 0,
                 output_tokens: 0,
             },
         })
     }
+}
+
+fn offline_content(request: &model::Request, message: &model::Message) -> model::Content {
+    use serde_json::json;
+
+    let text = message.text.trim();
+    let proposal = if let Some(path) = text.strip_prefix(":read ") {
+        ("workspace.read", json!({"path": path.trim()}))
+    } else if let Some(query) = text.strip_prefix(":search ") {
+        (
+            "workspace.search",
+            json!({"path": ".", "query": query.trim()}),
+        )
+    } else if text == ":list" || text.starts_with(":list ") {
+        (
+            "workspace.list",
+            json!({"path": text.strip_prefix(":list ").map_or(".", str::trim)}),
+        )
+    } else {
+        return model::Content::Reply {
+            text: format!("Received: {}", message.text),
+        };
+    };
+
+    if let Some(result) = request.messages.iter().rev().find(|entry| {
+        entry.sequence > message.sequence
+            && matches!(entry.kind.as_str(), "tool_result" | "tool_rejected")
+    }) {
+        return model::Content::Reply {
+            text: offline_tool_reply(result),
+        };
+    }
+    if !request
+        .turn_tools
+        .iter()
+        .any(|tool| tool.name == proposal.0)
+    {
+        return model::Content::Reply {
+            text: "Workspace tools are unavailable.".into(),
+        };
+    }
+    model::Content::TurnTools {
+        calls: vec![model::TurnProposal {
+            name: proposal.0.into(),
+            arguments: proposal.1,
+        }],
+    }
+}
+
+fn offline_tool_reply(message: &model::Message) -> String {
+    let Ok(result) = serde_json::from_str::<serde_json::Value>(&message.text) else {
+        return "The workspace result could not be read.".into();
+    };
+    if let Some(code) = result["code"].as_str() {
+        let detail = match code {
+            "invalid_workspace_path" | "workspace_path_unavailable" => {
+                "That path is unavailable in this workspace."
+            }
+            "workspace_file_too_large" => "The file exceeds the workspace read limit.",
+            "workspace_file_not_text" => "The file is not supported text.",
+            "workspace_read_interrupted" => "The workspace read was interrupted.",
+            _ => "The workspace tool rejected the request.",
+        };
+        return detail.into();
+    }
+    let Some(items) = result["items"].as_array() else {
+        return "The workspace result could not be read.".into();
+    };
+    if items.is_empty() {
+        return "No results.".into();
+    }
+
+    let mut lines = Vec::new();
+    for item in items {
+        if let Some(path) = item["path"].as_str() {
+            if let (Some(number), Some(text)) = (item["line"].as_u64(), item["text"].as_str()) {
+                lines.push(format!("{path}:{number}  {text}"));
+            } else {
+                let suffix = if item["directory"] == true { "/" } else { "" };
+                lines.push(format!("{path}{suffix}"));
+            }
+        }
+    }
+    if result["truncated"] == true {
+        lines.push("Results limited.".into());
+    }
+    lines.join("\n")
 }

@@ -1,0 +1,505 @@
+//! Bounded read access through a directory handle selected by the host.
+
+#[cfg(unix)]
+use cap_fs_ext::OpenOptionsSyncExt;
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, Metadata, OpenOptions},
+};
+use serde::Serialize;
+use std::{
+    io::{self, Read},
+    path::Path,
+};
+
+const MAX_DEPTH: usize = 24;
+const MAX_PATH_BYTES: usize = 512;
+const MAX_FILE_BYTES: usize = 1024 * 1024;
+const MAX_SEARCH_BYTES: usize = 8 * MAX_FILE_BYTES;
+const MAX_SCAN_ENTRIES: usize = 4_096;
+const MAX_LIST_ITEMS: usize = 40;
+const MAX_READ_LINES: usize = 40;
+const MAX_SEARCH_HITS: usize = 16;
+const MAX_LINE_BYTES: usize = 320;
+
+pub(crate) struct Workspace {
+    root: Dir,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Error {
+    InvalidPath,
+    Unavailable,
+    FileTooLarge,
+    NotText,
+    Interrupted,
+}
+
+impl Error {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::InvalidPath => "invalid_workspace_path",
+            Self::Unavailable => "workspace_path_unavailable",
+            Self::FileTooLarge => "workspace_file_too_large",
+            Self::NotText => "workspace_file_not_text",
+            Self::Interrupted => "workspace_read_interrupted",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Page<T> {
+    pub(crate) items: Vec<T>,
+    pub(crate) truncated: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Entry {
+    pub(crate) path: String,
+    pub(crate) directory: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Excerpt {
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    pub(crate) text: String,
+}
+
+impl Workspace {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        if path.parent().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "select a workspace directory below the filesystem root",
+            ));
+        }
+        let root = Dir::open_ambient_dir(path, ambient_authority())?;
+        Ok(Self { root })
+    }
+
+    pub(crate) fn list(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Page<Entry>, Error> {
+        let directory = self.directory(path, stop)?;
+        let mut truncated = false;
+        let mut items = Vec::new();
+        let mut entries = directory.entries().map_err(|_| Error::Unavailable)?;
+        for entry in entries.by_ref().take(MAX_SCAN_ENTRIES) {
+            if stop() {
+                return Err(Error::Interrupted);
+            }
+            if let Some(entry) = entry
+                .ok()
+                .and_then(|entry| visible_entry(&directory, path, &entry))
+            {
+                if items.len() == MAX_LIST_ITEMS {
+                    truncated = true;
+                    break;
+                }
+                items.push(entry);
+            }
+        }
+        truncated |= entries.next().is_some();
+        items.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        Ok(Page { items, truncated })
+    }
+
+    pub(crate) fn read(
+        &self,
+        path: &str,
+        first: usize,
+        count: usize,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Page<Excerpt>, Error> {
+        let (parent, name) = split_file(path)?;
+        let directory = self.directory(parent, stop)?;
+        require_visible_name(&directory, name, stop)?;
+        let text = read_text(&directory, name, stop)?;
+        let mut lines = text.lines().enumerate().skip(first.saturating_sub(1));
+        let mut items = Vec::new();
+        let mut truncated = false;
+        for (number, line) in lines.by_ref().take(count.min(MAX_READ_LINES)) {
+            if stop() {
+                return Err(Error::Interrupted);
+            }
+            let (text, clipped) = excerpt(line, 0);
+            truncated |= clipped;
+            items.push(Excerpt {
+                path: path.into(),
+                line: number + 1,
+                text,
+            });
+        }
+        truncated |= lines.next().is_some();
+        Ok(Page { items, truncated })
+    }
+
+    pub(crate) fn search(
+        &self,
+        path: &str,
+        query: &str,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Page<Excerpt>, Error> {
+        let directory = self.directory(path, stop)?;
+        let mut search = Search {
+            query,
+            items: Vec::new(),
+            entries: 0,
+            bytes: 0,
+            truncated: false,
+            stop,
+        };
+        search.walk(&directory, path)?;
+        Ok(Page {
+            items: search.items,
+            truncated: search.truncated,
+        })
+    }
+
+    fn directory(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Dir, Error> {
+        if path == "." {
+            return self.root.try_clone().map_err(|_| Error::Unavailable);
+        }
+        if !valid_path(path) {
+            return Err(Error::InvalidPath);
+        }
+        let mut directory = self.root.try_clone().map_err(|_| Error::Unavailable)?;
+        for name in path.split('/') {
+            require_visible_name(&directory, name, stop)?;
+            directory = open_directory(&directory, name)?;
+        }
+        Ok(directory)
+    }
+}
+
+struct Search<'a, F> {
+    query: &'a str,
+    items: Vec<Excerpt>,
+    entries: usize,
+    bytes: usize,
+    truncated: bool,
+    stop: &'a F,
+}
+
+impl<F: Fn() -> bool> Search<'_, F> {
+    fn walk(&mut self, directory: &Dir, path: &str) -> Result<(), Error> {
+        for entry in directory.entries().map_err(|_| Error::Unavailable)? {
+            if (self.stop)() {
+                return Err(Error::Interrupted);
+            }
+            if self.entries == MAX_SCAN_ENTRIES
+                || self.bytes >= MAX_SEARCH_BYTES
+                || self.items.len() == MAX_SEARCH_HITS
+            {
+                self.truncated = true;
+                break;
+            }
+            self.entries += 1;
+            let Ok(entry) = entry else { continue };
+            let Some(visible) = visible_entry(directory, path, &entry) else {
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if visible.directory {
+                if let Ok(child) = open_directory(directory, name) {
+                    self.walk(&child, &visible.path)?;
+                }
+            } else {
+                self.file(directory, name, &visible.path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn file(&mut self, directory: &Dir, name: &str, path: &str) -> Result<(), Error> {
+        let text = match read_text(directory, name, self.stop) {
+            Ok(text) => text,
+            Err(Error::Interrupted) => return Err(Error::Interrupted),
+            Err(Error::FileTooLarge) => {
+                self.truncated = true;
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
+        };
+        self.bytes += text.len();
+        for (number, line) in text.lines().enumerate() {
+            if (self.stop)() {
+                return Err(Error::Interrupted);
+            }
+            if let Some(at) = line.find(self.query) {
+                if self.items.len() == MAX_SEARCH_HITS {
+                    self.truncated = true;
+                    return Ok(());
+                }
+                let (text, clipped) = excerpt(line, at);
+                self.truncated |= clipped;
+                self.items.push(Excerpt {
+                    path: path.into(),
+                    line: number + 1,
+                    text,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn valid_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_PATH_BYTES
+        && path.split('/').count() <= MAX_DEPTH
+        && path.split('/').all(allowed_name)
+}
+
+fn allowed_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, ':' | '\\' | '~'))
+    {
+        return false;
+    }
+    let lower = name.to_uppercase().to_lowercase();
+    let before_dot = lower.split('.').next().unwrap_or_default();
+    let dos_device = matches!(
+        before_dot,
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) || (before_dot.starts_with("com") || before_dot.starts_with("lpt"))
+        && before_dot[3..].chars().count() == 1
+        && before_dot[3..]
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '¹' | '²' | '³'));
+    if dos_device
+        || matches!(lower.as_str(), ".env" | ".envrc")
+        || lower.starts_with(".env.")
+        || lower.starts_with(".env-")
+    {
+        return false;
+    }
+    let private_name = matches!(
+        lower.as_str(),
+        ".aws"
+            | ".codex"
+            | ".docker"
+            | ".git"
+            | ".git-credentials"
+            | ".gnupg"
+            | ".kube"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".ssh"
+            | "credentials"
+            | "credentials.json"
+            | "secrets.json"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "id_dsa"
+            | "id_ecdsa"
+            | "id_ed25519"
+            | "id_rsa"
+    );
+    let private_extension = Path::new(&lower).extension().is_some_and(|extension| {
+        ["env", "pem", "key", "p12", "pfx"]
+            .iter()
+            .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    });
+    let rexy_state = (lower.starts_with("offline-") || lower.starts_with("workspace-"))
+        && lower.split_once('-').is_some_and(|(_, suffix)| {
+            suffix.len() >= 72
+                && suffix.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit)
+                && suffix[64..].starts_with(".sqlite3")
+        });
+    !(private_name || private_extension || rexy_state)
+}
+
+fn split_file(path: &str) -> Result<(&str, &str), Error> {
+    if !valid_path(path) {
+        return Err(Error::InvalidPath);
+    }
+    Ok(path.rsplit_once('/').unwrap_or((".", path)))
+}
+
+// Use the name returned by the filesystem. This prevents alternate spellings
+// on case- and normalization-insensitive volumes from bypassing exclusions.
+fn require_visible_name(parent: &Dir, name: &str, stop: &impl Fn() -> bool) -> Result<(), Error> {
+    for entry in parent
+        .entries()
+        .map_err(|_| Error::Unavailable)?
+        .take(MAX_SCAN_ENTRIES)
+    {
+        if stop() {
+            return Err(Error::Interrupted);
+        }
+        if entry.is_ok_and(|entry| entry.file_name() == name) {
+            return Ok(());
+        }
+    }
+    Err(Error::Unavailable)
+}
+
+fn plain(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use cap_fs_ext::OsMetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    !metadata.is_symlink()
+}
+
+fn open_directory(parent: &Dir, name: &str) -> Result<Dir, Error> {
+    let directory = parent
+        .open_dir_nofollow(name)
+        .map_err(|_| Error::Unavailable)?;
+    let metadata = directory.dir_metadata().map_err(|_| Error::Unavailable)?;
+    if !plain(&metadata) {
+        return Err(Error::Unavailable);
+    }
+    Ok(directory)
+}
+
+fn visible_entry(directory: &Dir, parent: &str, entry: &cap_std::fs::DirEntry) -> Option<Entry> {
+    let name = entry.file_name();
+    let name = name.to_str()?;
+    let path = if parent == "." {
+        name.to_owned()
+    } else {
+        format!("{parent}/{name}")
+    };
+    if !valid_path(&path) {
+        return None;
+    }
+    let metadata = directory.symlink_metadata(name).ok()?;
+    if !plain(&metadata) || !(metadata.is_dir() || metadata.is_file() && metadata.nlink() == 1) {
+        return None;
+    }
+    Some(Entry {
+        path,
+        directory: metadata.is_dir(),
+    })
+}
+
+fn read_text(directory: &Dir, name: &str, stop: &impl Fn() -> bool) -> Result<String, Error> {
+    if stop() {
+        return Err(Error::Interrupted);
+    }
+    // Check the entry before opening, then check the opened handle before reading.
+    let metadata = directory
+        .symlink_metadata(name)
+        .map_err(|_| Error::Unavailable)?;
+    check_regular(&metadata)?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    options.nonblock(true);
+    let mut file = directory
+        .open_with(name, &options)
+        .map_err(|_| Error::Unavailable)?;
+    check_regular(&file.metadata().map_err(|_| Error::Unavailable)?)?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        if stop() {
+            return Err(Error::Interrupted);
+        }
+        let count = file.read(&mut chunk).map_err(|_| Error::Unavailable)?;
+        if count == 0 {
+            break;
+        }
+        if bytes.len() + count > MAX_FILE_BYTES {
+            return Err(Error::FileTooLarge);
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| Error::NotText)?;
+    if text
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        return Err(Error::NotText);
+    }
+    Ok(text)
+}
+
+fn check_regular(metadata: &Metadata) -> Result<(), Error> {
+    if !plain(metadata) || !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(Error::Unavailable);
+    }
+    if metadata.len() > MAX_FILE_BYTES as u64 {
+        return Err(Error::FileTooLarge);
+    }
+    Ok(())
+}
+
+fn excerpt(line: &str, at: usize) -> (String, bool) {
+    let mut begin = at.saturating_sub(MAX_LINE_BYTES / 2);
+    while !line.is_char_boundary(begin) {
+        begin += 1;
+    }
+    let mut end = (begin + MAX_LINE_BYTES).min(line.len());
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    (line[begin..end].to_owned(), begin > 0 || end < line.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_policy_rejects_special_and_private_names() {
+        for name in [
+            ".", "../src", "/file", "src//file", "src/..", "src/.", "a\\b", "src/data:private",
+            ".GiT/config", "src/.ENV", ".env.local", ".aws/profile", ".envrc", "src/id_ed25519",
+            "abs.key", "src/CON.txt", "src/NUL.txt", "file.", "file ",
+            "OFFLIN~1/notes", "workspace-0000000000000000000000000000000000000000000000000000000000000000.sqlite3-wal",
+        ] {
+            assert!(!valid_path(name), "{name}");
+        }
+        assert!(valid_path("src/_example/data.rs"));
+        assert!(valid_path("src/filé"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_deny_links_within_and_outside_the_directory() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        let private = project.join(".ssh");
+        std::fs::create_dir_all(&private)?;
+        std::fs::write(private.join("file"), "private contents")?;
+        std::fs::write(root.path().join("outside"), "outside contents")?;
+        std::os::unix::fs::symlink(".ssh", project.join("shared"))?;
+        std::os::unix::fs::symlink("../outside", project.join("download.txt"))?;
+        std::fs::hard_link(private.join("file"), project.join("copy.txt"))?;
+        let workspace = Workspace::open(&project)?;
+        for alias in ["shared/file", "download.txt", "copy.txt"] {
+            assert!(matches!(
+                workspace.read(alias, 1, 1, &|| false),
+                Err(Error::Unavailable)
+            ));
+        }
+        assert!(workspace
+            .list(".", &|| false)
+            .map_err(to_io)?
+            .items
+            .is_empty());
+        assert!(workspace
+            .search(".", "contents", &|| false)
+            .map_err(to_io)?
+            .items
+            .is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn to_io(error: Error) -> io::Error {
+        io::Error::other(error.code())
+    }
+}

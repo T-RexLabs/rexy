@@ -2,6 +2,8 @@
 
 mod app;
 mod config;
+mod workspace;
+mod workspace_tools;
 
 use clap::Parser;
 use harness_runtime::{
@@ -34,7 +36,10 @@ fn main() -> ExitCode {
 
 fn run(args: config::Args) -> Result<(), Failure> {
     let config = args.resolve()?;
-    let store = Store::open(&config.database)?;
+    let mut store = Store::open(&config.database)?;
+    for session in store.owned_sessions(app::ACTOR)? {
+        store.pin_session_tools(&session, app::ACTOR, &workspace_tools::PINS)?;
+    }
     let mut worker_store = Store::open(&config.database)?;
     let mut limits = Limits {
         context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
@@ -45,12 +50,14 @@ fn run(args: config::Args) -> Result<(), Failure> {
     }
     let worker = Worker::new(limits)?;
     let mut provider = config.provider;
+    let workspace = config.workspace;
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
         .spawn(move || {
             let mut gateway = Gateway::new();
+            workspace_tools::register(&mut gateway, workspace)?;
             while !worker_stop.load(Ordering::Relaxed) {
                 match worker.run_next_until(
                     &mut worker_store,
@@ -68,6 +75,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
                     }
                 }
             }
+            Ok::<(), harness_runtime::gateway::Error>(())
         })?;
     let mut server = app::Server::new(store, config.info, handle.thread().clone());
     let result = server.serve(
@@ -78,7 +86,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
     handle.thread().unpark();
     handle
         .join()
-        .map_err(|_| "worker thread stopped unexpectedly")?;
+        .map_err(|_| "worker thread stopped unexpectedly")??;
     result?;
     Ok(())
 }

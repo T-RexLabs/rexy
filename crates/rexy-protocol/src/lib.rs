@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Read, Write};
 /// JSON-RPC envelope version.
 pub const JSON_RPC: &str = "2.0";
 /// Rexy application protocol version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -167,6 +167,13 @@ pub enum EventItem {
         /// Reply text.
         text: String,
     },
+    /// A workspace tool recorded an outcome.
+    Tool {
+        /// Registered tool name.
+        name: String,
+        /// Recorded result state.
+        outcome: ToolOutcome,
+    },
     /// The worker claimed the session.
     Started,
     /// The worker finished the run.
@@ -176,6 +183,18 @@ pub enum EventItem {
         /// Credential-free reason code.
         reason: String,
     },
+}
+
+/// Outcome of a durable tool dispatch.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    /// The tool returned a result.
+    Succeeded,
+    /// The tool could not complete the action.
+    Failed,
+    /// The server could not determine the action's effect.
+    Unknown,
 }
 
 /// Reads one newline-terminated frame without allocating past the frame limit.

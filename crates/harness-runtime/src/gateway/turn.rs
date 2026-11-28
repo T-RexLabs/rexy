@@ -1,0 +1,170 @@
+use super::{record_outcome, Call, Capability, Error, Gateway, Outcome, MAX_PAYLOAD_BYTES};
+use harness_store::{Lease, Store, TurnAction, TurnActionIntent, TurnActionStart};
+use serde_json::Value;
+
+/// Metadata for a tool acting on behalf of a saved model turn.
+pub struct TurnContext<'a> {
+    /// Durable action ID used to correlate dispatch and recovery.
+    pub action_id: &'a str,
+    /// Session on whose behalf this action runs.
+    pub session: &'a str,
+    /// Durable input sequence of the turn that supplied the action.
+    pub input_sequence: i64,
+    /// Initiating session owner.
+    pub actor: &'a str,
+    /// Worker deadline in Unix milliseconds.
+    pub deadline_ms: i64,
+    store: &'a Store,
+}
+
+impl TurnContext<'_> {
+    /// Returns whether the session owner requested a pause, or the pause state is unavailable.
+    #[must_use]
+    pub fn pause_requested(&self) -> bool {
+        self.store
+            .worker_pause_requested(self.session)
+            .unwrap_or(true)
+    }
+}
+
+/// A host-registered adapter for ordinary model turns.
+pub trait TurnTool {
+    /// Returns the tool name and version.
+    fn capability(&self) -> Capability<'_>;
+
+    /// Describes the tool to the model.
+    fn description(&self) -> &'static str;
+
+    /// Returns the JSON schema advertised for this tool's arguments.
+    fn argument_schema(&self) -> Value;
+
+    /// Checks the arguments before they are recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a credential-free code for invalid input.
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str>;
+
+    /// Executes the action after its dispatch commits.
+    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome;
+
+    /// Observes a previously dispatched action without repeating its effect.
+    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
+        None
+    }
+}
+
+/// Authority selected by the worker from the saved model turn.
+pub(crate) struct TurnGrant<'a> {
+    pub(crate) input_sequence: i64,
+    pub(crate) capability: Capability<'a>,
+}
+
+impl<'a> Gateway<'a> {
+    /// Registers an adapter that acts on behalf of a model turn.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the exact name and version are registered already.
+    pub fn register_turn_tool(&mut self, tool: impl TurnTool + 'a) -> Result<(), Error> {
+        if self.approved_turn_adapter(tool.capability()).is_some() {
+            return Err(Error::DuplicateTool);
+        }
+        self.turn_tools.push(Box::new(tool));
+        Ok(())
+    }
+
+    pub(crate) fn approved_turn_adapter(&self, pin: Capability<'_>) -> Option<&dyn TurnTool> {
+        self.turn_tools
+            .iter()
+            .map(Box::as_ref)
+            .find(|tool| tool.capability() == pin)
+    }
+
+    pub(crate) fn execute_turn_tool(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        grant: &TurnGrant<'_>,
+        call: &Call<'_>,
+        clock: &dyn Fn() -> i64,
+        deadline_ms: i64,
+    ) -> Result<TurnAction, Error> {
+        if grant.capability.name != call.name {
+            return Err(Error::Denied);
+        }
+        let tool = self
+            .turn_tools
+            .iter_mut()
+            .find(|tool| tool.capability() == grant.capability)
+            .ok_or(Error::Unavailable)?;
+        let input = serde_json::to_vec(&call.arguments)?;
+        if input.len() > MAX_PAYLOAD_BYTES {
+            return Err(Error::PayloadLimit);
+        }
+        tool.validate(&call.arguments)
+            .map_err(Error::InvalidArguments)?;
+
+        let actor = store
+            .session_owner(lease.session())?
+            .ok_or(harness_store::Error::GoalUnavailable)?;
+        let intent = TurnActionIntent {
+            id: call.id,
+            input_sequence: grant.input_sequence,
+            actor: &actor,
+            capability: grant.capability,
+            input: &input,
+        };
+        if let TurnActionStart::Existing(action) =
+            store.begin_turn_action(lease, &intent, clock())?
+        {
+            return Ok(action);
+        }
+
+        let context = TurnContext {
+            action_id: call.id,
+            session: lease.session(),
+            input_sequence: grant.input_sequence,
+            actor: &actor,
+            deadline_ms,
+            store,
+        };
+        let outcome = tool.execute(&context, &call.arguments);
+        record_outcome(outcome, |record| {
+            store.record_turn_action_outcome(lease, call.id, record, clock())
+        })
+    }
+
+    pub(crate) fn recover_turn_tools(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        clock: &dyn Fn() -> i64,
+        deadline_ms: i64,
+    ) -> Result<(), Error> {
+        for action in store.interrupted_turn_actions(lease, clock())? {
+            let pin = Capability {
+                name: &action.tool,
+                version: &action.version,
+            };
+            let context = TurnContext {
+                action_id: &action.id,
+                session: lease.session(),
+                input_sequence: action.input_sequence,
+                actor: &action.actor,
+                deadline_ms,
+                store,
+            };
+            let outcome = self
+                .turn_tools
+                .iter_mut()
+                .find(|tool| tool.capability() == pin)
+                .and_then(|tool| tool.reconcile(&context))
+                .unwrap_or(Outcome::Unknown("no_confirmed_outcome"));
+            record_outcome(outcome, |record| {
+                store.record_turn_action_outcome(lease, &action.id, record, clock())
+            })?;
+        }
+        Ok(())
+    }
+}

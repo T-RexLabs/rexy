@@ -1,8 +1,11 @@
 //! Connects durable session history to a provider and the tool gateway.
 
 use crate::{
-    gateway::{self, Call, Capability, Gateway, Grant},
-    model::{self, Content, Message, Proposal, Provider, Request, Response, ToolDefinition},
+    gateway::{self, Call, Capability, Gateway, Grant, TurnGrant},
+    model::{
+        self, Content, Message, Proposal, Provider, Request, Response, ToolDefinition,
+        TurnProposal, TurnToolDefinition,
+    },
 };
 use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store};
 use serde::{de::DeserializeOwned, Serialize};
@@ -199,6 +202,7 @@ impl Worker {
         };
         if !stopping() && !store.worker_pause_requested(lease.session())? {
             gateway.recover_before(store, &lease, clock, Some(deadline))?;
+            gateway.recover_turn_tools(store, &lease, clock, deadline)?;
         }
         let mut run = Run {
             store,
@@ -259,7 +263,11 @@ impl Run<'_, '_> {
             } else {
                 let through = latest.as_ref().map_or(0, |turn| turn.source_through);
                 let followup = latest.as_ref().is_some_and(|turn| turn.followup);
-                let Some((next_through, request)) = self.build_request(through, followup, tools)?
+                let Some(turn_tools) = self.turn_tool_definitions()? else {
+                    return self.suspend(PINNED_TOOL_UNAVAILABLE);
+                };
+                let Some((next_through, request)) =
+                    self.build_request(through, followup, tools, turn_tools)?
                 else {
                     return self.finish();
                 };
@@ -303,6 +311,7 @@ impl Run<'_, '_> {
         through: i64,
         followup: bool,
         tools: Vec<ToolDefinition>,
+        turn_tools: Vec<TurnToolDefinition>,
     ) -> Result<Option<(i64, Request)>, Error> {
         let context = self.store.model_context(
             self.lease.session(),
@@ -335,6 +344,7 @@ impl Run<'_, '_> {
             selection: self.provider.selection(),
             messages,
             tools,
+            turn_tools,
             max_output_tokens: self.tokens_left.min(4_096),
         };
         Ok(Some((next_through, request)))
@@ -360,6 +370,28 @@ impl Run<'_, '_> {
                         arguments: adapter.argument_schema(),
                     });
                 }
+            }
+        }
+        Ok(Some(definitions))
+    }
+
+    fn turn_tool_definitions(&self) -> Result<Option<Vec<TurnToolDefinition>>, Error> {
+        let mut definitions = Vec::new();
+        for tool in self.store.session_tools(self.lease.session())? {
+            let pin = Capability {
+                name: &tool.name,
+                version: &tool.version,
+            };
+            let Some(adapter) = self.gateway.approved_turn_adapter(pin) else {
+                return Ok(None);
+            };
+            if definitions.len() < MAX_TOOL_DEFINITIONS {
+                definitions.push(TurnToolDefinition {
+                    name: tool.name,
+                    version: tool.version,
+                    description: adapter.description().to_owned(),
+                    arguments: adapter.argument_schema(),
+                });
             }
         }
         Ok(Some(definitions))
@@ -483,19 +515,35 @@ impl Run<'_, '_> {
             }
             Content::Limit => (false, Step::Stop("provider_output_limit")),
             Content::Blocked => (false, Step::Stop("provider_blocked")),
-            Content::Tools { calls } if calls.is_empty() => {
-                (false, Step::Stop("empty_tool_response"))
-            }
             Content::Tools { calls } => {
-                if let Some(reason) = self.dispatch_proposals(output, request, calls)? {
-                    if reason != "unknown_action" {
-                        return Ok(Step::Stop(reason));
-                    }
-                    (false, Step::Stop(reason))
-                } else {
-                    (true, Step::Continue)
-                }
+                let stopped = self.dispatch_proposals(output, calls, |run, id, proposal| {
+                    run.dispatch_proposal(id, request, proposal)
+                })?;
+                return self.finish_proposals(turn, stopped);
             }
+            Content::TurnTools { calls } => {
+                let stopped = self.dispatch_proposals(output, calls, |run, id, proposal| {
+                    run.dispatch_turn_proposal(id, request, turn.input_sequence, proposal)
+                })?;
+                return self.finish_proposals(turn, stopped);
+            }
+        };
+        self.store
+            .finish_model_turn(&self.lease, turn.input_sequence, followup, (self.clock)())?;
+        Ok(step)
+    }
+
+    fn finish_proposals(
+        &mut self,
+        turn: &ModelTurn,
+        stopped: Option<&'static str>,
+    ) -> Result<Step, Error> {
+        let (followup, step) = match stopped {
+            Some(reason @ ("unknown_action" | "empty_tool_response")) => {
+                (false, Step::Stop(reason))
+            }
+            Some(reason) => return Ok(Step::Stop(reason)),
+            None => (true, Step::Continue),
         };
         self.store
             .finish_model_turn(&self.lease, turn.input_sequence, followup, (self.clock)())?;
@@ -534,19 +582,27 @@ impl Run<'_, '_> {
         Ok(Step::Continue)
     }
 
-    fn dispatch_proposals(
+    fn dispatch_proposals<T>(
         &mut self,
         output: i64,
-        request: &Request,
-        calls: &[Proposal],
+        calls: &[T],
+        dispatch: impl Fn(&mut Self, &str, &T) -> Result<bool, Error>,
     ) -> Result<Option<&'static str>, Error> {
+        if calls.is_empty() {
+            return Ok(Some("empty_tool_response"));
+        }
         for (index, proposal) in calls.iter().enumerate() {
             if let Some(reason) = self.stop_requested()? {
                 return Ok(Some(reason));
             }
             let id = format!("model:{}:{output}:{index}", self.lease.session());
-            if let Some(prior) = self.store.action(&id)? {
-                if matches!(prior.state, ActionState::Unknown | ActionState::Dispatched) {
+            let prior = self.store.action(&id)?.map(|action| action.state);
+            let prior = match prior {
+                Some(state) => Some(state),
+                None => self.store.turn_action(&id)?.map(|action| action.state),
+            };
+            if let Some(state) = prior {
+                if matches!(state, ActionState::Unknown | ActionState::Dispatched) {
                     return Ok(Some("unknown_action"));
                 }
                 continue;
@@ -561,7 +617,7 @@ impl Run<'_, '_> {
                 return Ok(Some("tool_call_limit"));
             }
             self.tools_left -= 1;
-            if self.dispatch_proposal(&id, request, proposal)? {
+            if dispatch(self, &id, proposal)? {
                 return Ok(Some("unknown_action"));
             }
         }
@@ -603,15 +659,62 @@ impl Run<'_, '_> {
             name: &proposal.name,
             arguments: proposal.arguments.clone(),
         };
-        match self.gateway.execute_before(
+        let result = self.gateway.execute_before(
             self.store,
             &self.lease,
             &grant,
             &call,
             self.clock,
             Some(self.deadline),
-        ) {
-            Ok(action) => Ok(action.state == ActionState::Unknown),
+        );
+        self.resolve_dispatch(id, result.map(|action| action.state))
+    }
+
+    fn dispatch_turn_proposal(
+        &mut self,
+        id: &str,
+        request: &Request,
+        input_sequence: i64,
+        proposal: &TurnProposal,
+    ) -> Result<bool, Error> {
+        let Some(tool) = request
+            .turn_tools
+            .iter()
+            .find(|tool| tool.name == proposal.name)
+        else {
+            self.reject(id, "tool_not_advertised")?;
+            return Ok(false);
+        };
+        let grant = TurnGrant {
+            input_sequence,
+            capability: Capability {
+                name: &tool.name,
+                version: &tool.version,
+            },
+        };
+        let call = Call {
+            id,
+            name: &proposal.name,
+            arguments: proposal.arguments.clone(),
+        };
+        let result = self.gateway.execute_turn_tool(
+            self.store,
+            &self.lease,
+            &grant,
+            &call,
+            self.clock,
+            self.deadline,
+        );
+        self.resolve_dispatch(id, result.map(|action| action.state))
+    }
+
+    fn resolve_dispatch(
+        &mut self,
+        id: &str,
+        result: Result<ActionState, gateway::Error>,
+    ) -> Result<bool, Error> {
+        match result {
+            Ok(state) => Ok(state == ActionState::Unknown),
             Err(error) => {
                 let code = match error {
                     gateway::Error::InvalidArguments(code) => code,

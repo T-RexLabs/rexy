@@ -59,7 +59,7 @@ pub enum ActionOutcome<'a> {
 }
 
 impl<'a> ActionOutcome<'a> {
-    fn parts(self) -> (&'static str, &'a [u8]) {
+    pub(crate) fn parts(self) -> (&'static str, &'a [u8]) {
         match self {
             Self::Succeeded(payload) => ("succeeded", payload),
             Self::Failed(payload) => ("failed", payload),
@@ -133,6 +133,9 @@ impl Store {
             }
             return Ok(ActionStart::Existing(existing));
         }
+        if action_exists(&transaction, intent.id)? {
+            return Err(Error::IdempotencyConflict);
+        }
         if !matches!(goal.status, GoalStatus::Queued | GoalStatus::Running) {
             return Err(Error::GoalInactive);
         }
@@ -197,7 +200,7 @@ impl Store {
         require_lease(&transaction, lease, now_ms)?;
         let sql = format!(
             "SELECT {ACTION_COLUMNS} FROM actions WHERE session_id = ?1 AND state = 'dispatched'
-             AND dispatched_run_id <> ?2 ORDER BY dispatched_run_id, rowid"
+             AND dispatched_run_id <> ?2 AND goal_id IS NOT NULL ORDER BY dispatched_run_id, rowid"
         );
         let mut statement = transaction.prepare(&sql)?;
         let rows = statement.query_map(params![lease.session(), lease.run_id()], map_action)?;
@@ -226,12 +229,7 @@ impl Store {
                 action.session == lease.session() && action.state == ActionState::Dispatched
             })
             .ok_or(Error::NoOutstandingAction)?;
-        let (state, payload) = outcome.parts();
-        let digest = save_payload(&transaction, payload)?;
-        transaction.execute(
-            "UPDATE actions SET state = ?2, result_digest = ?3 WHERE id = ?1",
-            params![id, state, digest],
-        )?;
+        let digest = save_action_result(&transaction, id, outcome)?;
         let closed_for_review = matches!(outcome, ActionOutcome::Unknown(_))
             && transaction.execute(
                 "UPDATE goals SET status = 'needs_review' WHERE id = ?1 AND status = 'active'",
@@ -273,18 +271,11 @@ impl Store {
 }
 
 fn read_action(connection: &rusqlite::Connection, id: &str) -> Result<Option<Action>, Error> {
-    let sql = format!("SELECT {ACTION_COLUMNS} FROM actions WHERE id = ?1");
+    let sql = format!("SELECT {ACTION_COLUMNS} FROM actions WHERE id = ?1 AND goal_id IS NOT NULL");
     Ok(connection.query_row(&sql, [id], map_action).optional()?)
 }
 
 fn map_action(row: &Row<'_>) -> rusqlite::Result<Action> {
-    let state = match row.get_ref(7)?.as_str()? {
-        "dispatched" => ActionState::Dispatched,
-        "succeeded" => ActionState::Succeeded,
-        "failed" => ActionState::Failed,
-        "unknown" => ActionState::Unknown,
-        _ => return Err(rusqlite::Error::InvalidQuery),
-    };
     Ok(Action {
         id: row.get(0)?,
         goal_id: row.get(1)?,
@@ -293,8 +284,40 @@ fn map_action(row: &Row<'_>) -> rusqlite::Result<Action> {
         tool: row.get(4)?,
         tool_version: row.get(5)?,
         input_digest: row.get(6)?,
-        state,
+        state: read_state(row, 7)?,
         result_digest: row.get(8)?,
         attempt: row.get(9)?,
     })
+}
+
+pub(crate) fn read_state(row: &Row<'_>, position: usize) -> rusqlite::Result<ActionState> {
+    match row.get_ref(position)?.as_str()? {
+        "dispatched" => Ok(ActionState::Dispatched),
+        "succeeded" => Ok(ActionState::Succeeded),
+        "failed" => Ok(ActionState::Failed),
+        "unknown" => Ok(ActionState::Unknown),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
+pub(crate) fn action_exists(connection: &rusqlite::Connection, id: &str) -> Result<bool, Error> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM actions WHERE id = ?1)",
+        [id],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn save_action_result(
+    transaction: &rusqlite::Transaction<'_>,
+    id: &str,
+    outcome: ActionOutcome<'_>,
+) -> Result<String, Error> {
+    let (state, payload) = outcome.parts();
+    let digest = save_payload(transaction, payload)?;
+    transaction.execute(
+        "UPDATE actions SET state = ?2, result_digest = ?3 WHERE id = ?1",
+        params![id, state, digest],
+    )?;
+    Ok(digest)
 }

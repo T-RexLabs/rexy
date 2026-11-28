@@ -269,3 +269,104 @@ fn a_crash_during_the_model_call_recovers_the_admitted_message_once() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn workspace_tools_produce_real_references_without_creating_a_goal() -> Result<()> {
+    use harness_store::{ActionState, EventKind, Store};
+    use rexy_protocol::ToolOutcome;
+
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    std::fs::create_dir_all(workspace.join("src"))?;
+    std::fs::write(
+        workspace.join("src/main.rs"),
+        "one\nfind workspace content\n",
+    )?;
+    std::fs::write(workspace.join(".env"), "TEST=private marker\n")?;
+    std::fs::write(workspace.join(".ENVrc"), "private marker\n")?;
+    let outside = root.path().join("outside");
+    std::fs::write(&outside, "private marker\n")?;
+    std::fs::hard_link(outside, workspace.join("hard-link"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../outside", workspace.join("symbolic-link"))?;
+
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("workspace")?;
+    let prompts = [
+        (
+            ":read src/main.rs",
+            "src/main.rs:2  find workspace content",
+            true,
+        ),
+        (
+            ":search find workspace",
+            "src/main.rs:2  find workspace content",
+            true,
+        ),
+        (":list", "src/", true),
+        (":read hard-link", "That path is unavailable", false),
+        (":read .env", "That path is unavailable", false),
+        (":read ../outside", "That path is unavailable", false),
+        (":search private marker", "No results.", true),
+    ];
+    let mut cursor = 0;
+    for (index, (prompt, expected, success)) in prompts.into_iter().enumerate() {
+        server.send("workspace", &format!("prompt-{index}"), prompt)?;
+        let (through, events) = server.until("workspace", cursor, |_, events| ended(events))?;
+        let replies: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.item {
+                EventItem::Assistant { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.len(), 1, "{prompt}: {events:?}");
+        assert!(replies[0].contains(expected), "{prompt}: {replies:?}");
+        assert!(
+            !replies[0].contains("private marker"),
+            "{prompt}: {replies:?}"
+        );
+        assert_eq!(
+            success,
+            events.iter().any(|event| matches!(
+                event.item,
+                EventItem::Tool {
+                    outcome: ToolOutcome::Succeeded,
+                    ..
+                }
+            ))
+        );
+        cursor = through;
+    }
+
+    let database = std::fs::read_dir(root.path().join("state"))?
+        .next()
+        .ok_or("missing database")??;
+    let store = Store::open(database.path())?;
+    assert!(store.runnable_goals("workspace")?.is_empty());
+    let history = store.events("workspace", 0)?;
+    let actions: Vec<_> = history
+        .iter()
+        .filter(|event| event.kind == EventKind::ToolResult)
+        .collect();
+    assert_eq!(actions.len(), 5);
+    for event in actions {
+        assert!(event.goal_id.is_none());
+        let id = event.action_id.as_deref().ok_or("action missing ID")?;
+        let action = store.turn_action(id)?.ok_or("action missing turn")?;
+        assert_eq!(action.session, "workspace");
+        assert_eq!(action.version, "1");
+        assert!(matches!(
+            action.state,
+            ActionState::Succeeded | ActionState::Failed
+        ));
+        assert!(history
+            .iter()
+            .any(|parent| parent.sequence == action.input_sequence
+                && parent.kind == EventKind::ModelInput));
+        assert!(
+            !String::from_utf8(store.payload(&event.payload_digest)?)?.contains("private marker")
+        );
+    }
+    Ok(())
+}

@@ -1,8 +1,8 @@
 use harness_runtime::model;
-use harness_store::{Error, EventKind, Message, Store};
+use harness_store::{ActionState, Error, EventKind, Message, Store};
 use rexy_protocol::{
     read_frame, write_frame, Call, Event, EventItem, EventPage, RemoteError, Reply, ReplyBody,
-    Request, ServerInfo, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
+    Request, ServerInfo, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ use std::{
     thread::Thread,
 };
 
-const ACTOR: &str = "rexy-user";
+pub(crate) const ACTOR: &str = "rexy-user";
 const PAGE_SIZE: u32 = 16;
 const DISPLAY_BYTES: usize = 24 * 1024;
 
@@ -102,6 +102,9 @@ impl Server {
                 let created = self
                     .store
                     .open_session(&session, ACTOR)
+                    .map_err(|error| store_error(&error))?;
+                self.store
+                    .pin_session_tools(&session, ACTOR, &crate::workspace_tools::PINS)
                     .map_err(|error| store_error(&error))?;
                 Ok(json!({ "session": session, "created": created }))
             }
@@ -224,6 +227,28 @@ impl Server {
                     }
                 } else {
                     return Ok(None);
+                }
+            }
+            EventKind::ToolResult => {
+                let Some(id) = &event.action_id else {
+                    return Ok(None);
+                };
+                let Some(action) = self
+                    .store
+                    .turn_action(id)
+                    .map_err(|error| store_error(&error))?
+                else {
+                    return Ok(None);
+                };
+                let outcome = match action.state {
+                    ActionState::Succeeded => ToolOutcome::Succeeded,
+                    ActionState::Failed => ToolOutcome::Failed,
+                    ActionState::Unknown => ToolOutcome::Unknown,
+                    ActionState::Dispatched => return Ok(None),
+                };
+                EventItem::Tool {
+                    name: action.tool,
+                    outcome,
                 }
             }
             EventKind::RunStarted => EventItem::Started,

@@ -57,6 +57,20 @@ pub struct ToolDefinition {
     pub arguments: Value,
 }
 
+/// A tool available on behalf of the current model turn.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnToolDefinition {
+    /// Registered tool name.
+    pub name: String,
+    /// Pinned adapter version.
+    pub version: String,
+    /// Description of the tool.
+    pub description: String,
+    /// JSON schema for its arguments.
+    pub arguments: Value,
+}
+
 /// Exact provider input stored before a model call.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -71,6 +85,9 @@ pub struct Request {
     pub messages: Vec<Message>,
     /// Available tools and their schemas.
     pub tools: Vec<ToolDefinition>,
+    /// Tools the host allows this turn to use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_tools: Vec<TurnToolDefinition>,
     /// Provider output token limit for this call.
     pub max_output_tokens: u32,
 }
@@ -82,6 +99,16 @@ pub struct Proposal {
     /// Goal on whose behalf the model proposes the tool.
     pub goal_id: i64,
     /// Proposed tool name.
+    pub name: String,
+    /// Proposed tool arguments.
+    pub arguments: Value,
+}
+
+/// A model-proposed tool call on behalf of the current turn.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnProposal {
+    /// Proposed registered tool name.
     pub name: String,
     /// Proposed tool arguments.
     pub arguments: Value,
@@ -100,6 +127,11 @@ pub enum Content {
     Tools {
         /// Tool proposals, in dispatch order.
         calls: Vec<Proposal>,
+    },
+    /// The model proposed tool calls on behalf of the current turn.
+    TurnTools {
+        /// Tool proposals, in dispatch order.
+        calls: Vec<TurnProposal>,
     },
     /// The model asks the host to consider a saved user request for a new goal.
     GoalRequest {

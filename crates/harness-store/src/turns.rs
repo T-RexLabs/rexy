@@ -106,7 +106,8 @@ impl Store {
                       WHERE e.session_id = ?1 AND e.kind IN (
                          'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
                          'tool_rejected', 'goal_proposal_rejected'
-                      ) AND (e.kind <> 'tool_result' OR a.attempt_number = action_goal.current_attempt)";
+                      ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
+                             OR a.attempt_number = action_goal.current_attempt)";
         let mut next_query = self.connection.prepare(&format!(
             "{select} AND e.sequence > ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
              ORDER BY e.sequence LIMIT ?3"

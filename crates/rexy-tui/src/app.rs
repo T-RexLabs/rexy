@@ -3,7 +3,7 @@ use crate::{
     connection::{Connection, Notice},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use rexy_protocol::{Call, EventItem, EventPage, ServerInfo, VERSION};
+use rexy_protocol::{Call, EventItem, EventPage, ServerInfo, ToolOutcome, VERSION};
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write as _, io};
 
@@ -43,8 +43,14 @@ pub(crate) struct Picker {
 }
 
 pub(crate) struct Line {
-    pub(crate) user: bool,
+    pub(crate) kind: LineKind,
     pub(crate) text: String,
+}
+
+pub(crate) enum LineKind {
+    User,
+    Assistant,
+    Tool,
 }
 
 #[derive(Eq, PartialEq)]
@@ -241,8 +247,31 @@ impl App {
             }
             self.cursor = event.sequence;
             match event.item {
-                EventItem::User { text, .. } => self.transcript.push(Line { user: true, text }),
-                EventItem::Assistant { text } => self.transcript.push(Line { user: false, text }),
+                EventItem::User { text, .. } => self.transcript.push(Line {
+                    kind: LineKind::User,
+                    text,
+                }),
+                EventItem::Assistant { text } => self.transcript.push(Line {
+                    kind: LineKind::Assistant,
+                    text,
+                }),
+                EventItem::Tool { name, outcome } => {
+                    let tool = match name.as_str() {
+                        "workspace.list" => "Listed workspace files",
+                        "workspace.read" => "Read workspace file",
+                        "workspace.search" => "Searched workspace files",
+                        _ => &name,
+                    };
+                    let text = match outcome {
+                        ToolOutcome::Succeeded => tool.into(),
+                        ToolOutcome::Failed => format!("{tool} (failed)"),
+                        ToolOutcome::Unknown => format!("{tool} (outcome unknown)"),
+                    };
+                    self.transcript.push(Line {
+                        kind: LineKind::Tool,
+                        text,
+                    });
+                }
                 EventItem::Started => self.phase = Phase::Running,
                 EventItem::Ended if matches!(self.phase, Phase::Running | Phase::Pausing) => {
                     self.phase = Phase::Ready;
