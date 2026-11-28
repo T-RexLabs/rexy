@@ -678,15 +678,43 @@ impl Run<'_, '_> {
         if let Some(reason) = self.model_limit()? {
             return Ok(Step::Stop(reason));
         }
-        if request.selection != self.provider.selection() {
-            return Ok(Step::Stop("provider_selection_changed"));
-        }
+        let selection = self.provider.selection();
         if request.max_output_tokens > self.tokens_left {
             return Ok(Step::Stop("token_limit"));
+        }
+        if request.selection != selection {
+            return self.retry_with_selected_model(turn.input_sequence, request, selection);
         }
         self.store
             .record_model_retry(&self.lease, turn.input_sequence, (self.clock)())?;
         self.call_model(turn.input_sequence, &request)
+    }
+
+    fn retry_with_selected_model(
+        &mut self,
+        input: i64,
+        mut request: Request,
+        selection: model::Selection,
+    ) -> Result<Step, Error> {
+        if request.selection.provider != selection.provider {
+            return Ok(Step::Stop("provider_selection_changed"));
+        }
+        request.selection = selection;
+        let Some(payload) = encode(&request)? else {
+            return Ok(Step::Stop("projection_size_limit"));
+        };
+        let Some(sequence) = self.store.replace_model_request(
+            &self.lease,
+            input,
+            &request.selection.provider,
+            &request.selection.model,
+            &payload,
+            (self.clock)(),
+        )?
+        else {
+            return Ok(Step::Stop("provider_selection_changed"));
+        };
+        self.call_model(sequence, &request)
     }
 
     fn stop_requested(&self) -> Result<Option<&'static str>, Error> {

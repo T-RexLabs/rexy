@@ -54,7 +54,14 @@ impl State {
         store: &mut Store,
         session: &str,
         model: &str,
-    ) -> Result<(), RemoteError> {
+    ) -> Result<(bool, bool), RemoteError> {
+        if self
+            .current(store, session)
+            .map_err(|error| app::store_error(&error))?
+            == model
+        {
+            return Ok((false, false));
+        }
         if self.profile.is_none() {
             return Err(app::rpc_error(
                 -32002,
@@ -74,10 +81,12 @@ impl State {
         }
         store
             .select_session_model(session, app::ACTOR, &self.default.provider, model)
+            .map(|retry| (true, retry.is_some()))
             .map_err(|error| match error {
-                Error::RetryBusy => {
-                    app::rpc_error(-32002, "Finish the current turn before changing models.")
-                }
+                Error::RetryBusy => app::rpc_error(
+                    -32002,
+                    "A turn is running. Pause it or wait for it to stop.",
+                ),
                 _ => app::store_error(&error),
             })
     }

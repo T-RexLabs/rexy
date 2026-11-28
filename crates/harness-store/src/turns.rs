@@ -407,7 +407,7 @@ impl Store {
     }
 }
 
-fn append_worker_record(
+pub(crate) fn append_worker_record(
     transaction: &rusqlite::Transaction<'_>,
     lease: &Lease,
     kind: &'static str,

@@ -6,9 +6,10 @@ use std::{
     fmt::Write as _,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     path::Path,
     process::{Child, Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -93,7 +94,6 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
     )?;
     let fixture = thread::spawn(move || reply_with_model(&listener, "openai", "switched-model"));
     let session = json!({"session": "shared"});
-    let selection = json!({"session": "shared", "model": "switched-model"});
     {
         let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
         call("initialize", json!({"version": VERSION}))?;
@@ -101,20 +101,17 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
         let before = call("model.catalog", session.clone())?;
         assert_eq!(before["current"], "openai-fixture");
         assert_eq!(before["selectable"], true);
-        assert_eq!(call("model.select", selection)?["model"], "switched-model");
-        call("session.interrupt", session.clone())?;
+        assert_eq!(
+            call(
+                "model.select",
+                json!({"session": "shared", "model": "switched-model"})
+            )?,
+            json!({"model": "switched-model", "changed": true, "retry": false}),
+        );
         call(
             "session.send",
             json!({"session": "shared", "message_id": "one", "text": "hello"}),
         )?;
-        assert_eq!(
-            call(
-                "model.select",
-                json!({"session": "shared", "model": "invalid-switch"})
-            )?,
-            json!({"code": -32002, "message": "Finish the current turn before changing models."}),
-        );
-        call("session.resume", session.clone())?;
         assert_eq!(
             wait_for_reply(&mut call, "reply from openai")?["model"],
             "switched-model"
@@ -132,6 +129,107 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
         call("model.catalog", json!({"session": "separate"}))?["current"],
         "openai-fixture"
     );
+    Ok(())
+}
+
+#[test]
+fn a_stopped_request_can_switch_models_and_retry_after_restart() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (accepted, request_started) = mpsc::channel();
+    let (reject, allow_rejection) = mpsc::channel();
+    let fixture = thread::spawn(move || {
+        let (mut connection, _, original) = read_provider_request(&listener)?;
+        assert_eq!(original["model"], "openai-fixture");
+        accepted.send(())?;
+        allow_rejection.recv_timeout(Duration::from_secs(5))?;
+        write!(
+            connection,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        let (connection, headers, replacement) = read_provider_request(&listener)?;
+        let mut expected = original;
+        expected["model"] = json!("switched-model");
+        let mut context: Value = serde_json::from_str(
+            expected["messages"][1]["content"]
+                .as_str()
+                .ok_or("Missing request context")?,
+        )?;
+        context["selection"]["model"] = json!("switched-model");
+        expected["messages"][1]["content"] = json!(context.to_string());
+        let mut actual = replacement.clone();
+        let actual_context: Value = serde_json::from_str(
+            actual["messages"][1]["content"]
+                .as_str()
+                .ok_or("Missing replacement context")?,
+        )?;
+        actual["messages"][1]["content"] = json!(actual_context.to_string());
+        assert_eq!(actual, expected);
+        write_provider_reply(
+            connection,
+            &headers,
+            &replacement,
+            "openai",
+            "switched-model",
+        )
+    });
+    let session = json!({"session": "shared"});
+    let switch = json!({"session": "shared", "model": "switched-model"});
+    {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version": VERSION}))?;
+        call("session.open", session.clone())?;
+        call(
+            "session.send",
+            json!({"session": "shared", "message_id": "one", "text": "hello"}),
+        )?;
+        request_started.recv_timeout(Duration::from_secs(5))?;
+        let same = call(
+            "model.select",
+            json!({"session": "shared", "model": "openai-fixture"}),
+        )?;
+        assert_eq!(same["changed"], false);
+        let busy = call("model.select", switch.clone())?;
+        assert_eq!(busy["code"], -32002);
+        assert_eq!(
+            busy["message"],
+            "A turn is running. Pause it or wait for it to stop."
+        );
+        reject.send(())?;
+        wait_for_reply(&mut call, "provider_http_status")?;
+        assert_eq!(
+            call("model.select", switch)?,
+            json!({"model": "switched-model", "changed": true, "retry": true}),
+        );
+    }
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", session.clone())?;
+    assert_eq!(
+        call("model.catalog", session.clone())?["current"],
+        "switched-model"
+    );
+    call("session.resume", session)?;
+    let page = wait_for_reply(&mut call, "reply from openai")?;
+    let events = page["events"]
+        .as_array()
+        .ok_or("Missing transcript events")?;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["message_id"] == "one")
+            .count(),
+        1
+    );
+    fixture
+        .join()
+        .map_err(|_| "Provider fixture worker failed")??;
     Ok(())
 }
 
@@ -235,8 +333,13 @@ fn reply(listener: &TcpListener, provider: &str) -> Result<(), Failure> {
 }
 
 fn reply_with_model(listener: &TcpListener, provider: &str, model: &str) -> Result<(), Failure> {
+    let (connection, headers, body) = read_provider_request(listener)?;
+    write_provider_reply(connection, &headers, &body, provider, model)
+}
+
+fn read_provider_request(listener: &TcpListener) -> Result<(TcpStream, String, Value), Failure> {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut connection = loop {
+    let connection = loop {
         match listener.accept() {
             Ok((connection, _)) => break connection,
             Err(error)
@@ -267,7 +370,17 @@ fn reply_with_model(listener: &TcpListener, provider: &str, model: &str) -> Resu
         .parse()?;
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    let body: Value = serde_json::from_slice(&body)?;
+    let body = serde_json::from_slice(&body)?;
+    Ok((connection, headers, body))
+}
+
+fn write_provider_reply(
+    mut connection: TcpStream,
+    headers: &str,
+    body: &Value,
+    provider: &str,
+    model: &str,
+) -> Result<(), Failure> {
     assert_eq!(body["model"], model);
     if provider == "decisions" {
         assert!(headers.starts_with("post /v1/decisions "));

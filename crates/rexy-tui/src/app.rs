@@ -294,12 +294,7 @@ impl App {
                 }
             }
             Call::ModelSelect { session, model } => {
-                self.unanswered.remove(&Unanswered::ModelSelect);
-                if self.session.as_ref() == Some(&session) {
-                    self.current_model = Some(model.clone());
-                    self.models = None;
-                    self.local_notice(format!("Model changed to {model}."));
-                }
+                self.model_select_reply(&session, model, &result);
             }
             Call::Send { .. } => {
                 self.unanswered.remove(&Unanswered::Send);
@@ -347,6 +342,23 @@ impl App {
             | Call::MemoryShare { .. }) => self.memory_reply(call, result)?,
         }
         Ok(())
+    }
+
+    fn model_select_reply(&mut self, session: &str, model: String, result: &Value) {
+        self.unanswered.remove(&Unanswered::ModelSelect);
+        if self.session.as_deref() != Some(session) {
+            return;
+        }
+        self.models = None;
+        if result["changed"] != false {
+            let retry = if result["retry"] == true {
+                " Press Ctrl+R to retry the saved prompt."
+            } else {
+                ""
+            };
+            self.local_notice(format!("Model changed to {model}.{retry}"));
+            self.current_model = Some(model);
+        }
     }
 
     fn review_reply(

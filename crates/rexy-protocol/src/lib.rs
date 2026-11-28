@@ -129,7 +129,7 @@ pub enum Call {
         /// Session owned in this workspace.
         session: String,
     },
-    /// Select the model for the next turn in an idle session.
+    /// Select the model for the next call in a session without an active worker.
     #[serde(rename = "model.select")]
     ModelSelect {
         /// Session owned in this workspace.

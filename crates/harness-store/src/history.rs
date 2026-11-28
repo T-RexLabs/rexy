@@ -44,6 +44,8 @@ pub enum EventKind {
     ModelOutput,
     /// A recorded model request is being tried again after interruption.
     ModelRetry,
+    /// An explicit model choice superseded an unanswered model request.
+    ModelReplaced,
     /// An action committed for dispatch.
     ToolIntent,
     /// A tool outcome or recovery observation.
@@ -79,6 +81,7 @@ impl EventKind {
             "model_input" => Ok(Self::ModelInput),
             "model_output" => Ok(Self::ModelOutput),
             "model_retry" => Ok(Self::ModelRetry),
+            "model_replaced" => Ok(Self::ModelReplaced),
             "tool_intent" => Ok(Self::ToolIntent),
             "tool_result" => Ok(Self::ToolResult),
             "tool_rejected" => Ok(Self::ToolRejected),

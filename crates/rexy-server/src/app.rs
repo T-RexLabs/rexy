@@ -246,10 +246,11 @@ impl Server {
             } => self.memory_share(&key, &workspace, enabled),
             Call::ModelSelect { session, model } => {
                 self.require_owner(&session)?;
-                self.workspace
-                    .models
-                    .select(&mut self.store, &session, &model)?;
-                Ok(json!({ "model": model }))
+                let (changed, retry) =
+                    self.workspace
+                        .models
+                        .select(&mut self.store, &session, &model)?;
+                Ok(json!({ "model": model, "changed": changed, "retry": retry }))
             }
             Call::Initialize { .. } | Call::ModelCatalog { .. } => {
                 Err(rpc_error(-32600, "Invalid session method"))
