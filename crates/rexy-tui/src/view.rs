@@ -296,7 +296,10 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
         .map(|(kind, text)| {
             let text = clean(text);
             let mut lines = match kind {
-                LineKind::Tool => vec![Line::styled(text, muted())],
+                LineKind::Tool => text
+                    .split('\n')
+                    .map(|line| Line::styled(line.to_owned(), muted()))
+                    .collect(),
                 LineKind::User | LineKind::Assistant => {
                     let heading = match kind {
                         LineKind::User => Line::styled("You", accent()),

@@ -5,7 +5,8 @@ use rexy_protocol::{
 };
 use serde_json::{json, Value};
 use std::{
-    io::{self, BufReader},
+    io::{self, BufRead, BufReader, Read, Write},
+    net::TcpListener,
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     thread,
@@ -186,6 +187,159 @@ fn session_catalog_and_references_respect_workspace_boundaries() -> Result<()> {
         .iter()
         .any(|text| text.contains("visible text")));
     Ok(())
+}
+
+#[test]
+fn authorized_plugin_tools_and_skills_pass_through_the_gateway() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    let package = workspace.join("reference");
+    let skill = package.join("skills").join("inspect");
+    std::fs::create_dir_all(&skill)?;
+    std::fs::write(
+        package.join("plugin.json"),
+        r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"reference"}"#,
+    )?;
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: inspect\ndescription: Review a text file\n---\nRead one page first.\n",
+    )?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    std::fs::write(package.join("mcp.json"), json!({
+        "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {"docs": {"type":"streamable-http","url":format!("http://127.0.0.1:{port}/mcp")}}
+    }).to_string())?;
+    let config = root.path().join("config.lua");
+    std::fs::write(&config,
+        "return { extensions = { plugins = {'reference'}, allow = { ['reference/docs'] = {'lookup','erase'} } } }")?;
+    let worker =
+        thread::spawn(move || serve_mcp_fixture(&listener).map_err(|error| error.to_string()));
+    let mut server = Server::with_options(
+        root.path(),
+        0,
+        &["--config", config.to_str().ok_or("invalid path")?],
+    )?;
+    let catalog = server.call(&Call::ExtensionCatalog)?;
+    assert_eq!(catalog[0]["kind"], "plugin");
+    assert_eq!(catalog[1]["name"], "reference/inspect");
+    assert_eq!(catalog[2]["detail"], "Read-only tools: lookup");
+    assert_eq!(
+        server.call(&Call::References {
+            prefix: "skill:ref".into()
+        })?,
+        json!([{"path":"skill:reference/inspect","directory":false}])
+    );
+    server.open("main")?;
+    server.send("main", "skill-id", "@skill:reference/inspect")?;
+    let (cursor, events) = server.until("main", 0, |_, events| ended(events))?;
+    assert!(messages(&events)
+        .iter()
+        .any(|text| text.contains("Read one page first")));
+    server.send(
+        "main",
+        "mcp-id",
+        r#":mcp reference/docs lookup {"keyword":"paper"}"#,
+    )?;
+    let (cursor, events) = server.until("main", cursor, |_, events| ended(events))?;
+    assert!(messages(&events)
+        .iter()
+        .any(|text| text.contains("one document found")));
+    assert!(events.iter().any(|event| matches!(&event.item, EventItem::Tool { name, outcome: rexy_protocol::ToolOutcome::Succeeded } if name.starts_with("mcp."))));
+    server.send("main", "blocked-id", ":mcp reference/docs erase {}")?;
+    let (_, events) = server.until("main", cursor, |_, events| ended(events))?;
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event.item, EventItem::Tool { .. })));
+    worker.join().map_err(|_| "MCP fixture panicked")??;
+    Ok(())
+}
+
+fn serve_mcp_fixture(listener: &TcpListener) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    for method in [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "tools/call",
+    ] {
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let (headers, request) = read_mcp_fixture_request(&stream)?;
+        assert!(headers.starts_with("post /mcp "));
+        assert!(headers.contains("accept: application/json, text/event-stream"));
+        assert_eq!(request["method"], method);
+        if method == "initialize" {
+            assert_eq!(request["params"]["protocolVersion"], "2025-11-25");
+        } else {
+            assert!(headers.contains("mcp-session-id: fixture"));
+        }
+        if method == "notifications/initialized" {
+            write!(
+                stream,
+                "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            continue;
+        }
+        let schema = json!({"type":"object"});
+        let result = match method {
+            "initialize" => {
+                json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}})
+            }
+            "tools/list" => json!({"tools":[
+                {"name":"lookup","description":"Find a document","inputSchema":schema,"annotations":{"readOnlyHint":true}},
+                {"name":"erase","description":"Remove a document","inputSchema":schema,"annotations":{"readOnlyHint":false}}
+            ]}),
+            _ => {
+                assert_eq!(request["params"]["name"], "lookup");
+                assert_eq!(request["params"]["arguments"]["keyword"], "paper");
+                assert!(request["params"]["_meta"]["rexy/action-id"].is_string());
+                json!({"content":[{"type":"text","text":"one document found"}]})
+            }
+        };
+        let body = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+        let (content_type, body) = if method == "tools/call" {
+            ("text/event-stream", format!("data: {body}\n\n"))
+        } else {
+            ("application/json", body.to_string())
+        };
+        write!(stream, "HTTP/1.1 200 OK\r\nMcp-Session-Id: fixture\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+    }
+    Ok(())
+}
+
+fn read_mcp_fixture_request(stream: &std::net::TcpStream) -> Result<(String, Value)> {
+    let mut reader = BufReader::new(stream);
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err("Incomplete MCP request headers".into());
+        }
+        if line == "\r\n" {
+            break;
+        }
+        headers.push_str(&line.to_ascii_lowercase());
+    }
+    let length: usize = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .ok_or("Missing content length")?
+        .parse()?;
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    Ok((headers, serde_json::from_slice(&body)?))
 }
 
 fn messages(events: &[Event]) -> Vec<&str> {

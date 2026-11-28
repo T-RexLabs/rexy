@@ -4,6 +4,7 @@ use rexy_protocol::Call;
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
     Sessions,
+    Extensions,
     Workspace,
     SwitchWorkspace,
     Attach,
@@ -33,6 +34,12 @@ use Action::{
 };
 
 pub(crate) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        action: Action::Extensions,
+        name: "extensions",
+        description: "List skills, plugins, and MCP servers",
+        arguments: None,
+    },
     Builtin {
         action: Sessions,
         name: "sessions",

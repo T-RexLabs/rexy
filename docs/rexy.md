@@ -144,6 +144,31 @@ Use `/share-memory KEY /absolute/workspace/path` to grant another workspace unde
 
 The worker retrieves up to four matching memories by default and records the exact items it supplied to the model. Configure this with `memory = { retrieve = 4, capture = false }` in Lua. Set `retrieve = 0` to turn off retrieval. Set `capture = true` to save user messages that start with `Remember:`. Removing a memory prevents future retrieval. Saved model requests retain the context they already used.
 
+## Skills, plugins, and MCP
+
+Add an `extensions` table to your server configuration. Paths can point to a directory in the current workspace or to an absolute directory you manage. Use a project configuration with `--workspace-config` to enable a different set for that project.
+
+```lua
+return {
+  extensions = {
+    skills = { "./skills/review" },
+    plugins = { "./extensions/team-tools" },
+    allow = { ["team-tools/docs"] = { "lookup" } },
+    mcp = {
+      handbook = {
+        url = "https://mcp.example.com/handbook",
+        token_env = "HANDBOOK_TOKEN",
+        tools = { "search" },
+      },
+    },
+  },
+}
+```
+
+Use `/extensions` to see the workspace catalog. Complete `@skill:` or `@mcp:` with Tab. Rexy reads `SKILL.md` when the model calls the skill tool. The saved call records the exact skill version. Bundled scripts and `allowed-tools` entries do not add execution permissions. [Agent Skills specification](https://agentskills.io/specification)
+
+Rexy loads the shared skill and MCP components of Agent Plugins 1.0 and 1.1, legacy Codex packages, and Copilot packages. An imported MCP server requires an explicit allow list. Rexy supports Streamable HTTP and exposes only allowed tools advertised as read-only. Configure bearer credentials through a direct MCP entry. Stdio servers, hosted app registrations, hooks, and client-specific commands or agents are outside the current import support. [OpenAI plugin packaging](https://developers.openai.com/plugins/build/plugins) · [Copilot plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) · [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
 ## Native sandbox
 
 Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`.

@@ -53,6 +53,9 @@ pub(crate) struct Config {
     pub(crate) memory_path: PathBuf,
     pub(crate) memory_scope: String,
     pub(crate) memory_policy: MemoryPolicy,
+    pub(crate) extension_settings: crate::extensions::Settings,
+    pub(crate) workspace_path: PathBuf,
+    pub(crate) offline: bool,
     pub(crate) listen: Option<PathBuf>,
 }
 
@@ -62,12 +65,13 @@ impl Args {
         if !workspace.is_dir() {
             return Err("workspace must be a directory".into());
         }
-        let settings = if self.offline && self.config.is_none() && !self.workspace_config {
+        let mut settings = if self.offline && self.config.is_none() && !self.workspace_config {
             settings::Settings::default()
         } else {
             settings::Settings::load(self.config.as_deref(), &workspace, self.workspace_config)?
         };
         let memory_policy = settings.memory()?;
+        let extension_settings = settings.extensions();
         let (provider, triage): (Box<dyn Provider + Send>, _) = if self.offline {
             (
                 Box::new(Offline(Duration::from_millis(
@@ -106,6 +110,9 @@ impl Args {
             memory_path,
             memory_scope,
             memory_policy,
+            extension_settings,
+            workspace_path: workspace,
+            offline: self.offline,
             listen: self.listen,
         })
     }
@@ -290,6 +297,8 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
             "workspace.list",
             json!({"path": text.strip_prefix(":list ").map_or(".", str::trim)}),
         )
+    } else if let Some(proposal) = extension_proposal(text, request) {
+        proposal
     } else {
         return model::Content::Reply {
             text: format!("Received: {}", message.text),
@@ -323,6 +332,31 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
             arguments: proposal.1,
         }],
     }
+}
+
+fn extension_proposal<'a>(
+    text: &str,
+    request: &'a model::Request,
+) -> Option<(&'a str, serde_json::Value)> {
+    let (prefix, args) = if let Some(name) = text.strip_prefix("@skill:") {
+        (
+            format!("skill.{}.", name.replace('/', ".")),
+            serde_json::json!({}),
+        )
+    } else {
+        let (server, rest) = text.strip_prefix(":mcp ")?.split_once(' ')?;
+        let (tool, args) = rest.split_once(' ')?;
+        (
+            format!("mcp.{}.{tool}.", server.replace('/', ".")),
+            serde_json::from_str(args).ok()?,
+        )
+    };
+    let tool = request.turn_tools.iter().find(|tool| {
+        tool.name
+            .strip_prefix(&prefix)
+            .is_some_and(|digest| digest.len() == 12)
+    })?;
+    Some((&tool.name, args))
 }
 
 fn offline_tool_reply(message: &model::Message) -> String {
@@ -366,6 +400,19 @@ fn offline_tool_reply(message: &model::Message) -> String {
             }
             return text;
         }
+    }
+    if let Some(text) = result["text"]
+        .as_str()
+        .filter(|_| result["skill"].is_string())
+    {
+        return text.into();
+    }
+    if let Some(content) = result["content"].as_array() {
+        return content
+            .iter()
+            .filter_map(|value| value["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
     }
     let Some(items) = result["items"].as_array() else {
         return "The workspace result could not be read.".into();

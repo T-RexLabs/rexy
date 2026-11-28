@@ -15,6 +15,7 @@ pub(super) struct Settings {
     instructions: Option<String>,
     triage: Option<TriageSettings>,
     memory: Option<MemoryPolicy>,
+    extensions: Option<crate::extensions::Settings>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -100,8 +101,15 @@ impl Settings {
             if project.memory.is_some() {
                 settings.memory = project.memory;
             }
+            if project.extensions.is_some() {
+                settings.extensions = project.extensions;
+            }
         }
         Ok(settings)
+    }
+
+    pub(super) fn extensions(&mut self) -> crate::extensions::Settings {
+        self.extensions.take().unwrap_or_default()
     }
 
     pub(super) fn memory(&self) -> Result<MemoryPolicy, Failure> {

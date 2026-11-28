@@ -5,6 +5,7 @@ mod broker;
 mod commands;
 mod config;
 mod edits;
+mod extensions;
 mod sandbox;
 mod workspace;
 mod workspace_tools;
@@ -62,10 +63,13 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let config = args.resolve()?;
     let _workspace_lock = broker::lock_workspace(&config.database)?;
     let transport = broker::Transport::prepare(config.listen.as_deref())?;
-    let mut store = Store::open(&config.database)?;
-    for session in store.owned_sessions(app::ACTOR)? {
-        pin_tools(&mut store, &session)?;
-    }
+    let extensions = Arc::new(extensions::Registry::load(
+        config.extension_settings,
+        &config.workspace_path,
+        config.offline,
+    )?);
+    let worker_extensions = extensions.clone();
+    let store = open_workspace_store(&config.database, &extensions)?;
     let mut worker_store = Store::open(&config.database)?;
     let mut worker_memory = MemoryStore::open(&config.memory_path)?;
     let memory = MemoryStore::open(&config.memory_path)?;
@@ -93,6 +97,9 @@ fn run(args: config::Args) -> Result<(), Failure> {
             edits::register(&mut gateway, &config.database, workspace.clone())
                 .map_err(|error| error.to_string())?;
             workspace_tools::register(&mut gateway, &workspace)
+                .map_err(|error| error.to_string())?;
+            worker_extensions
+                .register(&mut gateway)
                 .map_err(|error| error.to_string())?;
             while !worker_stop.load(Ordering::Relaxed) {
                 match worker.run_next_with_context(
@@ -138,22 +145,42 @@ fn run(args: config::Args) -> Result<(), Failure> {
             memory,
             identity: memory_scope,
             files: workspace_files,
+            extensions,
         },
     )));
     let result = transport.serve(&server, &stop);
+    stop_workers(&stop, command_worker, handle)?;
+    result?;
+    Ok(())
+}
+
+fn stop_workers(
+    stop: &AtomicBool,
+    commands: Option<thread::JoinHandle<()>>,
+    runs: thread::JoinHandle<Result<(), String>>,
+) -> Result<(), Failure> {
     stop.store(true, Ordering::Relaxed);
-    handle.thread().unpark();
-    if let Some(command_worker) = command_worker {
-        command_worker.thread().unpark();
-        command_worker
+    runs.thread().unpark();
+    if let Some(commands) = commands {
+        commands.thread().unpark();
+        commands
             .join()
             .map_err(|_| "command worker stopped unexpectedly")?;
     }
-    handle
-        .join()
+    runs.join()
         .map_err(|_| "worker thread stopped unexpectedly")??;
-    result?;
     Ok(())
+}
+
+fn open_workspace_store(
+    path: &std::path::Path,
+    extensions: &extensions::Registry,
+) -> Result<Store, harness_store::Error> {
+    let mut store = Store::open(path)?;
+    for session in store.owned_sessions(app::ACTOR)? {
+        pin_tools(&mut store, &session, extensions)?;
+    }
+    Ok(store)
 }
 
 fn worker_for(run_budget_ms: Option<u32>) -> Result<Worker, Failure> {
@@ -167,10 +194,16 @@ fn worker_for(run_budget_ms: Option<u32>) -> Result<Worker, Failure> {
     Ok(Worker::new(limits)?)
 }
 
-fn pin_tools(store: &mut Store, session: &str) -> Result<(), harness_store::Error> {
-    store.pin_session_tools(session, app::ACTOR, &workspace_tools::PINS)?;
-    store.pin_session_tools(session, app::ACTOR, &commands::PINS)?;
-    store.pin_session_tools(session, app::ACTOR, &[edits::PIN])
+fn pin_tools(
+    store: &mut Store,
+    session: &str,
+    extensions: &extensions::Registry,
+) -> Result<(), harness_store::Error> {
+    let mut pins = extensions.pins();
+    pins.extend(workspace_tools::PINS);
+    pins.extend(commands::PINS);
+    pins.push(edits::PIN);
+    store.pin_session_tools(session, app::ACTOR, &pins)
 }
 
 fn now_ms() -> i64 {

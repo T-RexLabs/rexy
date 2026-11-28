@@ -251,6 +251,10 @@ impl App {
                     self.local_notice(format!("{action} session tag {tag}."));
                 }
             }
+            Call::ExtensionCatalog => {
+                let entries: Vec<rexy_protocol::Extension> = serde_json::from_value(result)?;
+                self.extension_catalog(&entries);
+            }
             Call::References { prefix } => {
                 self.reference_reply(&prefix, serde_json::from_value(result)?);
             }
@@ -315,6 +319,19 @@ impl App {
             | Call::MemoryShare { .. }) => self.memory_reply(call, result)?,
         }
         Ok(())
+    }
+
+    fn extension_catalog(&mut self, entries: &[rexy_protocol::Extension]) {
+        let text = if entries.is_empty() {
+            "No extensions enabled.".into()
+        } else {
+            entries
+                .iter()
+                .map(|entry| format!("{}:{}  {}", entry.kind, entry.name, entry.detail))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        self.local_notice(text);
     }
 
     fn open_reply(&mut self, session: String, connection: &Connection) -> io::Result<()> {
@@ -824,6 +841,7 @@ impl App {
                     connection.send(Call::SessionCatalog)?;
                 }
             }
+            Action::Extensions => connection.send(Call::ExtensionCatalog)?,
             Action::Workspace => self.show_workspace = self.info.is_some(),
             Action::SwitchWorkspace | Action::Attach => {
                 return Ok(self.request_switch(command.action, arguments))

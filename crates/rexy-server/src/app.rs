@@ -1,4 +1,4 @@
-use crate::{commands::Commands, edits::Edits, workspace::Workspace};
+use crate::{commands::Commands, edits::Edits, extensions::Registry, workspace::Workspace};
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
@@ -60,6 +60,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) memory: MemoryStore,
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
+    pub(crate) extensions: Arc<Registry>,
 }
 
 impl Server {
@@ -122,8 +123,10 @@ impl Server {
         if request.jsonrpc != JSON_RPC {
             return Err(rpc_error(-32600, "Use JSON-RPC 2.0"));
         }
-        let params = if matches!(request.method.as_str(), "session.list" | "session.catalog")
-            && matches!(&request.params, Value::Null)
+        let params = if matches!(
+            request.method.as_str(),
+            "session.list" | "session.catalog" | "extensions.list"
+        ) && matches!(&request.params, Value::Null)
         {
             json!({ "method": request.method })
         } else {
@@ -159,6 +162,7 @@ impl Server {
                 enabled,
             } => self.session_tag(&session, &tag, enabled),
             Call::References { prefix } => self.references(&prefix),
+            Call::ExtensionCatalog => encode(self.workspace.extensions.catalog()),
             Call::Open { session } => self.open(&session),
             Call::Send {
                 session,
@@ -294,6 +298,20 @@ impl Server {
     }
 
     fn references(&self, prefix: &str) -> Result<Value, RemoteError> {
+        if let Some((kind, name)) = prefix.split_once(':') {
+            let matches: Vec<_> = self
+                .workspace
+                .extensions
+                .catalog()
+                .iter()
+                .filter(|entry| entry.kind == kind && entry.name.starts_with(name))
+                .map(|entry| rexy_protocol::Reference {
+                    path: format!("{kind}:{}", entry.name),
+                    directory: false,
+                })
+                .collect();
+            return encode(matches);
+        }
         encode(
             self.workspace
                 .files
@@ -308,7 +326,8 @@ impl Server {
             .store
             .open_session(session, ACTOR)
             .map_err(|error| store_error(&error))?;
-        crate::pin_tools(&mut self.store, session).map_err(|error| store_error(&error))?;
+        crate::pin_tools(&mut self.store, session, &self.workspace.extensions)
+            .map_err(|error| store_error(&error))?;
         Ok(json!({ "session": session, "created": created }))
     }
 

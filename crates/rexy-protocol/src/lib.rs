@@ -69,6 +69,9 @@ pub enum Call {
         /// Partial workspace-relative path.
         prefix: String,
     },
+    /// Lists extensions configured for the current workspace.
+    #[serde(rename = "extensions.list")]
+    ExtensionCatalog,
     /// Open a session or create it when it does not exist.
     #[serde(rename = "session.open")]
     Open {
@@ -184,6 +187,17 @@ pub struct SessionSummary {
     pub session: String,
     /// User-assigned tags.
     pub tags: Vec<String>,
+}
+
+/// One workspace extension and its current status.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Extension {
+    /// Kind such as skill, plugin, or mcp.
+    pub kind: String,
+    /// Workspace-local extension identifier.
+    pub name: String,
+    /// Description or availability status.
+    pub detail: String,
 }
 
 /// One reference visible in the calling workspace.
