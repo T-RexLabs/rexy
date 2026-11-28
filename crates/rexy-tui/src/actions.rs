@@ -175,11 +175,40 @@ pub(crate) struct Entry {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) takes_arguments: bool,
+    pub(crate) title: String,
+    pub(crate) group: &'static str,
+    pub(crate) shortcut: Option<String>,
 }
 
 impl From<&Builtin> for Entry {
     fn from(builtin: &Builtin) -> Self {
+        let (title, group, shortcut) = match builtin.action {
+            Action::Models => ("Switch model", "Session", None),
+            Sessions => ("Open session", "Session", Some("Ctrl+S")),
+            Pause => ("Pause response", "Session", Some("Ctrl+C")),
+            Resume => ("Resume response", "Session", Some("Ctrl+R")),
+            Tag => ("Add session tag", "Session", None),
+            Untag => ("Remove session tag", "Session", None),
+            Commands => ("Review commands", "Review", Some("F2")),
+            Edits => ("Review edits", "Review", Some("F3")),
+            Workspace => ("Workspace details", "Workspace", Some("F1")),
+            SwitchWorkspace => ("Switch workspace", "Workspace", None),
+            Attach => ("Attach to server", "Workspace", None),
+            Action::Extensions => ("Browse extensions", "Workspace", None),
+            Action::ShareSession => ("Share session", "Sharing", None),
+            Action::UnshareSession => ("Revoke session share", "Sharing", None),
+            Action::SharedCatalog => ("Browse shared sessions", "Sharing", None),
+            Action::SharedRead => ("Open shared transcript", "Sharing", None),
+            Memory => ("Search memory", "Memory", None),
+            Remember => ("Save memory", "Memory", None),
+            Forget => ("Remove memory", "Memory", None),
+            ShareMemory => ("Share memory", "Memory", None),
+            UnshareMemory => ("Revoke memory share", "Memory", None),
+        };
         Self {
+            title: title.into(),
+            group,
+            shortcut: shortcut.map(str::to_owned),
             name: builtin.name.into(),
             description: builtin.description.into(),
             takes_arguments: builtin.arguments.is_some(),
@@ -228,7 +257,10 @@ impl Palette {
             .trim_start_matches('/')
             .to_ascii_lowercase();
         entries.iter().filter(move |entry| {
-            entry.name.contains(&query) || entry.description.to_ascii_lowercase().contains(&query)
+            entry.name.contains(&query)
+                || entry.title.to_ascii_lowercase().contains(&query)
+                || entry.description.to_ascii_lowercase().contains(&query)
+                || entry.group.to_ascii_lowercase().contains(&query)
         })
     }
 

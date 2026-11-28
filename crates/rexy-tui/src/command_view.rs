@@ -3,26 +3,24 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
     Frame,
 };
 use rexy_protocol::{CommandState, CommandSummary};
 
 pub(crate) fn draw(frame: &mut Frame, panel: &CommandPanel, area: Rect) {
-    let title = if panel.reviewing {
-        " Review command "
-    } else {
-        " Commands "
-    };
-    let block = Block::new()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::new().fg(Color::LightCyan));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
     if let Some(command) = panel.selected().filter(|_| panel.reviewing) {
+        let detail = if let Some([left, _, right]) = crate::view::review_areas(area) {
+            let rows = crate::view::section(frame, left, "Commands");
+            list(frame, panel, rows);
+            right
+        } else {
+            area
+        };
+        let inner = crate::view::section(frame, detail, "Review command");
         review(frame, panel, command, inner);
     } else {
+        let inner = crate::view::section(frame, area, "Commands");
         list(frame, panel, inner);
     }
 }

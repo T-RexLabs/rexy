@@ -97,12 +97,25 @@ impl Ui {
     pub(crate) fn entries(&self) -> Vec<Entry> {
         let mut entries: Vec<_> = actions::BUILTINS.iter().map(Entry::from).collect();
         if let Some(script) = &self.script {
-            entries.extend(script.commands.iter().map(|(name, command)| Entry {
-                name: name.clone(),
-                description: command.description.clone(),
-                takes_arguments: command.takes_arguments,
+            entries.extend(script.commands.iter().map(|(name, command)| {
+                Entry {
+                    name: name.clone(),
+                    description: command.description.clone(),
+                    title: command.description.clone(),
+                    group: "Lua",
+                    shortcut: script
+                        .mappings
+                        .iter()
+                        .find_map(|(key, mapped)| (mapped == name).then(|| key.clone())),
+                    takes_arguments: command.takes_arguments,
+                }
             }));
         }
+        entries.sort_by_key(|entry| {
+            ["Session", "Review", "Workspace", "Memory", "Sharing", "Lua"]
+                .iter()
+                .position(|group| *group == entry.group)
+        });
         entries
     }
 

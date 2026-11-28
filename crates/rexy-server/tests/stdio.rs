@@ -144,6 +144,48 @@ fn ended(events: &[Event]) -> bool {
 }
 
 #[test]
+fn catalog_names_and_conversation_boundaries_survive_reopen() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 1200)?;
+    server.open("main")?;
+    server.call(&Call::SessionRename {
+        session: "main".into(),
+        title: "Review the release".into(),
+    })?;
+    server.open("empty")?;
+    server.send("main", "first", "First prompt")?;
+    server.until("main", 0, |page, _| page.draft.is_some())?;
+    server.send("main", "second", "Second prompt")?;
+    let view = server
+        .history("main", 0)?
+        .conversation
+        .ok_or("missing conversation")?;
+    assert_eq!(view.waiting, 1);
+    assert_eq!(view.previews, ["Second prompt"]);
+    server.until("main", 0, |_, events| ended(events))?;
+    drop(server);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let catalog = server.call(&Call::SessionCatalog)?;
+    assert_eq!(catalog[0]["title"], "Review the release");
+    assert_eq!(catalog[0]["preview"], "First prompt");
+    assert_eq!(catalog[1]["session"], "empty");
+    let page = server.history("main", 0)?;
+    let view = page.conversation.ok_or("missing conversation")?;
+    let prompts: Vec<_> = page
+        .events
+        .iter()
+        .filter_map(|event| matches!(event.item, EventItem::User { .. }).then_some(event.sequence))
+        .collect();
+    assert_eq!(view.waiting, 0);
+    assert_eq!(
+        view.replies.iter().map(|reply| reply.1).collect::<Vec<_>>(),
+        prompts
+    );
+    Ok(())
+}
+
+#[test]
 fn session_catalog_and_references_respect_workspace_boundaries() -> Result<()> {
     let first = tempfile::tempdir()?;
     let second = tempfile::tempdir()?;

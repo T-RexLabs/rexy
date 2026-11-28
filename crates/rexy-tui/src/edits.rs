@@ -3,7 +3,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
     Frame,
 };
 use rexy_protocol::{CommandSummary, EditState, EditSummary};
@@ -131,20 +131,18 @@ impl Edits {
     }
 
     pub(crate) fn draw(&self, frame: &mut Frame, commands: &[CommandSummary], area: Rect) {
-        let title = if self.reviewing.is_some() {
-            " Review edit "
-        } else {
-            " Edits "
-        };
-        let border = Block::new()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(Style::new().fg(Color::LightCyan));
-        let body = border.inner(area);
-        frame.render_widget(border, area);
         if let Some(edit) = self.edit() {
+            let detail = if let Some([left, _, right]) = crate::view::review_areas(area) {
+                let rows = crate::view::section(frame, left, "Edits");
+                self.draw_list(frame, rows);
+                right
+            } else {
+                area
+            };
+            let body = crate::view::section(frame, detail, "Review edit");
             self.draw_diff(frame, commands, edit, body);
         } else {
+            let body = crate::view::section(frame, area, "Edits");
             self.draw_list(frame, body);
         }
     }
@@ -170,7 +168,8 @@ impl Edits {
                 };
                 Line::styled(
                     format!(
-                        "#{}  {}  {}",
+                        "{} #{}  {}  {}",
+                        if index == self.selected { "›" } else { " " },
                         edit.id,
                         edit.state.label(),
                         crate::app::clean(&edit.path)

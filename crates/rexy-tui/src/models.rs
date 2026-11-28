@@ -7,6 +7,7 @@ pub(crate) struct Picker {
     pub(crate) choices: Option<ModelChoices>,
     pub(crate) query: String,
     pub(crate) position: usize,
+    pub(crate) manual: Option<String>,
     pub(crate) saving: bool,
     pub(crate) failure: Option<String>,
 }
@@ -41,16 +42,15 @@ impl Picker {
     }
 
     pub(crate) fn selection(&self) -> Option<String> {
-        let choices = self.choices.as_ref().filter(|choices| choices.selectable)?;
-        let matches = self.matches();
-        if let Some(entry) = matches.get(self.position) {
-            return Some(entry.id.clone());
+        self.choices.as_ref().filter(|choices| choices.selectable)?;
+        if let Some(input) = &self.manual {
+            let model = input.trim();
+            return (!model.is_empty() && !model.contains(char::is_whitespace))
+                .then(|| model.into());
         }
-        let model = self.query.trim();
-        if model.is_empty() || model.contains(char::is_whitespace) || model == choices.current {
-            return None;
-        }
-        Some(model.into())
+        self.matches()
+            .get(self.position)
+            .map(|entry| entry.id.clone())
     }
 
     pub(crate) fn key(&mut self, code: KeyCode) {
@@ -60,7 +60,7 @@ impl Picker {
                 self.position = (self.position + 1).min(self.matches().len().saturating_sub(1));
             }
             KeyCode::Backspace => {
-                self.query.pop();
+                self.manual.as_mut().unwrap_or(&mut self.query).pop();
                 self.position = 0;
                 self.failure = None;
             }
@@ -71,7 +71,7 @@ impl Picker {
 
     pub(crate) fn insert(&mut self, text: &str) {
         if !self.saving {
-            filter_text(&mut self.query, text, 256);
+            filter_text(self.manual.as_mut().unwrap_or(&mut self.query), text, 256);
             self.position = 0;
             self.failure = None;
         }

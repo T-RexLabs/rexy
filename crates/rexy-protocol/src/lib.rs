@@ -123,6 +123,14 @@ pub enum Call {
         /// Stable session ID.
         session: String,
     },
+    /// Rename a session in the current workspace.
+    #[serde(rename = "session.rename")]
+    SessionRename {
+        /// Owned session identifier.
+        session: String,
+        /// Display title.
+        title: String,
+    },
     /// List models and the selection for a session.
     #[serde(rename = "model.catalog")]
     ModelCatalog {
@@ -275,6 +283,15 @@ pub struct SharedTranscript {
 pub struct SessionSummary {
     /// Session identifier.
     pub session: String,
+    /// Explicit name, if assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// First prompt excerpt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Latest activity in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_ms: Option<i64>,
     /// User-assigned tags.
     pub tags: Vec<String>,
 }
@@ -356,6 +373,12 @@ pub struct RemoteError {
 /// The server's workspace and capability information.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ServerInfo {
+    /// Display name of the configured provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Label of the configured account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// Negotiated application protocol version.
     pub version: u32,
     /// Canonical workspace display path.
@@ -380,6 +403,12 @@ pub struct SandboxInfo {
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Explicit session title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Turn and queue information for conversation rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<Conversation>,
     /// Current model identifier for the session, when supplied by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -398,6 +427,19 @@ pub struct EventPage {
     pub commands: Vec<CommandSummary>,
     /// Recent edit requests for this session, including all pending edits.
     pub edits: Vec<EditSummary>,
+}
+
+/// Turn metadata for an event page.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Conversation {
+    /// Last delivery included in a saved model request.
+    pub source_through: i64,
+    /// Reply sequence and its request's delivery boundary.
+    pub replies: Vec<(i64, i64)>,
+    /// Number of messages awaiting a model request.
+    pub waiting: usize,
+    /// Bounded previews of queued prompts.
+    pub previews: Vec<String>,
 }
 
 /// An event projected from the harness session history.

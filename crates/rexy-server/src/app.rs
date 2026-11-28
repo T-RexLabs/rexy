@@ -197,6 +197,18 @@ impl Server {
             Call::References { prefix } => self.references(&prefix),
             Call::ExtensionCatalog => encode(self.workspace.extensions.catalog()),
             Call::Open { session } => self.open(&session),
+            Call::SessionRename { session, title } => {
+                self.require_owner(&session)?;
+                self.store.rename_session(&session, ACTOR, &title).map_err(
+                    |error| match error {
+                        Error::InvalidInput(_) => {
+                            rpc_error(-32602, "Enter a title of 1 to 160 bytes.")
+                        }
+                        _ => store_error(&error),
+                    },
+                )?;
+                Ok(json!({ "title": title.trim() }))
+            }
             Call::Send {
                 session,
                 message_id,
@@ -331,7 +343,7 @@ impl Server {
     fn session_catalog(&self) -> Result<Value, RemoteError> {
         let sessions = self
             .store
-            .owned_sessions(ACTOR)
+            .session_details(ACTOR)
             .map_err(|error| store_error(&error))?;
         let mut tags = self
             .store
@@ -341,8 +353,11 @@ impl Server {
             sessions
                 .into_iter()
                 .map(|session| SessionSummary {
-                    tags: tags.remove(&session).unwrap_or_default(),
-                    session,
+                    tags: tags.remove(&session.id).unwrap_or_default(),
+                    session: session.id,
+                    title: session.title,
+                    preview: session.preview.map(|bytes| excerpt(&bytes)),
+                    activity_ms: session.activity_ms,
                 })
                 .collect::<Vec<_>>(),
         )
@@ -647,7 +662,25 @@ impl Server {
             .commands
             .list(session)
             .map_err(|error| command_error(&error))?;
+        let conversation = self
+            .store
+            .conversation_view(session, after, through)
+            .map_err(|error| store_error(&error))?;
         encode(EventPage {
+            title: self
+                .store
+                .session_title(session)
+                .map_err(|error| store_error(&error))?,
+            conversation: Some(rexy_protocol::Conversation {
+                source_through: conversation.source_through,
+                replies: conversation.replies,
+                waiting: conversation.waiting,
+                previews: conversation
+                    .inbox
+                    .iter()
+                    .map(|bytes| excerpt(bytes))
+                    .collect(),
+            }),
             model: self
                 .workspace
                 .models
@@ -719,6 +752,13 @@ impl Server {
         };
         Ok(Some(item))
     }
+}
+
+fn excerpt(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn display_text(text: &str) -> String {

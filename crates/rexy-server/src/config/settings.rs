@@ -188,6 +188,14 @@ impl ModelProfile {
         settings.connect(&self.instructions)
     }
 
+    pub(crate) fn provider_name(&self) -> &'static str {
+        match self.settings.provider {
+            Backend::Openai => "OpenAI",
+            Backend::Anthropic => "Anthropic",
+            Backend::Chatgpt => "ChatGPT",
+        }
+    }
+
     pub(crate) fn chatgpt_account(&self) -> Option<&str> {
         matches!(self.settings.provider, Backend::Chatgpt)
             .then(|| self.settings.account.as_deref().unwrap_or("default"))

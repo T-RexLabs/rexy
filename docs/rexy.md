@@ -88,7 +88,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
 | Ctrl+P | Open or close the searchable command palette. |
 | Tab | Fill in the selected slash command. |
-| Ctrl+S | Open the session picker. |
+| Ctrl+S | Search and open sessions in the current workspace. Use Ctrl+E in the picker to rename the highlighted session. |
 | F1 | Show the workspace, model, and sandbox status. |
 | F2 | Open command requests and their results. |
 | F3 | Open proposed edits and review their diffs. |
@@ -100,7 +100,9 @@ The server keeps a separate database for each canonical workspace path. The defa
 
 Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy connects to the new server before releasing the old connection. The new server loads user settings. To allow a project's `.rexy/config.lua`, start Rexy for that directory with `--workspace-config`. In attached mode, use `/attach ENDPOINT` to connect to another running workspace server.
 
-Use `/models` or select `/models` in the command palette. Pick a model from the signed-in ChatGPT catalog, or enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
+Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
+
+Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
 Use `/tag NAME` and `/untag NAME` to label the current session. Ctrl+S shows its tags in the session picker. Each workspace stores its own tags.
 

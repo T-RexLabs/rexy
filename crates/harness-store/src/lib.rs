@@ -17,6 +17,8 @@ mod notifications;
 mod scheduler;
 mod session_models;
 mod session_tags;
+mod session_view;
+pub use session_view::{ConversationView, SessionDetails};
 mod timers;
 mod triage;
 mod turn_actions;

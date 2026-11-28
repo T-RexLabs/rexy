@@ -62,7 +62,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 19);
+    assert_eq!(version, 20);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -81,14 +81,15 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(previous);
     let metadata = Connection::open(&path)?;
     metadata.execute_batch(
-        "DROP TABLE session_models;
+        "DROP TABLE session_titles;
+         DROP TABLE session_models;
          DELETE FROM event_kinds WHERE name = 'model_replaced';
          PRAGMA user_version = 16;",
     )?;
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 19);
+    assert_eq!(upgraded.schema_version()?, 20);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())

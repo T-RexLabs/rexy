@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Block, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
     DefaultTerminal, Frame,
 };
 use rexy_protocol::{ChatGptModel, RemoteError, SETUP_REQUIRED};
@@ -357,25 +357,21 @@ impl Setup {
 
     fn draw(&self, frame: &mut Frame) {
         let outer = frame.area();
-        let side = if outer.width > 78 {
-            (outer.width - 68) / 2
-        } else {
-            1
-        };
+        let area = crate::view::centered(outer, 68);
+        let height = area.height.min(18);
         let area = Rect {
-            x: outer.x + side,
-            y: outer.y + u16::from(outer.height >= 10),
-            width: outer.width.saturating_sub(side * 2),
-            height: outer.height.saturating_sub(u16::from(outer.height >= 10)),
+            y: area.y + (area.height - height) / 3,
+            height,
+            ..area
         };
         let [body, footer] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
-        let header = Block::bordered().title(Line::styled(
-            " Set up Rexy ",
-            ACCENT.add_modifier(Modifier::BOLD),
-        ));
-        let inner = header.inner(body);
-        frame.render_widget(header, body);
+        let stage = match self.page {
+            Page::Welcome(_) => "Set up Rexy · Provider",
+            Page::Credential { .. } => "Set up Rexy · Credentials",
+            Page::Model(_) | Page::CatalogUnavailable(_) => "Set up Rexy · Model",
+        };
+        let inner = crate::view::section(frame, body, stage);
         let mut lines = self.lines(usize::from(inner.height), usize::from(inner.width));
         if let Some(error) = &self.error {
             lines.push(Line::raw(""));

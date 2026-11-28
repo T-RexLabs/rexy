@@ -14,7 +14,12 @@ use rexy_protocol::{
     VERSION,
 };
 use serde_json::Value;
-use std::{collections::BTreeSet, fmt::Write as _, io, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    io,
+    path::PathBuf,
+};
 
 pub(crate) enum Input {
     Key(KeyEvent),
@@ -31,6 +36,15 @@ pub(crate) struct App {
     pub(crate) phase: Phase,
     pub(crate) error: Option<String>,
     pub(crate) scroll: usize,
+    pub(crate) scroll_through: i64,
+    pub(crate) title: Option<String>,
+    pub(crate) conversation: Option<rexy_protocol::Conversation>,
+    pub(crate) result: Option<ResultView>,
+    pub(crate) status: Option<String>,
+    command_draft: Option<Composer>,
+    return_palette: Option<Palette>,
+    return_result: Option<ResultView>,
+    session_drafts: BTreeMap<String, Composer>,
     pub(crate) picker: Option<Picker>,
     pub(crate) palette: Option<Palette>,
     pub(crate) slash: Option<usize>,
@@ -56,6 +70,7 @@ enum Unanswered {
     History,
     Open,
     List,
+    Rename,
     ModelCatalog,
     ModelSelect,
     Send,
@@ -68,9 +83,50 @@ pub(crate) enum ConnectionMode {
     Attached,
 }
 
+pub(crate) struct ResultView {
+    pub(crate) title: &'static str,
+    pub(crate) text: String,
+    pub(crate) scroll: u16,
+    pub(crate) shares: Vec<rexy_protocol::SessionShare>,
+}
+
+#[derive(Default)]
 pub(crate) struct Picker {
     pub(crate) sessions: Vec<SessionSummary>,
     pub(crate) position: usize,
+    pub(crate) query: String,
+    pub(crate) rename: Option<(String, Composer)>,
+}
+
+impl Picker {
+    pub(crate) fn matches(&self) -> Vec<&SessionSummary> {
+        let query = self.query.trim().to_lowercase();
+        self.sessions
+            .iter()
+            .filter(|item| {
+                [
+                    Some(item.session.as_str()),
+                    item.title.as_deref(),
+                    item.preview.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .chain(item.tags.iter().map(String::as_str))
+                .any(|text| text.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
+
+    fn insert(&mut self, text: &str) {
+        if let Some((_, draft)) = &mut self.rename {
+            let mut input = String::new();
+            actions::filter_text(&mut input, text, 160_usize.saturating_sub(draft.text.len()));
+            draft.insert(&input);
+        } else {
+            actions::filter_text(&mut self.query, text, 160);
+            self.position = 1;
+        }
+    }
 }
 
 pub(crate) enum Switch {
@@ -81,6 +137,8 @@ pub(crate) enum Switch {
 pub(crate) struct Line {
     pub(crate) kind: LineKind,
     pub(crate) text: String,
+    pub(crate) sequence: i64,
+    pub(crate) anchor: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +187,15 @@ impl App {
             phase: Phase::Connecting,
             error: None,
             scroll: 0,
+            scroll_through: 0,
+            command_draft: None,
+            return_palette: None,
+            return_result: None,
+            title: None,
+            conversation: None,
+            result: None,
+            status: None,
+            session_drafts: BTreeMap::new(),
             picker: None,
             palette: None,
             slash: None,
@@ -155,7 +222,10 @@ impl App {
     }
 
     pub(crate) fn reconnect(&mut self, connection: &Connection) -> io::Result<()> {
+        self.restore_command_draft();
         if let Some(session) = self.session.take() {
+            self.session_drafts
+                .insert(session.clone(), std::mem::take(&mut self.composer));
             self.requested_session = Some(session);
         }
         self.unanswered.clear();
@@ -166,6 +236,8 @@ impl App {
 
     fn disconnected(&mut self) {
         self.phase = Phase::Disconnected;
+        self.result = None;
+        self.return_palette = None;
         self.draft = None;
         self.commands.visible = false;
         self.edits.visible = false;
@@ -211,6 +283,12 @@ impl App {
                     }
                     Call::List | Call::SessionCatalog => {
                         self.unanswered.remove(&Unanswered::List);
+                    }
+                    Call::SessionRename { .. } => {
+                        self.unanswered.remove(&Unanswered::Rename);
+                    }
+                    Call::SharedRead { .. } if self.result.is_none() => {
+                        self.result = self.return_result.take();
                     }
                     Call::CommandDecide { .. } => self.commands.deciding = false,
                     Call::EditDecide { .. } => self.edits.deciding = false,
@@ -259,6 +337,9 @@ impl App {
                     .map(|session| SessionSummary {
                         session,
                         tags: Vec::new(),
+                        title: None,
+                        preview: None,
+                        activity_ms: None,
                     })
                     .collect();
                 self.session_catalog(sessions, connection)?;
@@ -284,6 +365,7 @@ impl App {
                 self.reference_reply(&prefix, serde_json::from_value(result)?);
             }
             Call::Open { session } => self.open_reply(session, connection)?,
+            Call::SessionRename { session, .. } => self.rename_reply(&session, &result),
             Call::ModelCatalog { session } => {
                 self.unanswered.remove(&Unanswered::ModelCatalog);
                 let choices: ModelChoices = serde_json::from_value(result)?;
@@ -344,12 +426,33 @@ impl App {
         Ok(())
     }
 
+    fn rename_reply(&mut self, session: &str, result: &Value) {
+        self.unanswered.remove(&Unanswered::Rename);
+        let title = result["title"].as_str();
+        if self.session.as_deref() == Some(session) {
+            self.title = title.map(str::to_owned);
+        }
+        if let Some(picker) = &mut self.picker {
+            if let Some(item) = picker
+                .sessions
+                .iter_mut()
+                .find(|item| item.session == session)
+            {
+                item.title = title.map(str::to_owned);
+            }
+            picker.rename = None;
+            picker.position = picker.position.min(picker.matches().len().max(1));
+        }
+        self.error = None;
+    }
+
     fn model_select_reply(&mut self, session: &str, model: String, result: &Value) {
         self.unanswered.remove(&Unanswered::ModelSelect);
         if self.session.as_deref() != Some(session) {
             return;
         }
         self.models = None;
+        self.return_palette = None;
         if result["changed"] != false {
             let retry = if result["retry"] == true {
                 " Press Ctrl+R to retry the saved prompt."
@@ -405,18 +508,14 @@ impl App {
             }
             Call::SessionShare { .. } => "No shared transcript to revoke.".into(),
             Call::SharedCatalog => {
-                let shares: Vec<rexy_protocol::SessionShare> = serde_json::from_value(result)?;
-                if shares.is_empty() {
-                    "No transcripts shared with this workspace.".into()
-                } else {
-                    shares
-                        .iter()
-                        .map(|share| {
-                            format!("{}  {}  {}", share.id, share.session, share.workspace)
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                }
+                let shares = serde_json::from_value(result)?;
+                self.result = Some(ResultView {
+                    title: "Shared sessions",
+                    text: "No transcripts shared with this workspace.".into(),
+                    scroll: 0,
+                    shares,
+                });
+                return Ok(());
             }
             Call::SharedRead { .. } => {
                 let snapshot: rexy_protocol::SharedTranscript = serde_json::from_value(result)?;
@@ -432,7 +531,10 @@ impl App {
             }
             _ => return Err(io::Error::other("Invalid shared transcript reply")),
         };
-        self.local_notice(text);
+        match call {
+            Call::SharedRead { .. } => self.show_result("Shared transcript", text),
+            _ => self.local_notice(text),
+        }
         Ok(())
     }
 
@@ -446,14 +548,35 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        self.local_notice(text);
+        self.show_result("Extensions", text);
     }
 
     fn open_reply(&mut self, session: String, connection: &Connection) -> io::Result<()> {
+        self.restore_command_draft();
+        self.return_palette = None;
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|previous| previous != &session)
+        {
+            self.pending_send = None;
+        }
+        if let Some(previous) = self.session.take() {
+            self.session_drafts
+                .insert(previous, std::mem::take(&mut self.composer));
+        }
+        self.composer = self.session_drafts.remove(&session).unwrap_or_default();
         self.session = Some(session);
+        self.refresh_slash();
+        self.title = None;
+        self.conversation = None;
+        self.result = None;
+        self.return_result = None;
+        self.status = None;
         self.current_model = None;
         self.models = None;
         self.cursor = 0;
+        self.scroll_through = 0;
         self.transcript.clear();
         self.references = None;
         self.reference_target = None;
@@ -487,7 +610,11 @@ impl App {
             .iter()
             .position(|item| Some(&item.session) == self.session.as_ref())
             .map_or(0, |position| position + 1);
-        self.picker = Some(Picker { sessions, position });
+        self.picker = Some(Picker {
+            sessions,
+            position,
+            ..Picker::default()
+        });
         Ok(())
     }
 
@@ -551,7 +678,7 @@ impl App {
                         .collect::<Vec<_>>()
                         .join("\n\n")
                 };
-                self.local_notice(summary);
+                self.show_result("Workspace memory", summary);
             }
             Call::MemorySave { key, .. } => self.local_notice(format!("Saved memory {key}.")),
             Call::MemoryForget { key } => {
@@ -594,12 +721,13 @@ impl App {
         if let Some(session) = self.requested_session.take() {
             self.open(session, connection)
         } else {
-            connection.send(Call::SessionCatalog)
+            connection.send(Call::List)
         }
     }
 
     fn events(&mut self, page: EventPage, connection: &Connection) -> io::Result<()> {
         self.current_model = page.model;
+        self.title = page.title;
         self.edits.update(page.edits);
         let action = self.commands.update(page.commands);
         self.command_action(action, connection)?;
@@ -615,14 +743,28 @@ impl App {
                 ));
             }
             self.cursor = event.sequence;
+            let sequence = event.sequence;
+            let anchor = page
+                .conversation
+                .as_ref()
+                .and_then(|view| {
+                    view.replies.iter().find_map(|&(output, source)| {
+                        (output == sequence && source > 0).then_some(source)
+                    })
+                })
+                .unwrap_or(sequence);
             match event.item {
                 EventItem::User { text, .. } => self.transcript.push(Line {
                     kind: LineKind::User,
                     text,
+                    sequence,
+                    anchor,
                 }),
                 EventItem::Assistant { text } => self.transcript.push(Line {
                     kind: LineKind::Assistant,
                     text,
+                    sequence,
+                    anchor,
                 }),
                 EventItem::Tool { name, outcome } => {
                     let tool = match name.as_str() {
@@ -642,6 +784,8 @@ impl App {
                     self.transcript.push(Line {
                         kind: LineKind::Tool,
                         text,
+                        sequence,
+                        anchor,
                     });
                 }
                 EventItem::Started => self.phase = Phase::Running,
@@ -662,6 +806,7 @@ impl App {
         self.paused = page.paused;
         self.replaying = page.more;
         self.draft = page.draft;
+        self.conversation = if page.more { None } else { page.conversation };
         if page.more {
             self.refresh(connection)?;
         } else if self.paused {
@@ -684,6 +829,14 @@ impl App {
     pub(crate) fn input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
         match input {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
+            Input::Paste(text) if self.picker.is_some() => {
+                if let Some(picker) = &mut self.picker {
+                    if !self.unanswered.contains(&Unanswered::Rename) {
+                        picker.insert(&text);
+                    }
+                }
+                Ok(false)
+            }
             Input::Paste(text) if self.palette.is_some() || self.models.is_some() => {
                 if let Some(palette) = &mut self.palette {
                     actions::filter_text(&mut palette.query, &text, 128);
@@ -695,6 +848,7 @@ impl App {
             }
             Input::Paste(text)
                 if self.picker.is_none()
+                    && self.result.is_none()
                     && self.references.is_none()
                     && !self.show_workspace
                     && !self.commands.visible
@@ -742,9 +896,16 @@ impl App {
                 self.show_workspace = false;
             }
         } else if self.picker.is_some() {
-            self.picker_key(key.code, connection)?;
+            self.picker_key(key, connection)?;
+        } else if self.result.is_some() {
+            self.result_key(key, connection)?;
         } else if self.models.is_some() {
-            if !key
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                self.control_key(key.code, connection)?;
+                if let Some(picker) = &mut self.models {
+                    picker.failure = None;
+                }
+            } else if !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             {
@@ -773,7 +934,51 @@ impl App {
         } else {
             self.editor_key(key, connection)?;
         }
+        if key.code == KeyCode::Esc && !self.has_surface() {
+            self.palette = self.return_palette.take();
+        }
         Ok(false)
+    }
+
+    fn result_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        let Some(result) = &mut self.result else {
+            return Ok(());
+        };
+        match key.code {
+            KeyCode::Esc => self.result = self.return_result.take(),
+            KeyCode::Enter => {
+                if let Some(item) = result.shares.get(usize::from(result.scroll)) {
+                    connection.send(Call::SharedRead {
+                        id: item.id.clone(),
+                    })?;
+                    self.return_result = self.result.take();
+                }
+            }
+            KeyCode::Down | KeyCode::PageDown => {
+                let step = if key.code == KeyCode::Down { 1 } else { 8 };
+                let next = result.scroll.saturating_add(step);
+                result.scroll = if result.shares.is_empty() {
+                    next
+                } else {
+                    next.min(u16::try_from(result.shares.len() - 1).unwrap_or(u16::MAX))
+                };
+            }
+            KeyCode::Up => result.scroll = result.scroll.saturating_sub(1),
+            KeyCode::PageUp => result.scroll = result.scroll.saturating_sub(8),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn has_surface(&self) -> bool {
+        self.picker.is_some()
+            || self.result.is_some()
+            || self.models.is_some()
+            || self.palette.is_some()
+            || self.references.is_some()
+            || self.show_workspace
+            || self.edits.visible
+            || self.commands.visible
     }
 
     fn command_action(&self, action: CommandAction, connection: &Connection) -> io::Result<()> {
@@ -892,8 +1097,20 @@ impl App {
                 let Some(entry) = palette.matches(&entries).nth(palette.position) else {
                     return Ok(());
                 };
-                self.palette = None;
+                let palette = self.palette.take();
+                if entry.takes_arguments && !self.composer.text.is_empty() {
+                    self.command_draft = Some(std::mem::take(&mut self.composer));
+                }
                 self.activate_entry(entry, connection)?;
+                if self.has_surface()
+                    || self.unanswered.contains(&Unanswered::List)
+                    || matches!(
+                        entry.name.as_str(),
+                        "extensions" | "memory" | "shared" | "read-shared"
+                    )
+                {
+                    self.return_palette = palette;
+                }
             }
             _ => palette.key(key, &entries),
         }
@@ -978,7 +1195,20 @@ impl App {
             return Ok(());
         }
         match key {
+            KeyCode::Esc if picker.manual.is_some() => {
+                picker.manual = None;
+                picker.failure = None;
+            }
             KeyCode::Esc => self.models = None,
+            KeyCode::F(4)
+                if picker
+                    .choices
+                    .as_ref()
+                    .is_some_and(|choices| choices.selectable) =>
+            {
+                picker.manual = Some(String::new());
+                picker.failure = None;
+            }
             KeyCode::Enter => {
                 if let Some(model) = picker.selection() {
                     connection.send(Call::ModelSelect {
@@ -1027,6 +1257,7 @@ impl App {
             return Ok(false);
         };
         self.error = None;
+        self.status = None;
         match command.action {
             Action::Models => self.show_models(connection)?,
             Action::Sessions => {
@@ -1160,24 +1391,88 @@ impl App {
         });
     }
 
-    fn picker_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
+    fn picker_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         let Some(picker) = &mut self.picker else {
             return Ok(());
         };
-        match key {
+        if let Some((session, title)) = &mut picker.rename {
+            if self.unanswered.contains(&Unanswered::Rename) {
+                return Ok(());
+            }
+            match key.code {
+                KeyCode::Esc => {
+                    picker.rename = None;
+                    self.error = None;
+                }
+                KeyCode::Enter if !title.text.trim().is_empty() => {
+                    connection.send(Call::SessionRename {
+                        session: session.clone(),
+                        title: title.text.clone(),
+                    })?;
+                    self.unanswered.insert(Unanswered::Rename);
+                }
+                KeyCode::Backspace => title.backspace(),
+                KeyCode::Delete => title.delete(),
+                KeyCode::Home => title.home(),
+                KeyCode::End => title.end(),
+                KeyCode::Left => title.left(),
+                KeyCode::Right => title.right(),
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    picker.insert(ch.encode_utf8(&mut [0; 4]));
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        let selected = picker
+            .position
+            .checked_sub(1)
+            .and_then(|index| picker.matches().get(index).copied());
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('e') {
+                if let Some(item) = selected {
+                    let text = item.title.clone().unwrap_or_default();
+                    picker.rename = Some((
+                        item.session.clone(),
+                        Composer {
+                            cursor: text.len(),
+                            text,
+                        },
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        match key.code {
             KeyCode::Up => picker.position = picker.position.saturating_sub(1),
-            KeyCode::Down => picker.position = (picker.position + 1).min(picker.sessions.len()),
+            KeyCode::Down => {
+                picker.position = (picker.position + 1).min(picker.matches().len().max(1));
+            }
             KeyCode::Esc => self.picker = None,
+            KeyCode::Backspace => {
+                picker.query.pop();
+                picker.position =
+                    usize::from(!picker.query.is_empty() || !picker.matches().is_empty());
+            }
             KeyCode::Enter => {
                 let session = if picker.position == 0 {
                     format!("session-{}", identifier(5)?)
+                } else if let Some(item) = selected {
+                    item.session.clone()
                 } else {
-                    picker.sessions[picker.position - 1].session.clone()
+                    return Ok(());
                 };
                 self.picker = None;
                 if self.session.as_ref() != Some(&session) {
                     self.open(session, connection)?;
                 }
+            }
+            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::ALT) => {
+                picker.insert(ch.encode_utf8(&mut [0; 4]));
             }
             _ => {}
         }
@@ -1197,7 +1492,13 @@ impl App {
             KeyCode::F(1) if self.info.is_some() => self.show_workspace = true,
             KeyCode::F(2) if self.session.is_some() => self.commands.open(),
             KeyCode::F(3) if self.session.is_some() => self.edits.open(),
-            KeyCode::PageUp => self.scroll = self.scroll.saturating_add(8),
+            KeyCode::PageUp => {
+                if self.scroll == 0 {
+                    self.scroll_through = self.cursor;
+                }
+                self.scroll = self.scroll.saturating_add(8);
+            }
+            KeyCode::Esc if self.command_draft.is_some() => self.restore_command_draft(),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(8),
             _ if self.unanswered.contains(&Unanswered::Send) => {}
             KeyCode::Enter
@@ -1254,8 +1555,9 @@ impl App {
             let name = name.to_ascii_lowercase();
             let arguments = arguments.trim().to_owned();
             if self.run_local(&name, &arguments, connection)? {
-                self.slash = None;
                 self.composer = Composer::default();
+                self.restore_command_draft();
+                self.refresh_slash();
             }
             return Ok(());
         }
@@ -1270,6 +1572,7 @@ impl App {
             };
             self.pending_send = Some((id.clone(), text.clone()));
             self.error = None;
+            self.status = None;
             connection.send(Call::Send {
                 session: session.clone(),
                 message_id: id,
@@ -1280,12 +1583,24 @@ impl App {
         Ok(())
     }
 
+    fn restore_command_draft(&mut self) {
+        if let Some(draft) = self.command_draft.take() {
+            self.composer = draft;
+            self.refresh_slash();
+        }
+    }
+
     fn local_notice(&mut self, text: String) {
-        self.transcript.push(Line {
-            kind: LineKind::Tool,
+        self.status = Some(text);
+    }
+
+    fn show_result(&mut self, title: &'static str, text: String) {
+        self.result = Some(ResultView {
+            title,
             text,
+            scroll: 0,
+            shares: Vec::new(),
         });
-        self.scroll = 0;
     }
 }
 

@@ -144,6 +144,16 @@ impl Args {
         let sandbox = crate::sandbox::status();
         let commands_unavailable = sandbox.unavailable.clone();
         let info = ServerInfo {
+            provider: Some(
+                model_profile
+                    .as_ref()
+                    .map_or("Offline", ModelProfile::provider_name)
+                    .into(),
+            ),
+            account: model_profile
+                .as_ref()
+                .and_then(ModelProfile::chatgpt_account)
+                .map(str::to_owned),
             version: VERSION,
             workspace: workspace.to_string_lossy().into_owned(),
             model,
