@@ -147,7 +147,7 @@ When a reply is in progress, Enter queues the next prompt. Press Ctrl+G or run `
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
-The composer reports current work, such as waiting for the model, writing a reply, or reading the workspace. Tool results appear as a summary per turn. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain tool outcomes stay visible. Review requests remain available with F2 or F3.
+The line above the composer reports current work, such as waiting for the model, writing a reply, or reading the workspace. Tool results appear as a summary per turn. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain tool outcomes stay visible. Review requests remain available with F2 or F3.
 
 Press Ctrl+T or run `/activity` to inspect turns in the current session. Select a turn and press Enter to expand or collapse its tool activity. The Activity view is available in Hidden mode. Use `/extra-activity` or **Toggle activity notices** to show or hide notices in the conversation. These notices distinguish saved memory, memory added to model context, and applied file changes.
 

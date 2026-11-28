@@ -69,10 +69,11 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else {
         editor_rows + 1 + 2 * u16::from(area.height >= 18)
     };
-    let composer_gap = u16::from(composer_rows > 0 && area.height >= 18);
+    let activity = activity_status(app);
+    let activity_rows = u16::from(composer_rows > 0 && (area.height >= 18 || !activity.is_empty()));
     let spare = area
         .height
-        .saturating_sub(header_rows + composer_rows + composer_gap + status_rows);
+        .saturating_sub(header_rows + composer_rows + activity_rows + status_rows);
     let inline_rows = suggestions.as_ref().map_or(0, |menu| {
         let rows = menu.height().min(spare.saturating_sub(1));
         if rows > INLINE_MENU_CHROME {
@@ -81,11 +82,11 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
             0
         }
     });
-    let [header, body, inline, _, composer, status] = Layout::vertical([
+    let [header, body, inline, activity_area, composer, status] = Layout::vertical([
         Constraint::Length(header_rows),
         Constraint::Min(0),
         Constraint::Length(inline_rows),
-        Constraint::Length(composer_gap),
+        Constraint::Length(activity_rows),
         Constraint::Length(composer_rows),
         Constraint::Length(status_rows),
     ])
@@ -113,6 +114,14 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         match &app.ui.panel {
             Some(panel) => panel_view(frame, app, panel, body),
             None => transcript_view(frame, app, body),
+        }
+        let activity_area = inset_row(activity_area);
+        if !activity.is_empty() && !activity_area.is_empty() {
+            let label = trim_menu_text(&activity, usize::from(activity_area.width));
+            frame.render_widget(
+                Paragraph::new(label).style(phase_style(&app.phase)),
+                activity_area,
+            );
         }
         let focused = dialog_rows == 0
             && app.references.is_none()
@@ -1562,33 +1571,14 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     } else {
         ""
     };
-    let work = composer_status(app);
-    let status = if waiting == 0 {
-        work
-    } else if work.is_empty() {
-        Cow::Owned(format!("{waiting} queued"))
-    } else {
-        Cow::Owned(format!("{waiting} queued · {work}"))
-    };
-    let action_gap = usize::from(!action.is_empty() && !status.is_empty()) * 2;
-    let model_reserve = usize::from(width >= 42 && model.is_some()) * 10;
-    let status = trim_menu_text(
-        &status,
-        width.saturating_sub(action.width() + action_gap + model_reserve),
-    );
-    let reserved = [status.width(), action.width()]
-        .into_iter()
-        .filter(|part| *part > 0)
-        .map(|part| part + 2)
-        .sum::<usize>();
+    let reserved = action.width() + 2 * usize::from(!action.is_empty());
     let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
     let identity = model_label(model, provider, width.saturating_sub(reserved));
-    let status = Line::styled(status, phase_style(&app.phase));
     let action = Line::styled(action, Style::new().fg(SURFACE_MUTED));
 
     let (mut left, right) = match app.ui.model_alignment {
-        ModelAlignment::Left => (join_context(status, identity), action),
-        ModelAlignment::Right => (join_context(status, action), identity),
+        ModelAlignment::Left => (identity, action),
+        ModelAlignment::Right => (action, identity),
     };
     let padding = width.saturating_sub(left.width() + right.width());
     left.spans.push(Span::raw(" ".repeat(padding)));
@@ -1596,7 +1586,19 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     frame.render_widget(Paragraph::new(left), area);
 }
 
-fn composer_status(app: &App) -> Cow<'_, str> {
+fn activity_status(app: &App) -> Cow<'_, str> {
+    let work = current_work(app);
+    let waiting = app.conversation.as_ref().map_or(0, |view| view.waiting);
+    if waiting == 0 {
+        work
+    } else if work.is_empty() {
+        Cow::Owned(format!("{waiting} queued"))
+    } else {
+        Cow::Owned(format!("{waiting} queued · {work}"))
+    }
+}
+
+fn current_work(app: &App) -> Cow<'_, str> {
     if app.sending_prompt() {
         return "Sending prompt…".into();
     }
@@ -1645,14 +1647,6 @@ fn model_label(model: Option<&str>, provider: Option<&str>, width: usize) -> Lin
         ));
     }
     label
-}
-
-fn join_context(mut first: Line<'static>, second: Line<'static>) -> Line<'static> {
-    if first.width() > 0 && second.width() > 0 {
-        first.spans.push(Span::raw("  "));
-    }
-    first.spans.extend(second.spans);
-    first
 }
 
 fn accent() -> Style {
@@ -2465,15 +2459,26 @@ mod tests {
         );
         app.ui.model_alignment = ModelAlignment::Right;
         app.phase = Phase::Running;
-        let display = screen(&app, 65, 22)?;
-        assert!(display.contains("Working  Enter queue"), "{display}");
-        let display = screen(&app, 25, 14)?;
-        let context = display
-            .lines()
-            .find(|line| line.contains("Working"))
-            .ok_or_else(|| io::Error::other("missing work status"))?;
-        assert!(context.trim_start().starts_with("▏ Working"), "{display}");
-        assert!(context.trim_end().ends_with("fixture-m…"), "{display}");
+        for (width, height) in [(65, 22), (25, 14)] {
+            let display = screen(&app, width, height)?;
+            let rows: Vec<_> = display.lines().collect();
+            let start = rows
+                .iter()
+                .position(|row| row.trim_start().starts_with('▏'))
+                .ok_or_else(|| io::Error::other("missing composer surface"))?;
+            assert!(start > 0, "{display}");
+            assert_eq!(rows[start - 1].trim(), "Working", "{display}");
+            assert!(
+                rows[start..]
+                    .iter()
+                    .any(|row| row.contains("fixture-model")),
+                "{display}"
+            );
+            assert!(
+                !rows[start..].iter().any(|row| row.contains("Working")),
+                "{display}"
+            );
+        }
         Ok(())
     }
 
