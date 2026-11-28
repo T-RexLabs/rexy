@@ -2,7 +2,7 @@ use crate::{
     actions::{self, Action, Palette, Priority},
     activity::Activity,
     commands::{Action as CommandAction, CommandPanel},
-    composer::Composer,
+    composer::{self, Composer},
     connection::{Connection, Notice},
     edits::{Action as EditAction, Edits},
     models,
@@ -917,6 +917,10 @@ impl App {
         if self.phase == Phase::Disconnected {
             return Ok(false);
         }
+        if composer::is_word_erase(key) {
+            self.erase_active_word();
+            return Ok(false);
+        }
         if self.activity.position.is_some() {
             self.activity_key(key);
             return Ok(false);
@@ -991,6 +995,40 @@ impl App {
             self.palette = self.return_palette.take();
         }
         Ok(false)
+    }
+
+    fn erase_active_word(&mut self) {
+        if self.activity.position.is_some()
+            || self.edits.visible
+            || self.commands.visible
+            || self.show_workspace
+        {
+            return;
+        }
+        if let Some(picker) = &mut self.picker {
+            if let Some((_, title)) = &mut picker.rename {
+                if !self.unanswered.contains(&Unanswered::Rename) {
+                    title.erase_word();
+                }
+            } else {
+                composer::erase_word(&mut picker.query);
+                picker.position = 0;
+            }
+            return;
+        }
+        if self.result.is_some() {
+            return;
+        }
+        if let Some(picker) = &mut self.models {
+            picker.erase_word();
+        } else if let Some(palette) = &mut self.palette {
+            composer::erase_word(&mut palette.query);
+            palette.position = 0;
+        } else if !self.unanswered.contains(&Unanswered::Send) {
+            self.composer.erase_word();
+            self.references = None;
+            self.refresh_slash();
+        }
     }
 
     fn result_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {

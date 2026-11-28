@@ -1,3 +1,4 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rexy_protocol::MAX_MESSAGE_BYTES;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -31,6 +32,12 @@ impl Composer {
         self.cursor = previous;
     }
 
+    pub(crate) fn erase_word(&mut self) {
+        let start = previous_word(&self.text[..self.cursor]);
+        self.text.drain(start..self.cursor);
+        self.cursor = start;
+    }
+
     pub(crate) fn delete(&mut self) {
         self.text.drain(self.cursor..self.next());
     }
@@ -59,5 +66,56 @@ impl Composer {
             .graphemes(true)
             .next()
             .map_or(self.cursor, |grapheme| self.cursor + grapheme.len())
+    }
+}
+
+pub(crate) fn is_word_erase(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('w') && key.modifiers == KeyModifiers::CONTROL
+}
+
+pub(crate) fn erase_word(text: &mut String) {
+    text.truncate(previous_word(text));
+}
+
+fn previous_word(text: &str) -> usize {
+    text.trim_end()
+        .char_indices()
+        .rev()
+        .find_map(|(index, character)| {
+            character
+                .is_whitespace()
+                .then_some(index + character.len_utf8())
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erase_word_respects_the_cursor_and_unicode_whitespace() {
+        let prefix = "alpha\u{2003}blåbär  ";
+        let mut composer = Composer {
+            text: format!("{prefix}tail"),
+            cursor: prefix.len(),
+        };
+        composer.erase_word();
+        assert_eq!(composer.text, "alpha\u{2003}tail");
+        assert_eq!(composer.cursor, "alpha\u{2003}".len());
+
+        composer.erase_word();
+        composer.erase_word();
+        assert_eq!(composer.text, "tail");
+        assert_eq!(composer.cursor, 0);
+    }
+
+    #[test]
+    fn erase_word_keeps_hyphenated_ids_and_paths_as_single_words() {
+        let mut query = "compare gpt-6.2 src/main.rs  ".to_owned();
+        erase_word(&mut query);
+        assert_eq!(query, "compare gpt-6.2 ");
+        erase_word(&mut query);
+        assert_eq!(query, "compare ");
     }
 }

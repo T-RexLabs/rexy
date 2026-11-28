@@ -156,14 +156,16 @@ fn modal_rows(app: &App) -> usize {
     } else {
         return 0;
     };
-    content + usize::from(DIALOG_CHROME)
+    content + usize::from(DIALOG_CHROME) + 2
 }
 
 fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
-    let height = u16::try_from(rows).unwrap_or(u16::MAX);
-    let area = if scene.width < 58 || scene.height < height + 2 {
+    let area = if scene.width < 58 || scene.height < 11 {
         scene
     } else {
+        let height = u16::try_from(rows)
+            .unwrap_or(u16::MAX)
+            .min(scene.height - 2);
         frame
             .buffer_mut()
             .set_style(scene, Style::new().add_modifier(Modifier::DIM));
@@ -649,7 +651,7 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
         .get(position)
         .filter(|turn| app.activity.is_expanded(turn.id));
     let details = expanded.map_or_else(Vec::new, crate::activity::Turn::details);
-    let rows = turns.len().clamp(1, 6);
+    let rows = turns.len().clamp(1, 8);
     let width = menu.width();
     let available = menu.rows().saturating_sub(2);
     let rows = rows.min(
@@ -1735,6 +1737,11 @@ mod tests {
             border(&opened).ok_or_else(|| io::Error::other("dialog outline missing"))?;
         assert_eq!(left, usize::from((width - DIALOG_WIDTH) / 2));
         assert!(top > 2);
+        let bottom = opened
+            .lines()
+            .position(|row| row.contains('╰'))
+            .ok_or_else(|| io::Error::other("dialog bottom edge missing"))?;
+        assert_eq!(bottom - top + 1, 17, "{opened}");
         assert_eq!(
             opened
                 .lines()

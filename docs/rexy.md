@@ -86,6 +86,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 |---|---|
 | Enter | Send the message. |
 | Alt+Enter | Insert a line break. |
+| Ctrl+W | Delete the previous word in the active text field. |
 | Page Up or Page Down | Scroll the transcript. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
 | Ctrl+P | Open or close the searchable command palette. |

@@ -1,4 +1,4 @@
-use crate::actions::filter_text;
+use crate::{actions::filter_text, composer};
 use crossterm::event::KeyCode;
 use rexy_protocol::{ChatGptModel, ModelChoices};
 
@@ -72,6 +72,14 @@ impl Picker {
     pub(crate) fn insert(&mut self, text: &str) {
         if !self.saving {
             filter_text(self.manual.as_mut().unwrap_or(&mut self.query), text, 256);
+            self.position = 0;
+            self.failure = None;
+        }
+    }
+
+    pub(crate) fn erase_word(&mut self) {
+        if !self.saving {
+            composer::erase_word(self.manual.as_mut().unwrap_or(&mut self.query));
             self.position = 0;
             self.failure = None;
         }

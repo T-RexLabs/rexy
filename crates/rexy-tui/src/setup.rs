@@ -1,4 +1,7 @@
-use crate::{app::clean, composer::Composer};
+use crate::{
+    app::clean,
+    composer::{self, Composer},
+};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -154,6 +157,12 @@ impl Setup {
     }
 
     fn key(&mut self, key: KeyEvent) -> Action {
+        if composer::is_word_erase(key) {
+            if let (None, Page::Model(form)) = (&self.task, &mut self.page) {
+                form.input.erase_word();
+            }
+            return Action::None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return match key.code {
                 KeyCode::Char('q' | 'c') => Action::Choose(Choice::Quit),
@@ -721,5 +730,24 @@ mod tests {
             .lines(18, 48)
             .iter()
             .any(|line| line.to_string().contains("Fixture Model")));
+    }
+
+    #[test]
+    fn ctrl_w_erases_the_setup_model_id() {
+        let mut form = Form::new(Provider::OpenAi, false, Vec::new());
+        form.insert("fixture-model");
+        let mut setup = Setup {
+            page: Page::Model(form),
+            env_file: None,
+            initial: RemoteError {
+                code: SETUP_REQUIRED,
+                message: String::new(),
+            },
+            error: None,
+            task: None,
+        };
+        let action = setup.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert!(matches!(action, Action::None));
+        assert!(matches!(setup.page, Page::Model(form) if form.model().is_empty()));
     }
 }
