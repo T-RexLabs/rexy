@@ -21,6 +21,7 @@ use unicode_width::UnicodeWidthStr;
 
 const BACK: (&str, &str) = ("Esc", "Back");
 const MOVE: (&str, &str) = ("↑↓", "Move");
+const HISTORY_ACTIONS: [(&str, &str); 4] = [("Enter", "Jump"), BACK, ("Ctrl+B", "Fork"), MOVE];
 
 pub(super) fn draw(frame: &mut Frame, app: &App, scene: Rect) -> bool {
     if let Some(search) = &app.search {
@@ -46,13 +47,15 @@ fn sheet(
     title: &str,
     detail: &str,
     actions: &[(&str, &str)],
+    reserve_actions: &[(&str, &str)],
 ) -> Rect {
     let mut area = dialog::horizontal(scene);
     let inset = if area.width >= 30 { 2 } else { 1 };
     let width = area.width.saturating_sub(inset * 2);
     let footer_limit = if scene.height >= 10 { 2 } else { 1 };
     let hints = action_rows(actions, usize::from(width), footer_limit);
-    let footer_rows = u16::try_from(hints.len()).unwrap_or_default();
+    let reserved = action_rows(reserve_actions, usize::from(width), footer_limit).len();
+    let footer_rows = u16::try_from(hints.len().max(reserved)).unwrap_or_default();
     let padding = u16::from(scene.height >= 16);
     area.height = dialog::height(scene, rows + 3 + padding * 2 + footer_rows);
     area.y += scene.height.saturating_sub(area.height.max(16)) / 2;
@@ -142,9 +145,7 @@ fn two_columns(left: &str, right: &str, width: usize, style: Style) -> Line<'sta
 }
 
 fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
-    let messages: Vec<_> = search
-        .matches(&app.transcript, app.searchable_through())
-        .collect();
+    let messages: Vec<_> = search.matches(&app.transcript).collect();
     let selected = messages.get(search.position).copied();
     let count = if search.query.trim().is_empty() {
         count_label(messages.len(), "message", "messages")
@@ -161,18 +162,31 @@ fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
     }
     let width = dialog::horizontal(scene).width.saturating_sub(6);
     let preview_limit = (scene.height / 6).clamp(4, 12);
-    let preview = selected.and_then(|line| history_preview(search, line, width, preview_limit));
-    let preview_rows = preview
-        .as_ref()
-        .map_or(0, |preview| preview_height(preview, width, preview_limit));
+    // Size the list and preview from the messages available when search opened.
+    let mut total = 0;
+    let mut preview_rows = 0;
+    for message in search.messages(&app.transcript) {
+        total += 1;
+        if preview_rows == 0 && needs_history_preview(message, width) {
+            preview_rows = preview_limit;
+        }
+    }
     let input_rows = dialog::input_rows(scene);
-    let list_count = messages.len().clamp(1, dialog::list_capacity(scene));
+    let list_count = total.clamp(1, dialog::list_capacity(scene));
     let rows = u16::try_from(list_count).unwrap_or_default()
         + input_rows
         + 1
         + preview_rows
         + u16::from(preview_rows > 0);
-    let body = sheet(frame, scene, rows, "Conversation history", &count, &actions);
+    let body = sheet(
+        frame,
+        scene,
+        rows,
+        "Conversation history",
+        &count,
+        &actions,
+        &HISTORY_ACTIONS,
+    );
     let height = input_rows
         .min(body.height.saturating_sub(1).max(1))
         .min(body.height);
@@ -214,9 +228,19 @@ fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
         })
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(lines), list);
-    if let Some(preview) = preview {
-        draw_preview(frame, preview_area, preview);
+    if let Some(message) =
+        selected.filter(|line| needs_history_preview(line, width) && !preview_area.is_empty())
+    {
+        draw_preview(
+            frame,
+            preview_area,
+            history_preview(search, message, width, preview_area.height),
+        );
     }
+}
+
+fn needs_history_preview(message: &Message, width: u16) -> bool {
+    message.text.contains('\n') || message.text.width() > usize::from(width.saturating_sub(18))
 }
 
 fn history_preview(
@@ -224,11 +248,8 @@ fn history_preview(
     message: &Message,
     width: u16,
     rows: u16,
-) -> Option<Paragraph<'static>> {
+) -> Paragraph<'static> {
     let width = usize::from(width);
-    if !message.text.contains('\n') && message.text.width() <= width.saturating_sub(18) {
-        return None;
-    }
     let lines = if search.query.trim().is_empty() {
         if let Some(markdown) = &message.markdown {
             markdown.lines(width)
@@ -252,7 +273,7 @@ fn history_preview(
         }
         lines
     };
-    Some(Paragraph::new(lines).wrap(Wrap { trim: false }))
+    Paragraph::new(lines).wrap(Wrap { trim: false })
 }
 
 fn message_role(message: &Message) -> &'static str {
@@ -322,7 +343,7 @@ fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect) {
         + 1
         + preview_rows
         + u16::from(preview_rows > 0);
-    let body = sheet(frame, scene, rows, "Queued prompts", &detail, &actions);
+    let body = sheet(frame, scene, rows, "Queued prompts", &detail, &actions, &[]);
     let (body, feedback) = queue_feedback(frame, body, queue);
     if count == 0 {
         if !feedback {
@@ -359,6 +380,7 @@ fn queue_editor(frame: &mut Frame, queue: &Queue, composer: &Composer, scene: Re
         "Edit queued prompt",
         "",
         &actions,
+        &[],
     );
     let (field, _) = queue_feedback(frame, body, queue);
     if field.is_empty() || field.width <= 2 {
@@ -426,7 +448,7 @@ fn queue_feedback(frame: &mut Frame, mut body: Rect, queue: &Queue) -> (Rect, bo
 
 fn context_report(frame: &mut Frame, app: &App, context: &Context, scene: Rect) {
     let Some(report) = &context.report else {
-        let body = sheet(frame, scene, 2, "Model context", "", &[BACK]);
+        let body = sheet(frame, scene, 2, "Model context", "", &[BACK], &[]);
         frame.render_widget(
             Paragraph::new("No model request saved yet")
                 .style(muted())
@@ -451,6 +473,7 @@ fn context_report(frame: &mut Frame, app: &App, context: &Context, scene: Rect) 
         "Model context",
         &format!("Request #{}", report.request),
         &actions,
+        &[],
     );
     if body.height < 2 || body.width == 0 {
         return;

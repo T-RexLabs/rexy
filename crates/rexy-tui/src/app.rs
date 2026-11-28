@@ -1209,7 +1209,7 @@ impl App {
     fn show_search(&mut self) {
         if self.session.is_some() {
             self.slash = None;
-            self.search = Some(Search::new(self.cursor));
+            self.search = Some(Search::new(self.cursor, self.searchable_through()));
         }
     }
 
@@ -1301,7 +1301,7 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn searchable_through(&self) -> i64 {
+    fn searchable_through(&self) -> i64 {
         self.conversation
             .as_ref()
             .map_or(i64::MAX, |view| view.source_through)
@@ -1356,14 +1356,11 @@ impl App {
         if self.unanswered.contains(&Unanswered::Open) {
             return Ok(());
         }
-        let through = self.searchable_through();
         let Some(search) = &mut self.search else {
             return Ok(());
         };
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('b') {
-            let reply = search
-                .matches(&self.transcript, through)
-                .nth(search.position);
+            let reply = search.matches(&self.transcript).nth(search.position);
             if let Some(line) = reply.filter(|line| matches!(line.kind, LineKind::Assistant)) {
                 if let Some(session) = self.session.clone() {
                     let target = format!("session-{}", identifier(8)?);
@@ -1387,9 +1384,7 @@ impl App {
         match key.code {
             KeyCode::Esc => self.search = None,
             KeyCode::Enter => {
-                let selected = search
-                    .matches(&self.transcript, through)
-                    .nth(search.position);
+                let selected = search.matches(&self.transcript).nth(search.position);
                 if let Some(line) = selected {
                     self.jump_to(line.sequence);
                     self.search = None;
@@ -1397,9 +1392,7 @@ impl App {
             }
             _ => {
                 let count = match key.code {
-                    KeyCode::Down | KeyCode::PageDown => {
-                        search.matches(&self.transcript, through).count()
-                    }
+                    KeyCode::Down | KeyCode::PageDown => search.matches(&self.transcript).count(),
                     _ => 0,
                 };
                 search.key(key.code, count);

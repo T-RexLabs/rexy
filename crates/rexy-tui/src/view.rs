@@ -1656,7 +1656,7 @@ mod tests {
             format!("{} Återställning klar", " Earlier detail".repeat(9)),
             MessageMetadata::default(),
         ));
-        let mut search = crate::history::Search::new(2);
+        let mut search = crate::history::Search::new(2, 2);
         search.insert("återställning");
         app.search = Some(search);
 
@@ -1682,7 +1682,7 @@ mod tests {
                 MessageMetadata::default(),
             ));
         }
-        app.search = Some(crate::history::Search::new(14));
+        app.search = Some(crate::history::Search::new(14, 14));
         let compact = screen(&app, 44, 14)?;
         let compact_results = compact
             .lines()
@@ -1720,6 +1720,56 @@ mod tests {
         assert!(field.iter().filter(|cell| cell.bg == SEARCH_BG).count() > 130);
         for row in input_row - 1..=input_row + 1 {
             assert_eq!(buffer.content[212 * row + 106].bg, SEARCH_BG);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn history_dialog_and_search_field_stay_in_place_while_filtering() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        for sequence in 1..=13 {
+            app.transcript.push(TranscriptLine::message(
+                sequence,
+                sequence,
+                LineKind::User,
+                format!("Short target {sequence}"),
+                MessageMetadata::default(),
+            ));
+        }
+        app.transcript.push(TranscriptLine::message(
+            14,
+            14,
+            LineKind::Assistant,
+            format!("Long target\n{}", "More detail\n".repeat(8)),
+            MessageMetadata::default(),
+        ));
+
+        for (width, height) in [(212, 64), (44, 14)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            let mut initial = None;
+            for query in ["", "Short target 13", "Long target", "No matching text", ""] {
+                let mut search = crate::history::Search::new(14, 14);
+                search.insert(query);
+                app.search = Some(search);
+                terminal.draw(|frame| draw(frame, &app))?;
+                let cursor = terminal.get_cursor_position()?;
+                let bounds: Vec<_> = terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .chunks(usize::from(width))
+                    .enumerate()
+                    .filter_map(|(y, row)| (row[usize::from(width / 2)].bg == MENU_BG).then_some(y))
+                    .collect();
+                let layout = (bounds.first().copied(), bounds.last().copied(), cursor.y);
+                assert!(layout.0.is_some(), "missing dialog at {width}x{height}");
+                assert_eq!(
+                    *initial.get_or_insert(layout),
+                    layout,
+                    "{width}x{height}, query {query:?}"
+                );
+            }
         }
         Ok(())
     }

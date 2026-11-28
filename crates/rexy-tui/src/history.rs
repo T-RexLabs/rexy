@@ -9,30 +9,33 @@ pub(crate) struct Search {
     pub(crate) query: String,
     pub(crate) position: usize,
     through: i64,
+    delivered_through: i64,
 }
 
 impl Search {
-    pub(crate) fn new(through: i64) -> Self {
+    pub(crate) fn new(through: i64, delivered_through: i64) -> Self {
         Self {
             query: String::new(),
             position: 0,
             through,
+            delivered_through,
         }
     }
 
-    pub(crate) fn matches<'a>(
-        &self,
-        transcript: &'a [Line],
-        through: i64,
-    ) -> impl Iterator<Item = &'a Line> {
-        let query = self.query.trim().to_lowercase();
-        let end = self.through;
+    pub(crate) fn messages<'a>(&self, transcript: &'a [Line]) -> impl Iterator<Item = &'a Line> {
+        let through = self.through;
+        let delivered = self.delivered_through;
         transcript.iter().rev().filter(move |line| {
-            line.sequence <= end
+            line.sequence <= through
                 && (matches!(line.kind, LineKind::Assistant)
-                    || (matches!(line.kind, LineKind::User) && line.sequence <= through))
-                && (query.is_empty() || line.text.to_lowercase().contains(&query))
+                    || (matches!(line.kind, LineKind::User) && line.sequence <= delivered))
         })
+    }
+
+    pub(crate) fn matches<'a>(&self, transcript: &'a [Line]) -> impl Iterator<Item = &'a Line> {
+        let query = self.query.trim().to_lowercase();
+        self.messages(transcript)
+            .filter(move |line| query.is_empty() || line.text.to_lowercase().contains(&query))
     }
 
     pub(crate) fn insert(&mut self, text: &str) {
