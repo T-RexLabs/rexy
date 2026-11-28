@@ -23,7 +23,7 @@ const MIGRATIONS: [(i64, &str); 17] = [
     (16, include_str!("../migrations/016_model_triage.sql")),
     (17, include_str!("../migrations/017_session_tags.sql")),
 ];
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 
 impl Store {
     pub(crate) fn migrate(&mut self) -> Result<(), Error> {

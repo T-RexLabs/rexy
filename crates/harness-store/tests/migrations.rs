@@ -71,6 +71,26 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 }
 
 #[test]
+fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let mut previous = Store::open(&path)?;
+    previous.open_session("session", "owner")?;
+    assert!(previous.set_session_tag("owner", "session", "review", true)?);
+    drop(previous);
+    let metadata = Connection::open(&path)?;
+    metadata.pragma_update(None, "user_version", 16)?;
+    drop(metadata);
+
+    let upgraded = Store::open(&path)?;
+    assert_eq!(upgraded.schema_version()?, 17);
+    assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
+    assert!(upgraded.session_tags("another-owner")?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_broken_foreign_key_rolls_back_the_upgrade() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("previous.db");

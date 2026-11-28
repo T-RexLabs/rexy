@@ -23,6 +23,8 @@ pub(crate) struct Approved {
     pub digest: String,
 }
 
+// Non-Unix hosts still verify approved bytes, but do not launch the verifier.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(super) struct Program<'a> {
     pub entrypoint: Vec<u8>,
     pub artifacts: Vec<(&'a str, Vec<u8>)>,

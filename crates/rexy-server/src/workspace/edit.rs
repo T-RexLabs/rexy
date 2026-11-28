@@ -136,13 +136,17 @@ impl Workspace {
 }
 
 fn create_journal(parent: &Dir, ticket: &str) -> io::Result<()> {
-    let mut builder = cap_std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use cap_std::fs::DirBuilderExt;
+        let mut builder = cap_std::fs::DirBuilder::new();
         builder.mode(0o700);
+        parent.create_dir_with(ticket, &builder)
     }
-    parent.create_dir_with(ticket, &builder)
+    #[cfg(not(unix))]
+    {
+        parent.create_dir(ticket)
+    }
 }
 
 fn image(directory: &Dir, name: &str) -> io::Result<Option<Image>> {
