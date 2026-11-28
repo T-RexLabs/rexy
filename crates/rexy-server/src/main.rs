@@ -20,7 +20,7 @@ use harness_runtime::{
     memory::MemoryContext,
     worker::{ContextOptions, Limits, Outcome, RunOptions, Worker},
 };
-use harness_store::{MemoryStore, Store};
+use harness_store::{MemoryStore, Store, ToolPin};
 use std::{
     process::ExitCode,
     sync::{
@@ -198,9 +198,7 @@ fn open_workspace_store(
     extensions: &extensions::Registry,
 ) -> Result<Store, harness_store::Error> {
     let mut store = Store::open(path)?;
-    for session in store.owned_sessions(app::ACTOR)? {
-        pin_tools(&mut store, &session, extensions)?;
-    }
+    store.pin_owned_session_tools(app::ACTOR, &workspace_tool_pins(extensions))?;
     Ok(store)
 }
 
@@ -220,11 +218,15 @@ fn pin_tools(
     session: &str,
     extensions: &extensions::Registry,
 ) -> Result<(), harness_store::Error> {
+    store.pin_session_tools(session, app::ACTOR, &workspace_tool_pins(extensions))
+}
+
+fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     let mut pins = extensions.pins();
     pins.extend(workspace_tools::PINS);
     pins.extend(commands::PINS);
     pins.push(edits::PIN);
-    store.pin_session_tools(session, app::ACTOR, &pins)
+    pins
 }
 
 fn now_ms() -> i64 {

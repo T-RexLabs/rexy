@@ -6,6 +6,52 @@ use harness_store::{
 };
 
 #[test]
+fn startup_tool_pins_keep_versions_and_workspace_owners() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("pins.sqlite3"))?;
+    store.open_session("existing", "owner")?;
+    store.open_session("unpinned", "owner")?;
+    store.open_session("foreign", "another")?;
+    let original = ToolPin {
+        name: "inspect",
+        version: "1",
+    };
+    let upgrade = ToolPin {
+        version: "2",
+        ..original
+    };
+    store.pin_session_tools("existing", "owner", &[original])?;
+
+    let invalid = ToolPin {
+        name: "",
+        version: "1",
+    };
+    assert!(matches!(
+        store.pin_owned_session_tools("owner", &[upgrade, invalid]),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(store.session_tools("unpinned")?.is_empty());
+
+    let new_tool = ToolPin {
+        name: "list",
+        version: "1",
+    };
+    let configured = [upgrade, new_tool];
+    store.pin_owned_session_tools("owner", &configured)?;
+    store.pin_owned_session_tools("owner", &configured)?;
+    let existing = store.session_tools("existing")?;
+    assert_eq!(existing.len(), 2);
+    assert_eq!(existing[0].version, "1");
+    assert_eq!(existing[1].name, "list");
+    let unpinned = store.session_tools("unpinned")?;
+    assert_eq!(unpinned.len(), 2);
+    assert_eq!(unpinned[0].version, "2");
+    assert!(store.session_tools("foreign")?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn only_the_pinned_version_can_dispatch_and_recovery_keeps_the_action_id(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

@@ -84,6 +84,36 @@ impl Store {
         Ok(())
     }
 
+    /// Adds tool pins to all sessions owned by the actor in one transaction.
+    ///
+    /// Existing pins keep their original versions. Only trusted hosts can call this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if input validation or persistence fails.
+    pub fn pin_owned_session_tools(
+        &mut self,
+        actor: &str,
+        tools: &[ToolPin<'_>],
+    ) -> Result<(), Error> {
+        require_value(actor, "actor ID")?;
+        let transaction = self.write()?;
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO session_tools (session_id, name, version)
+                 SELECT id, ?2, ?3 FROM sessions WHERE owner = ?1
+                 ON CONFLICT (session_id, name) DO NOTHING",
+            )?;
+            for tool in tools {
+                require_value(tool.name, "tool name")?;
+                require_value(tool.version, "tool version")?;
+                insert.execute(params![actor, tool.name, tool.version])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Lists the versioned tools allowed for a session.
     ///
     /// # Errors
