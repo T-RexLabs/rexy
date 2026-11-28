@@ -10,12 +10,14 @@ pub(crate) struct Queue {
     pub(crate) waiting: bool,
     pub(crate) failure: Option<String>,
     pub(crate) status: Option<&'static str>,
+    pub(crate) stale: bool,
 }
 
 pub(crate) enum Action {
     None,
     Close,
     Refresh,
+    UseDraft,
     Revise(QueueChange),
 }
 
@@ -33,6 +35,7 @@ impl Queue {
         self.editor = None;
         self.waiting = false;
         self.failure = None;
+        self.stale = false;
     }
 
     pub(crate) fn insert(&mut self, text: &str) {
@@ -66,6 +69,7 @@ impl Queue {
                     self.editor = Some(Composer::at_end(item.text.clone()));
                     self.failure = None;
                     self.status = None;
+                    self.stale = false;
                 }
             }
             KeyCode::Up => self.position = self.position.saturating_sub(1),
@@ -91,6 +95,7 @@ impl Queue {
             KeyCode::Esc => {
                 self.editor = None;
                 self.failure = None;
+                self.stale = false;
             }
             KeyCode::Enter
                 if key
@@ -99,6 +104,10 @@ impl Queue {
             {
                 self.insert("\n");
             }
+            KeyCode::F(6) if self.stale && !editor.text.trim().is_empty() => {
+                return Action::UseDraft;
+            }
+            KeyCode::Enter if self.stale => {}
             KeyCode::Enter if !editor.text.trim().is_empty() => {
                 return Action::Revise(QueueChange::Edit {
                     text: editor.text.clone(),

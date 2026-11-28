@@ -1366,7 +1366,11 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     } else if app.slash.is_some() {
         "↑↓ Move  Tab Fill"
     } else if app.jump.is_some() {
-        "PgUp/PgDn Scroll  Esc Latest"
+        if area.width >= 59 {
+            "Alt+↑/↓ Turns  PgUp/PgDn Scroll  Esc Latest"
+        } else {
+            "PgUp/PgDn Scroll  Esc Latest"
+        }
     } else if app.phase == Phase::Disconnected {
         if app.mode == ConnectionMode::Attached {
             "Ctrl+R Reconnect  Ctrl+Q Quit"
@@ -1501,7 +1505,10 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
                 .map_or(info.model.as_str(), |(model, _)| model)
         })
     });
-    let action = if focused
+    let waiting = app.conversation.as_ref().map_or(0, |view| view.waiting);
+    let action = if focused && waiting > 0 && width >= 58 {
+        "Ctrl+G Queue"
+    } else if focused
         && app.slash.is_none()
         && width >= 42
         && matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing)
@@ -1510,7 +1517,14 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     } else {
         ""
     };
-    let status = composer_status(app);
+    let work = composer_status(app);
+    let status = if waiting == 0 {
+        work
+    } else if work.is_empty() {
+        Cow::Owned(format!("{waiting} queued"))
+    } else {
+        Cow::Owned(format!("{waiting} queued · {work}"))
+    };
     let action_gap = usize::from(!action.is_empty() && !status.is_empty()) * 2;
     let model_reserve = usize::from(width >= 42 && model.is_some()) * 10;
     let status = trim_menu_text(

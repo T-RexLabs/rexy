@@ -229,7 +229,7 @@ impl From<&Builtin> for Entry {
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
             Action::Context => ("Inspect model context", "Session", None),
-            Action::Queue => ("Manage queued prompts", "Session", None),
+            Action::Queue => ("Manage queued prompts", "Session", Some("Ctrl+G")),
             Pause => ("Pause response", "Session", Some("Ctrl+C")),
             Resume => ("Resume response", "Session", Some("Ctrl+R")),
             Tag => ("Add session tag", "Session", None),

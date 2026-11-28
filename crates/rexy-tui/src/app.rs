@@ -366,6 +366,7 @@ impl App {
                     {
                         if let Some(queue) = &mut self.queue {
                             queue.waiting = false;
+                            queue.stale = error.code == -32004 && queue.editor.is_some();
                             queue.failure = Some(error.message);
                             return Ok(());
                         }
@@ -1345,6 +1346,10 @@ impl App {
             QueueAction::Refresh => Call::SessionQueue {
                 session: session.clone(),
             },
+            QueueAction::UseDraft => {
+                self.use_queue_draft();
+                return Ok(());
+            }
             QueueAction::Revise(change) => {
                 let Some(row) = queue.selected() else {
                     return Ok(());
@@ -1362,6 +1367,24 @@ impl App {
         queue.failure = None;
         queue.status = None;
         Ok(())
+    }
+
+    fn use_queue_draft(&mut self) {
+        if self.unanswered.contains(&Unanswered::Send) {
+            return;
+        }
+        if let Some(editor) = self.queue.take().and_then(|queue| queue.editor) {
+            self.restore_command_draft();
+            if self.composer.text.is_empty() {
+                self.composer = editor;
+            } else {
+                self.composer
+                    .replace(0..self.composer.text.len(), &editor.text);
+            }
+            self.return_palette = None;
+            self.refresh_slash();
+            self.local_notice("Queued edit moved to the composer.".into());
+        }
     }
 
     fn queue_reply(
@@ -1442,6 +1465,36 @@ impl App {
         self.scroll = 0;
         self.return_palette = None;
         self.status = None;
+    }
+
+    fn navigate_turn(&mut self, next: bool) {
+        let through = if self.jump.is_some() || self.scroll != 0 {
+            self.scroll_through
+        } else {
+            self.cursor
+        };
+        let boundary = through.min(self.searchable_through());
+        let current = self.jump.as_ref().map(|jump| jump.sequence);
+        let mut prompts = self
+            .transcript
+            .iter()
+            .filter(|line| line.kind == LineKind::User && line.sequence <= boundary);
+        let target = if next {
+            current.and_then(|sequence| prompts.find(|line| line.sequence > sequence))
+        } else {
+            prompts.rfind(|line| current.is_none_or(|sequence| line.sequence < sequence))
+        };
+        if let Some(line) = target {
+            self.jump_to(line.sequence);
+            self.scroll_through = through;
+        } else if next {
+            self.follow_latest();
+        }
+    }
+
+    fn follow_latest(&mut self) {
+        self.jump = None;
+        self.scroll = 0;
     }
 
     fn search_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
@@ -1558,6 +1611,8 @@ impl App {
             }
             KeyCode::Char('l') => self.show_models(connection)?,
             KeyCode::Char('f') => self.show_search(),
+            KeyCode::Char('g') => self.show_queue(connection)?,
+            KeyCode::End => self.follow_latest(),
             KeyCode::Char('n') => self.new_session(connection)?,
             KeyCode::Char('z') if !self.unanswered.contains(&Unanswered::Send) => {
                 self.composer.undo();
@@ -2070,6 +2125,9 @@ impl App {
             KeyCode::F(1) if self.info.is_some() => self.show_workspace = true,
             KeyCode::F(2) if self.session.is_some() => self.commands.open(),
             KeyCode::F(3) if self.session.is_some() => self.edits.open(),
+            KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::ALT => {
+                self.navigate_turn(key.code == KeyCode::Down);
+            }
             KeyCode::PageUp => {
                 if let Some(jump) = &mut self.jump {
                     jump.offset = jump.offset.saturating_sub(8);
@@ -2088,10 +2146,7 @@ impl App {
                 }
             }
             KeyCode::Esc if self.command_draft.is_some() => self.restore_command_draft(),
-            KeyCode::Esc if self.jump.is_some() => {
-                self.jump = None;
-                self.scroll = 0;
-            }
+            KeyCode::Esc if self.jump.is_some() => self.follow_latest(),
             _ if self.unanswered.contains(&Unanswered::Send) => {}
             KeyCode::Enter
                 if key
@@ -2258,5 +2313,63 @@ mod tests {
             app.list_navigation_key(previous),
             KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)
         );
+    }
+
+    #[test]
+    fn turn_navigation_keeps_its_history_boundary_until_returning_live() {
+        let mut app = App::new(None, Ui::default());
+        app.cursor = 12;
+        app.transcript = [
+            (2, LineKind::User),
+            (5, LineKind::Assistant),
+            (9, LineKind::User),
+        ]
+        .into_iter()
+        .map(|(sequence, kind)| {
+            Line::message(
+                sequence,
+                sequence,
+                kind,
+                "Fixture".into(),
+                MessageMetadata::default(),
+            )
+        })
+        .collect();
+        app.navigate_turn(false);
+        assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(9));
+        app.navigate_turn(false);
+        assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(2));
+
+        app.cursor = 14;
+        app.transcript.push(Line::message(
+            14,
+            14,
+            LineKind::User,
+            "Later".into(),
+            MessageMetadata::default(),
+        ));
+        app.navigate_turn(true);
+        assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(9));
+        assert_eq!(app.scroll_through, 12);
+        app.navigate_turn(true);
+        assert!(app.jump.is_none());
+        assert_eq!(app.scroll, 0);
+        app.navigate_turn(false);
+        assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(14));
+    }
+
+    #[test]
+    fn using_a_stale_queue_edit_preserves_the_previous_draft_for_undo() {
+        let mut app = App::new(None, Ui::default());
+        app.composer = Composer::at_end("Existing draft".into());
+        app.queue = Some(Queue {
+            editor: Some(Composer::at_end("Revised follow-up".into())),
+            stale: true,
+            ..Queue::default()
+        });
+        app.use_queue_draft();
+        assert_eq!(app.composer.text, "Revised follow-up");
+        app.composer.undo();
+        assert_eq!(app.composer.text, "Existing draft");
     }
 }

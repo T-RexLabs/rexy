@@ -372,7 +372,12 @@ fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect) {
 }
 
 fn queue_editor(frame: &mut Frame, queue: &Queue, composer: &Composer, scene: Rect) {
-    let actions = [("Enter", "Save"), BACK, ("Alt+Enter", "New line")];
+    let primary = if queue.stale {
+        ("F6", "Use as draft")
+    } else {
+        ("Enter", "Save")
+    };
+    let actions = [primary, BACK, ("Alt+Enter", "New line")];
     let body = sheet(
         frame,
         scene,

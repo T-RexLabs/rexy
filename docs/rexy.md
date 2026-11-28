@@ -90,12 +90,15 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+W | Delete the previous word in the active text field. |
 | Ctrl+Z | Undo the last edit in the composer or queued-prompt editor. |
 | Page Up or Page Down | Scroll the transcript. |
+| Alt+Up or Alt+Down | Jump to the previous or next user prompt. |
+| Ctrl+End | Return to the latest turn. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
 | Ctrl+P | Open the command palette from the composer. Press Esc to close it. |
 | Ctrl+N or Ctrl+P | Move to the next or previous item in the active list. The arrow keys also work. |
 | Ctrl+L | Open the model picker. |
 | Ctrl+T | Open activity for the current session. |
 | Ctrl+F | Search messages in the current conversation. |
+| Ctrl+G | Open queued prompts from the composer. |
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
 | Tab | Fill in the selected slash command. |
 | Ctrl+S | Search and open sessions in the current workspace. Use Ctrl+E in the picker to rename the highlighted session. |
@@ -120,7 +123,7 @@ Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter 
 
 Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider. Select a prompt or reply and press Enter to jump to it.
 
-When a reply is in progress, Enter queues the next prompt. Run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. Once the worker imports a prompt, it uses that version.
+When a reply is in progress, Enter queues the next prompt. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+Z restores any draft you had there before.
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
