@@ -35,6 +35,13 @@ jobs:
           cp target/debug/harness-cli build/verification/harness-cli
           shasum -a 256 build/verification/harness-cli | tee build/verification/harness-cli.sha256
 
+      - name: Check Bend proofs and their Rust test cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/setup-bend.sh "$RUNNER_TEMP/rexy-bend"
+          BEND_BIN="$RUNNER_TEMP/rexy-bend/bin/bend" bash scripts/check-bend.sh 2>&1 | tee build/verification/bend.log
+
       - name: Audit locked Rust dependencies
         if: always()
         shell: bash

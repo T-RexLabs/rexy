@@ -76,7 +76,9 @@ The local CLI exposes session admission, message intake, worker operation, lifec
 
 The coordinator passes a versioned observation to a separately built verifier executable. The request includes goal ID, contract digest, evidence schema, and observed values. The response includes a verdict, check IDs, and a bounded diagnostic. Reject unknown fields or versions where their meaning affects the verdict. Enforce process timeout and output limits. A crash, invalid response, mismatched digest, or absent evidence yields NeedsReview and an error event.
 
-The Bend assertion test has laws and proofs for pass, fail, and review. Run `bash scripts/check-bend.sh` with the pinned Bend version to build the checker and verify observations collected by an independent Rust host. A formal checker proves a rule over its declared inputs. The contract approval record must be stored outside the candidate extension's write path. Review the rule and evidence schema together.
+The Bend assertion test has laws and proofs for pass, fail, and review. Conflicting assertion flags require review. The Bend goal-completion model also checks when a verdict can be recorded. Recording requires a goal awaiting verification and evidence bound to that goal, its current attempt, and its pinned contract. A pass requires confirmation of the source revision before it can complete the goal. The Rust tests apply these cases to the coordinator and the SQLite write path.
+
+Run `bash scripts/check-bend.sh` with the pinned Bend version to check the proofs and run the corresponding Rust tests. The goal-completion model runs in tests. The Rust coordinator continues to record verdicts in normal operation. Keep the contract approval record outside the candidate extension's write path. Review the rule and evidence schema together.
 
 Bend documents `LAWS.bend`, `PROOF.bend`, and `bend PROOF.bend --verdict`. Its proof guarantee applies to Bend semantics. It does not prove the Rust evidence collector or external API. The first implementation records that boundary in its verification result.
 

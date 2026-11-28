@@ -3,6 +3,8 @@
 //! Only this coordinator can record a passing verdict through the store API.
 //! Install the approved registry outside the writable candidate workspace.
 
+#[cfg(all(test, unix))]
+mod completion_tests;
 mod persistence;
 mod process;
 mod protocol;
