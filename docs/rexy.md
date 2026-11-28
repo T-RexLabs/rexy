@@ -64,6 +64,10 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 
 The server keeps a separate database for each canonical workspace path. The default state directory is `$XDG_STATE_HOME/rexy` when that variable names an absolute path on Unix. Otherwise, it is `~/Library/Application Support/Rexy` on macOS, `~/.local/state/rexy` on Linux, and `%LOCALAPPDATA%\Rexy` on Windows. Use `--state-dir PATH` to select a different location.
 
+Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy connects to the new server before releasing the old connection. The new server loads user settings. To allow a project's `.rexy/config.lua`, start Rexy for that directory with `--workspace-config`. In attached mode, use `/attach ENDPOINT` to connect to another running workspace server.
+
+Use `/tag NAME` and `/untag NAME` to label the current session. Ctrl+S shows its tags in the session picker. Each workspace stores its own tags.
+
 ## Customize the terminal client
 
 Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use `--ui-config PATH` to select an explicit file. In offline mode, Rexy loads the UI file only when you pass this option.
@@ -127,6 +131,8 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 Ask Rexy to list files, search for text, or read a file in the selected workspace. Reads and matches report the relative path and line number. The TUI shows each saved tool outcome in the transcript.
 
 Use the spelling returned by the file listing. Rexy excludes private paths such as `.env`, `.git`, credential stores, key files, its state database, and file or directory links. Reads accept regular UTF-8 files up to 1 MiB. The tools report when a result reaches its output or search limit.
+
+Type `@` and the start of a relative path, then press Tab. If several paths match, select one with the arrow keys and press Enter. Press Tab again after a directory to complete a path inside it. The composer adds a file reference that Rexy can read through its workspace tools. In offline mode, try `:read @sample.txt`.
 
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
 

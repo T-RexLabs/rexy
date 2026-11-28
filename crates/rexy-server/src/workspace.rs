@@ -86,6 +86,29 @@ impl Workspace {
     }
 
     pub(crate) fn list(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Page<Entry>, Error> {
+        self.matching_entries(path, "", stop)
+    }
+
+    pub(crate) fn references(&self, prefix: &str) -> Result<Vec<Entry>, Error> {
+        if prefix.len() > MAX_PATH_BYTES
+            || prefix.starts_with('/')
+            || prefix.contains('\\')
+            || prefix.chars().any(char::is_control)
+        {
+            return Err(Error::InvalidPath);
+        }
+        let (path, name) = prefix.rsplit_once('/').unwrap_or((".", prefix));
+        let start = std::time::Instant::now();
+        let stop = || start.elapsed() >= std::time::Duration::from_millis(300);
+        Ok(self.matching_entries(path, name, &stop)?.items)
+    }
+
+    fn matching_entries(
+        &self,
+        path: &str,
+        prefix: &str,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Page<Entry>, Error> {
         let directory = self.directory(path, stop)?;
         let mut truncated = false;
         let mut items = Vec::new();
@@ -96,6 +119,7 @@ impl Workspace {
             }
             if let Some(entry) = entry
                 .ok()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
                 .and_then(|entry| visible_entry(&directory, path, &entry))
             {
                 if items.len() == MAX_LIST_ITEMS {

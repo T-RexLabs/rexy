@@ -272,7 +272,14 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
         };
         ("workspace.command_result", json!({"id": id}))
     } else if let Some(path) = text.strip_prefix(":read ") {
-        ("workspace.read", json!({"path": path.trim()}))
+        let path = path.trim();
+        let tagged = path.strip_prefix('@').map(|reference| {
+            serde_json::from_str::<String>(reference).unwrap_or_else(|_| reference.into())
+        });
+        (
+            "workspace.read",
+            json!({"path": tagged.as_deref().unwrap_or(path)}),
+        )
     } else if let Some(query) = text.strip_prefix(":search ") {
         (
             "workspace.search",

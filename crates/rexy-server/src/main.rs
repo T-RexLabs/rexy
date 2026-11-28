@@ -71,17 +71,11 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let memory = MemoryStore::open(&config.memory_path)?;
     let memory_scope = config.memory_scope;
     let worker_scope = memory_scope.clone();
-    let mut limits = Limits {
-        context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
-        ..Limits::default()
-    };
-    if let Some(budget) = config.run_budget_ms {
-        limits.duration_ms = budget;
-    }
-    let worker = Worker::new(limits)?;
+    let worker = worker_for(config.run_budget_ms)?;
     let mut provider = config.provider;
     let mut triage = config.triage;
     let workspace = Arc::new(config.workspace);
+    let workspace_files = workspace.clone();
     let enabled = config.info.commands_unavailable.is_none();
     let commands = commands::Commands::open(&config.database, enabled)?;
     let edits = edits::Edits::open(&config.database, workspace.clone())?;
@@ -140,9 +134,10 @@ fn run(args: config::Args) -> Result<(), Failure> {
         config.info,
         handle.thread().clone(),
         drafts,
-        app::WorkspaceMemory {
-            store: memory,
+        app::WorkspaceContext {
+            memory,
             identity: memory_scope,
+            files: workspace_files,
         },
     )));
     let result = transport.serve(&server, &stop);
@@ -159,6 +154,17 @@ fn run(args: config::Args) -> Result<(), Failure> {
         .map_err(|_| "worker thread stopped unexpectedly")??;
     result?;
     Ok(())
+}
+
+fn worker_for(run_budget_ms: Option<u32>) -> Result<Worker, Failure> {
+    let mut limits = Limits {
+        context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
+        ..Limits::default()
+    };
+    if let Some(budget) = run_budget_ms {
+        limits.duration_ms = budget;
+    }
+    Ok(Worker::new(limits)?)
 }
 
 fn pin_tools(store: &mut Store, session: &str) -> Result<(), harness_store::Error> {

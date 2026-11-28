@@ -50,6 +50,25 @@ pub enum Call {
     /// List the workspace's sessions, newest first.
     #[serde(rename = "session.list")]
     List,
+    /// List the workspace's sessions together with their tags.
+    #[serde(rename = "session.catalog")]
+    SessionCatalog,
+    /// Change a tag on a session in this workspace.
+    #[serde(rename = "session.tag")]
+    SessionTag {
+        /// Session to label.
+        session: String,
+        /// Tag to add or remove.
+        tag: String,
+        /// Whether to add the tag.
+        enabled: bool,
+    },
+    /// Complete a reference visible in this workspace.
+    #[serde(rename = "workspace.references")]
+    References {
+        /// Partial workspace-relative path.
+        prefix: String,
+    },
     /// Open a session or create it when it does not exist.
     #[serde(rename = "session.open")]
     Open {
@@ -156,6 +175,24 @@ pub enum Call {
         /// Whether to create the grant.
         enabled: bool,
     },
+}
+
+/// One session in the calling workspace's catalog.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SessionSummary {
+    /// Session identifier.
+    pub session: String,
+    /// User-assigned tags.
+    pub tags: Vec<String>,
+}
+
+/// One reference visible in the calling workspace.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Reference {
+    /// Workspace-relative path.
+    pub path: String,
+    /// Whether the reference can be completed further.
+    pub directory: bool,
 }
 
 /// A memory item exposed by the server to the owning or authorized workspace.

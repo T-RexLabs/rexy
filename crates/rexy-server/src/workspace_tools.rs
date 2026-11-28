@@ -64,7 +64,7 @@ impl TurnTool for Adapter {
         match self.kind {
             Kind::List => "List files and subdirectories in one workspace directory.",
             Kind::Read => {
-                "Read a UTF-8 workspace file. Returns relative paths, line numbers, and text."
+                "Read a UTF-8 workspace file. For a user reference such as @src/main.rs or @\"path with spaces\", pass the relative path without @ or quotes. Returns paths, line numbers, and text."
             }
             Kind::Search => {
                 "Search UTF-8 files in a workspace directory for a literal, case-sensitive string."

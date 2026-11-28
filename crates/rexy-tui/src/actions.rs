@@ -5,6 +5,10 @@ use rexy_protocol::Call;
 pub(crate) enum Action {
     Sessions,
     Workspace,
+    SwitchWorkspace,
+    Attach,
+    Tag,
+    Untag,
     Commands,
     Edits,
     Pause,
@@ -24,8 +28,8 @@ pub(crate) struct Builtin {
 }
 
 use Action::{
-    Commands, Edits, Forget, Memory, Pause, Remember, Resume, Sessions, ShareMemory, UnshareMemory,
-    Workspace,
+    Attach, Commands, Edits, Forget, Memory, Pause, Remember, Resume, Sessions, ShareMemory,
+    SwitchWorkspace, Tag, UnshareMemory, Untag, Workspace,
 };
 
 pub(crate) const BUILTINS: &[Builtin] = &[
@@ -40,6 +44,30 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         name: "workspace",
         description: "Show workspace details",
         arguments: None,
+    },
+    Builtin {
+        action: SwitchWorkspace,
+        name: "switch",
+        description: "Open another workspace",
+        arguments: Some("ABSOLUTE_DIRECTORY"),
+    },
+    Builtin {
+        action: Attach,
+        name: "attach",
+        description: "Switch to a running workspace server",
+        arguments: Some("ENDPOINT"),
+    },
+    Builtin {
+        action: Tag,
+        name: "tag",
+        description: "Tag the current session",
+        arguments: Some("NAME"),
+    },
+    Builtin {
+        action: Untag,
+        name: "untag",
+        description: "Remove a session tag",
+        arguments: Some("NAME"),
     },
     Builtin {
         action: Commands,

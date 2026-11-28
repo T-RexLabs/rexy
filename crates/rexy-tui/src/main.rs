@@ -7,12 +7,13 @@ mod commands;
 mod composer;
 mod connection;
 mod edits;
+mod references;
 mod ui;
 mod view;
 
-use app::{App, Input};
+use app::{App, ConnectionMode, Input, Switch};
 use clap::Parser;
-use connection::Connection;
+use connection::{Connection, Notice};
 use crossterm::{
     event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
     execute,
@@ -21,7 +22,7 @@ use crossterm::{
 use ratatui::DefaultTerminal;
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{Duration, Instant},
 };
@@ -64,10 +65,10 @@ struct Args {
 }
 
 impl Args {
-    fn command(&self) -> io::Result<Command> {
+    fn command(&self, workspace: &Path, trust_project: bool) -> io::Result<Command> {
         let server = self.server.clone().map_or_else(server_executable, Ok)?;
         let mut command = Command::new(server);
-        command.arg("--workspace").arg(&self.workspace);
+        command.arg("--workspace").arg(workspace);
         if let Some(path) = &self.state_dir {
             command.arg("--state-dir").arg(path);
         }
@@ -77,7 +78,7 @@ impl Args {
         if let Some(config) = &self.config {
             command.arg("--config").arg(config);
         }
-        if self.workspace_config {
+        if trust_project {
             command.arg("--workspace-config");
         }
         if self.offline {
@@ -96,7 +97,7 @@ fn server_executable() -> io::Result<PathBuf> {
 }
 
 fn main() -> ExitCode {
-    match run(Args::parse()) {
+    match run(&Args::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Rexy: {error}");
@@ -105,21 +106,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: Args) -> io::Result<()> {
+fn run(args: &Args) -> io::Result<()> {
     let mut connection = if let Some(path) = &args.attach {
         Connection::attach(path)?
     } else {
-        Connection::start(args.command()?)?
+        Connection::start(args.command(&args.workspace, args.workspace_config)?)?
     };
     let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
-    let mut app = App::new(args.session, ui);
+    let mut app = App::new(args.session.clone(), ui);
     if args.attach.is_some() {
         app.mode = app::ConnectionMode::Attached;
     }
     App::initialize(&connection)?;
     let screen = Screen::enter()?;
     let mut terminal = DefaultTerminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
-    let result = interact(&mut terminal, &mut app, &mut connection);
+    let result = interact(&mut terminal, &mut app, &mut connection, args);
     drop(terminal);
     drop(screen);
     connection.close();
@@ -153,9 +154,46 @@ fn interact(
     terminal: &mut DefaultTerminal,
     app: &mut App,
     connection: &mut Connection,
+    args: &Args,
 ) -> io::Result<()> {
+    let mut pending = None;
     let mut next_refresh = Instant::now();
     loop {
+        if let Some(request) = app.switch.take() {
+            if pending.is_some() {
+                app.error = Some("A workspace switch is already in progress.".into());
+            } else {
+                match PendingWorkspace::start(request, args, app) {
+                    Ok(next) => pending = next,
+                    Err(error) => app.error = Some(error.to_string()),
+                }
+            }
+        }
+        if let Some(next) = &mut pending {
+            match next.poll() {
+                Ok(Some(notice)) => {
+                    let next = pending
+                        .take()
+                        .ok_or_else(|| io::Error::other("Workspace switch ended"))?;
+                    let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
+                    let mut fresh = App::new(None, ui);
+                    fresh.mode = next.mode;
+                    match fresh.notice(notice, &next.connection) {
+                        Ok(()) if fresh.info.is_some() => {
+                            *app = fresh;
+                            *connection = next.connection;
+                        }
+                        Ok(()) => app.error = fresh.error,
+                        Err(error) => app.error = Some(error.to_string()),
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    pending = None;
+                    app.error = Some(error.to_string());
+                }
+            }
+        }
         while let Some(notice) = connection.receive() {
             app.notice(notice, connection)?;
         }
@@ -192,6 +230,59 @@ fn interact(
             if app.input(input, connection)? {
                 return Ok(());
             }
+        }
+    }
+}
+
+struct PendingWorkspace {
+    connection: Connection,
+    mode: ConnectionMode,
+    deadline: Instant,
+}
+
+impl PendingWorkspace {
+    fn start(request: Switch, args: &Args, app: &App) -> io::Result<Option<Self>> {
+        let (connection, mode) = match request {
+            Switch::Workspace(path) => {
+                let path = path.canonicalize()?;
+                if !path.is_dir() {
+                    return Err(io::Error::other("Choose a workspace directory."));
+                }
+                if app
+                    .info
+                    .as_ref()
+                    .is_some_and(|info| Path::new(&info.workspace) == path)
+                {
+                    return Ok(None);
+                }
+                (
+                    Connection::start(args.command(&path, false)?)?,
+                    ConnectionMode::Stdio,
+                )
+            }
+            Switch::Endpoint(path) => (Connection::attach(&path)?, ConnectionMode::Attached),
+        };
+        App::initialize(&connection)?;
+        Ok(Some(Self {
+            connection,
+            mode,
+            deadline: Instant::now() + Duration::from_secs(15),
+        }))
+    }
+
+    fn poll(&self) -> io::Result<Option<Notice>> {
+        match self.connection.receive() {
+            Some(notice @ Notice::Reply(rexy_protocol::Call::Initialize { .. }, _)) => {
+                Ok(Some(notice))
+            }
+            Some(Notice::Rejected(_, reason) | Notice::Closed(reason)) => {
+                Err(io::Error::other(reason))
+            }
+            Some(Notice::Reply(..)) => Err(io::Error::other("Invalid workspace handshake.")),
+            None if Instant::now() >= self.deadline => {
+                Err(io::Error::other("The workspace server did not start."))
+            }
+            None => Ok(None),
         }
     }
 }

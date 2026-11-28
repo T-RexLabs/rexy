@@ -138,6 +138,56 @@ fn ended(events: &[Event]) -> bool {
         .any(|event| matches!(event.item, EventItem::Ended))
 }
 
+#[test]
+fn session_catalog_and_references_respect_workspace_boundaries() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let mut one = Server::start(first.path(), 0)?;
+    let mut two = Server::start(second.path(), 0)?;
+    one.open("main")?;
+    two.open("main")?;
+    one.call(&Call::SessionTag {
+        session: "main".into(),
+        tag: "review".into(),
+        enabled: true,
+    })?;
+    assert_eq!(
+        one.call(&Call::SessionCatalog)?,
+        json!([{"session":"main", "tags":["review"]}])
+    );
+    assert_eq!(
+        two.call(&Call::SessionCatalog)?,
+        json!([{"session":"main", "tags":[]} ])
+    );
+    std::fs::write(
+        first.path().join("project").join("sample notes.txt"),
+        "visible text",
+    )?;
+    std::fs::write(
+        first.path().join("project").join(".env"),
+        "synthetic secret",
+    )?;
+    let references = |prefix: &str| Call::References {
+        prefix: prefix.into(),
+    };
+    assert_eq!(
+        one.call(&references("sam"))?,
+        json!([{"path":"sample notes.txt", "directory":false}])
+    );
+    assert_eq!(one.call(&references(".env"))?, json!([]));
+    assert!(matches!(
+        one.reply(&references("../"))?,
+        ReplyBody::Failure { .. }
+    ));
+    assert_eq!(two.call(&references("sam"))?, json!([]));
+    one.send("main", "reference", ":read @\"sample notes.txt\"")?;
+    let (_, events) = one.until("main", 0, |_, events| ended(events))?;
+    assert!(messages(&events)
+        .iter()
+        .any(|text| text.contains("visible text")));
+    Ok(())
+}
+
 fn messages(events: &[Event]) -> Vec<&str> {
     events
         .iter()

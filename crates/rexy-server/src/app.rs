@@ -1,9 +1,9 @@
-use crate::{commands::Commands, edits::Edits};
+use crate::{commands::Commands, edits::Edits, workspace::Workspace};
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
     read_frame, write_frame, Call, Event, EventItem, EventPage, RemoteError, Reply, ReplyBody,
-    Request, ServerInfo, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
+    Request, ServerInfo, SessionSummary, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -53,12 +53,13 @@ pub(crate) struct Server {
     info: ServerInfo,
     worker: Thread,
     drafts: Arc<Drafts>,
-    memory: WorkspaceMemory,
+    workspace: WorkspaceContext,
 }
 
-pub(crate) struct WorkspaceMemory {
-    pub(crate) store: MemoryStore,
+pub(crate) struct WorkspaceContext {
+    pub(crate) memory: MemoryStore,
     pub(crate) identity: String,
+    pub(crate) files: Arc<Workspace>,
 }
 
 impl Server {
@@ -69,7 +70,7 @@ impl Server {
         info: ServerInfo,
         worker: Thread,
         drafts: Arc<Drafts>,
-        memory: WorkspaceMemory,
+        workspace: WorkspaceContext,
     ) -> Self {
         Self {
             store,
@@ -78,7 +79,7 @@ impl Server {
             info,
             worker,
             drafts,
-            memory,
+            workspace,
         }
     }
 
@@ -121,7 +122,9 @@ impl Server {
         if request.jsonrpc != JSON_RPC {
             return Err(rpc_error(-32600, "Use JSON-RPC 2.0"));
         }
-        let params = if request.method == "session.list" && matches!(&request.params, Value::Null) {
+        let params = if matches!(request.method.as_str(), "session.list" | "session.catalog")
+            && matches!(&request.params, Value::Null)
+        {
             json!({ "method": request.method })
         } else {
             json!({ "method": request.method, "params": request.params })
@@ -149,6 +152,13 @@ impl Server {
     fn dispatch(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
             Call::List => self.list(),
+            Call::SessionCatalog => self.session_catalog(),
+            Call::SessionTag {
+                session,
+                tag,
+                enabled,
+            } => self.session_tag(&session, &tag, enabled),
+            Call::References { prefix } => self.references(&prefix),
             Call::Open { session } => self.open(&session),
             Call::Send {
                 session,
@@ -249,6 +259,49 @@ impl Server {
         )
     }
 
+    fn session_catalog(&self) -> Result<Value, RemoteError> {
+        let sessions = self
+            .store
+            .owned_sessions(ACTOR)
+            .map_err(|error| store_error(&error))?;
+        let mut tags = self
+            .store
+            .session_tags(ACTOR)
+            .map_err(|error| store_error(&error))?;
+        encode(
+            sessions
+                .into_iter()
+                .map(|session| SessionSummary {
+                    tags: tags.remove(&session).unwrap_or_default(),
+                    session,
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn session_tag(
+        &mut self,
+        session: &str,
+        tag: &str,
+        enabled: bool,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        let changed = self
+            .store
+            .set_session_tag(ACTOR, session, tag, enabled)
+            .map_err(|error| store_error(&error))?;
+        Ok(json!({"changed": changed}))
+    }
+
+    fn references(&self, prefix: &str) -> Result<Value, RemoteError> {
+        encode(
+            self.workspace
+                .files
+                .references(prefix)
+                .map_err(|error| rpc_error(-32602, error.code()))?,
+        )
+    }
+
     fn open(&mut self, session: &str) -> Result<Value, RemoteError> {
         require_id(session)?;
         let created = self
@@ -262,11 +315,11 @@ impl Server {
     fn memory_search(&self, query: &str) -> Result<Value, RemoteError> {
         let scope = MemoryScope {
             actor: ACTOR,
-            workspace: &self.memory.identity,
+            workspace: &self.workspace.identity,
         };
         encode(
-            self.memory
-                .store
+            self.workspace
+                .memory
                 .search(scope, query, 32)
                 .map_err(|error| store_error(&error))?,
         )
@@ -275,11 +328,11 @@ impl Server {
     fn memory_save(&mut self, key: &str, text: &str) -> Result<Value, RemoteError> {
         let scope = MemoryScope {
             actor: ACTOR,
-            workspace: &self.memory.identity,
+            workspace: &self.workspace.identity,
         };
         encode(
-            self.memory
-                .store
+            self.workspace
+                .memory
                 .save(scope, key, text, "user", super::now_ms())
                 .map_err(|error| store_error(&error))?,
         )
@@ -288,11 +341,11 @@ impl Server {
     fn memory_forget(&mut self, key: &str) -> Result<Value, RemoteError> {
         let scope = MemoryScope {
             actor: ACTOR,
-            workspace: &self.memory.identity,
+            workspace: &self.workspace.identity,
         };
         let removed = self
+            .workspace
             .memory
-            .store
             .forget(scope, key)
             .map_err(|error| store_error(&error))?;
         Ok(json!({"removed": removed}))
@@ -315,13 +368,13 @@ impl Server {
             .ok_or_else(|| rpc_error(-32602, "The workspace directory is unavailable"))?;
         let scope = MemoryScope {
             actor: ACTOR,
-            workspace: &self.memory.identity,
+            workspace: &self.workspace.identity,
         };
         let recipient = crate::config::workspace_identity(&recipient);
         let change = if enabled {
-            self.memory.store.share(scope, key, &recipient)
+            self.workspace.memory.share(scope, key, &recipient)
         } else {
-            self.memory.store.unshare(scope, key, &recipient)
+            self.workspace.memory.unshare(scope, key, &recipient)
         }
         .map_err(|error| store_error(&error))?;
         Ok(json!({"changed": change}))

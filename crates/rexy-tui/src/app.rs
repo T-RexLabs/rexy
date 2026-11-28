@@ -4,12 +4,15 @@ use crate::{
     composer::Composer,
     connection::{Connection, Notice},
     edits::{Action as EditAction, Edits},
+    references::{self, Target},
     ui::{State, Ui},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use rexy_protocol::{Call, EventItem, EventPage, ServerInfo, ToolOutcome, VERSION};
+use rexy_protocol::{
+    Call, EventItem, EventPage, Reference, ServerInfo, SessionSummary, ToolOutcome, VERSION,
+};
 use serde_json::Value;
-use std::{collections::BTreeSet, fmt::Write as _, io};
+use std::{collections::BTreeSet, fmt::Write as _, io, path::PathBuf};
 
 pub(crate) enum Input {
     Key(KeyEvent),
@@ -28,6 +31,9 @@ pub(crate) struct App {
     pub(crate) scroll: usize,
     pub(crate) picker: Option<Picker>,
     pub(crate) palette: Option<Palette>,
+    pub(crate) references: Option<references::Picker>,
+    pub(crate) switch: Option<Switch>,
+    reference_target: Option<Target>,
     pub(crate) ui: Ui,
     pub(crate) show_workspace: bool,
     pub(crate) commands: CommandPanel,
@@ -55,8 +61,13 @@ pub(crate) enum ConnectionMode {
 }
 
 pub(crate) struct Picker {
-    pub(crate) sessions: Vec<String>,
+    pub(crate) sessions: Vec<SessionSummary>,
     pub(crate) position: usize,
+}
+
+pub(crate) enum Switch {
+    Workspace(PathBuf),
+    Endpoint(PathBuf),
 }
 
 pub(crate) struct Line {
@@ -112,6 +123,9 @@ impl App {
             scroll: 0,
             picker: None,
             palette: None,
+            references: None,
+            switch: None,
+            reference_target: None,
             ui,
             show_workspace: false,
             commands: CommandPanel::default(),
@@ -147,6 +161,8 @@ impl App {
         self.show_workspace = false;
         self.picker = None;
         self.palette = None;
+        self.references = None;
+        self.reference_target = None;
     }
 
     pub(crate) fn refresh(&mut self, connection: &Connection) -> io::Result<()> {
@@ -168,6 +184,9 @@ impl App {
     pub(crate) fn notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
         match notice {
             Notice::Reply(call, result) => self.reply(call, result, connection),
+            Notice::Rejected(Call::SessionCatalog, reason) if reason == "Unknown method" => {
+                connection.send(Call::List)
+            }
             Notice::Rejected(call, reason) => {
                 match call {
                     Call::Events { .. } => {
@@ -177,7 +196,7 @@ impl App {
                     Call::Open { .. } => {
                         self.unanswered.remove(&Unanswered::Open);
                     }
-                    Call::List => {
+                    Call::List | Call::SessionCatalog => {
                         self.unanswered.remove(&Unanswered::List);
                     }
                     Call::CommandDecide { .. } => self.commands.deciding = false,
@@ -185,6 +204,7 @@ impl App {
                     Call::Send { .. } => {
                         self.unanswered.remove(&Unanswered::Send);
                     }
+                    Call::References { .. } => self.reference_target = None,
                     Call::Initialize { .. } => {
                         self.disconnected();
                     }
@@ -208,35 +228,33 @@ impl App {
                 self.accept_server(serde_json::from_value(result)?, connection)?;
             }
             Call::List => {
-                let sessions: Vec<String> = serde_json::from_value(result)?;
-                self.unanswered.remove(&Unanswered::List);
-                if self.session.is_none() {
-                    self.open(
-                        sessions.into_iter().next().unwrap_or_else(|| "main".into()),
-                        connection,
-                    )?;
-                } else {
-                    let position = sessions
-                        .iter()
-                        .position(|id| Some(id) == self.session.as_ref())
-                        .map_or(0, |p| p + 1);
-                    self.picker = Some(Picker { sessions, position });
+                let ids: Vec<String> = serde_json::from_value(result)?;
+                let sessions = ids
+                    .into_iter()
+                    .map(|session| SessionSummary {
+                        session,
+                        tags: Vec::new(),
+                    })
+                    .collect();
+                self.session_catalog(sessions, connection)?;
+            }
+            Call::SessionCatalog => {
+                self.session_catalog(serde_json::from_value(result)?, connection)?;
+            }
+            Call::SessionTag {
+                session,
+                tag,
+                enabled,
+            } => {
+                if self.session.as_ref() == Some(&session) && result["changed"] == true {
+                    let action = if enabled { "Added" } else { "Removed" };
+                    self.local_notice(format!("{action} session tag {tag}."));
                 }
             }
-            Call::Open { session } => {
-                self.session = Some(session);
-                self.cursor = 0;
-                self.transcript.clear();
-                self.draft = None;
-                self.commands = CommandPanel::default();
-                self.edits = Edits::default();
-                self.scroll = 0;
-                self.paused = false;
-                self.replaying = true;
-                self.unanswered.remove(&Unanswered::Open);
-                self.phase = Phase::Ready;
-                self.refresh(connection)?;
+            Call::References { prefix } => {
+                self.reference_reply(&prefix, serde_json::from_value(result)?);
             }
+            Call::Open { session } => self.open_reply(session, connection)?,
             Call::Send { .. } => {
                 self.unanswered.remove(&Unanswered::Send);
                 self.composer = Composer::default();
@@ -299,6 +317,91 @@ impl App {
         Ok(())
     }
 
+    fn open_reply(&mut self, session: String, connection: &Connection) -> io::Result<()> {
+        self.session = Some(session);
+        self.cursor = 0;
+        self.transcript.clear();
+        self.references = None;
+        self.reference_target = None;
+        self.draft = None;
+        self.commands = CommandPanel::default();
+        self.edits = Edits::default();
+        self.scroll = 0;
+        self.paused = false;
+        self.replaying = true;
+        self.unanswered.remove(&Unanswered::Open);
+        self.phase = Phase::Ready;
+        self.refresh(connection)
+    }
+
+    fn session_catalog(
+        &mut self,
+        sessions: Vec<SessionSummary>,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        self.unanswered.remove(&Unanswered::List);
+        if self.session.is_none() {
+            return self.open(
+                sessions
+                    .into_iter()
+                    .next()
+                    .map_or_else(|| "main".into(), |item| item.session),
+                connection,
+            );
+        }
+        let position = sessions
+            .iter()
+            .position(|item| Some(&item.session) == self.session.as_ref())
+            .map_or(0, |position| position + 1);
+        self.picker = Some(Picker { sessions, position });
+        Ok(())
+    }
+
+    fn reference_reply(&mut self, prefix: &str, entries: Vec<Reference>) {
+        let Some(target) = self.reference_target.take() else {
+            return;
+        };
+        if target.prefix != prefix
+            || Target::at(&self.composer.text, self.composer.cursor).as_ref() != Some(&target)
+            || self.picker.is_some()
+            || self.palette.is_some()
+            || self.show_workspace
+            || self.commands.visible
+            || self.edits.visible
+        {
+            return;
+        }
+        let mut entries: Vec<_> = entries
+            .into_iter()
+            .filter(|entry| !entry.path.contains('"'))
+            .collect();
+        match entries.len() {
+            0 => self.error = Some("No matching workspace references.".into()),
+            1 => self.insert_reference(&target, &entries.remove(0)),
+            _ => {
+                self.references = Some(references::Picker {
+                    target,
+                    entries,
+                    position: 0,
+                });
+            }
+        }
+    }
+
+    fn insert_reference(&mut self, target: &Target, reference: &Reference) {
+        let insertion = Target::insertion(reference);
+        let text = &mut self.composer.text;
+        if text.len() + insertion.len() - (target.end - target.start)
+            > rexy_protocol::MAX_MESSAGE_BYTES
+        {
+            self.error = Some("Message limit is 4 KiB".into());
+            return;
+        }
+        text.replace_range(target.start..target.end, &insertion);
+        self.composer.cursor = target.start + insertion.len();
+        self.error = None;
+    }
+
     fn memory_reply(&mut self, call: Call, result: Value) -> io::Result<()> {
         match call {
             Call::MemorySearch { .. } => {
@@ -357,7 +460,7 @@ impl App {
         if let Some(session) = self.requested_session.take() {
             self.open(session, connection)
         } else {
-            connection.send(Call::List)
+            connection.send(Call::SessionCatalog)
         }
     }
 
@@ -449,6 +552,7 @@ impl App {
             Input::Paste(text)
                 if self.picker.is_none()
                     && self.palette.is_none()
+                    && self.references.is_none()
                     && !self.show_workspace
                     && !self.commands.visible
                     && !self.edits.visible
@@ -502,6 +606,13 @@ impl App {
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             {
                 self.palette_key(key.code, connection)?;
+            }
+        } else if self.references.is_some() {
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                self.reference_key(key.code);
             }
         } else if key.modifiers.contains(KeyModifiers::CONTROL) {
             self.control_key(key.code, connection)?;
@@ -580,6 +691,37 @@ impl App {
                 self.run_builtin("resume", "", connection)?;
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn reference_key(&mut self, key: KeyCode) {
+        let Some(picker) = &mut self.references else {
+            return;
+        };
+        match key {
+            KeyCode::Up => picker.position = picker.position.saturating_sub(1),
+            KeyCode::Down => picker.position = (picker.position + 1).min(picker.entries.len() - 1),
+            KeyCode::Esc => self.references = None,
+            KeyCode::Enter => {
+                if let Some(picker) = self.references.take() {
+                    self.insert_reference(&picker.target, &picker.entries[picker.position]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn complete(&mut self, connection: &Connection) -> io::Result<()> {
+        if let Some(target) = Target::at(&self.composer.text, self.composer.cursor) {
+            if self.reference_target.is_none() {
+                connection.send(Call::References {
+                    prefix: target.prefix.clone(),
+                })?;
+                self.reference_target = Some(target);
+            }
+        } else {
+            self.complete_slash();
         }
         Ok(())
     }
@@ -679,10 +821,28 @@ impl App {
                     && !self.unanswered.contains(&Unanswered::Send)
                 {
                     self.unanswered.insert(Unanswered::List);
-                    connection.send(Call::List)?;
+                    connection.send(Call::SessionCatalog)?;
                 }
             }
             Action::Workspace => self.show_workspace = self.info.is_some(),
+            Action::SwitchWorkspace | Action::Attach => {
+                return Ok(self.request_switch(command.action, arguments))
+            }
+            Action::Tag | Action::Untag => {
+                let Some(session) = self.session.clone() else {
+                    return Ok(false);
+                };
+                if arguments.is_empty() {
+                    self.error = Some(format!("Use /{} NAME", command.name));
+                    return Ok(false);
+                }
+                connection.send(Call::SessionTag {
+                    session,
+                    tag: arguments.into(),
+                    enabled: matches!(command.action, Action::Tag),
+                })?;
+            }
+
             Action::Commands => self.commands.open(),
             Action::Edits => self.edits.open(),
             Action::Pause | Action::Resume => {
@@ -713,6 +873,24 @@ impl App {
         Ok(true)
     }
 
+    fn request_switch(&mut self, action: Action, arguments: &str) -> bool {
+        let path = PathBuf::from(arguments);
+        if !path.is_absolute() {
+            self.error = Some("Enter an absolute workspace or endpoint path.".into());
+            return false;
+        }
+        if matches!(action, Action::SwitchWorkspace) && self.mode == ConnectionMode::Attached {
+            self.error = Some("Use /attach ENDPOINT to switch from an attached server.".into());
+            return false;
+        }
+        self.switch = Some(if matches!(action, Action::Attach) {
+            Switch::Endpoint(path)
+        } else {
+            Switch::Workspace(path)
+        });
+        true
+    }
+
     pub(crate) fn update_ui(&mut self, columns: u16, rows: u16) {
         self.ui.update(State {
             workspace: self.info.as_ref().map(|info| info.workspace.clone()),
@@ -737,7 +915,7 @@ impl App {
                 let session = if picker.position == 0 {
                     format!("session-{}", identifier(5)?)
                 } else {
-                    picker.sessions[picker.position - 1].clone()
+                    picker.sessions[picker.position - 1].session.clone()
                 };
                 self.picker = None;
                 if self.session.as_ref() != Some(&session) {
@@ -765,7 +943,7 @@ impl App {
                 self.insert("\n");
             }
             KeyCode::Enter => self.send(connection)?,
-            KeyCode::Tab => self.complete_slash(),
+            KeyCode::Tab => self.complete(connection)?,
             KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.insert(character.encode_utf8(&mut [0; 4]));
             }

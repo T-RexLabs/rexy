@@ -73,6 +73,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         }
     } else if let Some(palette) = &app.palette {
         palette_view(frame, app, palette, body);
+    } else if let Some(picker) = &app.references {
+        reference_view(frame, picker, body);
     } else if let Some(picker) = &app.picker {
         picker_view(frame, picker, app.session.as_deref(), body);
     } else {
@@ -117,6 +119,33 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
         visible.push(Line::styled("No matching commands", muted()));
     }
     frame.render_widget(Paragraph::new(visible), body);
+}
+
+fn reference_view(frame: &mut Frame, picker: &crate::references::Picker, area: Rect) {
+    let block = Block::bordered()
+        .title(" Workspace references ")
+        .border_style(muted());
+    let body = block.inner(area);
+    frame.render_widget(block, area);
+    let height = usize::from(body.height);
+    let offset = (picker.position + 1).saturating_sub(height);
+    let lines: Vec<_> = picker
+        .entries
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(height)
+        .map(|(index, entry)| {
+            let suffix = if entry.directory { "/" } else { "" };
+            let style = if index == picker.position {
+                accent()
+            } else {
+                muted()
+            };
+            Line::styled(format!("{}{suffix}", clean(&entry.path)), style)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), body);
 }
 
 fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
@@ -373,12 +402,17 @@ fn picker_view(frame: &mut Frame, picker: &Picker, current: Option<&str>, area: 
     let body = block.inner(area);
     frame.render_widget(block, area);
     let offset = (picker.position + 1).saturating_sub(usize::from(body.height));
-    let items = std::iter::once("New session").chain(picker.sessions.iter().map(String::as_str));
+    let items = std::iter::once(("New session", &[][..])).chain(
+        picker
+            .sessions
+            .iter()
+            .map(|item| (item.session.as_str(), item.tags.as_slice())),
+    );
     let lines: Vec<_> = items
         .enumerate()
         .skip(offset)
         .take(body.height.into())
-        .map(|(index, name)| {
+        .map(|(index, (name, tags))| {
             let selected = index == picker.position;
             let indicator = if selected { "› " } else { "  " };
             let current = if index > 0 && current == Some(name) {
@@ -391,7 +425,12 @@ fn picker_view(frame: &mut Frame, picker: &Picker, current: Option<&str>, area: 
             } else {
                 Style::new()
             };
-            Line::styled(format!("{indicator}{name}{current}"), style)
+            let mut label = format!("{indicator}{name}{current}");
+            for tag in tags {
+                label.push_str(" #");
+                label.push_str(tag);
+            }
+            Line::styled(label, style)
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
@@ -422,7 +461,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         command_shortcuts(app, area.width)
     } else if app.show_workspace {
         "Esc Back   Ctrl+Q Quit"
-    } else if app.palette.is_some() {
+    } else if app.palette.is_some() || app.references.is_some() {
         "Enter Select  Esc Back"
     } else if app.picker.is_some() {
         "↑↓ Move   Enter Open   Esc Back"
@@ -654,7 +693,10 @@ mod tests {
         let mut app = App::new(None, crate::ui::Ui::default());
         app.session = Some("main".into());
         app.picker = Some(Picker {
-            sessions: vec!["main".into()],
+            sessions: vec![rexy_protocol::SessionSummary {
+                session: "main".into(),
+                tags: vec!["review".into()],
+            }],
             position: 1,
         });
         let display = screen(&app, 64, 16)?;
