@@ -32,7 +32,14 @@ impl Snapshot {
 
 impl Workspace {
     pub(crate) fn stage(&self, stop: &impl Fn() -> bool) -> io::Result<Snapshot> {
-        let root = tempfile::Builder::new().prefix("rexy-stage-").tempdir()?;
+        let mut staging_directory = tempfile::Builder::new();
+        staging_directory.prefix("rexy-stage-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            staging_directory.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let root = staging_directory.tempdir()?;
         let path = root.path().join("workspace");
         fs::create_dir(&path)?;
         let mut staging = Staging {
@@ -193,6 +200,15 @@ mod tests {
         fs::hard_link(root.path().join(".env"), root.path().join("alias"))?;
         let workspace = Workspace::open(root.path())?;
         let old = workspace.stage(&|| false)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let private = old
+                .path()
+                .parent()
+                .ok_or_else(|| io::Error::other("Missing staging root"))?;
+            assert_eq!(private.metadata()?.permissions().mode() & 0o077, 0);
+        }
         assert_eq!(fs::read(old.path().join("src/blob"))?, [0, 1, 2]);
         for name in [".env", "alias", "target"] {
             assert!(!old.path().join(name).exists());

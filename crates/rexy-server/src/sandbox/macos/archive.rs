@@ -1,8 +1,8 @@
 use crate::workspace::Snapshot;
 use std::{
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -15,7 +15,12 @@ pub(super) fn write_request(
     nonce: &str,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<()> {
-    let mut file = BufWriter::new(File::create(destination)?);
+    let destination = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(destination)?;
+    let mut file = BufWriter::new(destination);
     let base_size = io::copy(&mut File::open(base)?, &mut file)?;
     pad(
         &mut file,

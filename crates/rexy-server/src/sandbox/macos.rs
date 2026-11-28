@@ -8,6 +8,7 @@ use std::{
     fmt::Write as _,
     fs, io,
     net::TcpListener,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -137,7 +138,10 @@ fn invoke(
     if stopping() {
         return Ok((RunOutput::empty(Termination::Cancelled), false));
     }
-    let temporary = tempfile::Builder::new().prefix("rexy-vm-").tempdir()?;
+    let temporary = tempfile::Builder::new()
+        .prefix("rexy-vm-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
     let disk = temporary.path().join("initramfs");
     let nonce = nonce()?;
     match archive::write_request(
