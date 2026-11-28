@@ -147,6 +147,23 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
     }
 }
 
+pub(crate) fn setup_model_ids() -> Result<Vec<String>, Failure> {
+    let vault = vault::Vault::local()?;
+    let agent = agent();
+    let identity = selected(&vault, DEFAULT_ACCOUNT)?;
+    let token = active_token(
+        &vault,
+        &agent,
+        DEFAULT_ACCOUNT,
+        &identity,
+        oauth::HTTP_TIMEOUT,
+    )?;
+    Ok(oauth::models(&agent, &token)?
+        .into_iter()
+        .map(|model| display(&model.slug))
+        .collect())
+}
+
 pub(crate) fn provider(
     model: String,
     account: Option<&str>,

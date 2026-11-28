@@ -57,6 +57,7 @@ enum Unanswered {
 #[derive(Eq, PartialEq)]
 pub(crate) enum ConnectionMode {
     Stdio,
+    Offline,
     Attached,
 }
 
@@ -184,10 +185,10 @@ impl App {
     pub(crate) fn notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
         match notice {
             Notice::Reply(call, result) => self.reply(call, result, connection),
-            Notice::Rejected(Call::SessionCatalog, reason) if reason == "Unknown method" => {
+            Notice::Rejected(Call::SessionCatalog, error) if error.code == -32601 => {
                 connection.send(Call::List)
             }
-            Notice::Rejected(call, reason) => {
+            Notice::Rejected(call, error) => {
                 match call {
                     Call::Events { .. } => {
                         self.unanswered.remove(&Unanswered::History);
@@ -210,7 +211,7 @@ impl App {
                     }
                     _ => {}
                 }
-                self.error = Some(reason);
+                self.error = Some(error.message);
                 Ok(())
             }
             Notice::Closed(reason) => {

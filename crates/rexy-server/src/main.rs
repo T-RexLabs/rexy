@@ -37,7 +37,11 @@ fn main() -> ExitCode {
         return check_sandbox();
     }
     let result = if let Some(command) = args.account.take() {
-        auth::run(command)
+        match command {
+            config::Command::Account(command) => auth::run(command),
+            config::Command::Configure(options) => config::configure(&options),
+            config::Command::SetupModels => config::setup_models(),
+        }
     } else {
         run(args)
     };
@@ -67,7 +71,11 @@ fn check_sandbox() -> ExitCode {
 }
 
 fn run(args: config::Args) -> Result<(), Failure> {
-    let config = args.resolve()?;
+    let setup_client = args.setup_client();
+    let config = match args.resolve() {
+        Ok(config) => config,
+        Err(error) => return config::startup_failure(error, setup_client),
+    };
     let _workspace_lock = broker::lock_workspace(&config.database)?;
     let transport = broker::Transport::prepare(config.listen.as_deref())?;
     let extensions = Arc::new(extensions::Registry::load(

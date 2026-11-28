@@ -1,6 +1,6 @@
 use crate::Failure;
 use harness_runtime::model::{triage::Classifier, Anthropic, OpenAi, Provider};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     env,
     fs::File,
@@ -12,6 +12,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
     conversation: Option<ModelSettings>,
+    #[serde(skip)]
+    manual_conversation: bool,
     instructions: Option<String>,
     triage: Option<TriageSettings>,
     memory: Option<MemoryPolicy>,
@@ -36,12 +38,14 @@ impl Default for MemoryPolicy {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ModelSettings {
+pub(super) struct ModelSettings {
     provider: Backend,
     model: String,
     endpoint: Option<String>,
     credential_env: Option<String>,
     account: Option<String>,
+    #[serde(skip)]
+    env_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -62,9 +66,9 @@ enum TriageMode {
     Structured,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
-enum Backend {
+pub(super) enum Backend {
     Openai,
     Anthropic,
     Chatgpt,
@@ -76,19 +80,16 @@ impl Settings {
         workspace: &Path,
         use_workspace: bool,
     ) -> Result<Self, Failure> {
-        let mut settings = match user {
-            Some(path) => read(path)?,
-            None => match default_path().map(|path| read(&path)).transpose() {
-                Ok(settings) => settings.unwrap_or_default(),
-                Err(error)
-                    if error
-                        .downcast_ref::<io::Error>()
-                        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
-                {
-                    Self::default()
-                }
-                Err(error) => return Err(error),
-            },
+        let user_path = default_path();
+        let mut settings = if let Some(path) = user {
+            read(path)?
+        } else {
+            user_path
+                .as_deref()
+                .map(read_optional)
+                .transpose()?
+                .flatten()
+                .unwrap_or_default()
         };
         if use_workspace {
             let project = read(&workspace.join(".rexy").join("config.lua"))?;
@@ -108,7 +109,22 @@ impl Settings {
                 settings.extensions = project.extensions;
             }
         }
+        settings.manual_conversation = settings.conversation.is_some();
+        if user.is_none() && settings.conversation.is_none() {
+            if let Some(path) = user_path {
+                settings.conversation =
+                    super::setup::read_choice(&path.with_file_name("provider.json"))?;
+            }
+        }
         Ok(settings)
+    }
+
+    pub(super) fn has_conversation(&self) -> bool {
+        self.conversation.is_some()
+    }
+
+    pub(super) fn has_manual_conversation(&self) -> bool {
+        self.manual_conversation
     }
 
     pub(super) fn extensions(&mut self) -> crate::extensions::Settings {
@@ -133,7 +149,7 @@ impl Settings {
     pub(super) fn provider(
         self,
         override_model: Option<String>,
-    ) -> Result<(Box<dyn Provider + Send>, Option<Classifier>), Failure> {
+    ) -> Result<Box<dyn Provider + Send>, Failure> {
         let instructions = self.instructions.as_deref().unwrap_or_default();
         let settings = match self.conversation {
             Some(mut settings) => {
@@ -143,16 +159,21 @@ impl Settings {
                 settings
             }
             None => ModelSettings {
-                model: override_model.or_else(|| env::var("REXY_OPENAI_MODEL").ok())
-                    .ok_or("Configure a conversation model in Lua, or choose an OpenAI model with --model or REXY_OPENAI_MODEL.")?,
+                model: override_model
+                    .or_else(|| env::var("REXY_OPENAI_MODEL").ok())
+                    .ok_or("No conversation model is configured.")?,
                 provider: Backend::Openai,
                 endpoint: None,
                 credential_env: None,
                 account: None,
+                env_file: None,
             },
         };
-        let triage = self.triage.map(TriageSettings::connect).transpose()?;
-        Ok((settings.connect(instructions)?, triage))
+        settings.connect(instructions)
+    }
+
+    pub(super) fn triage(&mut self) -> Result<Option<Classifier>, Failure> {
+        self.triage.take().map(TriageSettings::connect).transpose()
     }
 }
 
@@ -164,6 +185,7 @@ impl TriageSettings {
             endpoint: self.endpoint,
             credential_env: self.credential_env,
             account: self.account,
+            env_file: None,
         };
         match self.mode {
             TriageMode::Decisions => {
@@ -185,9 +207,20 @@ impl TriageSettings {
 }
 
 impl ModelSettings {
-    fn connect(self, instructions: &str) -> Result<Box<dyn Provider + Send>, Failure> {
+    pub(super) fn for_setup(provider: Backend, model: String, env_file: Option<PathBuf>) -> Self {
+        Self {
+            provider,
+            model,
+            endpoint: None,
+            credential_env: None,
+            account: None,
+            env_file,
+        }
+    }
+
+    pub(super) fn connect(self, instructions: &str) -> Result<Box<dyn Provider + Send>, Failure> {
         if matches!(self.provider, Backend::Chatgpt) {
-            if self.endpoint.is_some() || self.credential_env.is_some() {
+            if self.endpoint.is_some() || self.credential_env.is_some() || self.env_file.is_some() {
                 return Err("ChatGPT plan usage requires the official Responses endpoint and a signed-in account.".into());
             }
             return crate::auth::provider(self.model, self.account.as_deref(), instructions);
@@ -215,6 +248,19 @@ impl ModelSettings {
     }
 
     fn credential(&self) -> Result<String, Failure> {
+        if let Some(path) = &self.env_file {
+            if self.endpoint.is_some() || self.credential_env.is_some() {
+                return Err(
+                    "A .env file can supply a key for an official provider endpoint.".into(),
+                );
+            }
+            let name = match self.provider {
+                Backend::Openai => "OPENAI_API_KEY",
+                Backend::Anthropic => "ANTHROPIC_API_KEY",
+                Backend::Chatgpt => return Err("ChatGPT uses browser sign-in.".into()),
+            };
+            return super::setup::file_credential(path, name);
+        }
         if let Some(name) = &self.credential_env {
             if name.is_empty()
                 || name.len() > 128
@@ -257,7 +303,21 @@ fn read(path: &Path) -> Result<Settings, Failure> {
         .map_err(|_| format!("Invalid Rexy configuration in {}.", path.display()).into())
 }
 
-fn default_path() -> Option<PathBuf> {
+pub(super) fn read_optional(path: &Path) -> Result<Option<Settings>, Failure> {
+    match read(path) {
+        Ok(settings) => Ok(Some(settings)),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn default_path() -> Option<PathBuf> {
     let directory = if cfg!(windows) {
         PathBuf::from(env::var_os("APPDATA")?)
     } else {

@@ -1,4 +1,4 @@
-use rexy_protocol::{read_frame, write_frame, Call, Reply, ReplyBody, JSON_RPC};
+use rexy_protocol::{read_frame, write_frame, Call, RemoteError, Reply, ReplyBody, JSON_RPC};
 use serde_json::Value;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ use std::{
 
 pub(crate) enum Notice {
     Reply(Call, Value),
-    Rejected(Call, String),
+    Rejected(Call, RemoteError),
     Closed(String),
 }
 
@@ -278,7 +278,7 @@ fn transport(
                 let exchange = exchange(id, &call, &mut input, &mut output);
                 let notice = match exchange {
                     Ok(ReplyBody::Success { result }) => Notice::Reply(call, result),
-                    Ok(ReplyBody::Failure { error }) => Notice::Rejected(call, error.message),
+                    Ok(ReplyBody::Failure { error }) => Notice::Rejected(call, error),
                     Err(error) => {
                         drop(input);
                         let _ = notice_tx.send(Notice::Closed(closed(&error)));

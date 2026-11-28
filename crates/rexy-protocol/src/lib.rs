@@ -20,6 +20,10 @@ pub const JSON_RPC: &str = "2.0";
 pub const VERSION: u32 = 5;
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
+/// Embedded startup can continue after the operator chooses a model provider.
+pub const SETUP_REQUIRED: i32 = -32020;
+/// Embedded startup requires a change to existing settings before it can continue.
+pub const SETUP_REPAIR: i32 = -32021;
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 /// One client request. IDs correlate replies within a connection.

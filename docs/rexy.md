@@ -1,5 +1,15 @@
 # Rexy terminal client
 
+## First launch
+
+Run `make tui`. When Rexy needs a model, it opens a setup screen.
+
+- **Try offline** opens the current workspace with a local test provider. Type `hello` to try a reply without an account or API key. Offline sessions have separate storage.
+- **OpenAI or Anthropic** uses an exported API key or a `.env` file you choose from the current workspace. Enter the model ID for your provider. The saved settings contain the model and the credential source. The key stays in the environment or the selected file.
+- **ChatGPT** opens the browser for sign-in. Return to Rexy to pick a model available to your account. Press Esc to cancel setup.
+
+Rexy saves the provider choice in `provider.json` next to the user `init.lua`. A conversation defined in Lua takes precedence. If an existing configuration needs repair, follow the message on the setup screen and press Ctrl+R after saving the correction.
+
 ## Try Rexy locally
 
 Run `make tui-smoke` from the repository root on macOS or Linux. It builds Rexy and opens a fresh offline session with `sample.txt` in a temporary workspace. Press Ctrl+Q to quit and remove the test files and session history.

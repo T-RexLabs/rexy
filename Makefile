@@ -8,7 +8,7 @@ exe_suffix = $(if $(filter Windows_NT,$(OS)),.exe)
 help:
 	@printf '%s\n' 'Harness commands' \
 		'  make build   Build Rexy and the harness CLI.' \
-		'  make tui     Start Rexy with your configured model.' \
+		'  make tui     Open Rexy or set up a provider.' \
 		'  make tui-smoke  Try Rexy in a temporary offline workspace.' \
 		'  make doctor  Check the local harness database.' \
 		'  make macos-sandbox  Build the native macOS command runner.' \

@@ -210,10 +210,15 @@ fn single_line(text: &str) -> String {
 fn header_view(frame: &mut Frame, app: &App, area: Rect) {
     let session = app.session.as_deref().unwrap_or("Opening workspace");
     let phase = app.phase.label();
+    let offline = if app.mode == ConnectionMode::Offline {
+        "  Offline"
+    } else {
+        ""
+    };
     let title = Line::from(vec![
         Span::styled("REXY", accent()),
         Span::styled(
-            format!("  {session}"),
+            format!("  {session}{offline}"),
             Style::new().add_modifier(Modifier::BOLD),
         ),
     ]);
@@ -264,6 +269,9 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
         let (title, detail) = match app.phase {
             Phase::Connecting => ("Opening workspace", ""),
             Phase::Disconnected => ("Server connection closed", "Press Ctrl+Q to exit."),
+            _ if app.mode == ConnectionMode::Offline => {
+                ("Offline session", "Type hello to try a local reply.")
+            }
             _ => (
                 "What would you like to work on?",
                 "Type a message and press Enter.",
@@ -472,7 +480,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         match app.mode {
             ConnectionMode::Attached if area.width >= 29 => "Ctrl+R Reconnect  Ctrl+Q Quit",
             ConnectionMode::Attached => "Ctrl+R Reconnect",
-            ConnectionMode::Stdio => "Ctrl+Q Quit",
+            ConnectionMode::Offline | ConnectionMode::Stdio => "Ctrl+Q Quit",
         }
     } else if app.commands.pending() != 0 && app.edits.pending() {
         "F2 Review command  F3 Review edit"

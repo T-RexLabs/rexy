@@ -8,6 +8,7 @@ mod composer;
 mod connection;
 mod edits;
 mod references;
+mod setup;
 mod ui;
 mod view;
 
@@ -21,13 +22,13 @@ use crossterm::{
 };
 use ratatui::DefaultTerminal;
 use std::{
-    io,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{Duration, Instant},
 };
 
-#[derive(Parser)]
+#[derive(Clone, Parser)]
 #[command(about = "Work with a local coding agent")]
 struct Args {
     #[command(subcommand)]
@@ -66,7 +67,7 @@ struct Args {
     offline_delay_ms: Option<u64>,
 }
 
-#[derive(Subcommand)]
+#[derive(Clone, Subcommand)]
 enum AccountCommand {
     /// Sign in with `ChatGPT`.
     Login {
@@ -111,10 +112,17 @@ impl AccountCommand {
 }
 
 impl Args {
+    fn server_path(&self) -> io::Result<PathBuf> {
+        self.server.clone().map_or_else(server_executable, Ok)
+    }
+
     fn command(&self, workspace: &Path, trust_project: bool) -> io::Result<Command> {
-        let server = self.server.clone().map_or_else(server_executable, Ok)?;
+        let server = self.server_path()?;
         let mut command = Command::new(server);
         command.arg("--workspace").arg(workspace);
+        if !self.offline {
+            command.env("REXY_EMBEDDED_SETUP", "1");
+        }
         if let Some(path) = &self.state_dir {
             command.arg("--state-dir").arg(path);
         }
@@ -157,24 +165,46 @@ fn run(args: &Args) -> io::Result<()> {
         let server = args.server.clone().map_or_else(server_executable, Ok)?;
         return account.execute(&server);
     }
-    let mut connection = if let Some(path) = &args.attach {
-        Connection::attach(path)?
-    } else {
-        Connection::start(args.command(&args.workspace, args.workspace_config)?)?
-    };
-    let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
-    let mut app = App::new(args.session.clone(), ui);
-    if args.attach.is_some() {
-        app.mode = app::ConnectionMode::Attached;
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(io::Error::other("Run Rexy in an interactive terminal."));
     }
-    App::initialize(&connection)?;
     let screen = Screen::enter()?;
     let mut terminal = DefaultTerminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
-    let result = interact(&mut terminal, &mut app, &mut connection, args);
+    let result = run_client(&mut terminal, args.clone());
     drop(terminal);
     drop(screen);
-    connection.close();
     result
+}
+
+fn run_client(terminal: &mut DefaultTerminal, mut args: Args) -> io::Result<()> {
+    loop {
+        let mut connection = if let Some(path) = &args.attach {
+            Connection::attach(path)?
+        } else {
+            Connection::start(args.command(&args.workspace, args.workspace_config)?)?
+        };
+        let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
+        let mut app = App::new(args.session.clone(), ui);
+        if args.attach.is_some() {
+            app.mode = ConnectionMode::Attached;
+        } else if args.offline {
+            app.mode = ConnectionMode::Offline;
+        }
+        App::initialize(&connection)?;
+        let outcome = interact(terminal, &mut app, &mut connection, &args)?;
+        connection.close();
+        let Some(issue) = outcome else { return Ok(()) };
+        match setup::run(terminal, &args.server_path()?, &args.workspace, issue)? {
+            setup::Choice::Quit => return Ok(()),
+            setup::Choice::Retry => {}
+            setup::Choice::Offline => {
+                args.offline = true;
+                args.config = None;
+                args.workspace_config = false;
+                args.model = None;
+            }
+        }
+    }
 }
 
 struct Screen;
@@ -205,7 +235,7 @@ fn interact(
     app: &mut App,
     connection: &mut Connection,
     args: &Args,
-) -> io::Result<()> {
+) -> io::Result<Option<rexy_protocol::RemoteError>> {
     let mut pending = None;
     let mut next_refresh = Instant::now();
     loop {
@@ -245,7 +275,18 @@ fn interact(
             }
         }
         while let Some(notice) = connection.receive() {
-            app.notice(notice, connection)?;
+            match notice {
+                Notice::Rejected(rexy_protocol::Call::Initialize { .. }, issue)
+                    if args.attach.is_none()
+                        && matches!(
+                            issue.code,
+                            rexy_protocol::SETUP_REQUIRED | rexy_protocol::SETUP_REPAIR
+                        ) =>
+                {
+                    return Ok(Some(issue));
+                }
+                notice => app.notice(notice, connection)?,
+            }
         }
         if Instant::now() >= next_refresh {
             app.refresh(connection)?;
@@ -278,7 +319,7 @@ fn interact(
                 _ => continue,
             };
             if app.input(input, connection)? {
-                return Ok(());
+                return Ok(None);
             }
         }
     }
@@ -307,7 +348,11 @@ impl PendingWorkspace {
                 }
                 (
                     Connection::start(args.command(&path, false)?)?,
-                    ConnectionMode::Stdio,
+                    if args.offline {
+                        ConnectionMode::Offline
+                    } else {
+                        ConnectionMode::Stdio
+                    },
                 )
             }
             Switch::Endpoint(path) => (Connection::attach(&path)?, ConnectionMode::Attached),
@@ -325,9 +370,8 @@ impl PendingWorkspace {
             Some(notice @ Notice::Reply(rexy_protocol::Call::Initialize { .. }, _)) => {
                 Ok(Some(notice))
             }
-            Some(Notice::Rejected(_, reason) | Notice::Closed(reason)) => {
-                Err(io::Error::other(reason))
-            }
+            Some(Notice::Rejected(_, error)) => Err(io::Error::other(error.message)),
+            Some(Notice::Closed(reason)) => Err(io::Error::other(reason)),
             Some(Notice::Reply(..)) => Err(io::Error::other("Invalid workspace handshake.")),
             None if Instant::now() >= self.deadline => {
                 Err(io::Error::other("The workspace server did not start."))

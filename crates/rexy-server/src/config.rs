@@ -1,10 +1,13 @@
 mod settings;
+mod setup;
 
 use crate::workspace::Workspace;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use harness_runtime::model::{self, triage::Classifier, Provider};
 use rexy_protocol::{ServerInfo, VERSION};
 pub(crate) use settings::MemoryPolicy;
+use setup::Issue;
+pub(crate) use setup::{configure, setup_models, startup_failure};
 use sha2::{Digest, Sha256};
 use std::{env, fs, io, path::PathBuf, time::Duration};
 
@@ -12,7 +15,7 @@ use std::{env, fs, io, path::PathBuf, time::Duration};
 #[command(about = "Serve a local Rexy workspace over standard input and output")]
 pub(crate) struct Args {
     #[command(subcommand)]
-    pub(crate) account: Option<crate::auth::Command>,
+    pub(crate) account: Option<Command>,
     /// Run native sandbox checks without opening a session or contacting a provider.
     #[arg(long, exclusive = true)]
     pub(crate) sandbox_check: bool,
@@ -45,6 +48,16 @@ pub(crate) struct Args {
     offline_run_budget_ms: Option<u32>,
 }
 
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    #[command(flatten)]
+    Account(crate::auth::Command),
+    #[command(hide = true)]
+    Configure(setup::Options),
+    #[command(hide = true)]
+    SetupModels,
+}
+
 pub(crate) struct Config {
     pub(crate) database: PathBuf,
     pub(crate) workspace: Workspace,
@@ -63,6 +76,12 @@ pub(crate) struct Config {
 }
 
 impl Args {
+    pub(crate) fn setup_client(&self) -> bool {
+        !self.offline
+            && self.listen.is_none()
+            && env::var_os("REXY_EMBEDDED_SETUP").is_some_and(|value| value == "1")
+    }
+
     pub(crate) fn resolve(self) -> Result<Config, super::Failure> {
         let workspace = self.workspace.canonicalize()?;
         if !workspace.is_dir() {
@@ -71,9 +90,12 @@ impl Args {
         let mut settings = if self.offline && self.config.is_none() && !self.workspace_config {
             settings::Settings::default()
         } else {
-            settings::Settings::load(self.config.as_deref(), &workspace, self.workspace_config)?
+            settings::Settings::load(self.config.as_deref(), &workspace, self.workspace_config)
+                .map_err(|error| Issue::repair(error.as_ref()))?
         };
-        let memory_policy = settings.memory()?;
+        let memory_policy = settings
+            .memory()
+            .map_err(|error| Issue::repair(error.as_ref()))?;
         let extension_settings = settings.extensions();
         let account = (!self.offline).then(|| settings.chatgpt_label()).flatten();
         let (provider, triage): (Box<dyn Provider + Send>, _) = if self.offline {
@@ -84,7 +106,17 @@ impl Args {
                 None,
             )
         } else {
-            settings.provider(self.model)?
+            let can_configure = self.config.is_none()
+                && !self.workspace_config
+                && self.model.is_none()
+                && !settings.has_manual_conversation();
+            let triage = settings
+                .triage()
+                .map_err(|error| Issue::repair(error.as_ref()))?;
+            let provider = settings
+                .provider(self.model)
+                .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
+            (provider, triage)
         };
         let mut model = provider.selection().model;
         if let Some(account) = account {
