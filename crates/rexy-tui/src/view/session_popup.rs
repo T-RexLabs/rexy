@@ -251,7 +251,7 @@ fn history_preview(
 ) -> Paragraph<'static> {
     let width = usize::from(width);
     let lines = if search.query.trim().is_empty() {
-        if let Some(markdown) = &message.markdown {
+        if let Some(markdown) = message.markdown() {
             markdown.lines(width)
         } else {
             super::text_rows(&message.text)

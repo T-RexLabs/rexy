@@ -114,8 +114,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
             Some(panel) => panel_view(frame, app, panel, body),
             None => transcript_view(frame, app, body),
         }
-        let focused =
-            dialog_rows == 0 && app.references.is_none() && app.phase != Phase::Disconnected;
+        let focused = dialog_rows == 0
+            && app.references.is_none()
+            && !matches!(app.phase, Phase::Connecting | Phase::Disconnected);
         editor.draw(frame, app, composer, editor_rows, focused);
         if let Some(suggestions) = suggestions {
             suggestions.draw(frame, inline);
@@ -804,7 +805,23 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
     if area.is_empty() {
         return;
     }
-    let blocks = transcript_blocks(app, area);
+    let available = transcript_blocks(app, area);
+    let blocks: Vec<_> = if app.jump.is_some() {
+        available.collect()
+    } else {
+        // Layout starts at the newest end. Older blocks cannot change the visible rows.
+        let mut needed = app.scroll.saturating_add(usize::from(area.height) + 1);
+        let mut tail = Vec::new();
+        for (sequence, block) in available.rev() {
+            needed = needed.saturating_sub(block.height() + 1);
+            tail.push((sequence, block));
+            if needed == 0 {
+                break;
+            }
+        }
+        tail.reverse();
+        tail
+    };
     if blocks.is_empty() {
         empty_transcript(frame, app, area);
         return;
@@ -1007,7 +1024,15 @@ fn tool_rows(text: &str) -> Vec<Line<'static>> {
     text_rows(&format!("└─  {indented}"))
 }
 
-fn transcript_blocks(app: &App, area: Rect) -> Vec<(i64, TranscriptBlock)> {
+enum TranscriptEntry<'a> {
+    Message(&'a crate::app::Line),
+    Activity(String),
+}
+
+fn transcript_blocks(
+    app: &App,
+    area: Rect,
+) -> impl DoubleEndedIterator<Item = (i64, TranscriptBlock)> + '_ {
     let boundary = app.conversation.as_ref().map(|view| view.source_through);
     let following = app.scroll == 0 && app.jump.is_none();
     let through = if following {
@@ -1027,65 +1052,73 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<(i64, TranscriptBlock)> {
                     || boundary.is_none_or(|limit| entry.sequence <= limit))
         })
         .map(|entry| {
-            let mut lines = if let Some(markdown) = &entry.markdown {
-                markdown.lines(width)
-            } else if matches!(entry.kind, LineKind::Tool) {
-                tool_rows(&entry.text)
-            } else {
-                text_rows(&entry.text)
-            };
-            if let Some(details) = message_details(entry.metadata, today) {
-                if matches!(entry.kind, LineKind::Assistant)
-                    && !lines.is_empty()
-                    && area.height >= 6
-                {
-                    lines.push(Line::default());
-                }
-                lines.push(details);
-            }
             (
                 entry.anchor,
                 entry.sequence,
-                TranscriptBlock::new(lines, entry.kind, area, alignment),
+                TranscriptEntry::Message(entry),
             )
         })
         .collect();
-    messages.extend(app.activity.transcript(through).into_iter().map(
-        |(anchor, sequence, text)| {
-            (
-                anchor,
-                sequence,
-                TranscriptBlock::new(tool_rows(&text), LineKind::Tool, area, alignment),
-            )
-        },
-    ));
+    messages.extend(
+        app.activity
+            .transcript(through)
+            .into_iter()
+            .map(|(anchor, sequence, text)| (anchor, sequence, TranscriptEntry::Activity(text))),
+    );
     messages.sort_by_key(|(anchor, sequence, _)| (*anchor, *sequence));
-    let mut blocks: Vec<_> = messages
-        .into_iter()
-        .map(|(_, sequence, block)| (sequence, block))
-        .collect();
-    if following {
-        if let Some(draft) = &app.draft {
+    let blocks = messages.into_iter().map(move |(_, sequence, item)| {
+        let (kind, lines) = match item {
+            TranscriptEntry::Message(entry) => {
+                let mut lines = if let Some(markdown) = entry.markdown() {
+                    markdown.lines(width)
+                } else if matches!(entry.kind, LineKind::Tool) {
+                    tool_rows(&entry.text)
+                } else {
+                    text_rows(&entry.text)
+                };
+                if let Some(details) = message_details(entry.metadata, today) {
+                    if matches!(entry.kind, LineKind::Assistant)
+                        && !lines.is_empty()
+                        && area.height >= 6
+                    {
+                        lines.push(Line::default());
+                    }
+                    lines.push(details);
+                }
+                (entry.kind, lines)
+            }
+            TranscriptEntry::Activity(text) => (LineKind::Tool, tool_rows(&text)),
+        };
+        (sequence, TranscriptBlock::new(lines, kind, area, alignment))
+    });
+    let draft = app
+        .draft
+        .iter()
+        .filter(move |_| following)
+        .map(move |draft| {
             let lines = draft.markdown.lines(width);
-            blocks.push((
+            (
                 i64::MAX,
                 TranscriptBlock::new(lines, LineKind::Assistant, area, alignment),
-            ));
-        }
-        if let Some(view) = app.conversation.as_ref().filter(|view| view.waiting > 0) {
+            )
+        });
+    let queued = app
+        .conversation
+        .iter()
+        .filter(move |view| following && view.waiting > 0)
+        .map(move |view| {
             let mut preview = vec![Line::raw(format!("Queued ({})", view.waiting))];
             preview.extend(
                 view.previews
                     .iter()
                     .map(|text| Line::raw(single_line(text))),
             );
-            blocks.push((
+            (
                 i64::MAX,
                 TranscriptBlock::new(preview, LineKind::Tool, area, alignment),
-            ));
-        }
-    }
-    blocks
+            )
+        });
+    blocks.chain(draft).chain(queued)
 }
 
 fn paint_surface(frame: &mut Frame, area: Rect, background: Color, rail: Color, right: bool) {
@@ -1368,6 +1401,8 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         }
     } else if app.slash.is_some() {
         "↑↓ Move  Tab Fill"
+    } else if app.phase == Phase::Connecting {
+        "Ctrl+Q Quit"
     } else if app.jump.is_some() {
         if area.width >= 59 {
             "Alt+↑/↓ Turns  PgUp/PgDn Scroll  Esc Latest"
@@ -1512,6 +1547,7 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     let action = if focused && waiting > 0 && width >= 58 {
         "Ctrl+G Queue"
     } else if focused
+        && !app.replaying
         && app.slash.is_none()
         && width >= 42
         && matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing)
@@ -1555,6 +1591,9 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
 }
 
 fn composer_status(app: &App) -> Cow<'_, str> {
+    if app.replaying {
+        return "Restoring history…".into();
+    }
     match app.phase {
         Phase::Ready if app.edits.applying() => "Applying edit".into(),
         Phase::Ready
@@ -2188,6 +2227,32 @@ mod tests {
             rows[composer + 1].contains("▏  Write a follow-up"),
             "{display}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn long_transcript_keeps_older_replies_available_when_scrolling() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        for sequence in 1..=100 {
+            app.transcript.push(TranscriptLine::message(
+                sequence,
+                sequence,
+                LineKind::Assistant,
+                format!("Saved reply {sequence:03}"),
+                MessageMetadata::default(),
+            ));
+        }
+
+        let latest = screen(&app, 80, 24)?;
+        assert!(latest.contains("Saved reply 100"), "{latest}");
+        assert!(!latest.contains("Saved reply 050"), "{latest}");
+
+        app.scroll_through = 100;
+        app.scroll = 100;
+        let previous = screen(&app, 80, 24)?;
+        assert!(previous.contains("Saved reply 050"), "{previous}");
+        assert!(!previous.contains("Saved reply 100"), "{previous}");
         Ok(())
     }
 

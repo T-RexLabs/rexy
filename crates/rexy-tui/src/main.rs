@@ -260,6 +260,7 @@ fn interact(
 ) -> io::Result<Option<rexy_protocol::RemoteError>> {
     let mut pending = None;
     let mut next_refresh = Instant::now();
+    let mut next_draw = Instant::now();
     loop {
         if let Some(request) = app.switch.take() {
             if pending.is_some() {
@@ -298,6 +299,11 @@ fn interact(
             }
         }
         while let Some(notice) = connection.receive() {
+            let replay_page = app.replaying
+                && matches!(
+                    &notice,
+                    Notice::Reply(rexy_protocol::Call::Events { .. }, _)
+                );
             match notice {
                 Notice::Rejected(rexy_protocol::Call::Initialize { .. }, issue)
                     if args.attach.is_none()
@@ -310,41 +316,58 @@ fn interact(
                 }
                 notice => app.notice(notice, connection)?,
             }
+            if replay_page {
+                break;
+            }
         }
         if Instant::now() >= next_refresh {
             app.refresh(connection)?;
             next_refresh = Instant::now() + Duration::from_millis(200);
         }
-        terminal.draw(|frame| {
-            let area = frame.area();
-            app.update_ui(area.width, area.height);
-            view::draw(frame, app);
-        })?;
-        if event::poll(Duration::from_millis(40))? {
-            let input = match event::read()? {
-                Event::Key(key)
-                    if app.mode == app::ConnectionMode::Attached
-                        && app.phase == app::Phase::Disconnected
-                        && key.kind != event::KeyEventKind::Release
-                        && key.code == event::KeyCode::Char('r')
-                        && key.modifiers.contains(event::KeyModifiers::CONTROL) =>
-                {
-                    if let Err(error) = connection
-                        .reconnect()
-                        .and_then(|()| app.reconnect(connection))
-                    {
-                        app.error = Some(error.to_string());
-                    }
-                    continue;
-                }
-                Event::Key(key) => Input::Key(key),
-                Event::Paste(text) => Input::Paste(text),
-                _ => continue,
-            };
-            if app.input(input, connection)? {
+        if Instant::now() >= next_draw {
+            terminal.draw(|frame| {
+                let area = frame.area();
+                app.update_ui(area.width, area.height);
+                view::draw(frame, app);
+            })?;
+            next_draw = Instant::now() + Duration::from_millis(40);
+        }
+        let wait = if app.replaying || (app.phase == app::Phase::Connecting && app.error.is_none())
+        {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(40)
+        };
+        let until_draw = next_draw.saturating_duration_since(Instant::now());
+        if event::poll(wait.min(until_draw))? {
+            next_draw = Instant::now();
+            if terminal_input(event::read()?, app, connection)? {
                 return Ok(None);
             }
         }
+    }
+}
+
+fn terminal_input(event: Event, app: &mut App, connection: &mut Connection) -> io::Result<bool> {
+    match event {
+        Event::Key(key)
+            if app.mode == ConnectionMode::Attached
+                && app.phase == app::Phase::Disconnected
+                && key.kind != event::KeyEventKind::Release
+                && key.code == event::KeyCode::Char('r')
+                && key.modifiers.contains(event::KeyModifiers::CONTROL) =>
+        {
+            if let Err(error) = connection
+                .reconnect()
+                .and_then(|()| app.reconnect(connection))
+            {
+                app.error = Some(error.to_string());
+            }
+            Ok(false)
+        }
+        Event::Key(key) => app.input(Input::Key(key), connection),
+        Event::Paste(text) => app.input(Input::Paste(text), connection),
+        _ => Ok(false),
     }
 }
 

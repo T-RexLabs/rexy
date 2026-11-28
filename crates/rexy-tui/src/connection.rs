@@ -48,6 +48,20 @@ enum Owner {
 }
 
 impl Connection {
+    #[cfg(test)]
+    pub(crate) fn test_requests() -> (Self, Receiver<Call>) {
+        let (requests, received) = mpsc::sync_channel(16);
+        let (_, notices) = mpsc::channel();
+        (
+            Self {
+                owner: None,
+                requests: Some(requests),
+                notices,
+            },
+            received,
+        )
+    }
+
     pub(crate) fn start(mut command: Command) -> io::Result<Self> {
         let mut child = command
             .stdin(Stdio::piped())

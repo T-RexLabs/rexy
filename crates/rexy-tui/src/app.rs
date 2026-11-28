@@ -19,6 +19,7 @@ use rexy_protocol::{
 };
 use serde_json::Value;
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     io,
@@ -71,7 +72,7 @@ pub(crate) struct App {
     pub(crate) activity: Activity,
     requested_session: Option<String>,
     cursor: i64,
-    replaying: bool,
+    pub(crate) replaying: bool,
     unanswered: BTreeSet<Unanswered>,
     pending_send: Option<(String, String)>,
     paused: bool,
@@ -158,7 +159,7 @@ pub(crate) struct Line {
     pub(crate) sequence: i64,
     pub(crate) anchor: i64,
     pub(crate) metadata: MessageMetadata,
-    pub(crate) markdown: Option<crate::markdown::Document>,
+    markdown: OnceCell<crate::markdown::Document>,
 }
 
 pub(crate) struct Draft {
@@ -187,16 +188,21 @@ impl Line {
         text: String,
         metadata: MessageMetadata,
     ) -> Self {
-        let markdown =
-            matches!(kind, LineKind::Assistant).then(|| crate::markdown::Document::parse(&text));
         Self {
             kind,
             text,
             sequence,
             anchor,
             metadata,
-            markdown,
+            markdown: OnceCell::new(),
         }
+    }
+
+    pub(crate) fn markdown(&self) -> Option<&crate::markdown::Document> {
+        (self.kind == LineKind::Assistant).then(|| {
+            self.markdown
+                .get_or_init(|| crate::markdown::Document::parse(&self.text))
+        })
     }
 }
 
@@ -294,12 +300,14 @@ impl App {
         }
         self.unanswered.clear();
         self.error = None;
+        self.replaying = false;
         self.phase = Phase::Connecting;
         Self::initialize(connection)
     }
 
     fn disconnected(&mut self) {
         self.phase = Phase::Disconnected;
+        self.replaying = false;
         self.result = None;
         self.return_palette = None;
         self.draft = None;
@@ -1042,7 +1050,9 @@ impl App {
                 Ok(false)
             }
             Input::Paste(text)
-                if self.picker.is_none()
+                if self.phase != Phase::Connecting
+                    && self.phase != Phase::Disconnected
+                    && self.picker.is_none()
                     && self.result.is_none()
                     && self.context.is_none()
                     && self.activity.position.is_none()
@@ -2147,6 +2157,7 @@ impl App {
             }
             KeyCode::Esc if self.command_draft.is_some() => self.restore_command_draft(),
             KeyCode::Esc if self.jump.is_some() => self.follow_latest(),
+            _ if self.phase == Phase::Connecting => {}
             _ if self.unanswered.contains(&Unanswered::Send) => {}
             KeyCode::Enter
                 if key
@@ -2200,7 +2211,7 @@ impl App {
     }
 
     fn send(&mut self, connection: &Connection) -> io::Result<()> {
-        if self.phase == Phase::Disconnected
+        if matches!(self.phase, Phase::Connecting | Phase::Disconnected)
             || self.unanswered.contains(&Unanswered::Open)
             || self.composer.text.trim().is_empty()
         {
@@ -2216,9 +2227,6 @@ impl App {
                 self.restore_command_draft();
                 self.refresh_slash();
             }
-            return Ok(());
-        }
-        if self.replaying {
             return Ok(());
         }
         if let Some(session) = self.session.clone() {
@@ -2287,6 +2295,40 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_sends_to_the_open_session_during_history_restore() -> io::Result<()> {
+        let (connection, requests) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        app.input(
+            Input::Paste("Prompt before session opens".into()),
+            &connection,
+        )?;
+        app.input(Input::Key(enter), &connection)?;
+        assert!(app.composer.text.is_empty());
+        assert!(requests.try_recv().is_err());
+
+        app.open_reply("saved-session".into(), &connection)?;
+        assert!(app.replaying);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Call::Events { session, after: 0 }) if session == "saved-session"
+        ));
+        app.input(
+            Input::Paste("Prompt while history loads".into()),
+            &connection,
+        )?;
+        app.input(Input::Key(enter), &connection)?;
+        app.input(Input::Key(enter), &connection)?;
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Call::Send { session, text, .. })
+                if session == "saved-session" && text == "Prompt while history loads"
+        ));
+        assert!(requests.try_recv().is_err());
+        Ok(())
+    }
 
     #[test]
     fn list_shortcuts_take_priority_over_composer_shortcuts() {

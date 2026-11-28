@@ -80,7 +80,7 @@ Rexy renders Markdown in replies as they arrive. Headings, emphasis, links, list
 
 Prompt and reply timestamps use local 24-hour time. A prompt shows its send time even if it waited in the queue. Older messages include the date as `YYYY-MM-DD HH:MM`. When the provider reports an output count, Rexy labels it as `output tokens` and shows the average speed in `tok/s`. The rate covers the successful provider call, including its initial wait. Rexy shows `Speed unavailable` if the count is known but there is no usable timing.
 
-Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. The TUI starts the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.
+Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. You can write and send a prompt as soon as the session opens, while older messages are still loading. The TUI starts the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.
 
 | Key | Action |
 |---|---|
