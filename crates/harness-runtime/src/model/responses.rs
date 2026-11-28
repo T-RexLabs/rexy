@@ -73,10 +73,16 @@ impl ChatGpt {
         let context = serde_json::to_string(request).map_err(|_| Error {
             code: "provider_request_encoding",
         })?;
+        // JSON mode checks the input messages for "JSON" separately from instructions.
+        let input = format!("Request JSON:\n{context}");
         let body = json!({
             "model": self.selection.model,
             "instructions": wire::instructions(&self.prompt, request),
-            "input": [{"role":"user","content":context}],
+            "input": [{
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": input}],
+            }],
             "store": false,
             "stream": true,
             "text": {"format":{"type":"json_object"}},
@@ -90,9 +96,21 @@ impl ChatGpt {
             .set("Accept", "text/event-stream")
             .send_string(&body.to_string())
             .map_err(|error| wire::http_error(&error))?;
-        if response.status() != 200 || response.content_type() != "text/event-stream" {
+        if response.status() != 200 {
             return Err(Error {
                 code: "provider_http_status",
+            });
+        }
+        // ChatGPT plan responses can omit this header. The stream parser still
+        // requires a well-formed response.completed event and valid reply data.
+        if response.header("Content-Type").is_some()
+            && !response
+                .content_type()
+                .trim()
+                .eq_ignore_ascii_case("text/event-stream")
+        {
+            return Err(Error {
+                code: "provider_response_format",
             });
         }
         read_stream(response.into_reader(), on_draft)
@@ -244,7 +262,7 @@ mod tests {
     use crate::model::Content;
 
     #[test]
-    fn sends_the_chatgpt_plan_request_shape_without_api_key_settings(
+    fn chatgpt_plan_completes_without_api_key_or_response_content_type(
     ) -> Result<(), Box<dyn std::error::Error>> {
         use std::{
             io::{BufRead, BufReader, Write},
@@ -296,7 +314,15 @@ mod tests {
             assert_eq!(body["model"], "fixture-model");
             assert_eq!(body["store"], false);
             assert_eq!(body["stream"], true);
+            assert_eq!(body["input"][0]["type"], "message");
             assert_eq!(body["input"][0]["role"], "user");
+            assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+            let context = body["input"][0]["content"][0]["text"]
+                .as_str()
+                .and_then(|text| text.strip_prefix("Request JSON:\n"))
+                .ok_or_else(|| std::io::Error::other("Missing JSON input"))?;
+            let context: serde_json::Value = serde_json::from_str(context)?;
+            assert_eq!(context["session"], "fixture");
             assert!(body["instructions"].is_string());
             assert!(body.get("max_output_tokens").is_none());
             let output = json!({"finish": "reply", "text": "fixture"});
@@ -306,7 +332,11 @@ mod tests {
                 "usage":{"input_tokens":4,"output_tokens":2}
             }});
             let body = format!("data: {event}\n\n");
-            write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
         });
         let mut provider = ChatGpt::configured("fixture-model".into(), "registration", "", |_| {
             Ok("synthetic-access".into())
