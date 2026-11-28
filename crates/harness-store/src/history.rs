@@ -150,6 +150,22 @@ impl Store {
             .optional()?)
     }
 
+    /// Reads when a delivered message entered the inbox.
+    ///
+    /// # Errors
+    /// Returns an error if the message history cannot be read.
+    pub fn message_arrival(&self, session: &str, sequence: i64) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT i.arrived_at_ms FROM events e JOIN inbox i ON i.ordinal = e.inbox_ordinal
+             WHERE e.session_id = ?1 AND e.sequence = ?2 AND e.kind = 'message'",
+                params![session, sequence],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Appends waiting messages and records their delivery in one transaction.
     ///
     /// The worker calls this before a model call. Messages that arrive after

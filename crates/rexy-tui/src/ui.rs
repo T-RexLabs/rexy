@@ -30,8 +30,8 @@ pub(crate) struct Ui {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum UserAlignment {
-    Left,
     #[default]
+    Left,
     Right,
 }
 
@@ -386,10 +386,10 @@ mod tests {
     }
 
     #[test]
-    fn loads_transcript_alignment_with_a_right_default() -> mlua::Result<()> {
+    fn loads_transcript_alignment_with_a_left_default() -> mlua::Result<()> {
         let path = Path::new("fixture.lua");
         for (source, alignment) in [
-            ("return {}", UserAlignment::Right),
+            ("return {}", UserAlignment::Left),
             (
                 "return { transcript = { user_alignment = 'left' } }",
                 UserAlignment::Left,

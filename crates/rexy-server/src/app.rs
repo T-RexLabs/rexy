@@ -5,9 +5,9 @@ use crate::{
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
-    read_frame, write_frame, Call, Event, EventItem, EventPage, RemoteError, Reply, ReplyBody,
-    Request, ServerInfo, SessionSummary, SharedMessage, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES,
-    VERSION,
+    read_frame, write_frame, Call, Event, EventItem, EventPage, Generation, RemoteError, Reply,
+    ReplyBody, Request, ServerInfo, SessionSummary, SharedMessage, ToolOutcome, JSON_RPC,
+    MAX_MESSAGE_BYTES, VERSION,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -531,7 +531,7 @@ impl Server {
                 if !matches!(event.kind, EventKind::Message | EventKind::ModelOutput) {
                     continue;
                 }
-                let Some(message) = self.stored_message(event)? else {
+                let Some((message, _)) = self.stored_message(event)? else {
                     continue;
                 };
                 bytes = bytes.saturating_add(message.text.len());
@@ -556,24 +556,30 @@ impl Server {
     fn stored_message(
         &self,
         event: &harness_store::Event,
-    ) -> Result<Option<SharedMessage>, RemoteError> {
+    ) -> Result<Option<(SharedMessage, Option<u32>)>, RemoteError> {
         let bytes = self
             .store
             .payload(&event.payload_digest)
             .map_err(|error| store_error(&error))?;
         match event.kind {
-            EventKind::Message => Ok(Some(SharedMessage {
-                assistant: false,
-                text: String::from_utf8_lossy(&bytes).into_owned(),
-            })),
+            EventKind::Message => Ok(Some((
+                SharedMessage {
+                    assistant: false,
+                    text: String::from_utf8_lossy(&bytes).into_owned(),
+                },
+                None,
+            ))),
             EventKind::ModelOutput => {
                 let response: model::Response = serde_json::from_slice(&bytes)
                     .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
                 Ok(if let model::Content::Reply { text } = response.content {
-                    Some(SharedMessage {
-                        assistant: true,
-                        text,
-                    })
+                    Some((
+                        SharedMessage {
+                            assistant: true,
+                            text,
+                        },
+                        Some(response.usage.output_tokens).filter(|tokens| *tokens > 0),
+                    ))
                 } else {
                     None
                 })
@@ -652,18 +658,12 @@ impl Server {
         let mut events = Vec::new();
         let mut records = Vec::new();
         for event in page {
-            let item = self.project(&event)?;
-            if let Some(record) =
-                crate::activity::project(&self.store, session, &event, item.as_ref())?
-            {
+            let projected = self.project(session, &event)?;
+            let item = projected.as_ref().map(|event| &event.item);
+            if let Some(record) = crate::activity::project(&self.store, session, &event, item)? {
                 records.push(record);
             }
-            if let Some(item) = item {
-                events.push(Event {
-                    sequence: event.sequence,
-                    item,
-                });
-            }
+            events.extend(projected);
         }
         let commands = self
             .commands
@@ -714,14 +714,29 @@ impl Server {
         })
     }
 
-    fn project(&self, event: &harness_store::Event) -> Result<Option<EventItem>, RemoteError> {
+    fn project(
+        &self,
+        session: &str,
+        event: &harness_store::Event,
+    ) -> Result<Option<Event>, RemoteError> {
+        let mut generation = None;
         let item = match event.kind {
             EventKind::Message | EventKind::ModelOutput => {
-                let Some(message) = self.stored_message(event)? else {
+                let Some((message, output_tokens)) = self.stored_message(event)? else {
                     return Ok(None);
                 };
                 let text = display_text(&message.text);
                 if message.assistant {
+                    if let Some(output_tokens) = output_tokens {
+                        let duration_ms = self
+                            .store
+                            .model_response_duration(session, event.sequence)
+                            .map_err(|error| store_error(&error))?;
+                        generation = Some(Generation {
+                            output_tokens,
+                            duration_ms,
+                        });
+                    }
                     EventItem::Assistant { text }
                 } else {
                     EventItem::User {
@@ -768,7 +783,20 @@ impl Server {
             }
             _ => return Ok(None),
         };
-        Ok(Some(item))
+        let at_ms = if event.kind == EventKind::Message {
+            self.store
+                .message_arrival(session, event.sequence)
+                .map_err(|error| store_error(&error))?
+                .unwrap_or(event.at_ms)
+        } else {
+            event.at_ms
+        };
+        Ok(Some(Event {
+            sequence: event.sequence,
+            at_ms: Some(at_ms),
+            generation,
+            item,
+        }))
     }
 }
 

@@ -92,9 +92,13 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
         &config,
         settings("openai", "chat/completions", listener.local_addr()?.port()),
     )?;
-    let fixture = thread::spawn(move || reply_with_model(&listener, "openai", "switched-model"));
+    let fixture = thread::spawn(move || {
+        let (connection, headers, body) = read_provider_request(&listener)?;
+        thread::sleep(Duration::from_millis(30));
+        write_provider_reply(connection, &headers, &body, "openai", "switched-model")
+    });
     let session = json!({"session": "shared"});
-    {
+    let saved_reply = {
         let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
         call("initialize", json!({"version": VERSION}))?;
         call("session.open", session.clone())?;
@@ -112,11 +116,18 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
             "session.send",
             json!({"session": "shared", "message_id": "one", "text": "hello"}),
         )?;
-        assert_eq!(
-            wait_for_reply(&mut call, "reply from openai")?["model"],
-            "switched-model"
-        );
-    }
+        let page = wait_for_reply(&mut call, "reply from openai")?;
+        assert_eq!(page["model"], "switched-model");
+        let reply = assistant_event(&page)?;
+        assert!(reply["at_ms"]
+            .as_i64()
+            .is_some_and(|timestamp| timestamp > 0));
+        assert_eq!(reply["generation"]["output_tokens"], 1);
+        assert!(reply["generation"]["duration_ms"]
+            .as_u64()
+            .is_some_and(|ms| ms >= 30));
+        reply.clone()
+    };
     fixture
         .join()
         .map_err(|_| "Provider fixture worker failed")??;
@@ -124,6 +135,8 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
     call("initialize", json!({"version": VERSION}))?;
     call("session.open", session.clone())?;
     assert_eq!(call("model.catalog", session)?["current"], "switched-model");
+    let history = call("session.events", json!({"session": "shared", "after": 0}))?;
+    assert_eq!(assistant_event(&history)?, &saved_reply);
     call("session.open", json!({"session": "separate"}))?;
     assert_eq!(
         call("model.catalog", json!({"session": "separate"}))?["current"],
@@ -309,6 +322,13 @@ fn connect(
         }
     };
     Ok((server, Box::new(call)))
+}
+
+fn assistant_event(page: &Value) -> Result<&Value, Failure> {
+    page["events"]
+        .as_array()
+        .and_then(|events| events.iter().find(|event| event["kind"] == "assistant"))
+        .ok_or_else(|| "Missing assistant event".into())
 }
 
 fn wait_for_reply(

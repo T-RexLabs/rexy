@@ -76,7 +76,9 @@ return {
 
 Run `make tui`. F1 shows the selected model and account label. Use `rexy accounts` to list accounts and `rexy logout --account personal` to revoke one session. Rexy uses a protected local credential store and refreshes access when needed. Review plan limits and usage in [ChatGPT Settings](https://chatgpt.com/#settings/Usage). [Accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
-Rexy shows draft reply text as it arrives. The session history records the final reply after the model call completes.
+Rexy renders Markdown in replies as they arrive. Headings, emphasis, links, lists, quotes, code blocks, and tables have terminal styles. Wide tables stack by field in narrow windows. The session history records the final reply after the model call completes.
+
+Prompt and reply timestamps use local 24-hour time. A prompt shows its send time even if it waited in the queue. Older messages include the date as `YYYY-MM-DD HH:MM`. A completed reply can show the output token count and average tokens per second. The rate covers the successful provider call, including its initial wait. Rexy omits the rate when the provider supplies no token count or the history has no measured duration.
 
 Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. The TUI starts the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.
 
@@ -105,6 +107,8 @@ Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy
 
 Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
 
+Pickers open along the bottom of the conversation. On small terminals they use the full conversation area.
+
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
 The composer reports current work, such as waiting for the model, writing a reply, or reading the workspace. Tool results appear as a summary per turn. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain tool outcomes stay visible. Review requests remain available with F2 or F3.
@@ -122,7 +126,7 @@ Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use
 ```lua
 return {
   transcript = {
-    user_alignment = "left",
+    user_alignment = "right",
     tools = "summary",
     activity_notices = true,
   },
@@ -150,7 +154,7 @@ return {
 }
 ```
 
-User messages align to the right by default. Set `transcript.user_alignment` to `"left"` to place them on the left. The setting applies to sent messages in the transcript. Set `transcript.tools` to `"summary"`, `"expanded"`, or `"hidden"` for the startup tool view. Set `transcript.activity_notices` to `false` to start with routine notices hidden. Palette changes apply until Rexy exits. Restart Rexy to load Lua changes.
+User messages align to the left by default. Set `transcript.user_alignment` to `"right"` to place them on the right. The setting applies to sent messages in the transcript. Set `transcript.tools` to `"summary"`, `"expanded"`, or `"hidden"` for the startup tool view. Set `transcript.activity_notices` to `false` to start with routine notices hidden. Palette changes apply until Rexy exits. Restart Rexy to load Lua changes.
 
 Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback selects a built-in action. Review decisions still require the keys on the review screen.
 

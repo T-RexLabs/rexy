@@ -11,7 +11,8 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rexy_protocol::{
-    Call, EventItem, EventPage, ModelChoices, Reference, ServerInfo, SessionSummary, VERSION,
+    Call, EventItem, EventPage, Generation, ModelChoices, Reference, ServerInfo, SessionSummary,
+    VERSION,
 };
 use serde_json::Value;
 use std::{
@@ -30,7 +31,7 @@ pub(crate) struct App {
     pub(crate) info: Option<ServerInfo>,
     pub(crate) session: Option<String>,
     pub(crate) transcript: Vec<Line>,
-    pub(crate) draft: Option<String>,
+    pub(crate) draft: Option<Draft>,
     pub(crate) mode: ConnectionMode,
     pub(crate) composer: Composer,
     pub(crate) phase: Phase,
@@ -140,6 +141,47 @@ pub(crate) struct Line {
     pub(crate) text: String,
     pub(crate) sequence: i64,
     pub(crate) anchor: i64,
+    pub(crate) metadata: MessageMetadata,
+    pub(crate) markdown: Option<crate::markdown::Document>,
+}
+
+pub(crate) struct Draft {
+    text: String,
+    pub(crate) markdown: crate::markdown::Document,
+}
+
+impl Draft {
+    pub(crate) fn new(text: String) -> Self {
+        let markdown = crate::markdown::Document::parse(&text);
+        Self { text, markdown }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MessageMetadata {
+    pub(crate) at_ms: Option<i64>,
+    pub(crate) generation: Option<Generation>,
+}
+
+impl Line {
+    pub(crate) fn message(
+        sequence: i64,
+        anchor: i64,
+        kind: LineKind,
+        text: String,
+        metadata: MessageMetadata,
+    ) -> Self {
+        let markdown =
+            matches!(kind, LineKind::Assistant).then(|| crate::markdown::Document::parse(&text));
+        Self {
+            kind,
+            text,
+            sequence,
+            anchor,
+            metadata,
+            markdown,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -767,19 +809,25 @@ impl App {
                     })
                 })
                 .unwrap_or(sequence);
+            let metadata = MessageMetadata {
+                at_ms: event.at_ms,
+                generation: event.generation,
+            };
             match event.item {
-                EventItem::User { text, .. } => self.transcript.push(Line {
-                    kind: LineKind::User,
-                    text,
+                EventItem::User { text, .. } => self.transcript.push(Line::message(
                     sequence,
                     anchor,
-                }),
-                EventItem::Assistant { text } => self.transcript.push(Line {
-                    kind: LineKind::Assistant,
+                    LineKind::User,
                     text,
+                    metadata,
+                )),
+                EventItem::Assistant { text } => self.transcript.push(Line::message(
                     sequence,
                     anchor,
-                }),
+                    LineKind::Assistant,
+                    text,
+                    metadata,
+                )),
                 EventItem::Tool { name, outcome } => {
                     if !detailed {
                         self.activity.legacy_tool(sequence, name, outcome);
@@ -802,7 +850,9 @@ impl App {
         self.cursor = page.through;
         self.paused = page.paused;
         self.replaying = page.more;
-        self.draft = page.draft;
+        if self.draft.as_ref().map(|draft| &draft.text) != page.draft.as_ref() {
+            self.draft = page.draft.map(Draft::new);
+        }
         self.conversation = if page.more { None } else { page.conversation };
         if page.more {
             self.refresh(connection)?;

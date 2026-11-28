@@ -508,9 +508,25 @@ pub struct Conversation {
 pub struct Event {
     /// Original sequence in the session.
     pub sequence: i64,
+    /// When the message arrived or the event was recorded, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
+    /// Measurements for a completed model reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<Generation>,
     /// The UI-relevant part of this event.
     #[serde(flatten)]
     pub item: EventItem,
+}
+
+/// Provider measurements for one completed reply.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct Generation {
+    /// Number of output tokens the provider reported.
+    pub output_tokens: u32,
+    /// Elapsed time of the successful provider call, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
 }
 
 /// Types of events shown in Rexy.

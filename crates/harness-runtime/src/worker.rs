@@ -10,7 +10,7 @@ use crate::{
 use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_RECORD_BYTES: usize = 1_048_576;
 const MAX_TOOL_DEFINITIONS: usize = 64;
@@ -761,6 +761,7 @@ impl Run<'_, '_> {
         }
         self.turns_left -= 1;
         let timeout = Duration::from_millis(millis);
+        let started = Instant::now();
         let response = if let Some(observer) = &mut self.on_draft {
             let session = self.lease.session();
             self.provider
@@ -770,6 +771,7 @@ impl Run<'_, '_> {
         } else {
             self.provider.complete(request, timeout)
         };
+        let duration_ms = u32::try_from(started.elapsed().as_millis()).ok();
         let response = match response {
             Ok(response) => response,
             Err(error) => return Ok(Step::Stop(error.code)),
@@ -786,12 +788,13 @@ impl Run<'_, '_> {
         let used = u64::from(response.usage.input_tokens) + u64::from(response.usage.output_tokens);
         let over_budget = used > u64::from(self.tokens_left)
             || response.usage.output_tokens > request.max_output_tokens;
-        self.store.record_model_response(
+        self.store.record_model_response_with_duration(
             &self.lease,
             input,
             &payload,
             over_budget,
             (self.clock)(),
+            duration_ms,
         )?;
         if over_budget {
             return Ok(Step::Stop("token_limit"));

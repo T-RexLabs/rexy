@@ -1,10 +1,11 @@
 use crate::{
     actions::{self, Palette},
-    app::{clean, App, ConnectionMode, LineKind, Phase, Picker},
+    app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase, Picker},
     composer::Composer,
     models::Picker as ModelPicker,
     ui::{Panel, Placement, UserAlignment},
 };
+use chrono::{DateTime, Local, NaiveDate};
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
@@ -19,13 +20,18 @@ use unicode_width::UnicodeWidthStr;
 
 const ACCENT: Color = Color::LightCyan;
 const MUTED: Color = Color::Gray;
-const MENU_BG: Color = Color::Rgb(32, 37, 46);
+const MENU_BG: Color = Color::Rgb(24, 30, 38);
+const MENU_EDGE: Color = Color::Rgb(64, 81, 94);
+const SEARCH_BG: Color = Color::Rgb(36, 45, 56);
 const SELECTION_BG: Color = Color::Rgb(60, 73, 88);
 const PROMPT_BG: Color = Color::Rgb(28, 37, 44);
 const USER_BG: Color = Color::Rgb(32, 40, 49);
 const SURFACE_TEXT: Color = Color::Rgb(227, 232, 240);
 const SURFACE_MUTED: Color = Color::Rgb(168, 177, 190);
 const INLINE_INSET: u16 = 2;
+const COLUMN_WIDTH: u16 = 104;
+const MENU_PADDING: u16 = 2;
+const MENU_CHROME: usize = 2;
 
 pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let outer = frame.area();
@@ -35,42 +41,43 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     }
     let auxiliary =
         app.edits.visible || app.commands.visible || app.show_workspace || app.result.is_some();
-    let area = if auxiliary {
-        centered(outer, 96)
-    } else {
-        let gutter = if outer.width >= 72 { 2 } else { 1 };
-        Rect::new(
-            outer.x + gutter,
-            outer.y,
-            outer.width - gutter * 2,
-            outer.height,
-        )
-    };
+    let area = centered(outer, COLUMN_WIDTH);
     let editor = Editor::new(&app.composer, area.width.saturating_sub(INLINE_INSET * 2));
     let editor_rows = editor.height(area.height);
-    let modal = app.palette.is_some()
-        || app.models.is_some()
-        || app.picker.is_some()
-        || app.activity.position.is_some();
-    let dialog = modal || app.references.is_some();
-    let compact_dialog = area.width < 60 && modal;
-    let status_rows = if compact_dialog {
+    let modal = modal_rows(app);
+    let compact = modal > 0 && (area.width < 58 || area.height < 21);
+    let dialog = modal > 0 || app.references.is_some();
+    let header_rows = if outer.height >= 15 { 2 } else { 1 };
+    let status_rows = if dialog {
         0
     } else {
-        1 + u16::from(!dialog && feedback(app).is_some())
+        1 + u16::from(feedback(app).is_some())
     };
-    let [header, body, composer, status] = Layout::vertical([
-        Constraint::Length(if outer.height >= 10 { 2 } else { 1 }),
-        Constraint::Min(1),
-        Constraint::Length(if auxiliary || compact_dialog {
-            0
-        } else {
-            editor_rows + 1 + 2 * u16::from(area.height >= 14)
-        }),
+    let show_draft = modal == 0 || !app.composer.text.is_empty();
+    let composer_rows = if auxiliary || compact || !show_draft {
+        0
+    } else {
+        editor_rows + 1 + 2 * u16::from(area.height >= 18)
+    };
+    let spare = area
+        .height
+        .saturating_sub(header_rows + composer_rows + status_rows);
+    let overlay_rows = if compact {
+        spare
+    } else {
+        u16::try_from(modal)
+            .unwrap_or(u16::MAX)
+            .min(spare.saturating_sub(3))
+    };
+    let [header, body, overlay, composer, status] = Layout::vertical([
+        Constraint::Length(header_rows),
+        Constraint::Min(0),
+        Constraint::Length(overlay_rows),
+        Constraint::Length(composer_rows),
         Constraint::Length(status_rows),
     ])
     .areas(area);
-    header_view(frame, app, header);
+    header_view(frame, app, inset_row(header));
     if app.edits.visible {
         let panel = Rect {
             height: body.height + composer.height,
@@ -91,24 +98,46 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         result_view(frame, result, body);
     } else {
         let focused = !dialog && app.phase != Phase::Disconnected;
-        if !compact_dialog {
+        if !compact {
             match &app.ui.panel {
                 Some(panel) => panel_view(frame, app, panel, body),
                 None => transcript_view(frame, app, body),
             }
             editor.draw(frame, app, composer, editor_rows, focused);
-            if dialog && app.references.is_none() {
-                frame
-                    .buffer_mut()
-                    .set_style(body, Style::new().add_modifier(Modifier::DIM));
-                frame
-                    .buffer_mut()
-                    .set_style(composer, Style::new().add_modifier(Modifier::DIM));
-            }
         }
-        draw_overlay(frame, app, body, focused);
+        let target = if modal > 0 { overlay } else { body };
+        draw_overlay(frame, app, target, focused);
     }
-    footer(frame, app, status, dialog);
+    footer(frame, app, inset_row(status), dialog);
+}
+
+fn modal_rows(app: &App) -> usize {
+    let content = if let Some(palette) = &app.palette {
+        let entries = app.command_entries(palette.priority);
+        palette.matches(&entries).len().clamp(1, 8) + 4
+    } else if let Some(picker) = &app.models {
+        if picker.manual.is_some() {
+            5
+        } else {
+            picker.matches().len().clamp(1, 7) + 5
+        }
+    } else if let Some(picker) = &app.picker {
+        if picker.rename.is_some() {
+            5
+        } else {
+            picker.matches().len().clamp(1, 6) * 2 + 4
+        }
+    } else if let Some(position) = app.activity.position {
+        let turns = app.activity.turns(i64::MAX);
+        let details = turns
+            .get(position)
+            .filter(|turn| app.activity.is_expanded(turn.id))
+            .map_or(0, |turn| turn.details().len());
+        turns.len().clamp(1, 6) + details.min(6) + 2
+    } else {
+        return 0;
+    };
+    content + MENU_CHROME
 }
 
 fn draw_overlay(frame: &mut Frame, app: &App, body: Rect, focused: bool) {
@@ -128,7 +157,8 @@ fn draw_overlay(frame: &mut Frame, app: &App, body: Rect, focused: bool) {
 }
 
 pub(crate) fn centered(area: Rect, limit: u16) -> Rect {
-    let width = area.width.saturating_sub(2).min(limit);
+    let gutter = if area.width >= 72 { 2 } else { 1 };
+    let width = area.width.saturating_sub(gutter * 2).min(limit);
     Rect {
         x: area.x + (area.width - width) / 2,
         width,
@@ -149,10 +179,13 @@ pub(crate) fn review_areas(area: Rect) -> Option<[Rect; 3]> {
 
 pub(crate) fn section(frame: &mut Frame, area: Rect, title: &str) -> Rect {
     let title = Block::new()
-        .title(Line::styled(format!(" {title} "), accent()))
+        .title(Line::styled(
+            format!(" {title} "),
+            accent().add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::TOP)
-        .border_style(muted());
-    let inner = title.inner(area);
+        .border_style(Style::new().fg(MENU_EDGE));
+    let inner = inset_row(title.inner(area));
     frame.render_widget(title, area);
     inner
 }
@@ -160,8 +193,8 @@ pub(crate) fn section(frame: &mut Frame, area: Rect, title: &str) -> Rect {
 fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, body: Rect) {
     let entries = app.command_entries(palette.priority);
     let matches = palette.matches(&entries);
-    let area = menu_area(body, matches.len().clamp(3, 8) + 5, 72, false);
-    let rows = usize::from(area.height.saturating_sub(5));
+    let area = body;
+    let rows = menu_rows(area).saturating_sub(search_rows(area) + 1);
     let mut lines = menu_entries(
         matches.iter().map(|entry| {
             let shortcut = entry
@@ -172,7 +205,7 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, body: Rect) {
         }),
         palette.position,
         rows,
-        usize::from(area.width.saturating_sub(2)),
+        menu_width(area),
     );
     let selected = matches.get(palette.position).copied();
     if let Some(entry) = selected {
@@ -198,15 +231,15 @@ fn slash_view(frame: &mut Frame, app: &App, body: Rect) {
     };
     let entries = app.command_entries(actions::Priority::Regular);
     let matches = actions::slash_matches(prefix, &entries);
-    let area = menu_area(body, matches.len().clamp(1, 5) + 1, 74, true);
-    let rows = usize::from(area.height.saturating_sub(1));
+    let area = inline_menu(body, matches.len().clamp(1, 5));
+    let rows = menu_rows(area);
     let mut lines = menu_entries(
         matches
             .iter()
             .map(|entry| (format!("/{}", entry.name), entry.description.clone())),
         position,
         rows,
-        usize::from(area.width.saturating_sub(2)),
+        menu_width(area),
     );
     if lines.is_empty() && rows > 0 {
         lines.push(Line::styled("No matching commands", muted()));
@@ -231,7 +264,9 @@ fn list_hint(total: usize, position: usize, rows: usize, action: &str) -> String
         format!("{action}  Esc Back")
     };
     if total > rows {
-        format!("{keys}  ·  {}/{total}", position + 1)
+        format!("↑↓  {keys}  ·  {}/{total}", position + 1)
+    } else if total > 1 {
+        format!("↑↓  {keys}")
     } else {
         keys
     }
@@ -239,7 +274,7 @@ fn list_hint(total: usize, position: usize, rows: usize, action: &str) -> String
 
 fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, body: Rect) {
     let matches = picker.matches();
-    let area = menu_area(body, matches.len().clamp(3, 7) + 6, 72, false);
+    let area = body;
     let provider = app
         .info
         .as_ref()
@@ -277,7 +312,7 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, body: Rect) {
         );
         return;
     }
-    let rows = usize::from(area.height.saturating_sub(4)).saturating_sub(detail.len());
+    let rows = menu_rows(area).saturating_sub(search_rows(area) + detail.len());
     detail.extend(menu_entries(
         matches.iter().map(|entry| {
             let active = picker
@@ -295,7 +330,7 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, body: Rect) {
         }),
         picker.position,
         rows,
-        usize::from(area.width.saturating_sub(2)),
+        menu_width(area),
     ));
     let hint = model_hint(app, picker, matches.len(), rows);
     search_menu(
@@ -331,22 +366,27 @@ fn model_hint(app: &App, picker: &ModelPicker, total: usize, rows: usize) -> Str
     )
 }
 
-fn menu_area(body: Rect, rows: usize, columns: u16, inline: bool) -> Rect {
-    let height = u16::try_from(rows).unwrap_or(u16::MAX).min(body.height);
-    let width = if !inline && body.width <= columns + 10 {
-        body.width
-    } else {
-        columns.min(body.width)
-    };
-    let (x, y) = if inline {
-        (body.x, body.bottom().saturating_sub(height))
-    } else {
-        (
-            body.x + (body.width - width) / 2,
-            body.y + (body.height - height) / 2,
-        )
-    };
-    Rect::new(x, y, width, height)
+fn inline_menu(body: Rect, rows: usize) -> Rect {
+    let height = u16::try_from(rows + MENU_CHROME)
+        .unwrap_or(u16::MAX)
+        .min(body.height);
+    Rect {
+        y: body.bottom().saturating_sub(height),
+        height,
+        ..body
+    }
+}
+
+fn menu_rows(area: Rect) -> usize {
+    usize::from(area.height).saturating_sub(MENU_CHROME)
+}
+
+fn search_rows(area: Rect) -> usize {
+    2 + usize::from(menu_rows(area) >= 7)
+}
+
+fn menu_width(area: Rect) -> usize {
+    usize::from(area.width.saturating_sub(MENU_PADDING * 2))
 }
 
 fn menu_entries(
@@ -365,27 +405,22 @@ fn menu_entries(
         .skip(offset)
         .take(height)
         .map(|(index, (name, description))| {
-            let name_width = if description.is_empty() {
-                width.saturating_sub(2)
-            } else {
-                (width / 2).min(34).saturating_sub(2)
-            };
-            let name = trim_menu_text(&clean(&name), name_width);
-            let padding = name_width.saturating_sub(name.width()) + 2;
-            let description =
-                trim_menu_text(&clean(&description), width.saturating_sub(name_width + 4));
+            let description = trim_menu_text(&single_line(&description), width * 2 / 5);
+            let gap = usize::from(!description.is_empty()) * 2;
+            let name_room = width.saturating_sub(3 + gap + description.width());
+            let name = trim_menu_text(&single_line(&name), name_room);
+            let space = name_room.saturating_sub(name.width()) + gap;
             let focused = index == position;
             let marker = if focused { "› " } else { "  " };
-            let used = 2 + name.width() + padding + description.width();
             let mut row = Line::from(vec![
                 Span::styled(marker, accent()),
                 Span::raw(name),
-                Span::raw(" ".repeat(padding)),
+                Span::raw(" ".repeat(space)),
                 Span::styled(description, muted()),
-                Span::raw(" ".repeat(width.saturating_sub(used))),
+                Span::raw(" "),
             ]);
             if focused {
-                row = row.style(Style::new().bg(SELECTION_BG));
+                row = row.style(Style::new().bg(SELECTION_BG).add_modifier(Modifier::BOLD));
             }
             row
         })
@@ -424,36 +459,50 @@ fn search_menu(
     hint: &str,
 ) {
     let (query, placeholder) = input;
-    let room = usize::from(area.width.saturating_sub(4));
-    let visible: String = query
+    let width = menu_width(area);
+    let room = width.saturating_sub(3);
+    let first = query
         .graphemes(true)
         .rev()
-        .scan(0, |width, grapheme| {
-            *width += grapheme.width();
-            (*width < room).then_some(grapheme)
+        .scan(0, |columns, grapheme| {
+            *columns += grapheme.width();
+            (*columns <= room).then_some(grapheme)
         })
-        .collect::<Vec<_>>()
-        .into_iter()
+        .count();
+    let start = query
+        .grapheme_indices(true)
         .rev()
-        .collect();
-    let display = if query.is_empty() {
-        Span::styled(
-            format!(" {}", trim_menu_text(placeholder, room.saturating_sub(1))),
-            muted(),
-        )
+        .nth(first.saturating_sub(1))
+        .map_or(query.len(), |(index, _)| index);
+    let visible = if first == 0 { "" } else { &query[start..] };
+    let value = if query.is_empty() {
+        trim_menu_text(placeholder, room)
     } else {
-        Span::raw(visible.clone())
+        visible.to_owned()
+    };
+    let fill = width.saturating_sub(2 + value.width());
+    let input_style = if query.is_empty() {
+        muted()
+    } else {
+        Style::new().fg(SURFACE_TEXT)
     };
     let mut lines = vec![
-        Line::styled(title.to_owned(), accent()),
-        Line::from(vec![Span::styled("› ", accent()), display]),
-        Line::raw(""),
+        Line::styled(title.to_owned(), accent().add_modifier(Modifier::BOLD)),
+        Line::from(vec![
+            Span::styled("› ", muted()),
+            Span::styled(value, input_style),
+            Span::raw(" ".repeat(fill)),
+        ])
+        .style(Style::new().bg(SEARCH_BG)),
     ];
+    if search_rows(area) > 2 {
+        lines.push(Line::default());
+    }
     lines.extend(entries);
     paint_menu(frame, area, lines, hint);
-    if area.height >= 2 && area.width >= 5 {
-        let width = u16::try_from(visible.width()).unwrap_or_default();
-        frame.set_cursor_position(Position::new(area.x + 3 + width, area.y + 1));
+    if menu_rows(area) >= 2 && room > 0 {
+        let column = MENU_PADDING + 2 + u16::try_from(visible.width()).unwrap_or_default();
+        frame.set_cursor_position(Position::new(area.x + column, area.y + 2));
     }
 }
 
@@ -462,21 +511,31 @@ fn paint_menu(frame: &mut Frame, area: Rect, lines: Vec<Line<'_>>, hint: &str) {
         return;
     }
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::new().style(Style::new().bg(MENU_BG)), area);
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::TOP)
+            .border_style(Style::new().fg(MENU_EDGE))
+            .style(Style::new().bg(MENU_BG)),
+        area,
+    );
     let body = Rect::new(
-        area.x + 1,
-        area.y,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(1),
+        area.x + MENU_PADDING.min(area.width),
+        area.y + 1,
+        area.width.saturating_sub(MENU_PADDING * 2),
+        area.height.saturating_sub(2),
     );
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::new().fg(Color::White).bg(MENU_BG)),
-        body,
-    );
-    frame.render_widget(
-        Paragraph::new(hint).style(muted().bg(MENU_BG)),
-        Rect::new(body.x, area.bottom() - 1, body.width, 1),
-    );
+    if !body.is_empty() {
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::new().fg(SURFACE_TEXT).bg(MENU_BG)),
+            body,
+        );
+    }
+    if area.height > 1 {
+        frame.render_widget(
+            Paragraph::new(hint).style(muted().bg(MENU_BG)),
+            Rect::new(body.x, area.bottom() - 1, body.width, 1),
+        );
+    }
 }
 
 fn activity_view(frame: &mut Frame, app: &App, position: usize, body: Rect) {
@@ -486,9 +545,9 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, body: Rect) {
         .filter(|turn| app.activity.is_expanded(turn.id));
     let details = expanded.map_or_else(Vec::new, crate::activity::Turn::details);
     let rows = turns.len().clamp(1, 6);
-    let area = menu_area(body, rows + details.len().min(6) + 3, 76, false);
-    let width = usize::from(area.width.saturating_sub(2));
-    let available = usize::from(area.height.saturating_sub(3));
+    let area = body;
+    let width = menu_width(area);
+    let available = menu_rows(area).saturating_sub(2);
     let rows = rows.min(
         available
             .saturating_sub(2 * usize::from(!details.is_empty()))
@@ -544,8 +603,8 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, body: Rect) {
 }
 
 fn reference_view(frame: &mut Frame, picker: &crate::references::Picker, body: Rect) {
-    let area = menu_area(body, picker.entries.len().clamp(1, 6) + 2, 74, true);
-    let height = usize::from(area.height.saturating_sub(2));
+    let area = inline_menu(body, picker.entries.len().clamp(1, 6) + 1);
+    let height = menu_rows(area).saturating_sub(1);
     let mut lines = vec![Line::styled("Workspace files", accent())];
     lines.extend(menu_entries(
         picker.entries.iter().map(|entry| {
@@ -554,7 +613,7 @@ fn reference_view(frame: &mut Frame, picker: &crate::references::Picker, body: R
         }),
         picker.position,
         height,
-        usize::from(area.width.saturating_sub(2)),
+        menu_width(area),
     ));
     let hint = list_hint(
         picker.entries.len(),
@@ -748,9 +807,14 @@ struct TranscriptBlock {
 }
 
 impl TranscriptBlock {
-    fn new(text: String, kind: LineKind, area: Rect, alignment: UserAlignment) -> Self {
+    fn new(
+        lines: Vec<Line<'static>>,
+        kind: LineKind,
+        area: Rect,
+        alignment: UserAlignment,
+    ) -> Self {
         let user = matches!(kind, LineKind::User).then_some(alignment);
-        let padding = usize::from(user.is_some() && area.height >= 8);
+        let padding = usize::from(user.is_some() && area.height >= 12);
         let style = match kind {
             LineKind::User => Style::new().fg(SURFACE_TEXT),
             LineKind::Assistant => Style::new(),
@@ -761,11 +825,11 @@ impl TranscriptBlock {
         } else {
             Alignment::Left
         };
-        let paragraph = Paragraph::new(text)
+        let paragraph = Paragraph::new(lines)
             .style(style)
             .alignment(text_alignment)
             .wrap(Wrap { trim: false });
-        let rows = paragraph.line_count(inset_row(area).width.min(96));
+        let rows = paragraph.line_count(inset_row(area).width);
         Self {
             paragraph,
             rows,
@@ -789,11 +853,6 @@ impl TranscriptBlock {
         let offset = skip.saturating_sub(self.padding);
         let mut text = inset_row(area);
         text.y += blank;
-        let width = text.width.min(96);
-        if right {
-            text.x = text.right() - width;
-        }
-        text.width = width;
         text.height = (area.height - blank)
             .min(u16::try_from(self.rows.saturating_sub(offset)).unwrap_or(u16::MAX));
         if !text.is_empty() {
@@ -806,6 +865,39 @@ impl TranscriptBlock {
     }
 }
 
+fn message_details(metadata: MessageMetadata, today: NaiveDate) -> Option<Line<'static>> {
+    let mut parts = Vec::new();
+    if let Some(timestamp) = metadata.at_ms.and_then(DateTime::from_timestamp_millis) {
+        let local = timestamp.with_timezone(&Local);
+        let format = if local.date_naive() == today {
+            "%H:%M"
+        } else {
+            "%Y-%m-%d %H:%M"
+        };
+        parts.push(local.format(format).to_string());
+    }
+    if let Some(generation) = metadata.generation {
+        parts.push(format!("{} tok", generation.output_tokens));
+        if let Some(duration) = generation.duration_ms.filter(|ms| *ms > 0) {
+            let rate = f64::from(generation.output_tokens) * 1000.0 / f64::from(duration);
+            parts.push(format!("{rate:.1} tok/s"));
+        }
+    }
+    (!parts.is_empty()).then(|| Line::styled(parts.join("  ·  "), muted()))
+}
+
+fn text_rows(text: &str) -> Vec<Line<'static>> {
+    clean(text)
+        .split('\n')
+        .map(|line| Line::raw(line.to_owned()))
+        .collect()
+}
+
+fn tool_rows(text: &str) -> Vec<Line<'static>> {
+    let indented = clean(text).replace('\n', "\n    ");
+    text_rows(&format!("└─  {indented}"))
+}
+
 fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
     let boundary = app.conversation.as_ref().map(|view| view.source_through);
     let through = if app.scroll == 0 {
@@ -813,6 +905,9 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
     } else {
         app.scroll_through
     };
+    let width = usize::from(inset_row(area).width);
+    let alignment = app.ui.user_alignment;
+    let today = Local::now().date_naive();
     let mut messages: Vec<_> = app
         .transcript
         .iter()
@@ -822,53 +917,54 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
                     || boundary.is_none_or(|limit| entry.sequence <= limit))
         })
         .map(|entry| {
+            let mut lines = if let Some(markdown) = &entry.markdown {
+                markdown.lines(width)
+            } else if matches!(entry.kind, LineKind::Tool) {
+                tool_rows(&entry.text)
+            } else {
+                text_rows(&entry.text)
+            };
+            lines.extend(message_details(entry.metadata, today));
             (
                 entry.anchor,
                 entry.sequence,
-                entry.kind,
-                Cow::Borrowed(entry.text.as_str()),
+                TranscriptBlock::new(lines, entry.kind, area, alignment),
             )
         })
         .collect();
-    messages.extend(
-        app.activity
-            .transcript(through)
-            .into_iter()
-            .map(|(anchor, sequence, text)| (anchor, sequence, LineKind::Tool, Cow::Owned(text))),
-    );
-    messages.sort_by_key(|&(anchor, sequence, _, _)| (anchor, sequence));
-    let mut blocks: Vec<_> = messages
-        .into_iter()
-        .map(|(_, _, kind, text)| {
-            let text = clean(&text);
-            let text = if matches!(kind, LineKind::Tool) {
-                format!("└─  {}", text.replace('\n', "\n    "))
-            } else {
-                text
-            };
-            TranscriptBlock::new(text, kind, area, app.ui.user_alignment)
-        })
-        .collect();
+    messages.extend(app.activity.transcript(through).into_iter().map(
+        |(anchor, sequence, text)| {
+            (
+                anchor,
+                sequence,
+                TranscriptBlock::new(tool_rows(&text), LineKind::Tool, area, alignment),
+            )
+        },
+    ));
+    messages.sort_by_key(|(anchor, sequence, _)| (*anchor, *sequence));
+    let mut blocks: Vec<_> = messages.into_iter().map(|(_, _, block)| block).collect();
     if app.scroll == 0 {
         if let Some(draft) = &app.draft {
+            let lines = draft.markdown.lines(width);
             blocks.push(TranscriptBlock::new(
-                clean(draft),
+                lines,
                 LineKind::Assistant,
                 area,
-                app.ui.user_alignment,
+                alignment,
             ));
         }
         if let Some(view) = app.conversation.as_ref().filter(|view| view.waiting > 0) {
-            let mut text = format!("Queued ({})", view.waiting);
-            for preview in &view.previews {
-                text.push('\n');
-                text.push_str(&single_line(preview));
-            }
+            let mut preview = vec![Line::raw(format!("Queued ({})", view.waiting))];
+            preview.extend(
+                view.previews
+                    .iter()
+                    .map(|text| Line::raw(single_line(text))),
+            );
             blocks.push(TranscriptBlock::new(
-                text,
+                preview,
                 LineKind::Tool,
                 area,
-                app.ui.user_alignment,
+                alignment,
             ));
         }
     }
@@ -955,7 +1051,7 @@ fn workspace_label(path: &str) -> Cow<'_, str> {
 
 fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, body: Rect) {
     let matches = picker.matches();
-    let area = menu_area(body, matches.len().clamp(2, 6) * 2 + 5, 76, false);
+    let area = body;
     if let Some((_, draft)) = &picker.rename {
         let lines = app
             .error
@@ -971,17 +1067,17 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, body: Rect) {
             lines,
             "Enter Save  Esc Back",
         );
-        let column = draft.text[..draft.cursor].width() + 3;
-        if draft.text.width() + 4 < usize::from(area.width) && area.height > 1 {
+        let column = draft.text[..draft.cursor].width() + usize::from(MENU_PADDING) + 2;
+        if draft.text.width() + 3 < menu_width(area) && menu_rows(area) >= 2 {
             frame.set_cursor_position((
                 area.x + u16::try_from(column).unwrap_or_default(),
-                area.y + 1,
+                area.y + 2,
             ));
         }
         return;
     }
-    let width = usize::from(area.width.saturating_sub(2));
-    let rows = usize::from(area.height.saturating_sub(5)) / 2;
+    let width = menu_width(area);
+    let rows = menu_rows(area).saturating_sub(search_rows(area) + 1) / 2;
     let offset = (picker.position + 1).saturating_sub(rows);
     let mut lines = vec![Line::styled("Ctrl+N  New session", accent())];
     for (index, item) in matches.iter().enumerate().skip(offset).take(rows) {
@@ -1281,10 +1377,7 @@ impl Editor {
             } else {
                 "Write a follow-up"
             };
-            vec![Line::styled(
-                format!(" {placeholder}"),
-                Style::new().fg(SURFACE_MUTED),
-            )]
+            vec![Line::styled(placeholder, Style::new().fg(SURFACE_MUTED))]
         } else {
             self.rows
                 .iter()
@@ -1440,19 +1533,21 @@ mod tests {
         app.session = Some("main".into());
         app.phase = Phase::Ready;
         for _ in 0..20 {
-            app.transcript.push(TranscriptLine {
-                kind: LineKind::User,
-                anchor: 0,
-                sequence: 0,
-                text: "Earlier request".into(),
-            });
+            app.transcript.push(TranscriptLine::message(
+                0,
+                0,
+                LineKind::User,
+                "Earlier request".into(),
+                MessageMetadata::default(),
+            ));
         }
-        app.transcript.push(TranscriptLine {
-            kind: LineKind::Assistant,
-            anchor: 0,
-            sequence: 0,
-            text: "This is the latest reply.".into(),
-        });
+        app.transcript.push(TranscriptLine::message(
+            0,
+            0,
+            LineKind::Assistant,
+            "This is the latest reply.".into(),
+            MessageMetadata::default(),
+        ));
         let display = screen(&app, 44, 13)?;
         assert!(display.contains("This is the latest reply."), "{display}");
         assert!(display.contains("Write a follow-up"));
@@ -1464,12 +1559,13 @@ mod tests {
     fn command_menus_keep_the_composer_and_transcript_in_view() -> io::Result<()> {
         let mut app = App::new(None, crate::ui::Ui::default());
         app.phase = Phase::Ready;
-        app.transcript.push(TranscriptLine {
-            kind: LineKind::Assistant,
-            anchor: 0,
-            sequence: 0,
-            text: "Reply still visible".into(),
-        });
+        app.transcript.push(TranscriptLine::message(
+            0,
+            0,
+            LineKind::Assistant,
+            "Reply still visible".into(),
+            MessageMetadata::default(),
+        ));
         app.composer.insert("/mod");
         app.slash = Some(0);
         let slash = screen(&app, 48, 22)?;
@@ -1588,61 +1684,108 @@ mod tests {
         app.current_model = Some("fixture-model".into());
         app.composer.insert("My draft");
         app.transcript = vec![
-            TranscriptLine {
-                sequence: 1,
-                anchor: 1,
-                kind: LineKind::User,
-                text: "My question".into(),
-            },
-            TranscriptLine {
-                sequence: 2,
-                anchor: 2,
-                kind: LineKind::Tool,
-                text: "Read the checklist".into(),
-            },
-            TranscriptLine {
-                sequence: 3,
-                anchor: 3,
-                kind: LineKind::Assistant,
-                text: "My answer".into(),
-            },
+            TranscriptLine::message(
+                1,
+                1,
+                LineKind::User,
+                "My question".into(),
+                MessageMetadata::default(),
+            ),
+            TranscriptLine::message(
+                2,
+                2,
+                LineKind::Tool,
+                "Read the checklist".into(),
+                MessageMetadata::default(),
+            ),
+            TranscriptLine::message(
+                3,
+                3,
+                LineKind::Assistant,
+                "My answer".into(),
+                MessageMetadata::default(),
+            ),
         ];
         for width in [48, 88, 160] {
             let display = screen(&app, width, 23)?;
-            let prompt = display
-                .lines()
-                .find(|line| line.contains("My question") && line.contains('▕'))
-                .ok_or_else(|| io::Error::other("right-aligned prompt was not rendered"))?;
-            let draft = display
-                .lines()
-                .find(|line| line.contains("My draft"))
-                .ok_or_else(|| io::Error::other("draft was not rendered"))?;
-            assert!(prompt.contains("My question ▕"), "{display}");
-            let rail = prompt.chars().position(|ch| ch == '▕');
-            assert!(
-                rail.is_some_and(|column| column >= usize::from(width) - 3),
-                "{display}"
-            );
-            assert!(draft
-                .chars()
-                .position(|ch| ch == '▏')
-                .is_some_and(|column| column < 3));
-            assert!(
-                display.contains("└─  Read the checklist") && display.contains("My answer"),
-                "{display}"
-            );
-            assert!(display
-                .lines()
-                .any(|line| line.contains('▏') && line.contains("fixture-model")));
+            let column = |text: &str| {
+                display
+                    .lines()
+                    .rev()
+                    .find_map(|line| line.find(text).map(|index| line[..index].width()))
+            };
+            let left = centered(Rect::new(0, 0, width, 23), COLUMN_WIDTH).x + INLINE_INSET;
+            assert_eq!(column("My question"), Some(usize::from(left)), "{display}");
+            assert_eq!(column("My answer"), column("My question"), "{display}");
+            assert_eq!(column("My draft"), column("My question"), "{display}");
+            assert!(display.contains("└─  Read the checklist"));
             assert!(!display.contains("Ready  ·"));
         }
-        app.ui.user_alignment = UserAlignment::Left;
+        app.ui.user_alignment = UserAlignment::Right;
         let display = screen(&app, 160, 23)?;
-        let prompt = display.lines().find(|line| line.contains("▏ My question"));
+        let prompt = display
+            .lines()
+            .find(|line| line.contains("My question") && line.contains('▕'));
+        let aligned = prompt.and_then(|line| line.find("My question"));
+        assert!(aligned.is_some_and(|column| column > 100), "{display}");
+        assert!(display
+            .lines()
+            .any(|line| line.trim_start().starts_with("▏ My draft")));
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_and_generation_details_fit_the_conversation_column() -> io::Result<()> {
+        use chrono::TimeZone;
+
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        let stamp = Local
+            .with_ymd_and_hms(2024, 4, 5, 16, 7, 0)
+            .single()
+            .ok_or_else(|| io::Error::other("fixture time unavailable"))?;
+        let metadata = MessageMetadata {
+            at_ms: Some(stamp.timestamp_millis()),
+            generation: Some(rexy_protocol::Generation {
+                output_tokens: 75,
+                duration_ms: Some(2500),
+            }),
+        };
+        app.transcript.push(TranscriptLine::message(
+            1,
+            1,
+            LineKind::Assistant,
+            "# Release notes
+
+**Ready** with `cargo build`.
+
+- Verify the build
+
+```rust
+    run();
+```"
+            .into(),
+            metadata,
+        ));
+        let display = screen(&app, 52, 24)?;
+        for expected in [
+            "Release notes",
+            "Ready with cargo build.",
+            "• Verify the build",
+            "    run();",
+            "2024-04-05 16:07",
+            "75 tok",
+            "30.0 tok/s",
+        ] {
+            assert!(display.contains(expected), "{display}");
+        }
         assert!(
-            prompt.is_some_and(|line| line.trim_start().starts_with("▏ My question")),
+            !display.contains("**") && !display.contains("```"),
             "{display}"
         );
+        let today = message_details(metadata, stamp.date_naive())
+            .ok_or_else(|| io::Error::other("missing metadata"))?;
+        assert!(today.to_string().starts_with("16:07  ·"));
         Ok(())
     }
 
@@ -1656,11 +1799,14 @@ mod tests {
             (5, 2, LineKind::Assistant, "First answer"),
         ]
         .into_iter()
-        .map(|(sequence, anchor, kind, text)| TranscriptLine {
-            sequence,
-            anchor,
-            kind,
-            text: text.into(),
+        .map(|(sequence, anchor, kind, text)| {
+            TranscriptLine::message(
+                sequence,
+                anchor,
+                kind,
+                text.into(),
+                MessageMetadata::default(),
+            )
         })
         .collect();
         app.conversation = Some(rexy_protocol::Conversation {
@@ -1748,7 +1894,7 @@ mod tests {
     fn renders_the_draft_and_pause_control_on_a_narrow_terminal() -> io::Result<()> {
         let mut app = App::new(None, crate::ui::Ui::default());
         app.phase = Phase::Running;
-        app.draft = Some("Draft arrives now.".into());
+        app.draft = Some(crate::app::Draft::new("Draft arrives now.".into()));
         let display = screen(&app, 24, 8)?;
         assert!(display.contains("Draft arrives now."), "{display}");
         assert!(display.contains("Working"), "{display}");

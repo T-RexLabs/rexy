@@ -178,19 +178,67 @@ impl Store {
         suppress_actions: bool,
         now_ms: i64,
     ) -> Result<i64, Error> {
+        self.record_model_response_with_duration(
+            lease,
+            input_sequence,
+            payload,
+            suppress_actions,
+            now_ms,
+            None,
+        )
+    }
+
+    /// Records a model response and the duration of the successful provider attempt.
+    ///
+    /// Set `duration_ms` to `None` when the duration is unavailable.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease, a resolved turn, or a database failure.
+    pub fn record_model_response_with_duration(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        payload: &[u8],
+        suppress_actions: bool,
+        now_ms: i64,
+        duration_ms: Option<u32>,
+    ) -> Result<i64, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
         let sequence = append_worker_record(&transaction, lease, "model_output", payload, now_ms)?;
         let changed = transaction.execute(
-            "UPDATE model_turns SET output_sequence = ?3, handled = ?4
+            "UPDATE model_turns SET output_sequence = ?3, handled = ?4, response_duration_ms = ?5
              WHERE session_id = ?1 AND input_sequence = ?2 AND output_sequence IS NULL",
-            params![lease.session(), input_sequence, sequence, suppress_actions],
+            params![
+                lease.session(),
+                input_sequence,
+                sequence,
+                suppress_actions,
+                duration_ms.filter(|ms| *ms > 0)
+            ],
         )?;
         if changed == 0 {
             return Err(Error::TurnState);
         }
         transaction.commit()?;
         Ok(sequence)
+    }
+
+    /// Reads the recorded provider duration for a saved response.
+    ///
+    /// # Errors
+    /// Returns an error if the duration cannot be read.
+    pub fn model_response_duration(
+        &self,
+        session: &str,
+        output_sequence: i64,
+    ) -> Result<Option<u32>, Error> {
+        let duration = self.connection.query_row(
+            "SELECT response_duration_ms FROM model_turns WHERE session_id = ?1 AND output_sequence = ?2",
+            params![session, output_sequence],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(duration.flatten())
     }
 
     /// Records that work from this response was handled.
