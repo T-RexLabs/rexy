@@ -172,7 +172,27 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
     use serde_json::json;
 
     let text = message.text.trim();
-    let proposal = if let Some(argv) = text.strip_prefix(":run ") {
+    let proposal = if let Some(edit) = text.strip_prefix(":edit ") {
+        let Ok(edit) = serde_json::from_str::<serde_json::Value>(edit) else {
+            return model::Content::Reply {
+                text: "Use :edit followed by a JSON object with path and content.".into(),
+            };
+        };
+        ("workspace.edit", edit)
+    } else if let Some(specification) = text.strip_prefix(":run-edit ") {
+        let arguments = specification.split_once(' ').and_then(|(id, argv)| {
+            Some((
+                id.parse::<i64>().ok()?,
+                serde_json::from_str::<Vec<String>>(argv).ok()?,
+            ))
+        });
+        let Some((id, argv)) = arguments else {
+            return model::Content::Reply {
+                text: "Use :run-edit with an edit number and a JSON array of arguments.".into(),
+            };
+        };
+        ("workspace.command", json!({"argv":argv,"edit_id":id}))
+    } else if let Some(argv) = text.strip_prefix(":run ") {
         let Ok(argv) = serde_json::from_str::<Vec<String>>(argv) else {
             return model::Content::Reply {
                 text: "Use :run followed by a JSON array of arguments.".into(),
@@ -245,9 +265,15 @@ fn offline_tool_reply(message: &model::Message) -> String {
             "workspace_file_too_large" => "The file exceeds the workspace read limit.",
             "workspace_file_not_text" => "The file is not supported text.",
             "workspace_read_interrupted" => "The workspace read was interrupted.",
+            "edit_file_unavailable" => "The file is unavailable for editing.",
+            "edit_has_no_change" => "The proposed content matches the file.",
+            "staged_edit_unavailable" => "The edit no longer matches the workspace.",
             _ => "The workspace tool rejected the request.",
         };
         return detail.into();
+    }
+    if let Some(id) = result["edit_id"].as_i64() {
+        return format!("Edit #{id} needs approval. Press F3 to review the diff.");
     }
     if let Some(id) = result["command_id"].as_i64() {
         if result["approval_required"] == true {

@@ -45,7 +45,13 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     ])
     .areas(area);
     header_view(frame, app, header);
-    if app.commands.visible {
+    if app.edits.visible {
+        let panel = Rect {
+            height: body.height + composer.height,
+            ..body
+        };
+        app.edits.draw(frame, &app.commands.items, panel);
+    } else if app.commands.visible {
         let panel = Rect {
             height: body.height + composer.height,
             ..body
@@ -64,7 +70,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else {
         transcript_view(frame, app, body);
     }
-    if !app.show_workspace && !app.commands.visible {
+    if !app.show_workspace && !app.commands.visible && !app.edits.visible {
         let composer_focused = app.picker.is_none() && app.phase != Phase::Disconnected;
         editor.draw(frame, composer, editor_rows, composer_focused);
     }
@@ -283,7 +289,9 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         row += 1;
     }
     let short = area.width < 67;
-    let shortcuts = if app.commands.visible {
+    let shortcuts = if app.edits.visible {
+        app.edits.shortcuts()
+    } else if app.commands.visible {
         command_shortcuts(app, area.width)
     } else if app.show_workspace {
         "Esc Back   Ctrl+Q Quit"
@@ -291,20 +299,26 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         "↑↓ Move   Enter Open   Esc Back"
     } else if app.phase == Phase::Disconnected {
         "Ctrl+Q Quit"
+    } else if app.commands.pending() != 0 && app.edits.pending() {
+        "F2 Review command  F3 Review edit"
     } else if app.commands.pending() != 0 {
         "F2 Review command   Ctrl+Q Quit"
+    } else if app.edits.pending() {
+        "F3 Review edit   Ctrl+Q Quit"
     } else if matches!(app.phase, Phase::Paused | Phase::Stopped(_)) {
         if short {
             "Ctrl+R Resume  Ctrl+S Sessions  Ctrl+Q Quit"
         } else {
             "Enter Queue message   Ctrl+R Resume   Ctrl+S Sessions   Ctrl+Q Quit"
         }
+    } else if area.width < 42 {
+        "F2 Cmd  F3 Edit  Ctrl+Q Quit"
     } else if short {
-        "F1 Info  F2 Commands  Ctrl+S  Ctrl+Q Quit"
+        "F1 Info  F2 Commands  F3 Edits Ctrl+Q Quit"
     } else if matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing) {
         "Enter Send   Ctrl+C Pause   Ctrl+S Sessions   Ctrl+Q Quit"
     } else {
-        "Enter Send   F1 Info   F2 Commands   Ctrl+S Sessions   Ctrl+Q Quit"
+        "Enter Send   F1 Info   F2 Commands   F3 Edits   Ctrl+S Sessions   Ctrl+Q Quit"
     };
     if row < area.bottom() {
         frame.render_widget(
@@ -501,6 +515,31 @@ mod tests {
     }
 
     #[test]
+    fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
+        let mut app = App::new(None);
+        app.edits.update(vec![rexy_protocol::EditSummary {
+            id: 5,
+            path: "sample.txt".into(),
+            digest: "a".repeat(64),
+            state: rexy_protocol::EditState::Pending,
+            detail: None,
+        }]);
+        app.edits.open();
+        app.edits.key(crossterm::event::KeyCode::Enter);
+        assert!(!screen(&app, 44, 15)?.contains("A Apply"));
+        app.edits.save_diff(
+            5,
+            Some("--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n+new\n".into()),
+        );
+        let display = screen(&app, 44, 15)?;
+        assert!(
+            display.contains("-old") && display.contains("+new") && display.contains("A Apply"),
+            "{display}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn command_review_shows_separate_arguments_and_decision_controls() -> io::Result<()> {
         let mut app = App::new(None);
         app.commands.open();
@@ -509,6 +548,7 @@ mod tests {
             argv: vec!["printf".into(), "two words".into()],
             directory: ".".into(),
             policy: "Bubblewrap · network off".into(),
+            edit_id: None,
             snapshot: "a".repeat(64),
             state: CommandState::Pending,
         }]);

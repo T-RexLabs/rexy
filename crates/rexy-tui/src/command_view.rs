@@ -86,6 +86,9 @@ fn review(frame: &mut Frame, panel: &CommandPanel, command: &CommandSummary, are
             Style::new().add_modifier(Modifier::BOLD),
         ),
     ];
+    if let Some(edit) = command.edit_id {
+        lines.insert(2, Line::raw(format!("Staged edit #{edit} (F3)")));
+    }
     for (index, argument) in command.argv.iter().enumerate() {
         let displayed = serde_json::to_string(argument).unwrap_or_default();
         lines.push(Line::raw(format!("{index}  {displayed}")));

@@ -13,8 +13,10 @@ use std::{
     path::Path,
 };
 
+mod edit;
 mod stage;
 
+pub(crate) use edit::{valid_text, Apply, Image, Patch};
 pub(crate) use stage::Snapshot;
 
 const MAX_DEPTH: usize = 24;
@@ -316,7 +318,11 @@ fn allowed_name(name: &str) -> bool {
                 && suffix.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit)
                 && suffix[64..].starts_with(".sqlite3")
         });
-    !(private_name || private_extension || rexy_state || lower.starts_with("rexy-stage-"))
+    !(private_name
+        || private_extension
+        || rexy_state
+        || lower.starts_with("rexy-stage-")
+        || lower.starts_with("rexy-edit-"))
 }
 
 fn split_file(path: &str) -> Result<(&str, &str), Error> {

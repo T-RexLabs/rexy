@@ -18,6 +18,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+S | Open the session picker. |
 | F1 | Show the workspace, model, and sandbox status. |
 | F2 | Open command requests and their results. |
+| F3 | Open proposed edits and review their diffs. |
 | Ctrl+C | Request a pause at the next safe boundary. A model call already in progress can return before the pause takes effect. |
 | Ctrl+R | Resume a paused or stopped session. |
 | Ctrl+Q | Quit. |
@@ -60,4 +61,17 @@ To try the approval flow with the offline provider, enter this in the Rexy promp
 :run ["/usr/bin/printf","%s","two words"]
 ```
 
-Reviewed edits and the macOS and Windows backends remain pending.
+## Reviewed edits
+
+Each review covers one UTF-8 file in an existing directory. Rexy can propose a creation, replacement, or deletion. Press F3, select the request, and press Enter to see the diff. Press A to apply or R to reject. If someone changes the starting file before approval, the state becomes **File changed** and Rexy leaves that version in place.
+
+On a Linux host with a ready sandbox, a command request can include the edit ID. The command runs after its own approval and sees the proposed change in the private workspace copy. The edit view shows the linked command's status. Open the command in F2 to see its exit code and output.
+
+To try the flow with the offline provider, enter a proposal and then request a test with the displayed edit ID.
+
+```text
+:edit {"path":"sample.txt","content":"proposed"}
+:run-edit 1 ["/usr/bin/cat","sample.txt"]
+```
+
+The macOS and Windows command sandbox backends remain pending.

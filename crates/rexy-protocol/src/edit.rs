@@ -1,0 +1,49 @@
+use serde::{Deserialize, Serialize};
+
+/// State of a reviewed workspace edit.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditState {
+    /// Waiting for the operator to review.
+    Pending,
+    /// An approved edit is being applied.
+    Applying,
+    /// The edit is present in the workspace.
+    Applied,
+    /// The operator rejected the edit.
+    Rejected,
+    /// The file's starting content changed.
+    Stale,
+    /// The workspace or recovery journal needs inspection.
+    Interrupted,
+}
+
+impl EditState {
+    /// User-facing state label.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Needs approval",
+            Self::Applying => "Applying",
+            Self::Applied => "Applied",
+            Self::Rejected => "Rejected",
+            Self::Stale => "File changed",
+            Self::Interrupted => "Check workspace",
+        }
+    }
+}
+
+/// Durable identity and status of a proposed edit.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct EditSummary {
+    /// Edit ID within the workspace ledger.
+    pub id: i64,
+    /// Workspace-relative file path.
+    pub path: String,
+    /// Digest that binds the review to the exact change.
+    pub digest: String,
+    /// Current disposition.
+    pub state: EditState,
+    /// Additional status or recovery information.
+    pub detail: Option<String>,
+}

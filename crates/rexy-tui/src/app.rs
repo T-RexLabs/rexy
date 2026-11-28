@@ -2,6 +2,7 @@ use crate::{
     commands::{Action as CommandAction, CommandPanel},
     composer::Composer,
     connection::{Connection, Notice},
+    edits::{Action as EditAction, Edits},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rexy_protocol::{Call, EventItem, EventPage, ServerInfo, ToolOutcome, VERSION};
@@ -24,6 +25,7 @@ pub(crate) struct App {
     pub(crate) picker: Option<Picker>,
     pub(crate) show_workspace: bool,
     pub(crate) commands: CommandPanel,
+    pub(crate) edits: Edits,
     requested_session: Option<String>,
     cursor: i64,
     replaying: bool,
@@ -96,6 +98,7 @@ impl App {
             picker: None,
             show_workspace: false,
             commands: CommandPanel::default(),
+            edits: Edits::default(),
             requested_session,
             cursor: 0,
             replaying: false,
@@ -141,6 +144,7 @@ impl App {
                         self.unanswered.remove(&Unanswered::List);
                     }
                     Call::CommandDecide { .. } => self.commands.deciding = false,
+                    Call::EditDecide { .. } => self.edits.deciding = false,
                     Call::Send { .. } => {
                         self.unanswered.remove(&Unanswered::Send);
                     }
@@ -196,6 +200,7 @@ impl App {
                 self.cursor = 0;
                 self.transcript.clear();
                 self.commands = CommandPanel::default();
+                self.edits = Edits::default();
                 self.scroll = 0;
                 self.paused = false;
                 self.replaying = true;
@@ -229,6 +234,16 @@ impl App {
                         .save_output(id, serde_json::from_value(result)?);
                 }
             }
+            Call::EditDecide { .. } => {
+                self.edits.deciding = false;
+                self.error = None;
+                self.refresh(connection)?;
+            }
+            Call::EditDiff { session, id } => {
+                if self.session.as_deref() == Some(&session) {
+                    self.edits.save_diff(id, serde_json::from_value(result)?);
+                }
+            }
             Call::Interrupt { .. } => {
                 if result["accepted"] == true {
                     self.paused = true;
@@ -252,6 +267,7 @@ impl App {
     }
 
     fn events(&mut self, page: EventPage, connection: &Connection) -> io::Result<()> {
+        self.edits.update(page.edits);
         let action = self.commands.update(page.commands);
         self.command_action(action, connection)?;
         if page.through < self.cursor {
@@ -281,6 +297,7 @@ impl App {
                         "workspace.read" => "Read workspace file",
                         "workspace.search" => "Searched workspace files",
                         "workspace.command" => "Requested command approval",
+                        "workspace.edit" => "Proposed workspace edit",
                         "workspace.command_result" => "Read command outcome",
                         _ => &name,
                     };
@@ -337,6 +354,7 @@ impl App {
                 if self.picker.is_none()
                     && !self.show_workspace
                     && !self.commands.visible
+                    && !self.edits.visible
                     && !self.unanswered.contains(&Unanswered::Send) =>
             {
                 self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
@@ -350,7 +368,21 @@ impl App {
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(true);
         }
-        if self.commands.visible {
+        if self.edits.visible && key.code == KeyCode::F(2) {
+            self.edits.visible = false;
+            self.commands.open();
+        } else if self.commands.visible && key.code == KeyCode::F(3) {
+            self.commands.visible = false;
+            self.edits.open();
+        } else if self.edits.visible {
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                let action = self.edits.key(key.code);
+                self.edit_action(action, connection)?;
+            }
+        } else if self.commands.visible {
             if !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -391,6 +423,30 @@ impl App {
                 id,
                 snapshot,
                 decision,
+            },
+        };
+        connection.send(call)
+    }
+
+    fn edit_action(&self, action: EditAction, connection: &Connection) -> io::Result<()> {
+        let Some(session) = self.session.as_ref() else {
+            return Ok(());
+        };
+        let call = match action {
+            EditAction::None => return Ok(()),
+            EditAction::Fetch(id) => Call::EditDiff {
+                session: session.clone(),
+                id,
+            },
+            EditAction::Decide {
+                id,
+                digest,
+                approve,
+            } => Call::EditDecide {
+                session: session.clone(),
+                id,
+                digest,
+                approve,
             },
         };
         connection.send(call)
@@ -455,6 +511,7 @@ impl App {
         match key.code {
             KeyCode::F(1) if self.info.is_some() => self.show_workspace = true,
             KeyCode::F(2) if self.session.is_some() => self.commands.open(),
+            KeyCode::F(3) if self.session.is_some() => self.edits.open(),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(8),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(8),
             _ if self.unanswered.contains(&Unanswered::Send) => {}

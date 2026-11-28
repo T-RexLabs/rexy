@@ -1,4 +1,4 @@
-use crate::commands::Commands;
+use crate::{commands::Commands, edits::Edits};
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, Message, Store};
 use rexy_protocol::{
@@ -19,16 +19,24 @@ const DISPLAY_BYTES: usize = 24 * 1024;
 pub(crate) struct Server {
     store: Store,
     commands: Commands,
+    edits: Edits,
     info: ServerInfo,
     worker: Thread,
     initialized: bool,
 }
 
 impl Server {
-    pub(crate) fn new(store: Store, commands: Commands, info: ServerInfo, worker: Thread) -> Self {
+    pub(crate) fn new(
+        store: Store,
+        commands: Commands,
+        edits: Edits,
+        info: ServerInfo,
+        worker: Thread,
+    ) -> Self {
         Self {
             store,
             commands,
+            edits,
             info,
             worker,
             initialized: false,
@@ -160,6 +168,34 @@ impl Server {
                         .map_err(|error| command_error(&error))?,
                 )
             }
+            Call::EditDiff { session, id } => {
+                self.require_owner(&session)?;
+                encode(
+                    self.edits
+                        .diff(&session, id)
+                        .map_err(|error| edit_error(&error))?,
+                )
+            }
+            Call::EditDecide {
+                session,
+                id,
+                digest,
+                approve,
+            } => {
+                self.require_owner(&session)?;
+                let accepted = self
+                    .edits
+                    .decide(&session, id, &digest, approve)
+                    .map_err(|error| edit_error(&*error))?;
+                if accepted {
+                    Ok(json!({ "accepted": true }))
+                } else {
+                    Err(rpc_error(
+                        -32005,
+                        "The edit or digest is unavailable for that decision.",
+                    ))
+                }
+            }
             Call::Initialize { .. } => Err(rpc_error(-32600, "Invalid session method")),
         }
     }
@@ -238,6 +274,10 @@ impl Server {
             paused,
             events,
             commands,
+            edits: self
+                .edits
+                .list(session)
+                .map_err(|error| edit_error(&error))?,
         })
     }
 
@@ -346,4 +386,12 @@ fn store_error(error: &Error) -> RemoteError {
 fn command_error(error: &rusqlite::Error) -> RemoteError {
     eprintln!("Rexy command ledger: {error}");
     rpc_error(-32603, "Command storage is unavailable.")
+}
+
+fn edit_error(error: &dyn std::error::Error) -> RemoteError {
+    eprintln!("Rexy edit ledger: {error}");
+    rpc_error(
+        -32603,
+        "The workspace edit could not be handled. Check the saved status before retrying.",
+    )
 }

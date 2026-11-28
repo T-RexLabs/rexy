@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS commands (
     created_at INTEGER NOT NULL,
     decided_at INTEGER,
     started_at INTEGER,
-    resolved_at INTEGER
+    resolved_at INTEGER,
+    edit_id INTEGER
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS commands_by_session ON commands(session, id);

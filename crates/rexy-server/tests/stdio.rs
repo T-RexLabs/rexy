@@ -488,6 +488,69 @@ mod native_commands {
         Ok(())
     }
 
+    #[test]
+    fn approved_test_runs_against_the_edit_before_the_live_file_changes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start(root.path(), 0)?;
+        let info = server.call(&Call::Initialize { version: VERSION })?;
+        if !info["commands_unavailable"].is_null() {
+            if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
+                return Err(format!("native sandbox unavailable: {info}").into());
+            }
+            return Ok(());
+        }
+        server.open("edits")?;
+        let file = root.path().join("project/sample.txt");
+        std::fs::write(&file, "live version\n")?;
+        let edit = propose_edit(
+            &mut server,
+            "edit",
+            r#":edit {"path":"sample.txt","content":"candidate version\n"}"#,
+        )?;
+        let cursor = server.history("edits", 0)?.through;
+        let request = format!(r#":run-edit {} ["/usr/bin/cat","sample.txt"]"#, edit.id);
+        server.send("edits", "verify", &request)?;
+        server.until("edits", cursor, |_, events| ended(events))?;
+        let command = server
+            .history("edits", 0)?
+            .commands
+            .into_iter()
+            .next()
+            .ok_or("missing test command")?;
+        assert_eq!(command.edit_id, Some(edit.id));
+        server.call(&Call::CommandDecide {
+            session: "edits".into(),
+            id: command.id,
+            snapshot: command.snapshot,
+            decision: CommandDecision::Approve,
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let row = server
+                .history("edits", 0)?
+                .commands
+                .into_iter()
+                .next()
+                .ok_or("missing test state")?;
+            if row.state == CommandState::Succeeded {
+                break;
+            }
+            if row.state.settled() || Instant::now() >= deadline {
+                return Err(format!("test command reached {:?}", row.state).into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let result = server.call(&Call::CommandOutput {
+            session: "edits".into(),
+            id: command.id,
+        })?;
+        assert_eq!(result["stdout"], "candidate version\n");
+        assert_eq!(std::fs::read_to_string(&file)?, "live version\n");
+        apply_edit(&mut server, &edit, true)?;
+        assert_eq!(std::fs::read_to_string(&file)?, "candidate version\n");
+        Ok(())
+    }
+
     fn propose(server: &mut Server, message: &str, input: &str) -> Result<CommandSummary> {
         let after = server.history(SESSION, 0)?.through;
         // The cursor may need more than one page after several tool calls.
@@ -554,4 +617,104 @@ mod native_commands {
         })?;
         Ok(serde_json::from_value(response)?)
     }
+}
+
+#[test]
+fn edit_review_survives_restart_and_never_replaces_a_changed_file() -> Result<()> {
+    use rexy_protocol::EditState;
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let file = root.path().join("project/sample.txt");
+    std::fs::write(&file, "original\n")?;
+    server.open("edits")?;
+    let first = propose_edit(
+        &mut server,
+        "replace",
+        r#":edit {"path":"sample.txt","content":"reviewed\n"}"#,
+    )?;
+    assert_eq!(std::fs::read_to_string(&file)?, "original\n");
+    drop(server);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let diff = server.call(&Call::EditDiff {
+        session: "edits".into(),
+        id: first.id,
+    })?;
+    let diff = diff.as_str().ok_or("missing review")?;
+    assert!(diff.contains("-original") && diff.contains("+reviewed"));
+    assert!(server
+        .call(&Call::EditDecide {
+            session: "edits".into(),
+            id: first.id,
+            digest: "0".repeat(64),
+            approve: true,
+        })
+        .is_err());
+    apply_edit(&mut server, &first, true)?;
+    assert_eq!(std::fs::read_to_string(&file)?, "reviewed\n");
+    assert_eq!(edit_state(&mut server, first.id)?, EditState::Applied);
+    apply_edit(&mut server, &first, true)?;
+
+    let stale = propose_edit(
+        &mut server,
+        "stale",
+        r#":edit {"path":"sample.txt","content":"stale"}"#,
+    )?;
+    std::fs::write(&file, "user edit\n")?;
+    apply_edit(&mut server, &stale, true)?;
+    assert_eq!(edit_state(&mut server, stale.id)?, EditState::Stale);
+    assert_eq!(std::fs::read_to_string(&file)?, "user edit\n");
+
+    let rejected = propose_edit(
+        &mut server,
+        "delete",
+        r#":edit {"path":"sample.txt","content":null}"#,
+    )?;
+    apply_edit(&mut server, &rejected, false)?;
+    assert_eq!(edit_state(&mut server, rejected.id)?, EditState::Rejected);
+    assert_eq!(std::fs::read_to_string(&file)?, "user edit\n");
+    Ok(())
+}
+
+fn propose_edit(
+    server: &mut Server,
+    message: &str,
+    input: &str,
+) -> Result<rexy_protocol::EditSummary> {
+    let mut cursor = 0;
+    loop {
+        let page = server.history("edits", cursor)?;
+        cursor = page.through;
+        if !page.more {
+            break;
+        }
+    }
+    server.send("edits", message, input)?;
+    server.until("edits", cursor, |_, events| ended(events))?;
+    server
+        .history("edits", 0)?
+        .edits
+        .into_iter()
+        .find(|edit| edit.state == rexy_protocol::EditState::Pending)
+        .ok_or_else(|| "missing pending edit".into())
+}
+
+fn apply_edit(server: &mut Server, edit: &rexy_protocol::EditSummary, approve: bool) -> Result<()> {
+    server.call(&Call::EditDecide {
+        session: "edits".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+        approve,
+    })?;
+    Ok(())
+}
+
+fn edit_state(server: &mut Server, id: i64) -> Result<rexy_protocol::EditState> {
+    server
+        .history("edits", 0)?
+        .edits
+        .into_iter()
+        .find(|edit| edit.id == id)
+        .map(|edit| edit.state)
+        .ok_or_else(|| "edit state unavailable".into())
 }

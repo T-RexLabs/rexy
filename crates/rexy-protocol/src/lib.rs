@@ -1,8 +1,10 @@
 //! Versioned JSON-RPC messages for the local Rexy client and server.
 
 mod command;
+mod edit;
 
 pub use command::{CommandDecision, CommandOutput, CommandState, CommandSummary};
+pub use edit::{EditState, EditSummary};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +13,7 @@ use std::io::{self, BufRead, Read, Write};
 /// JSON-RPC envelope version.
 pub const JSON_RPC: &str = "2.0";
 /// Rexy application protocol version.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -93,6 +95,26 @@ pub enum Call {
         session: String,
         /// Recorded command ID.
         id: i64,
+    },
+    /// Read the exact diff stored for an edit.
+    #[serde(rename = "edit.diff")]
+    EditDiff {
+        /// Session that owns the edit.
+        session: String,
+        /// Saved edit ID.
+        id: i64,
+    },
+    /// Accept or reject an exact edit.
+    #[serde(rename = "edit.decide")]
+    EditDecide {
+        /// Session that owns the edit.
+        session: String,
+        /// Saved edit ID.
+        id: i64,
+        /// Digest from the review screen.
+        digest: String,
+        /// Whether to apply the change.
+        approve: bool,
     },
     /// Wake a suspended session without admitting a second message.
     #[serde(rename = "session.resume")]
@@ -176,6 +198,8 @@ pub struct EventPage {
     pub events: Vec<Event>,
     /// Recent command requests for this session, including pending approvals.
     pub commands: Vec<CommandSummary>,
+    /// Recent edit requests for this session, including all pending edits.
+    pub edits: Vec<EditSummary>,
 }
 
 /// An event projected from the harness session history.

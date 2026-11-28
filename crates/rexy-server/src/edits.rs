@@ -1,0 +1,352 @@
+//! Review and apply exact workspace edits.
+
+mod store;
+
+use crate::workspace::{self, Apply, Image, Patch, Workspace};
+use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
+use rexy_protocol::EditSummary;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use similar::TextDiff;
+use std::{
+    fs::{File, OpenOptions, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use store::Ledger;
+
+pub(crate) const PIN: Capability<'static> = Capability {
+    name: "workspace.edit",
+    version: "1",
+};
+
+pub(crate) struct Edits {
+    ledger: Ledger,
+    workspace: Arc<Workspace>,
+    lock: PathBuf,
+}
+
+impl Edits {
+    pub(crate) fn open(database: &Path, workspace: Arc<Workspace>) -> Result<Self, crate::Failure> {
+        let stem = database
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or("Invalid session database name")?;
+        let identity = stem.split_once('-').map_or(stem, |(_, digest)| digest);
+        let lock = database.with_file_name(format!("workspace-{identity}.sqlite3-edit-lock"));
+        let ledger = Ledger::open(&store::path(database))?;
+        let edits = Self {
+            ledger,
+            workspace,
+            lock,
+        };
+        if let Some(_lock) = edits.try_lock()? {
+            edits.recover()?;
+        }
+        Ok(edits)
+    }
+
+    pub(crate) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
+        self.ledger.list(session)
+    }
+
+    pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {
+        Ok(self.ledger.get(session, id)?.map(|edit| diff(&edit.patch)))
+    }
+
+    pub(crate) fn decide(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+        approve: bool,
+    ) -> Result<bool, crate::Failure> {
+        let Some(edit) = self
+            .ledger
+            .get(session, id)?
+            .filter(|edit| edit.digest == digest)
+        else {
+            return Ok(false);
+        };
+        let Some(_lock) = self.try_lock()? else {
+            return Err("Another workspace edit is being applied.".into());
+        };
+        self.recover()?;
+        match self.ledger.decide(session, id, digest, approve)? {
+            None => Ok(false),
+            Some(false) => Ok(true),
+            Some(true) => {
+                if approve {
+                    let ticket = self.ledger.ticket(&edit);
+                    let result = self.workspace.apply(&edit.patch, &ticket);
+                    self.settle(&edit, result)?;
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    fn try_lock(&self) -> io::Result<Option<File>> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&self.lock)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    fn recover(&self) -> rusqlite::Result<()> {
+        for edit in self.ledger.unsettled()? {
+            let result = self
+                .workspace
+                .recover_edit(&edit.patch, &self.ledger.ticket(&edit));
+            self.settle(&edit, result)?;
+        }
+        Ok(())
+    }
+
+    fn settle(&self, edit: &store::Edit, result: io::Result<Apply>) -> rusqlite::Result<()> {
+        match result {
+            Ok(Apply::Applied) => self.ledger.finish(edit.id, "applied", None),
+            Ok(Apply::Stale) => self.ledger.finish(edit.id, "stale", None),
+            Ok(Apply::Interrupted(detail)) => {
+                self.ledger.finish(edit.id, "interrupted", Some(&detail))
+            }
+            Err(error) => {
+                eprintln!("Rexy edit #{}: {error}", edit.id);
+                let recovered = self
+                    .workspace
+                    .recover_edit(&edit.patch, &self.ledger.ticket(edit));
+                let detail = if let Ok(Apply::Interrupted(detail)) = recovered {
+                    detail
+                } else {
+                    format!(
+                        "Check {} and recovery directory {}.",
+                        edit.patch.path,
+                        self.ledger.ticket(edit)
+                    )
+                };
+                self.ledger.finish(edit.id, "interrupted", Some(&detail))
+            }
+        }
+    }
+}
+
+fn diff(patch: &Patch) -> String {
+    let (a, b) = (
+        patch.before.as_ref().map_or("", |file| file.text.as_str()),
+        patch.after.as_ref().map_or("", |file| file.text.as_str()),
+    );
+    let before = patch
+        .before
+        .as_ref()
+        .map_or_else(|| "/dev/null".to_owned(), |_| format!("a/{}", patch.path));
+    let after = patch
+        .after
+        .as_ref()
+        .map_or_else(|| "/dev/null".to_owned(), |_| format!("b/{}", patch.path));
+    if a == b {
+        return format!("--- {before}\n+++ {after}\n");
+    }
+    TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(150))
+        .diff_lines(a, b)
+        .unified_diff()
+        .context_radius(3)
+        .header(&before, &after)
+        .to_string()
+}
+
+/// Applies a saved proposal only to the private command staging directory.
+pub(crate) fn stage_edit(
+    database: &Path,
+    session: &str,
+    edit_id: Option<i64>,
+    snapshot: &workspace::Snapshot,
+) -> Result<String, crate::Failure> {
+    let Some(id) = edit_id else {
+        return Ok(snapshot.stamp().into());
+    };
+    let ledger = Ledger::open(&store::path(database))?;
+    let edit = ledger
+        .get(session, id)?
+        .filter(|edit| edit.state == rexy_protocol::EditState::Pending)
+        .ok_or("The proposed edit is unavailable.")?;
+    let staging = Workspace::open(snapshot.path())?;
+    if staging.apply(&edit.patch, "rexy-edit-command-preview")? != Apply::Applied {
+        return Err("The proposed edit no longer matches the staged file.".into());
+    }
+    let mut binding = Sha256::new();
+    binding.update(b"rexy staged edit v1\0");
+    binding.update(snapshot.stamp());
+    binding.update(edit.digest);
+    Ok(format!("{:x}", binding.finalize()))
+}
+
+pub(crate) fn register(
+    gateway: &mut Gateway<'_>,
+    database: &Path,
+    workspace: Arc<Workspace>,
+) -> Result<(), crate::Failure> {
+    gateway.register_turn_tool(Propose {
+        ledger: Ledger::open(&store::path(database))?,
+        workspace,
+    })?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arguments {
+    path: String,
+    content: Option<String>,
+}
+
+impl Arguments {
+    fn parse(value: &Value) -> Result<Self, &'static str> {
+        const INVALID: &str = "invalid_edit_arguments";
+        if value.get("content").is_none() {
+            return Err(INVALID);
+        }
+        let args: Self = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
+        if !workspace::valid_path(&args.path)
+            || args.path.chars().any(crate::review_character_is_hidden)
+            || args
+                .content
+                .as_ref()
+                .is_some_and(|text| !workspace::valid_text(text))
+        {
+            return Err(INVALID);
+        }
+        Ok(args)
+    }
+}
+
+struct Propose {
+    ledger: Ledger,
+    workspace: Arc<Workspace>,
+}
+
+impl Propose {
+    fn prepare(&self, context: &TurnContext<'_>, arguments: &Value) -> Result<i64, &'static str> {
+        if let Some(id) = self
+            .ledger
+            .find_action(context.action_id)
+            .map_err(|_| "edit_storage")?
+        {
+            return Ok(id);
+        }
+        let args = Arguments::parse(arguments)?;
+        let before = self
+            .workspace
+            .image(&args.path)
+            .map_err(|_| "edit_file_unavailable")?;
+        let executable = before.as_ref().is_some_and(|file| file.executable);
+        let after = args.content.map(|text| Image { text, executable });
+        if before == after {
+            return Err("edit_has_no_change");
+        }
+        let patch = Patch {
+            path: args.path,
+            before,
+            after,
+        };
+        self.ledger
+            .request(context.action_id, context.session, &patch)
+            .map_err(|_| "edit_storage")?
+            .ok_or("edit_request_limit")
+    }
+}
+
+impl TurnTool for Propose {
+    fn capability(&self) -> Capability<'_> {
+        PIN
+    }
+
+    fn description(&self) -> &'static str {
+        "Propose a reviewed change to one UTF-8 file. Supply the complete replacement text, or explicit null to delete. Changes require operator approval. To test a proposed edit first, request a workspace.command with the returned edit_id."
+    }
+
+    fn argument_schema(&self) -> Value {
+        json!({
+            "type":"object", "additionalProperties":false, "required":["path","content"],
+            "properties":{"path":{"type":"string"}, "content":{"type":["string","null"]}}
+        })
+    }
+
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
+        Arguments::parse(arguments).map(|_| ())
+    }
+
+    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        match self.prepare(context, arguments) {
+            Ok(id) => pending(id),
+            Err(error) => Outcome::Failed(error),
+        }
+    }
+
+    fn reconcile(&mut self, context: &TurnContext<'_>) -> Option<Outcome> {
+        match self.ledger.find_action(context.action_id) {
+            Ok(Some(id)) => Some(pending(id)),
+            Ok(None) => Some(Outcome::Failed("edit_request_interrupted")),
+            Err(_) => None,
+        }
+    }
+}
+
+fn pending(id: i64) -> Outcome {
+    Outcome::Succeeded(json!({ "edit_id": id, "approval_required": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rexy_protocol::EditState;
+    use std::fs;
+
+    #[test]
+    fn reopening_the_ledger_restores_an_interrupted_lift() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("project");
+        fs::create_dir(&source)?;
+        fs::write(source.join("sample.txt"), b"original")?;
+        let database = root.path().join("workspace-fixture.sqlite3");
+        let workspace = Arc::new(Workspace::open(&source)?);
+        let edits = Edits::open(&database, workspace.clone())?;
+        let patch = Patch {
+            path: "sample.txt".into(),
+            before: workspace.image("sample.txt")?,
+            after: Some(Image {
+                text: "candidate".into(),
+                executable: false,
+            }),
+        };
+        let id = edits
+            .ledger
+            .request("action", "session", &patch)?
+            .ok_or("missing review")?;
+        let edit = edits.ledger.get("session", id)?.ok_or("missing edit")?;
+        assert_eq!(
+            edits.ledger.decide("session", id, &edit.digest, true)?,
+            Some(true)
+        );
+        let journal = source.join(edits.ledger.ticket(&edit));
+        fs::create_dir(&journal)?;
+        fs::write(journal.join("after"), b"candidate")?;
+        fs::rename(source.join("sample.txt"), journal.join("before"))?;
+        drop(edits);
+
+        let edits = Edits::open(&database, workspace)?;
+        assert_eq!(edits.list("session")?[0].state, EditState::Interrupted);
+        assert_eq!(fs::read(source.join("sample.txt"))?, b"original");
+        assert!(!journal.exists());
+        Ok(())
+    }
+}

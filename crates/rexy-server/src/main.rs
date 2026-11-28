@@ -3,6 +3,7 @@
 mod app;
 mod commands;
 mod config;
+mod edits;
 mod sandbox;
 mod workspace;
 mod workspace_tools;
@@ -75,6 +76,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let workspace = Arc::new(config.workspace);
     let enabled = config.info.commands_unavailable.is_none();
     let commands = commands::Commands::open(&config.database, enabled)?;
+    let edits = edits::Edits::open(&config.database, workspace.clone())?;
     let stop = Arc::new(AtomicBool::new(false));
     let command_worker = commands.worker(workspace.clone(), stop.clone())?;
     let worker_stop = stop.clone();
@@ -83,6 +85,8 @@ fn run(args: config::Args) -> Result<(), Failure> {
         .spawn(move || {
             let mut gateway = Gateway::new();
             commands::register_worker(&mut gateway, &config.database, workspace.clone(), enabled)
+                .map_err(|error| error.to_string())?;
+            edits::register(&mut gateway, &config.database, workspace.clone())
                 .map_err(|error| error.to_string())?;
             workspace_tools::register(&mut gateway, &workspace)
                 .map_err(|error| error.to_string())?;
@@ -105,7 +109,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
             }
             Ok::<(), String>(())
         })?;
-    let mut server = app::Server::new(store, commands, config.info, handle.thread().clone());
+    let mut server = app::Server::new(store, commands, edits, config.info, handle.thread().clone());
     let result = server.serve(
         &mut BufReader::new(io::stdin().lock()),
         &mut BufWriter::new(io::stdout().lock()),
@@ -127,7 +131,8 @@ fn run(args: config::Args) -> Result<(), Failure> {
 
 fn pin_tools(store: &mut Store, session: &str) -> Result<(), harness_store::Error> {
     store.pin_session_tools(session, app::ACTOR, &workspace_tools::PINS)?;
-    store.pin_session_tools(session, app::ACTOR, &commands::PINS)
+    store.pin_session_tools(session, app::ACTOR, &commands::PINS)?;
+    store.pin_session_tools(session, app::ACTOR, &[edits::PIN])
 }
 
 fn now_ms() -> i64 {
@@ -136,4 +141,8 @@ fn now_ms() -> i64 {
         .ok()
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
         .unwrap_or_default()
+}
+fn review_character_is_hidden(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }

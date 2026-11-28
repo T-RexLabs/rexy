@@ -1,0 +1,184 @@
+use crate::workspace::Patch;
+use rexy_protocol::{EditState, EditSummary};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub(super) struct Ledger {
+    connection: Connection,
+    identity: String,
+}
+
+pub(crate) struct Edit {
+    pub(crate) id: i64,
+    pub(crate) digest: String,
+    pub(crate) patch: Patch,
+    pub(crate) state: EditState,
+}
+
+const SUMMARY: &str = "id, path, digest, state, detail";
+
+pub(crate) fn path(database: &Path) -> PathBuf {
+    database.with_extension("sqlite3-edits")
+}
+
+impl Ledger {
+    pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(Duration::from_secs(2))?;
+        connection.execute_batch(include_str!("schema.sql"))?;
+        let identity =
+            connection.query_row("SELECT token FROM edit_identity WHERE id = 1", [], |row| {
+                row.get(0)
+            })?;
+        Ok(Self {
+            connection,
+            identity,
+        })
+    }
+
+    pub(super) fn ticket(&self, edit: &Edit) -> String {
+        format!(
+            "rexy-edit-{}-{}-{}",
+            &self.identity[..12],
+            edit.id,
+            &edit.digest[..12]
+        )
+    }
+
+    pub(super) fn request(
+        &self,
+        action: &str,
+        session: &str,
+        patch: &Patch,
+    ) -> rusqlite::Result<Option<i64>> {
+        let bytes = serde_json::to_string(patch)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+        let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+        let id = self.connection.query_row(
+            "INSERT INTO edits(action, session, path, patch, digest, state, created_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?6
+             WHERE (SELECT count(*) FROM edits WHERE session = ?2 AND state IN ('pending','applying')) < 12
+             ON CONFLICT(action) DO NOTHING RETURNING id",
+            params![action, session, patch.path, bytes, digest, crate::now_ms()],
+            |row| row.get(0),
+        ).optional()?;
+        if id.is_some() {
+            Ok(id)
+        } else {
+            self.find_action(action)
+        }
+    }
+
+    pub(super) fn find_action(&self, action: &str) -> rusqlite::Result<Option<i64>> {
+        self.connection
+            .query_row("SELECT id FROM edits WHERE action = ?1", [action], |row| {
+                row.get(0)
+            })
+            .optional()
+    }
+
+    pub(super) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
+        let sql = format!(
+            "SELECT {SUMMARY} FROM edits WHERE session = ?1
+             ORDER BY CASE WHEN state IN ('pending','applying') THEN 0 ELSE 1 END, id DESC LIMIT 32"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map([session], summary)?;
+        rows.collect()
+    }
+
+    pub(super) fn get(&self, session: &str, id: i64) -> rusqlite::Result<Option<Edit>> {
+        self.connection
+            .query_row(
+                "SELECT id,digest,patch,state FROM edits WHERE session = ?1 AND id = ?2",
+                params![session, id],
+                decode,
+            )
+            .optional()
+    }
+
+    pub(super) fn decide(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+        approve: bool,
+    ) -> rusqlite::Result<Option<bool>> {
+        let state = if approve { "applying" } else { "rejected" };
+        let changed = self.connection.execute(
+            "UPDATE edits SET state = ?4, decision = ?5, decided_at = ?6,
+                 resolved_at = CASE WHEN ?5 = 0 THEN ?6 ELSE NULL END
+             WHERE session = ?1 AND id = ?2 AND digest = ?3 AND state = 'pending'",
+            params![session, id, digest, state, approve, crate::now_ms()],
+        )?;
+        if changed != 0 {
+            return Ok(Some(true));
+        }
+        let same: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM edits WHERE session = ?1 AND id = ?2 AND digest = ?3 AND decision = ?4)",
+            params![session,id,digest,approve], |row| row.get(0),
+        )?;
+        Ok(same.then_some(false))
+    }
+
+    pub(super) fn unsettled(&self) -> rusqlite::Result<Vec<Edit>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id,digest,patch,state FROM edits WHERE state = 'applying' ORDER BY id",
+        )?;
+        let rows = statement.query_map([], decode)?;
+        rows.collect()
+    }
+
+    pub(super) fn finish(
+        &self,
+        id: i64,
+        state: &str,
+        detail: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "UPDATE edits SET state = ?2, detail = ?3, resolved_at = ?4 WHERE id = ?1 AND state = 'applying'",
+            params![id,state,detail,crate::now_ms()],
+        )?;
+        Ok(())
+    }
+}
+
+fn decode(row: &Row<'_>) -> rusqlite::Result<Edit> {
+    let patch = serde_json::from_str(row.get_ref(2)?.as_str()?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, error.into())
+    })?;
+    Ok(Edit {
+        id: row.get(0)?,
+        digest: row.get(1)?,
+        patch,
+        state: read_state(row.get_ref(3)?.as_str()?)?,
+    })
+}
+
+fn summary(row: &Row<'_>) -> rusqlite::Result<EditSummary> {
+    let state = read_state(row.get_ref(3)?.as_str()?)?;
+    Ok(EditSummary {
+        id: row.get(0)?,
+        path: row.get(1)?,
+        digest: row.get(2)?,
+        state,
+        detail: row.get(4)?,
+    })
+}
+
+fn read_state(text: &str) -> rusqlite::Result<EditState> {
+    let state = match text {
+        "pending" => EditState::Pending,
+        "applying" => EditState::Applying,
+        "applied" => EditState::Applied,
+        "rejected" => EditState::Rejected,
+        "stale" => EditState::Stale,
+        "interrupted" => EditState::Interrupted,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(state)
+}

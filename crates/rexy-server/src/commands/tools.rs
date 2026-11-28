@@ -59,8 +59,15 @@ impl Propose {
         if args.directory != "." && !snapshot.path().join(&args.directory).is_dir() {
             return Err("command_directory_unavailable");
         }
+        let binding = crate::edits::stage_edit(
+            self.ledger.database(),
+            context.session,
+            args.edit_id,
+            &snapshot,
+        )
+        .map_err(|_| "staged_edit_unavailable")?;
         self.ledger
-            .request(context.action_id, context.session, &args, snapshot.stamp())
+            .request(context.action_id, context.session, &args, &binding)
             .map_err(|_| "command_storage")?
             .ok_or("command_request_limit")
     }
@@ -76,7 +83,7 @@ impl TurnTool for Propose {
     }
 
     fn description(&self) -> &'static str {
-        "Request approval to run one command. Give the executable and each argument as separate array items. The command has a read-only workspace and no network. It runs only after the operator approves."
+        "Request approval to run one command. Give the executable and each argument as separate array items. The command has a read-only workspace and no network. It runs only after the operator approves. Provide edit_id to run against that pending edit in the staged copy."
     }
 
     fn argument_schema(&self) -> Value {
@@ -84,7 +91,8 @@ impl TurnTool for Propose {
             "type":"object", "additionalProperties":false, "required":["argv"],
             "properties":{
                 "argv":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"}},
-                "directory":{"type":"string","description":"Workspace-relative directory, or . for the root."}
+                "directory":{"type":"string","description":"Workspace-relative directory, or . for the root."},
+                "edit_id":{"type":"integer","minimum":1,"description":"Edit to apply only to the staged copy before running."}
             }
         })
     }

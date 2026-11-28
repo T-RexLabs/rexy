@@ -1,19 +1,51 @@
 use rexy_protocol::{CommandDecision, CommandOutput, CommandState, CommandSummary};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 pub(super) struct Ledger {
     connection: Connection,
+    database: PathBuf,
 }
 
-const COLUMNS: &str = "id, argv, directory, snapshot, policy, state";
+const COLUMNS: &str = "id, argv, directory, snapshot, policy, state, edit_id";
 
 impl Ledger {
     pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
-        let connection = Connection::open(path)?;
+        let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(2))?;
-        connection.execute_batch(include_str!("schema.sql"))?;
-        Ok(Self { connection })
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute_batch(include_str!("schema.sql"))?;
+        let has_edit: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('commands') WHERE name = 'edit_id')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_edit {
+            transaction.execute_batch("ALTER TABLE commands ADD COLUMN edit_id INTEGER;")?;
+        }
+        transaction.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS command_edit_immutable BEFORE UPDATE OF edit_id ON commands
+             BEGIN SELECT RAISE(ABORT, 'command edit is immutable'); END;"
+        )?;
+        transaction.commit()?;
+        Ok(Self {
+            connection,
+            database: path.to_path_buf(),
+        })
+    }
+
+    pub(super) fn database(&self) -> &Path {
+        &self.database
+    }
+
+    pub(super) fn session(&self, id: i64) -> rusqlite::Result<String> {
+        self.connection
+            .query_row("SELECT session FROM commands WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
     }
 
     pub(super) fn find_action(&self, action: &str) -> rusqlite::Result<Option<i64>> {
@@ -39,19 +71,19 @@ impl Ledger {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let new = transaction.query_row(
-            "INSERT INTO commands (action, session, argv, directory, snapshot, policy, state, created_at)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7
+            "INSERT INTO commands (action, session, argv, directory, snapshot, policy, state, created_at, edit_id)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8
              WHERE (SELECT count(*) FROM commands WHERE session = ?2 AND state IN ('pending','approved','running')) < 12
              ON CONFLICT(action) DO NOTHING RETURNING id",
-            params![action, session, argv, command.directory, snapshot, super::POLICY, crate::now_ms()],
+            params![action, session, argv, command.directory, snapshot, super::POLICY, crate::now_ms(), command.edit_id],
             |row| row.get(0),
         ).optional()?;
         let id = if new.is_some() {
             new
         } else {
             transaction.query_row(
-                "SELECT id FROM commands WHERE action = ?1 AND session = ?2 AND argv = ?3 AND directory = ?4 AND snapshot = ?5 AND policy = ?6",
-                params![action, session, argv, command.directory, snapshot, super::POLICY], |row| row.get(0),
+                "SELECT id FROM commands WHERE action = ?1 AND session = ?2 AND argv = ?3 AND directory = ?4 AND snapshot = ?5 AND policy = ?6 AND edit_id IS ?7",
+                params![action, session, argv, command.directory, snapshot, super::POLICY, command.edit_id], |row| row.get(0),
             ).optional()?
         };
         transaction.commit()?;
@@ -206,12 +238,37 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
         snapshot: row.get(3)?,
         policy: row.get(4)?,
         state,
+        edit_id: row.get(6)?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_migration_retains_pending_reviews() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("commands.sqlite3");
+        let old = Connection::open(&path)?;
+        let schema = include_str!("schema.sql").replace(",\n    edit_id INTEGER", "");
+        old.execute_batch(&schema)?;
+        old.execute(
+            "INSERT INTO commands (action,session,argv,directory,snapshot,policy,state,created_at)
+             VALUES ('previous','session','[\"echo\"]','.',?1,?2,'pending',1)",
+            params!["b".repeat(64), super::super::POLICY],
+        )?;
+        drop(old);
+
+        let ledger = Ledger::open(&path)?;
+        let row = ledger
+            .get("session", 1)?
+            .ok_or("missing migrated command")?;
+        assert_eq!(row.argv, ["echo"]);
+        assert_eq!(row.state, CommandState::Pending);
+        assert_eq!(row.edit_id, None);
+        Ok(())
+    }
 
     #[test]
     fn only_an_exact_reviewed_request_dispatches_once_across_reopen() -> Result<(), crate::Failure>
@@ -222,6 +279,7 @@ mod tests {
         let args = super::super::Arguments {
             argv: vec!["printf".into(), "two words".into()],
             directory: ".".into(),
+            edit_id: None,
         };
         let snap = "a".repeat(64);
         let id = ledger

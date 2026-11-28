@@ -51,3 +51,11 @@ The Linux backend uses Bubblewrap with isolated user, process, network, IPC, and
 Rexy keeps command requests in a separate SQLite ledger for each workspace and provider mode. The saved intent holds its session, tool action, argument vector, working directory, sandbox policy, and snapshot digest. The client sends the digest it reviewed with its decision. The server verifies session ownership and commits the decision before a runner can claim the request.
 
 One runner holds an operating system file lock for the workspace ledger. It marks a claim running, releases the database operation, and then stages and checks the workspace. It records an output only after the sandbox exits. The next lock holder settles abandoned claims as interrupted. Approved requests that were never claimed remain eligible.
+
+## Reviewed workspace edits
+
+Rexy persists the exact starting file and proposed contents as one edit. The client fetches a derived diff and sends the stored digest with its decision. Approval checks the starting bytes again, moves the current file into a private recovery directory, checks the moved original, and publishes the proposed file only if the live name is free.
+
+The file-operation lock covers approval, application, and recovery. On restart, Rexy restores a lifted original if its live name is free. If another process saved a file at that name, Rexy retains the original in the recovery directory and shows its path. It never replays an interrupted edit automatically.
+
+An approved test command can bind the edit digest to its staged workspace digest. The runner applies the saved edit to the private copy and then starts the command with the normal sandbox policy.

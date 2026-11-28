@@ -61,6 +61,9 @@ pub struct CommandSummary {
     pub snapshot: String,
     /// Isolation policy selected for this command.
     pub policy: String,
+    /// Optional edit applied to the staged copy before the command runs.
+    #[serde(default)]
+    pub edit_id: Option<i64>,
     /// Current command state.
     pub state: CommandState,
 }

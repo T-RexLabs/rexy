@@ -125,6 +125,7 @@ struct Arguments {
     argv: Vec<String>,
     #[serde(default = "root")]
     directory: String,
+    edit_id: Option<i64>,
 }
 
 fn root() -> String {
@@ -139,19 +140,21 @@ impl Arguments {
             || args.argv[0].trim().is_empty()
             || args.argv.len() > 24
             || args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES
-            || args.argv.iter().any(|arg| arg.chars().any(unsafe_display))
-            || args.directory.chars().any(unsafe_display)
+            || args
+                .argv
+                .iter()
+                .any(|arg| arg.chars().any(crate::review_character_is_hidden))
+            || args
+                .directory
+                .chars()
+                .any(crate::review_character_is_hidden)
+            || args.edit_id.is_some_and(|id| id <= 0)
             || (args.directory != "." && !crate::workspace::valid_path(&args.directory))
         {
             return Err("invalid_command_arguments");
         }
         Ok(args)
     }
-}
-
-fn unsafe_display(ch: char) -> bool {
-    ch.is_control()
-        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn run(
@@ -224,7 +227,13 @@ fn execute(
             return ("failed", detail("The workspace could not be staged."));
         }
     };
-    if snapshot.stamp() != command.snapshot {
+    let binding = ledger
+        .session(command.id)
+        .map_err(|error| -> crate::Failure { error.into() })
+        .and_then(|session| {
+            crate::edits::stage_edit(ledger.database(), &session, command.edit_id, &snapshot)
+        });
+    if binding.as_deref().ok() != Some(command.snapshot.as_str()) {
         return (
             "stale",
             detail("The workspace changed. Request a new approval."),
