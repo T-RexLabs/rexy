@@ -1,14 +1,21 @@
 use rexy_protocol::{read_frame, write_frame, Call, Reply, ReplyBody, JSON_RPC};
 use serde_json::Value;
 use std::{
-    io::{self, BufReader, Read},
+    io::{self, BufReader, Read, Write},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
         Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
+};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::{
+    net::Shutdown,
+    os::unix::{fs::FileTypeExt, net::UnixStream},
+    path::PathBuf,
 };
 
 pub(crate) enum Notice {
@@ -18,9 +25,18 @@ pub(crate) enum Notice {
 }
 
 pub(crate) struct Connection {
-    child: Child,
+    owner: Option<Owner>,
     requests: Option<SyncSender<Call>>,
     notices: Receiver<Notice>,
+}
+
+enum Owner {
+    Child(Child),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Socket {
+        stream: UnixStream,
+        path: PathBuf,
+    },
 }
 
 impl Connection {
@@ -39,7 +55,7 @@ impl Connection {
         let result = Self::pipes(&mut child);
         match result {
             Ok((requests, notices)) => Ok(Self {
-                child,
+                owner: Some(Owner::Child(child)),
                 requests: Some(requests),
                 notices,
             }),
@@ -51,17 +67,68 @@ impl Connection {
         }
     }
 
+    pub(crate) fn attach(path: &Path) -> io::Result<Self> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let path = rexy_protocol::local::socket_path(path)?;
+            if !std::fs::symlink_metadata(&path)?.file_type().is_socket() {
+                return Err(io::Error::other(
+                    "Choose the Unix socket created by the Rexy server",
+                ));
+            }
+            let stream = UnixStream::connect(&path)?;
+            rexy_protocol::local::require_same_user(&stream)?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+            let (requests, notices) = transport(
+                stream.try_clone()?,
+                stream.try_clone()?,
+                |error| match error.kind() {
+                    io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::UnexpectedEof => "The server connection closed".into(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                        "The server did not respond".into()
+                    }
+                    _ => error.to_string(),
+                },
+            )?;
+            Ok(Self {
+                owner: Some(Owner::Socket { stream, path }),
+                requests: Some(requests),
+                notices,
+            })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = path;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Attaching requires Unix socket support on this host",
+            ))
+        }
+    }
+
+    pub(crate) fn reconnect(&mut self) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(Owner::Socket { path, .. }) = &self.owner {
+            let replacement = Self::attach(path)?;
+            self.close();
+            *self = replacement;
+            return Ok(());
+        }
+        Err(io::Error::other("Reconnect requires an attached session"))
+    }
+
     fn pipes(child: &mut Child) -> io::Result<(SyncSender<Call>, Receiver<Notice>)> {
-        let mut input = child
+        let input = child
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("server input is unavailable"))?;
-        let mut output = BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or_else(|| io::Error::other("server output is unavailable"))?,
-        );
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("server output is unavailable"))?;
         let stderr = child
             .stderr
             .take()
@@ -84,54 +151,35 @@ impl Connection {
                     }
                 }
             })?;
-        let (request_tx, request_rx) = mpsc::sync_channel(16);
-        let (notice_tx, notice_rx) = mpsc::channel();
-        thread::Builder::new()
-            .name("rexy-transport".into())
-            .spawn(move || {
-                let mut id = 0_u64;
-                while let Ok(call) = request_rx.recv() {
-                    id += 1;
-                    let exchange = exchange(id, &call, &mut input, &mut output);
-                    let notice = match exchange {
-                        Ok(ReplyBody::Success { result }) => Notice::Reply(call, result),
-                        Ok(ReplyBody::Failure { error }) => Notice::Rejected(call, error.message),
-                        Err(error) => {
-                            drop(input);
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
-                            ) {
-                                let _ = stderr_reader.join();
-                            }
-                            let detail = diagnostics
-                                .lock()
-                                .ok()
-                                .map(|text| text.trim().to_owned())
-                                .unwrap_or_default();
-                            let message = if detail.is_empty() {
-                                error.to_string()
-                            } else {
-                                detail
-                            };
-                            let _ = notice_tx.send(Notice::Closed(message));
-                            return;
-                        }
-                    };
-                    if notice_tx.send(notice).is_err() {
-                        return;
-                    }
-                }
-            })?;
-        Ok((request_tx, notice_rx))
+        transport(input, output, move |error| {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+            ) {
+                let _ = stderr_reader.join();
+            }
+            let detail = diagnostics
+                .lock()
+                .ok()
+                .map(|text| text.trim().to_owned())
+                .unwrap_or_default();
+            if detail.is_empty() {
+                error.to_string()
+            } else {
+                detail
+            }
+        })
     }
 
     pub(crate) fn send(&self, call: Call) -> io::Result<()> {
-        self.requests
+        let requests = self
+            .requests
             .as_ref()
-            .ok_or_else(|| io::Error::other("Server connection is closed"))?
-            .try_send(call)
-            .map_err(|error| io::Error::other(error.to_string()))
+            .ok_or_else(|| io::Error::other("Server connection is closed"))?;
+        match requests.try_send(call) {
+            Ok(()) | Err(TrySendError::Disconnected(_)) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(io::Error::other("The server request queue is full")),
+        }
     }
 
     pub(crate) fn receive(&self) -> Option<Notice> {
@@ -140,19 +188,59 @@ impl Connection {
 
     pub(crate) fn close(&mut self) {
         self.requests.take();
-        if self.child.try_wait().ok().flatten().is_some() {
-            return;
-        }
-        // Closing stdin asks the server to record a safe pause. Return the
-        // terminal promptly while a bounded provider call finishes.
-        let deadline = Instant::now() + Duration::from_millis(250);
-        while Instant::now() < deadline {
-            if self.child.try_wait().ok().flatten().is_some() {
-                return;
+        match self.owner.take() {
+            Some(Owner::Child(mut child)) => {
+                // Give the stdio server time to record a safe pause on EOF.
+                let deadline = Instant::now() + Duration::from_millis(250);
+                while Instant::now() < deadline && child.try_wait().ok().flatten().is_none() {
+                    thread::sleep(Duration::from_millis(10));
+                }
             }
-            thread::sleep(Duration::from_millis(10));
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Some(Owner::Socket { stream, .. }) => {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            None => {}
         }
     }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn transport(
+    mut input: impl Write + Send + 'static,
+    output: impl Read + Send + 'static,
+    closed: impl FnOnce(&io::Error) -> String + Send + 'static,
+) -> io::Result<(SyncSender<Call>, Receiver<Notice>)> {
+    let (request_tx, request_rx) = mpsc::sync_channel(16);
+    let (notice_tx, notice_rx) = mpsc::channel();
+    thread::Builder::new()
+        .name("rexy-transport".into())
+        .spawn(move || {
+            let mut output = BufReader::new(output);
+            let mut id = 0_u64;
+            while let Ok(call) = request_rx.recv() {
+                id += 1;
+                let exchange = exchange(id, &call, &mut input, &mut output);
+                let notice = match exchange {
+                    Ok(ReplyBody::Success { result }) => Notice::Reply(call, result),
+                    Ok(ReplyBody::Failure { error }) => Notice::Rejected(call, error.message),
+                    Err(error) => {
+                        drop(input);
+                        let _ = notice_tx.send(Notice::Closed(closed(&error)));
+                        return;
+                    }
+                };
+                if notice_tx.send(notice).is_err() {
+                    return;
+                }
+            }
+        })?;
+    Ok((request_tx, notice_rx))
 }
 
 fn exchange(

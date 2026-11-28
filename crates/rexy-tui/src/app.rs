@@ -19,6 +19,7 @@ pub(crate) struct App {
     pub(crate) session: Option<String>,
     pub(crate) transcript: Vec<Line>,
     pub(crate) draft: Option<String>,
+    pub(crate) mode: ConnectionMode,
     pub(crate) composer: Composer,
     pub(crate) phase: Phase,
     pub(crate) error: Option<String>,
@@ -41,6 +42,12 @@ enum Unanswered {
     Open,
     List,
     Send,
+}
+
+#[derive(Eq, PartialEq)]
+pub(crate) enum ConnectionMode {
+    Stdio,
+    Attached,
 }
 
 pub(crate) struct Picker {
@@ -94,6 +101,7 @@ impl App {
             session: None,
             transcript: Vec::new(),
             draft: None,
+            mode: ConnectionMode::Stdio,
             composer: Composer::default(),
             phase: Phase::Connecting,
             error: None,
@@ -113,6 +121,25 @@ impl App {
 
     pub(crate) fn initialize(connection: &Connection) -> io::Result<()> {
         connection.send(Call::Initialize { version: VERSION })
+    }
+
+    pub(crate) fn reconnect(&mut self, connection: &Connection) -> io::Result<()> {
+        if let Some(session) = self.session.take() {
+            self.requested_session = Some(session);
+        }
+        self.unanswered.clear();
+        self.error = None;
+        self.phase = Phase::Connecting;
+        Self::initialize(connection)
+    }
+
+    fn disconnected(&mut self) {
+        self.phase = Phase::Disconnected;
+        self.draft = None;
+        self.commands.visible = false;
+        self.edits.visible = false;
+        self.show_workspace = false;
+        self.picker = None;
     }
 
     pub(crate) fn refresh(&mut self, connection: &Connection) -> io::Result<()> {
@@ -138,8 +165,7 @@ impl App {
                 match call {
                     Call::Events { .. } => {
                         self.unanswered.remove(&Unanswered::History);
-                        self.phase = Phase::Disconnected;
-                        self.draft = None;
+                        self.disconnected();
                     }
                     Call::Open { .. } => {
                         self.unanswered.remove(&Unanswered::Open);
@@ -153,7 +179,7 @@ impl App {
                         self.unanswered.remove(&Unanswered::Send);
                     }
                     Call::Initialize { .. } => {
-                        self.phase = Phase::Disconnected;
+                        self.disconnected();
                     }
                     _ => {}
                 }
@@ -162,8 +188,7 @@ impl App {
             }
             Notice::Closed(reason) => {
                 self.unanswered.remove(&Unanswered::Send);
-                self.phase = Phase::Disconnected;
-                self.draft = None;
+                self.disconnected();
                 self.error = Some(reason);
                 Ok(())
             }
@@ -173,16 +198,7 @@ impl App {
     fn reply(&mut self, call: Call, result: Value, connection: &Connection) -> io::Result<()> {
         match call {
             Call::Initialize { .. } => {
-                let info: ServerInfo = serde_json::from_value(result)?;
-                if info.version != VERSION {
-                    return Err(io::Error::other("Rexy protocol version is incompatible"));
-                }
-                self.info = Some(info);
-                if let Some(session) = self.requested_session.take() {
-                    self.open(session, connection)?;
-                } else {
-                    connection.send(Call::List)?;
-                }
+                self.accept_server(serde_json::from_value(result)?, connection)?;
             }
             Call::List => {
                 let sessions: Vec<String> = serde_json::from_value(result)?;
@@ -270,6 +286,27 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    fn accept_server(&mut self, info: ServerInfo, connection: &Connection) -> io::Result<()> {
+        if info.version != VERSION {
+            return Err(io::Error::other("Rexy protocol version is incompatible"));
+        }
+        if self
+            .info
+            .as_ref()
+            .is_some_and(|previous| previous.workspace != info.workspace)
+        {
+            self.disconnected();
+            self.error = Some("The endpoint now serves a different workspace.".into());
+            return Ok(());
+        }
+        self.info = Some(info);
+        if let Some(session) = self.requested_session.take() {
+            self.open(session, connection)
+        } else {
+            connection.send(Call::List)
+        }
     }
 
     fn events(&mut self, page: EventPage, connection: &Connection) -> io::Result<()> {
@@ -374,6 +411,9 @@ impl App {
     fn key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(true);
+        }
+        if self.phase == Phase::Disconnected {
+            return Ok(false);
         }
         if self.edits.visible && key.code == KeyCode::F(2) {
             self.edits.visible = false;

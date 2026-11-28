@@ -45,6 +45,9 @@ struct Args {
     /// Path to the Rexy server executable.
     #[arg(long)]
     server: Option<PathBuf>,
+    /// Attach to a running server at this Unix socket.
+    #[arg(long, conflicts_with_all = ["workspace", "state_dir", "model", "offline", "server"])]
+    attach: Option<PathBuf>,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
 }
@@ -86,12 +89,19 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Args) -> io::Result<()> {
-    let mut connection = Connection::start(args.command()?)?;
+    let mut connection = if let Some(path) = &args.attach {
+        Connection::attach(path)?
+    } else {
+        Connection::start(args.command()?)?
+    };
     let mut app = App::new(args.session);
+    if args.attach.is_some() {
+        app.mode = app::ConnectionMode::Attached;
+    }
     App::initialize(&connection)?;
     let screen = Screen::enter()?;
     let mut terminal = DefaultTerminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
-    let result = interact(&mut terminal, &mut app, &connection);
+    let result = interact(&mut terminal, &mut app, &mut connection);
     drop(terminal);
     drop(screen);
     connection.close();
@@ -124,7 +134,7 @@ impl Drop for Screen {
 fn interact(
     terminal: &mut DefaultTerminal,
     app: &mut App,
-    connection: &Connection,
+    connection: &mut Connection,
 ) -> io::Result<()> {
     let mut next_refresh = Instant::now();
     loop {
@@ -138,6 +148,21 @@ fn interact(
         terminal.draw(|frame| view::draw(frame, app))?;
         if event::poll(Duration::from_millis(40))? {
             let input = match event::read()? {
+                Event::Key(key)
+                    if app.mode == app::ConnectionMode::Attached
+                        && app.phase == app::Phase::Disconnected
+                        && key.kind != event::KeyEventKind::Release
+                        && key.code == event::KeyCode::Char('r')
+                        && key.modifiers.contains(event::KeyModifiers::CONTROL) =>
+                {
+                    if let Err(error) = connection
+                        .reconnect()
+                        .and_then(|()| app.reconnect(connection))
+                    {
+                        app.error = Some(error.to_string());
+                    }
+                    continue;
+                }
                 Event::Key(key) => Input::Key(key),
                 Event::Paste(text) => Input::Paste(text),
                 _ => continue,

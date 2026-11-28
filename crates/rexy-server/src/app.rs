@@ -52,7 +52,6 @@ pub(crate) struct Server {
     info: ServerInfo,
     worker: Thread,
     drafts: Arc<Drafts>,
-    initialized: bool,
 }
 
 impl Server {
@@ -71,19 +70,24 @@ impl Server {
             info,
             worker,
             drafts,
-            initialized: false,
         }
     }
 
     pub(crate) fn serve(
-        &mut self,
+        server: &Mutex<Self>,
         reader: &mut impl BufRead,
         writer: &mut impl Write,
     ) -> io::Result<()> {
+        let mut initialized = false;
         while let Some(frame) = read_frame(reader)? {
             let (id, result) = match serde_json::from_slice::<Value>(&frame) {
                 Ok(value) => match serde_json::from_value::<Request>(value) {
-                    Ok(request) => (Some(request.id), self.request(&request)),
+                    Ok(request) => {
+                        let mut server = server
+                            .lock()
+                            .map_err(|_| io::Error::other("The broker is unavailable"))?;
+                        (Some(request.id), server.request(&request, &mut initialized))
+                    }
                     Err(_) => (None, Err(rpc_error(-32600, "Invalid request envelope"))),
                 },
                 Err(_) => (None, Err(rpc_error(-32700, "Invalid JSON"))),
@@ -104,7 +108,7 @@ impl Server {
         Ok(())
     }
 
-    fn request(&mut self, request: &Request) -> Result<Value, RemoteError> {
+    fn request(&mut self, request: &Request, initialized: &mut bool) -> Result<Value, RemoteError> {
         if request.jsonrpc != JSON_RPC {
             return Err(rpc_error(-32600, "Use JSON-RPC 2.0"));
         }
@@ -124,10 +128,10 @@ impl Server {
             if version != VERSION {
                 return Err(rpc_error(-32001, "Rexy protocol version is incompatible"));
             }
-            self.initialized = true;
+            *initialized = true;
             return encode(&self.info);
         }
-        if !self.initialized {
+        if !*initialized {
             return Err(rpc_error(-32001, "Initialize the Rexy protocol first"));
         }
         self.dispatch(call)

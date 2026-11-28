@@ -11,6 +11,9 @@ pub(crate) struct Args {
     /// Run native sandbox checks without opening a session or contacting a provider.
     #[arg(long, exclusive = true)]
     pub(crate) sandbox_check: bool,
+    /// Keep serving local clients at this Unix socket.
+    #[arg(long)]
+    listen: Option<PathBuf>,
     /// Workspace directory to open.
     #[arg(long, default_value = ".")]
     workspace: PathBuf,
@@ -37,6 +40,7 @@ pub(crate) struct Config {
     pub(crate) info: ServerInfo,
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) provider: Box<dyn Provider + Send>,
+    pub(crate) listen: Option<PathBuf>,
 }
 
 impl Args {
@@ -80,6 +84,7 @@ impl Args {
             info,
             run_budget_ms: self.offline_run_budget_ms,
             provider,
+            listen: self.listen,
         })
     }
 }

@@ -27,6 +27,23 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 
 The server keeps a separate database for each canonical workspace path. The default state directory is `$XDG_STATE_HOME/rexy` when that variable names an absolute path on Unix. Otherwise, it is `~/Library/Application Support/Rexy` on macOS, `~/.local/state/rexy` on Linux, and `%LOCALAPPDATA%\Rexy` on Windows. Use `--state-dir PATH` to select a different location.
 
+## Keep the server running
+
+On Linux and macOS, start the server in a separate terminal. Use a socket directory owned by your account with access limited to that account.
+
+```sh
+mkdir -p -m 700 "$HOME/.rexy-run"
+./target/debug/rexy-server --offline --listen "$HOME/.rexy-run/rexy.sock"
+```
+
+Attach from another terminal. You can attach more than one client to the same session.
+
+```sh
+./target/debug/rexy --attach "$HOME/.rexy-run/rexy.sock" --session main
+```
+
+Press Ctrl+Q to close the client. The server continues to process admitted messages. If the server stops, start it again with the same settings and press Ctrl+R in the disconnected client. The client opens the same session and reads its saved history. Press Ctrl+C in the server terminal to stop the server. Each workspace and provider mode has one server for a given state directory.
+
 ## Workspace tools
 
 Ask Rexy to list files, search for text, or read a file in the selected workspace. Reads and matches report the relative path and line number. The TUI shows each saved tool outcome in the transcript.

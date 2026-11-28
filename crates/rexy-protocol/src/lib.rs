@@ -2,6 +2,8 @@
 
 mod command;
 mod edit;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod local;
 
 pub use command::{CommandDecision, CommandOutput, CommandState, CommandSummary};
 pub use edit::{EditState, EditSummary};

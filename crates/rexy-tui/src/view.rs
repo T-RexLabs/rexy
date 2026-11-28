@@ -1,5 +1,5 @@
 use crate::{
-    app::{clean, App, LineKind, Phase, Picker},
+    app::{clean, App, ConnectionMode, LineKind, Phase, Picker},
     composer::Composer,
 };
 use ratatui::{
@@ -304,7 +304,11 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     } else if app.picker.is_some() {
         "↑↓ Move   Enter Open   Esc Back"
     } else if app.phase == Phase::Disconnected {
-        "Ctrl+Q Quit"
+        match app.mode {
+            ConnectionMode::Attached if area.width >= 29 => "Ctrl+R Reconnect  Ctrl+Q Quit",
+            ConnectionMode::Attached => "Ctrl+R Reconnect",
+            ConnectionMode::Stdio => "Ctrl+Q Quit",
+        }
     } else if app.commands.pending() != 0 && app.edits.pending() {
         "F2 Review command  F3 Review edit"
     } else if app.commands.pending() != 0 {

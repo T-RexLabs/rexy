@@ -1,6 +1,7 @@
 //! Local workspace server for Rexy.
 
 mod app;
+mod broker;
 mod commands;
 mod config;
 mod edits;
@@ -15,11 +16,10 @@ use harness_runtime::{
 };
 use harness_store::Store;
 use std::{
-    io::{self, BufReader, BufWriter},
     process::ExitCode,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -59,6 +59,8 @@ fn check_sandbox() -> ExitCode {
 
 fn run(args: config::Args) -> Result<(), Failure> {
     let config = args.resolve()?;
+    let _workspace_lock = broker::lock_workspace(&config.database)?;
+    let transport = broker::Transport::prepare(config.listen.as_deref())?;
     let mut store = Store::open(&config.database)?;
     for session in store.owned_sessions(app::ACTOR)? {
         pin_tools(&mut store, &session)?;
@@ -116,18 +118,15 @@ fn run(args: config::Args) -> Result<(), Failure> {
             }
             Ok::<(), String>(())
         })?;
-    let mut server = app::Server::new(
+    let server = Arc::new(Mutex::new(app::Server::new(
         store,
         commands,
         edits,
         config.info,
         handle.thread().clone(),
         drafts,
-    );
-    let result = server.serve(
-        &mut BufReader::new(io::stdin().lock()),
-        &mut BufWriter::new(io::stdout().lock()),
-    );
+    )));
+    let result = transport.serve(&server, &stop);
     stop.store(true, Ordering::Relaxed);
     handle.thread().unpark();
     if let Some(command_worker) = command_worker {
