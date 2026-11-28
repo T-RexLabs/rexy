@@ -432,6 +432,7 @@ struct StoredClassification {
 struct TurnRequest {
     through: i64,
     request: Request,
+    conversation: Vec<i64>,
     progress: Vec<harness_store::ContextRecord>,
     progress_bytes: usize,
 }
@@ -512,7 +513,10 @@ impl Run<'_, '_> {
         turn_tools: Vec<TurnToolDefinition>,
     ) -> Result<Option<TurnRequest>, Error> {
         let session = self.lease.session();
-        let mut context = self.store.model_context(
+        let harness_store::ModelContext {
+            records: mut context,
+            conversation,
+        } = self.store.project_model_context(
             session,
             through,
             self.limits.context_records,
@@ -535,7 +539,11 @@ impl Run<'_, '_> {
         } else {
             PROGRESS_BYTES.min(self.history_bytes / 4)
         };
-        cap_history(&mut context, self.history_bytes - progress_bytes);
+        cap_history(
+            &mut context,
+            &conversation,
+            self.history_bytes - progress_bytes,
+        );
         let mut messages = context
             .into_iter()
             .map(|item| Message {
@@ -562,6 +570,7 @@ impl Run<'_, '_> {
         Ok(Some(TurnRequest {
             through: next_through,
             request,
+            conversation,
             progress,
             progress_bytes,
         }))
@@ -618,6 +627,7 @@ impl Run<'_, '_> {
         let TurnRequest {
             through,
             mut request,
+            conversation,
             progress,
             progress_bytes,
         } = input;
@@ -645,6 +655,7 @@ impl Run<'_, '_> {
             self.provider,
             &mut request,
             settled,
+            &conversation,
             &progress,
             progress_bytes,
         ) {

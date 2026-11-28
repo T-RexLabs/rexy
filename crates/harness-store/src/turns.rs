@@ -42,6 +42,32 @@ pub struct ContextRecord {
     pub action_state: Option<String>,
 }
 
+/// The bounded history selected for a new model request.
+#[derive(Debug)]
+pub struct ModelContext {
+    /// Events in source order.
+    pub records: Vec<ContextRecord>,
+    /// Recent settled conversation to keep ahead of ordinary tool history.
+    pub conversation: Vec<i64>,
+}
+
+const CONTEXT_SELECT: &str = "SELECT e.sequence, e.kind,
+      COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
+          SELECT g.id FROM goals g WHERE g.request_id = CAST(e.message_id AS INTEGER)
+      ) END),
+      substr(p.bytes, 1, ?3), length(p.bytes) > ?3,
+      e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result'), e.action_id, a.state
+      FROM events e JOIN payloads p ON p.digest = e.payload_digest
+      LEFT JOIN actions a ON a.id = e.action_id
+      LEFT JOIN goals action_goal ON action_goal.id = a.goal_id
+      WHERE e.session_id = ?1 AND e.kind IN (
+         'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
+         'tool_rejected', 'goal_proposal_rejected'
+      ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
+             OR a.attempt_number = action_goal.current_attempt)
+      AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
+                      AND t.output_sequence = e.sequence AND t.suppressed = 1)";
+
 impl Store {
     /// Reads the latest worker model turn for this session.
     ///
@@ -94,22 +120,23 @@ impl Store {
         limit: u32,
         bytes_per_record: u32,
     ) -> Result<Vec<ContextRecord>, Error> {
-        let select = "SELECT e.sequence, e.kind,
-                      COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
-                          SELECT g.id FROM goals g WHERE g.request_id = CAST(e.message_id AS INTEGER)
-                      ) END),
-                      substr(p.bytes, 1, ?3), length(p.bytes) > ?3,
-                      e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result'), e.action_id, a.state
-                      FROM events e JOIN payloads p ON p.digest = e.payload_digest
-                      LEFT JOIN actions a ON a.id = e.action_id
-                      LEFT JOIN goals action_goal ON action_goal.id = a.goal_id
-                      WHERE e.session_id = ?1 AND e.kind IN (
-                         'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
-                         'tool_rejected', 'goal_proposal_rejected'
-                      ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
-                             OR a.attempt_number = action_goal.current_attempt)
-                      AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
-                                      AND t.output_sequence = e.sequence AND t.suppressed = 1)";
+        Ok(self
+            .project_model_context(session, through, limit, bytes_per_record)?
+            .records)
+    }
+
+    /// Selects the model context and identifies the recent settled conversation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the events.
+    pub fn project_model_context(
+        &self,
+        session: &str,
+        through: i64,
+        limit: u32,
+        bytes_per_record: u32,
+    ) -> Result<ModelContext, Error> {
         let settled = if through > 0 {
             self.settled_model_source(session)?
         } else {
@@ -117,7 +144,7 @@ impl Store {
         };
         let new_limit = limit - u32::from(through > settled && limit > 1);
         let mut next_query = self.connection.prepare(&format!(
-            "{select} AND e.sequence > ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
+            "{CONTEXT_SELECT} AND e.sequence > ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
              ORDER BY e.sequence LIMIT ?4"
         ))?;
         let next_rows = next_query.query_map(
@@ -129,13 +156,15 @@ impl Store {
             u32::try_from(next.len()).map_err(|_| Error::InvalidInput("context limit"))?;
         let available = limit - selected;
         if available == 0 {
-            return Ok(next);
+            return Ok(ModelContext {
+                records: next,
+                conversation: Vec::new(),
+            });
         }
 
         let active = if through > settled {
             // Keep at least one recent result when the projection has room for it.
             self.unfinished_deliveries(
-                select,
                 session,
                 through,
                 bytes_per_record,
@@ -148,8 +177,15 @@ impl Store {
         let active_count =
             u32::try_from(active.len()).map_err(|_| Error::InvalidInput("context limit"))?;
         let recent = available - active_count;
+        let dialogue = self.recent_settled_conversation(
+            session,
+            settled,
+            bytes_per_record,
+            recent.saturating_sub(1),
+        )?;
+        let conversation: Vec<_> = dialogue.iter().map(|record| record.sequence).collect();
         let mut prior_query = self.connection.prepare(&format!(
-            "{select} AND (e.sequence <= ?2 OR e.kind NOT IN ('request', 'message', 'timer', 'goal_retry', 'child_result'))
+            "{CONTEXT_SELECT} AND (e.sequence <= ?2 OR e.kind NOT IN ('request', 'message', 'timer', 'goal_retry', 'child_result'))
              ORDER BY e.sequence DESC LIMIT ?4"
         ))?;
         let prior_rows = prior_query.query_map(
@@ -157,6 +193,9 @@ impl Store {
             map_context,
         )?;
         let mut prior = prior_rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        prior.retain(|record| !conversation.contains(&record.sequence));
+        prior.truncate(recent as usize - conversation.len());
+        prior.extend(dialogue);
         let unused = recent
             - u32::try_from(prior.len()).map_err(|_| Error::InvalidInput("context limit"))?;
         if unused > 0 {
@@ -165,12 +204,51 @@ impl Store {
         prior.extend(active);
         prior.extend(next);
         prior.sort_unstable_by_key(|record| record.sequence);
-        Ok(prior)
+        Ok(ModelContext {
+            records: prior,
+            conversation,
+        })
+    }
+
+    fn recent_settled_conversation(
+        &self,
+        session: &str,
+        settled: i64,
+        bytes_per_record: u32,
+        limit: u32,
+    ) -> Result<Vec<ContextRecord>, Error> {
+        if settled == 0 || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut messages = self.connection.prepare(&format!(
+            "{CONTEXT_SELECT} AND e.kind = 'message' AND e.sequence <= ?2
+             ORDER BY e.sequence DESC LIMIT 2"
+        ))?;
+        let mut recent = messages
+            .query_map(params![session, settled, bytes_per_record], map_context)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Only settled replies can carry a previous plan. Model tool proposals
+        // and replies retained solely for audit are not part of this history.
+        let mut replies = self.connection.prepare(&format!(
+            "{CONTEXT_SELECT} AND e.kind = 'model_output' AND EXISTS (
+                 SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
+                   AND t.output_sequence = e.sequence AND t.source_through <= ?2
+                   AND t.handled = 1 AND t.followup = 0
+             ) AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                    THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'reply'
+                    ELSE 0 END
+             ORDER BY e.sequence DESC LIMIT 2"
+        ))?;
+        for reply in replies.query_map(params![session, settled, bytes_per_record], map_context)? {
+            recent.push(reply?);
+        }
+        recent.sort_unstable_by_key(|record| std::cmp::Reverse(record.sequence));
+        recent.truncate(limit as usize);
+        Ok(recent)
     }
 
     fn unfinished_deliveries(
         &self,
-        select: &str,
         session: &str,
         through: i64,
         bytes_per_record: u32,
@@ -180,7 +258,7 @@ impl Store {
         // When there are too many active deliveries, keep the task's first
         // instruction and the most recent steering messages.
         let mut statement = self.connection.prepare(&format!(
-            "{select} AND e.sequence > ?5 AND e.sequence <= ?2
+            "{CONTEXT_SELECT} AND e.sequence > ?5 AND e.sequence <= ?2
              AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
              ORDER BY e.sequence = (SELECT MIN(sequence) FROM events
                  WHERE session_id = ?1 AND sequence > ?5 AND sequence <= ?2

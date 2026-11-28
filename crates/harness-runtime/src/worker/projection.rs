@@ -19,6 +19,7 @@ impl Budget {
         provider: &dyn Provider,
         request: &mut Request,
         settled: i64,
+        conversation: &[i64],
         progress: &[ContextRecord],
         progress_bytes: usize,
     ) -> Result<(), &'static str> {
@@ -36,11 +37,17 @@ impl Budget {
                 request.max_output_tokens = output.min(MAX_OUTPUT_TOKENS);
                 return Ok(());
             }
-            let removed = request.messages.iter().position(|message| {
-                message.kind != PROGRESS_KIND
-                    && !(message.sequence > settled && delivery(&message.kind))
-                    && message.kind != "model_triage"
-            });
+            let removed = request
+                .messages
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| {
+                    message.kind != PROGRESS_KIND
+                        && !(message.sequence > settled && delivery(&message.kind))
+                        && message.kind != "model_triage"
+                })
+                .min_by_key(|(_, message)| conversation.contains(&message.sequence))
+                .map(|(index, _)| index);
             if let Some(index) = removed {
                 request.messages.remove(index);
                 add_progress(&mut request.messages, progress, progress_bytes);
@@ -91,8 +98,14 @@ impl Budget {
     }
 }
 
-pub(super) fn cap_history(records: &mut Vec<ContextRecord>, mut remaining: usize) {
-    records.reverse();
+pub(super) fn cap_history(
+    records: &mut Vec<ContextRecord>,
+    conversation: &[i64],
+    mut remaining: usize,
+) {
+    records.sort_unstable_by_key(|record| {
+        std::cmp::Reverse((conversation.contains(&record.sequence), record.sequence))
+    });
     records.retain(|item| {
         if item.delivery {
             return true;
@@ -103,7 +116,7 @@ pub(super) fn cap_history(records: &mut Vec<ContextRecord>, mut remaining: usize
         remaining = available;
         true
     });
-    records.reverse();
+    records.sort_unstable_by_key(|record| record.sequence);
 }
 
 pub(super) fn add_progress(messages: &mut Vec<Message>, progress: &[ContextRecord], cap: usize) {

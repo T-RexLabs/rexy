@@ -354,8 +354,12 @@ fn wait_for_reply(
     expected: &str,
 ) -> Result<Value, Failure> {
     let deadline = Instant::now() + Duration::from_secs(8);
+    let mut cursor = 0;
     loop {
-        let page = call("session.events", json!({"session": "shared", "after": 0}))?;
+        let page = call(
+            "session.events",
+            json!({"session": "shared", "after": cursor}),
+        )?;
         let matched = page["events"].as_array().is_some_and(|events| {
             events.iter().any(|event| {
                 (event["kind"] == "assistant" && event["text"] == expected)
@@ -364,6 +368,10 @@ fn wait_for_reply(
         });
         if matched {
             return Ok(page);
+        }
+        if page["more"] == true {
+            cursor = page["through"].as_i64().ok_or("Missing history cursor")?;
+            continue;
         }
         if Instant::now() >= deadline {
             return Err(format!("Missing provider response: {page}").into());
@@ -850,6 +858,98 @@ fn wait_for_trial_slot(call: &mut Call, start: &Value) -> Result<Value, Failure>
 fn tool_budget_handles_large_batches_and_resumes_from_an_explicit_limit() -> Result<(), Failure> {
     exercise_tool_budget(None, 3)?;
     exercise_tool_budget(Some(BatchLimit::Tools(2)), 3)
+}
+
+#[test]
+fn a_short_followup_keeps_the_plan_and_stages_the_requested_edit() -> Result<(), Failure> {
+    const REQUEST: &str = "Inspect the notes and plan a change to draft.txt.";
+    const PLAN: &str = "Replace the entire contents of draft.txt with reviewed plan.";
+    const FOLLOWUP: &str = "Make the changes and let me review them.";
+    const REPLY: &str = "The edit is ready for review.";
+    let root = tempfile::tempdir()?;
+    let draft = root.path().join("draft.txt");
+    fs::write(&draft, "original\n")?;
+    fs::write(root.path().join("notes.txt"), "fixture note ".repeat(150))?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let read = json!({"name":"workspace.read","arguments":{"path":"notes.txt"}});
+        let (connection, _, _) = read_provider_request(&listener)?;
+        let inspect = json!({"finish":"turn_tools","calls":vec![read.clone(); 36]});
+        write_openai_stream(connection, "openai-fixture", &inspect.to_string())?;
+        let (connection, _, _) = read_provider_request(&listener)?;
+        let plan = json!({"finish":"reply","text":PLAN});
+        write_openai_stream(connection, "openai-fixture", &plan.to_string())?;
+
+        for inspect_again in [true, false] {
+            let (connection, _, body) = read_provider_request(&listener)?;
+            let projection: Value = serde_json::from_str(
+                body["messages"][1]["content"]
+                    .as_str()
+                    .ok_or("Missing projected context")?,
+            )?;
+            let messages = projection["messages"]
+                .as_array()
+                .ok_or("Missing messages")?;
+            let contains = |expected: &str| {
+                messages.iter().any(|item| {
+                    item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(expected))
+                })
+            };
+            if ![REQUEST, PLAN, FOLLOWUP].into_iter().all(contains) {
+                let missing =
+                    json!({"finish":"reply","text":"The earlier request or plan is missing."});
+                write_openai_stream(connection, "openai-fixture", &missing.to_string())?;
+                return Ok(());
+            }
+            let calls = if inspect_again {
+                vec![read.clone(); 12]
+            } else {
+                vec![
+                    json!({"name":"workspace.edit","arguments":{"path":"draft.txt","content":"reviewed plan\n"}}),
+                ]
+            };
+            let content = json!({"finish":"turn_tools","calls":calls});
+            write_openai_stream(connection, "openai-fixture", &content.to_string())?;
+        }
+        let (connection, _, _) = read_provider_request(&listener)?;
+        let reply = json!({"finish":"reply","text":REPLY});
+        write_openai_stream(connection, "openai-fixture", &reply.to_string())
+    });
+
+    let session = json!({"session":"shared"});
+    {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", session.clone())?;
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"request","text":REQUEST}),
+        )?;
+        wait_for_reply(&mut call, PLAN)?;
+    }
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", session)?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"followup","text":FOLLOWUP}),
+    )?;
+    let page = wait_for_reply(&mut call, REPLY)?;
+    assert_eq!(page["edits"][0]["state"], "pending");
+    assert_eq!(page["edits"][0]["path"], "draft.txt");
+    assert_eq!(fs::read_to_string(draft)?, "original\n");
+    fixture
+        .join()
+        .map_err(|_| "Provider fixture worker failed")??;
+    Ok(())
 }
 
 #[test]

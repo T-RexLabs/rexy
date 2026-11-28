@@ -47,7 +47,7 @@ pub use scheduler::{Lease, RunOutcome, RunTiming};
 pub use timers::{GoalTimer, Timer};
 pub use triage::TriageRecord;
 pub use turn_actions::{TurnAction, TurnActionIntent, TurnActionStart};
-pub use turns::{ContextRecord, ModelTurn};
+pub use turns::{ContextRecord, ModelContext, ModelTurn};
 
 /// A file-backed store. Open a separate connection for each worker.
 pub struct Store {
