@@ -75,6 +75,9 @@ pub enum Error {
     /// A persisted request or response did not match this worker protocol.
     #[error("worker record has an unsupported version or session")]
     Protocol,
+    /// The selected provider cannot be opened by the host.
+    #[error("selected model provider unavailable")]
+    ProviderUnavailable,
     /// The approved verification could not be recorded.
     #[error(transparent)]
     Verification(#[from] harness_store::verification::Error),
@@ -256,6 +259,24 @@ impl Worker {
         options: RunOptions<'run>,
         context: ContextOptions<'run>,
     ) -> Result<Outcome, Error> {
+        self.run_next_routed(store, |_, _| Ok(provider), gateway, clock, options, context)
+    }
+
+    /// Claims a session and lets the host resolve its provider before starting the run.
+    ///
+    /// Saved model requests retain their original provider selection across recovery.
+    ///
+    /// # Errors
+    /// Returns an error if the host cannot resolve a provider or the worker cannot save state.
+    pub fn run_next_routed<'run>(
+        &self,
+        store: &'run mut Store,
+        provider_for: impl FnOnce(&Store, &str) -> Result<&'run mut dyn Provider, Error>,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        options: RunOptions<'run>,
+        context: ContextOptions<'run>,
+    ) -> Result<Outcome, Error> {
         if (options.stopping)() {
             return Ok(Outcome::Idle);
         }
@@ -271,6 +292,13 @@ impl Worker {
             gateway.recover_before(store, &lease, clock, Some(deadline))?;
             gateway.recover_turn_tools(store, &lease, clock, deadline)?;
         }
+        let provider = match provider_for(store, lease.session()) {
+            Ok(provider) => provider,
+            Err(error) => {
+                store.suspend_worker(&lease, "provider_unavailable", clock())?;
+                return Err(error);
+            }
+        };
         let mut run = Run {
             store,
             lease,

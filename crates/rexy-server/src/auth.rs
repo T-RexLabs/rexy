@@ -139,7 +139,7 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
         Command::Models { account } => {
             let identity = selected(&vault, &account)?;
             let token = active_token(&vault, &agent, &account, &identity, oauth::HTTP_TIMEOUT)?;
-            for model in oauth::models(&agent, &token)? {
+            for model in oauth::models(&agent, &token, oauth::HTTP_TIMEOUT)? {
                 println!("{}\t{}", display(&model.slug), display(&model.display_name));
             }
             Ok(())
@@ -148,19 +148,31 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
 }
 
 pub(crate) fn setup_models() -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
+    account_models(DEFAULT_ACCOUNT, oauth::HTTP_TIMEOUT * 2)
+}
+
+pub(crate) fn account_models(
+    account: &str,
+    timeout: Duration,
+) -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
+    let until = Instant::now() + timeout;
     let vault = vault::Vault::local()?;
-    let Some(identity) = signed_in_identity(&vault, DEFAULT_ACCOUNT)? else {
+    let Some(identity) = signed_in_identity(&vault, account, until)? else {
         return Ok(None);
     };
     let agent = agent();
     let token = active_token(
         &vault,
         &agent,
-        DEFAULT_ACCOUNT,
+        account,
         &identity,
-        oauth::HTTP_TIMEOUT,
+        until.saturating_duration_since(Instant::now()),
     )?;
-    let models = oauth::models(&agent, &token)?
+    let remaining = until.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("The ChatGPT model list timed out.".into());
+    }
+    let models = oauth::models(&agent, &token, remaining)?
         .into_iter()
         .filter(|model| {
             !model.slug.is_empty()
@@ -205,13 +217,17 @@ pub(crate) fn provider(
 }
 
 fn selected(vault: &vault::Vault, label: &str) -> Result<Identity, Failure> {
-    signed_in_identity(vault, label)?
+    signed_in_identity(vault, label, deadline())?
         .ok_or_else(|| format!("Run rexy login --account {label} first.").into())
 }
 
-fn signed_in_identity(vault: &vault::Vault, label: &str) -> Result<Option<Identity>, Failure> {
+fn signed_in_identity(
+    vault: &vault::Vault,
+    label: &str,
+    until: Instant,
+) -> Result<Option<Identity>, Failure> {
     require_label(label)?;
-    let store = vault.lock(deadline())?;
+    let store = vault.lock(until)?;
     Ok(store
         .accounts
         .entries
@@ -243,12 +259,11 @@ fn active_token(
     if credential.expires_at > now.saturating_add(45) {
         return Ok(credential.access.clone());
     }
-    let response = oauth::refresh(
-        agent,
-        &identity.client,
-        credential,
-        limit.saturating_duration_since(Instant::now()),
-    )?;
+    let remaining = limit.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("The ChatGPT credential refresh timed out.".into());
+    }
+    let response = oauth::refresh(agent, &identity.client, credential, remaining)?;
     let credential = Credential::from_response(response, Some(credential), now)?;
     let token = credential.access.clone();
     entry.credential = Some(credential);

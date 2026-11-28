@@ -1,6 +1,6 @@
 //! Exercises each configured provider through the real workspace server.
 
-use rexy_protocol::{read_frame, write_frame, JSON_RPC, VERSION};
+use rexy_protocol::{read_frame, write_frame, Reply, ReplyBody, JSON_RPC, VERSION};
 use serde_json::{json, Value};
 use std::{
     fmt::Write as _,
@@ -14,6 +14,7 @@ use std::{
 };
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
+type Call = Box<dyn FnMut(&str, Value) -> Result<Value, Failure>>;
 
 struct Server(Child);
 
@@ -80,6 +81,60 @@ fn projects_select_distinct_native_protocols_and_keep_their_own_sessions() -> Re
     Ok(())
 }
 
+#[test]
+fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || reply_with_model(&listener, "openai", "switched-model"));
+    let session = json!({"session": "shared"});
+    let selection = json!({"session": "shared", "model": "switched-model"});
+    {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version": VERSION}))?;
+        call("session.open", session.clone())?;
+        let before = call("model.catalog", session.clone())?;
+        assert_eq!(before["current"], "openai-fixture");
+        assert_eq!(before["selectable"], true);
+        assert_eq!(call("model.select", selection)?["model"], "switched-model");
+        call("session.interrupt", session.clone())?;
+        call(
+            "session.send",
+            json!({"session": "shared", "message_id": "one", "text": "hello"}),
+        )?;
+        assert_eq!(
+            call(
+                "model.select",
+                json!({"session": "shared", "model": "invalid-switch"})
+            )?,
+            json!({"code": -32002, "message": "Finish the current turn before changing models."}),
+        );
+        call("session.resume", session.clone())?;
+        assert_eq!(
+            wait_for_reply(&mut call, "reply from openai")?["model"],
+            "switched-model"
+        );
+    }
+    fixture
+        .join()
+        .map_err(|_| "Provider fixture worker failed")??;
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", session.clone())?;
+    assert_eq!(call("model.catalog", session)?["current"], "switched-model");
+    call("session.open", json!({"session": "separate"}))?;
+    assert_eq!(
+        call("model.catalog", json!({"session": "separate"}))?["current"],
+        "openai-fixture"
+    );
+    Ok(())
+}
+
 fn settings(provider: &str, route: &str, port: u16) -> String {
     format!(
         r#"return {{conversation = {{ provider = "{provider}", model = "{provider}-fixture",
@@ -94,6 +149,31 @@ fn run_session(
     provider: &str,
     override_config: bool,
 ) -> Result<(), Failure> {
+    let (_server, mut call) = connect(root, workspace, config, override_config)?;
+    let info = call("initialize", json!({"version": VERSION}))?;
+    assert_eq!(info["model"], format!("{provider}-fixture"));
+    assert_eq!(call("session.list", Value::Null)?, json!([]));
+    assert_eq!(
+        call("session.open", json!({"session": "shared"}))?["created"],
+        true
+    );
+    assert_eq!(
+        call(
+            "session.send",
+            json!({"session": "shared", "message_id": "one", "text": provider})
+        )?["added"],
+        true
+    );
+    wait_for_reply(&mut call, &format!("reply from {provider}"))?;
+    Ok(())
+}
+
+fn connect(
+    root: &Path,
+    workspace: &Path,
+    config: &Path,
+    override_config: bool,
+) -> Result<(Server, Call), Failure> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rexy-server"));
     command
         .arg("--workspace")
@@ -115,36 +195,33 @@ fn run_session(
     let mut server = Server(command.spawn()?);
     let mut input = server.0.stdin.take().ok_or("Missing input")?;
     let mut output = BufReader::new(server.0.stdout.take().ok_or("Missing output")?);
-    let mut call = |method: &str, params: Value| -> Result<Value, Failure> {
+    let call = move |method: &str, params: Value| -> Result<Value, Failure> {
         write_frame(
             &mut input,
             &json!({"jsonrpc": JSON_RPC, "id": 1, "method": method, "params": params}),
         )?;
         let bytes = read_frame(&mut output)?.ok_or("Server closed the transport")?;
-        let reply: Value = serde_json::from_slice(&bytes)?;
-        assert!(reply.get("result").is_some(), "{method}: {reply}");
-        Ok(reply["result"].clone())
+        let reply: Reply = serde_json::from_slice(&bytes)?;
+        match reply.body {
+            ReplyBody::Success { result } => Ok(result),
+            ReplyBody::Failure { error } if method == "model.select" => {
+                Ok(serde_json::to_value(error)?)
+            }
+            ReplyBody::Failure { error } => Err(format!("{method}: {}", error.message).into()),
+        }
     };
-    let info = call("initialize", json!({"version": VERSION}))?;
-    assert_eq!(info["model"], format!("{provider}-fixture"));
-    assert_eq!(call("session.list", Value::Null)?, json!([]));
-    assert_eq!(
-        call("session.open", json!({"session": "shared"}))?["created"],
-        true
-    );
-    assert_eq!(
-        call(
-            "session.send",
-            json!({"session": "shared", "message_id": "one", "text": provider})
-        )?["added"],
-        true
-    );
-    let expected = format!("reply from {provider}");
+    Ok((server, Box::new(call)))
+}
+
+fn wait_for_reply(
+    call: &mut impl FnMut(&str, Value) -> Result<Value, Failure>,
+    expected: &str,
+) -> Result<Value, Failure> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let page = call("session.events", json!({"session": "shared", "after": 0}))?;
-        if page.to_string().contains(&expected) {
-            return Ok(());
+        if page.to_string().contains(expected) {
+            return Ok(page);
         }
         if Instant::now() >= deadline {
             return Err(format!("Missing provider response: {page}").into());
@@ -154,6 +231,10 @@ fn run_session(
 }
 
 fn reply(listener: &TcpListener, provider: &str) -> Result<(), Failure> {
+    reply_with_model(listener, provider, &format!("{provider}-fixture"))
+}
+
+fn reply_with_model(listener: &TcpListener, provider: &str, model: &str) -> Result<(), Failure> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut connection = loop {
         match listener.accept() {
@@ -187,7 +268,7 @@ fn reply(listener: &TcpListener, provider: &str) -> Result<(), Failure> {
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     let body: Value = serde_json::from_slice(&body)?;
-    assert_eq!(body["model"], format!("{provider}-fixture"));
+    assert_eq!(body["model"], model);
     if provider == "decisions" {
         assert!(headers.starts_with("post /v1/decisions "));
         assert!(headers.contains("authorization: bearer fixture-key"));
@@ -204,7 +285,8 @@ fn reply(listener: &TcpListener, provider: &str) -> Result<(), Failure> {
     if provider == "openai" {
         assert!(headers.starts_with("post /v1/chat/completions "));
         assert!(headers.contains("authorization: bearer fixture-key"));
-        let common = |choices, usage| json!({"id":"fixture","model":"openai-fixture","choices":choices,"usage":usage});
+        let common =
+            |choices, usage| json!({"id":"fixture","model":model,"choices":choices,"usage":usage});
         for event in [
             common(json!([{"index":0,"delta":{"content":text}}]), Value::Null),
             common(

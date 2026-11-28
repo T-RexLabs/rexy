@@ -15,6 +15,7 @@ mod memory;
 mod migrations;
 mod notifications;
 mod scheduler;
+mod session_models;
 mod session_tags;
 mod timers;
 mod triage;

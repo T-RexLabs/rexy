@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod edits;
 mod extensions;
+mod models;
 mod sandbox;
 mod shares;
 mod workspace;
@@ -92,7 +93,8 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let memory_scope = config.memory_scope;
     let worker_scope = memory_scope.clone();
     let worker = worker_for(config.run_budget_ms)?;
-    let mut provider = config.provider;
+    let models = models::State::new(config.provider.selection(), config.model_profile);
+    let mut providers = models::Pool::new(models.clone(), config.provider);
     let mut triage = config.triage;
     let workspace = Arc::new(config.workspace);
     let workspace_files = workspace.clone();
@@ -118,9 +120,9 @@ fn run(args: config::Args) -> Result<(), Failure> {
                 .register(&mut gateway)
                 .map_err(|error| error.to_string())?;
             while !worker_stop.load(Ordering::Relaxed) {
-                match worker.run_next_with_context(
+                match worker.run_next_routed(
                     &mut worker_store,
-                    &mut *provider,
+                    |store, session| providers.route(store, session),
                     &mut gateway,
                     &now_ms,
                     RunOptions {
@@ -163,6 +165,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
             files: workspace_files,
             extensions,
             shares,
+            models,
         },
     )));
     let result = transport.serve(&server, &stop);

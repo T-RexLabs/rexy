@@ -3,6 +3,7 @@ use rexy_protocol::Call;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
+    Models,
     Sessions,
     Extensions,
     Workspace,
@@ -38,6 +39,12 @@ use Action::{
 };
 
 pub(crate) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        action: Action::Models,
+        name: "models",
+        description: "Change the model for this session",
+        arguments: None,
+    },
     Builtin {
         action: Action::Extensions,
         name: "extensions",
@@ -186,6 +193,33 @@ pub(crate) struct Palette {
     pub(crate) position: usize,
 }
 
+pub(crate) fn slash_prefix(text: &str) -> Option<&str> {
+    let prefix = text.strip_prefix('/')?;
+    prefix
+        .bytes()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
+        .then_some(prefix)
+}
+
+pub(crate) fn slash_matches<'a>(prefix: &str, entries: &'a [Entry]) -> Vec<&'a Entry> {
+    let prefix = prefix.to_ascii_lowercase();
+    let mut matches: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.name.starts_with(&prefix))
+        .collect();
+    matches.sort_by_key(|entry| entry.name != prefix);
+    matches
+}
+
+pub(crate) fn filter_text(target: &mut String, text: &str, limit: usize) {
+    for ch in text.chars().filter(|ch| !ch.is_control()) {
+        if target.len() + ch.len_utf8() > limit {
+            break;
+        }
+        target.push(ch);
+    }
+}
+
 impl Palette {
     pub(crate) fn matches<'a>(&self, entries: &'a [Entry]) -> impl Iterator<Item = &'a Entry> {
         let query = self
@@ -209,8 +243,8 @@ impl Palette {
                 self.query.pop();
                 self.position = 0;
             }
-            KeyCode::Char(ch) if self.query.len() < 128 && !ch.is_control() => {
-                self.query.push(ch);
+            KeyCode::Char(ch) => {
+                filter_text(&mut self.query, ch.encode_utf8(&mut [0; 4]), 128);
                 self.position = 0;
             }
             _ => {}

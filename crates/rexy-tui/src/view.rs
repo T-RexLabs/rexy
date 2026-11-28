@@ -1,14 +1,15 @@
 use crate::{
-    actions::Palette,
+    actions::{self, Palette},
     app::{clean, App, ConnectionMode, LineKind, Phase, Picker},
     composer::Composer,
+    models::Picker as ModelPicker,
     ui::{Panel, Placement},
 };
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
     Frame,
 };
 use rexy_protocol::CommandState;
@@ -18,6 +19,8 @@ use unicode_width::UnicodeWidthStr;
 
 const ACCENT: Color = Color::LightCyan;
 const MUTED: Color = Color::Gray;
+const MENU_BG: Color = Color::Rgb(32, 37, 46);
+const SELECTION_BG: Color = Color::Rgb(60, 73, 88);
 
 pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let outer = frame.area();
@@ -42,7 +45,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else {
         1
     };
-    let header_rows = u16::from(area.width >= 48) + 1;
+    let header_rows = u16::from(area.width >= 38) + 1;
     let [header, body, composer, status] = Layout::vertical([
         Constraint::Length(header_rows),
         Constraint::Min(1),
@@ -69,10 +72,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
                 height: body.height + composer.height,
                 ..body
             };
-            workspace_view(frame, info, panel);
+            workspace_view(frame, info, app.current_model.as_deref(), panel);
         }
-    } else if let Some(palette) = &app.palette {
-        palette_view(frame, app, palette, body);
     } else if let Some(picker) = &app.references {
         reference_view(frame, picker, body);
     } else if let Some(picker) = &app.picker {
@@ -84,41 +85,239 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         }
     }
     if !app.show_workspace && !app.commands.visible && !app.edits.visible {
-        let composer_focused =
-            app.picker.is_none() && app.palette.is_none() && app.phase != Phase::Disconnected;
+        let composer_focused = app.picker.is_none()
+            && app.palette.is_none()
+            && app.models.is_none()
+            && app.references.is_none()
+            && app.phase != Phase::Disconnected;
         editor.draw(frame, composer, editor_rows, composer_focused);
+        if let Some(palette) = &app.palette {
+            palette_view(frame, app, palette, body);
+        } else if let Some(picker) = &app.models {
+            model_view(frame, picker, body);
+        } else if composer_focused {
+            slash_view(frame, app, body);
+        }
     }
     footer(frame, app, status);
 }
 
-fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
-    let block = Block::bordered().title(" Commands ").border_style(muted());
-    let body = block.inner(area);
-    frame.render_widget(block, area);
+fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, body: Rect) {
     let entries = app.ui.entries();
-    let description = |index, entry: &crate::actions::Entry| {
-        let style = if index == palette.position {
-            accent()
-        } else {
-            muted()
-        };
-        Line::styled(format!("/{}  {}", entry.name, entry.description), style)
-    };
-    let height = usize::from(body.height.saturating_sub(1));
-    let offset = (palette.position + 1).saturating_sub(height);
-    let mut visible = vec![Line::styled(format!("Filter: {}", palette.query), accent())];
-    visible.extend(
-        palette
-            .matches(&entries)
-            .enumerate()
-            .skip(offset)
-            .take(height)
-            .map(|(index, entry)| description(index, entry)),
+    let matches: Vec<_> = palette.matches(&entries).collect();
+    let area = menu_area(body, matches.len().clamp(5, 7) + 4, 66, false);
+    let lines = menu_entries(
+        matches
+            .iter()
+            .map(|entry| (format!("/{}", entry.name), entry.description.as_str())),
+        palette.position,
+        usize::from(area.height.saturating_sub(4)),
+        usize::from(area.width.saturating_sub(2)),
     );
-    if visible.len() == 1 && height > 0 {
-        visible.push(Line::styled("No matching commands", muted()));
+    search_menu(
+        frame,
+        area,
+        "Commands",
+        &palette.query,
+        "Search commands",
+        lines,
+    );
+}
+
+fn slash_view(frame: &mut Frame, app: &App, body: Rect) {
+    let (Some(position), Some(prefix)) = (app.slash, actions::slash_prefix(&app.composer.text))
+    else {
+        return;
+    };
+    let entries = app.ui.entries();
+    let matches = actions::slash_matches(prefix, &entries);
+    let area = menu_area(body, matches.len().clamp(1, 5), 68, true);
+    let mut lines = menu_entries(
+        matches
+            .iter()
+            .map(|entry| (format!("/{}", entry.name), entry.description.as_str())),
+        position,
+        usize::from(area.height),
+        usize::from(area.width.saturating_sub(2)),
+    );
+    if matches.is_empty() {
+        lines.push(Line::styled(" No matching commands", muted()));
     }
-    frame.render_widget(Paragraph::new(visible), body);
+    paint_menu(frame, area, lines);
+}
+
+fn model_view(frame: &mut Frame, picker: &ModelPicker, body: Rect) {
+    let matches = picker.matches();
+    let area = menu_area(body, matches.len().clamp(3, 6) + 5, 66, false);
+    let width = usize::from(area.width.saturating_sub(2));
+    let mut detail = vec![Line::styled(
+        picker.choices.as_ref().map_or_else(
+            || "Loading models…".to_owned(),
+            |choices| format!("Current  {}", choices.current),
+        ),
+        muted(),
+    )];
+    let notice = if picker.saving {
+        Some(("Changing model…", muted()))
+    } else if let Some(error) = &picker.failure {
+        Some((error.as_str(), Style::new().fg(Color::LightRed)))
+    } else {
+        picker
+            .choices
+            .as_ref()
+            .and_then(|choices| choices.notice.as_deref().map(|notice| (notice, muted())))
+    };
+    let height = usize::from(area.height.saturating_sub(4 + u16::from(notice.is_some())));
+    detail.extend(menu_entries(
+        matches.iter().map(|entry| {
+            let label = if entry.label == entry.id {
+                ""
+            } else {
+                entry.label.as_str()
+            };
+            (entry.id.clone(), label)
+        }),
+        picker.position,
+        height,
+        width,
+    ));
+    if let Some((notice, style)) = notice {
+        detail.push(Line::styled(clean(notice), style));
+    } else if matches.is_empty() && picker.selection().is_some() {
+        detail.push(Line::styled("Enter to use this model ID", muted()));
+    }
+    let placeholder = if picker
+        .choices
+        .as_ref()
+        .is_some_and(|choices| choices.selectable)
+    {
+        "Search models or enter a model ID"
+    } else {
+        ""
+    };
+    search_menu(frame, area, "Models", &picker.query, placeholder, detail);
+}
+
+fn menu_area(body: Rect, rows: usize, columns: u16, inline: bool) -> Rect {
+    let height = u16::try_from(rows).unwrap_or(u16::MAX).min(body.height);
+    let width = if !inline && body.width <= columns + 10 {
+        body.width
+    } else {
+        columns.min(body.width)
+    };
+    let (x, y) = if inline {
+        (body.x, body.bottom().saturating_sub(height))
+    } else {
+        (
+            body.x + (body.width - width) / 2,
+            body.y + (body.height - height) / 2,
+        )
+    };
+    Rect::new(x, y, width, height)
+}
+
+fn menu_entries<'a>(
+    entries: impl Iterator<Item = (String, &'a str)>,
+    position: usize,
+    height: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let offset = (position + 1).saturating_sub(height);
+    entries
+        .enumerate()
+        .skip(offset)
+        .take(height)
+        .map(|(index, (name, description))| {
+            let name = trim_menu_text(&clean(&name), width);
+            let left = Span::styled(name.clone(), Style::new().fg(Color::White));
+            let available = width.saturating_sub(name.width() + 2);
+            let mut row = Line::from(vec![
+                left,
+                Span::raw("  "),
+                Span::styled(trim_menu_text(&clean(description), available), muted()),
+            ]);
+            if index == position {
+                row = row.style(Style::new().bg(SELECTION_BG));
+            }
+            row
+        })
+        .collect()
+}
+
+fn trim_menu_text(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut remaining = width - 1;
+    let mut clipped: String = text
+        .graphemes(true)
+        .take_while(|grapheme| {
+            let columns = grapheme.width();
+            if columns > remaining {
+                return false;
+            }
+            remaining -= columns;
+            true
+        })
+        .collect();
+    clipped.push('…');
+    clipped
+}
+
+fn search_menu(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    query: &str,
+    placeholder: &str,
+    mut entries: Vec<Line<'static>>,
+) {
+    let room = usize::from(area.width.saturating_sub(4));
+    let visible: String = query
+        .graphemes(true)
+        .rev()
+        .scan(0, |width, grapheme| {
+            *width += grapheme.width();
+            (*width < room).then_some(grapheme)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let display = if query.is_empty() {
+        Span::styled(crop(placeholder, room), muted())
+    } else {
+        Span::raw(visible.clone())
+    };
+    let mut lines = vec![
+        Line::styled(title.to_owned(), accent()),
+        Line::from(vec![Span::styled("› ", accent()), display]),
+        Line::raw(""),
+    ];
+    if entries.is_empty() && title == "Commands" {
+        entries.push(Line::styled("No matching commands", muted()));
+    }
+    lines.extend(entries);
+    paint_menu(frame, area, lines);
+    if area.height >= 2 && area.width >= 5 {
+        let width = u16::try_from(visible.width()).unwrap_or_default();
+        frame.set_cursor_position(Position::new(area.x + 3 + width, area.y + 1));
+    }
+}
+
+fn paint_menu(frame: &mut Frame, area: Rect, lines: Vec<Line<'_>>) {
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::new().style(Style::new().bg(MENU_BG)), area);
+    let body = Rect::new(
+        area.x + 1,
+        area.y,
+        area.width.saturating_sub(2),
+        area.height,
+    );
+    frame.render_widget(Paragraph::new(lines).style(Style::new().bg(MENU_BG)), body);
 }
 
 fn reference_view(frame: &mut Frame, picker: &crate::references::Picker, area: Rect) {
@@ -248,7 +447,10 @@ fn header_view(frame: &mut Frame, app: &App, area: Rect) {
                 &clean(&workspace_label(&info.workspace)),
                 usize::from(area.width / 2),
             );
-            let model = crop(&clean(&info.model), 24);
+            let model = crop(
+                &clean(app.current_model.as_deref().unwrap_or(&info.model)),
+                usize::from(area.width).saturating_sub(detail.width() + 5),
+            );
             let context = Line::styled(format!("{detail}  /  {model}"), muted());
             frame.render_widget(
                 Paragraph::new(context),
@@ -357,7 +559,12 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, area: Rect) {
+fn workspace_view(
+    frame: &mut Frame,
+    info: &rexy_protocol::ServerInfo,
+    model: Option<&str>,
+    area: Rect,
+) {
     let block = Block::new()
         .title(" Workspace ")
         .borders(Borders::ALL)
@@ -376,10 +583,18 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, area: Rec
             clean(&workspace_label(&info.workspace)),
             Style::new().add_modifier(Modifier::BOLD),
         ),
-        Line::raw(format!("Model  {}", clean(&info.model))),
+        Line::raw(format!("Model  {}", clean(model.unwrap_or(&info.model)))),
+    ];
+    if model.is_some_and(|model| model != info.model) {
+        lines.push(Line::styled(
+            format!("Provider default  {}", clean(&info.model)),
+            muted(),
+        ));
+    }
+    lines.extend([
         Line::raw(""),
         Line::raw(format!("Sandbox  {backend} {sandbox_status}")),
-    ];
+    ]);
     if let Some(reason) = &info.sandbox.unavailable {
         lines.push(Line::styled(clean(reason), muted()));
     }
@@ -472,8 +687,10 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         command_shortcuts(app, area.width)
     } else if app.show_workspace {
         "Esc Back   Ctrl+Q Quit"
-    } else if app.palette.is_some() || app.references.is_some() {
-        "Enter Select  Esc Back"
+    } else if app.models.is_some() || app.palette.is_some() || app.references.is_some() {
+        "↑↓ Move  Enter Select  Esc Back"
+    } else if app.slash.is_some() {
+        "↑↓ Move  Enter Run  Tab Fill  Esc Close"
     } else if app.picker.is_some() {
         "↑↓ Move   Enter Open   Esc Back"
     } else if app.phase == Phase::Disconnected {
@@ -502,11 +719,11 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             _ => "Enter Send   Ctrl+C Pause   Ctrl+S Sessions   Ctrl+Q Quit",
         }
     } else if area.width < 42 {
-        "Ctrl+P Menu  Ctrl+Q Quit"
+        "/ Commands  Ctrl+P Menu"
     } else if short {
-        "Ctrl+P Commands  Ctrl+Q Quit"
+        "/ Commands  Ctrl+P Menu  Ctrl+Q Quit"
     } else {
-        "Enter Send   Ctrl+P Commands   Ctrl+S Sessions   Ctrl+Q Quit"
+        "Enter Send   / Commands   Ctrl+P Menu   Ctrl+S Sessions   Ctrl+Q Quit"
     };
     if row < area.bottom() {
         frame.render_widget(
@@ -684,6 +901,40 @@ mod tests {
         assert!(display.contains("This is the latest reply."), "{display}");
         assert!(display.contains("Message"));
         assert!(display.contains("Ctrl+Q Quit"));
+        Ok(())
+    }
+
+    #[test]
+    fn command_menus_keep_the_composer_and_transcript_in_view() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        app.transcript.push(TranscriptLine {
+            kind: LineKind::Assistant,
+            text: "Reply still visible".into(),
+        });
+        app.composer.insert("/mod");
+        app.slash = Some(0);
+        let slash = screen(&app, 48, 22)?;
+        assert!(
+            slash.contains("/models") && slash.contains("Reply still visible"),
+            "{slash}"
+        );
+
+        app.slash = None;
+        app.palette = Some(Palette {
+            query: "memory".into(),
+            position: 0,
+        });
+        let palette = screen(&app, 48, 22)?;
+        assert!(
+            palette.contains("/memory  Search workspace memory"),
+            "{palette}"
+        );
+        assert!(
+            palette.contains("Reply still visible") && palette.contains("›  /mod"),
+            "{palette}"
+        );
+        assert!(!palette.contains("/models"), "{palette}");
         Ok(())
     }
 

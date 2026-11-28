@@ -36,7 +36,7 @@ impl Default for MemoryPolicy {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ModelSettings {
     provider: Backend,
@@ -139,18 +139,11 @@ impl Settings {
         Ok(policy)
     }
 
-    pub(super) fn chatgpt_label(&self) -> Option<String> {
-        self.conversation
-            .as_ref()
-            .filter(|model| matches!(model.provider, Backend::Chatgpt))
-            .map(|model| model.account.clone().unwrap_or_else(|| "default".into()))
-    }
-
-    pub(super) fn provider(
+    pub(super) fn model_profile(
         self,
         override_model: Option<String>,
-    ) -> Result<Box<dyn Provider + Send>, Failure> {
-        let instructions = self.instructions.as_deref().unwrap_or_default();
+    ) -> Result<ModelProfile, Failure> {
+        let instructions = self.instructions.unwrap_or_default();
         let settings = match self.conversation {
             Some(mut settings) => {
                 if let Some(model) = override_model {
@@ -169,11 +162,35 @@ impl Settings {
                 env_file: None,
             },
         };
-        settings.connect(instructions)
+        Ok(ModelProfile {
+            settings,
+            instructions,
+        })
     }
 
     pub(super) fn triage(&mut self) -> Result<Option<Classifier>, Failure> {
         self.triage.take().map(TriageSettings::connect).transpose()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ModelProfile {
+    settings: ModelSettings,
+    instructions: String,
+}
+
+impl ModelProfile {
+    pub(crate) fn connect(&self, model: Option<&str>) -> Result<Box<dyn Provider + Send>, Failure> {
+        let mut settings = self.settings.clone();
+        if let Some(model) = model {
+            model.clone_into(&mut settings.model);
+        }
+        settings.connect(&self.instructions)
+    }
+
+    pub(crate) fn chatgpt_account(&self) -> Option<&str> {
+        matches!(self.settings.provider, Backend::Chatgpt)
+            .then(|| self.settings.account.as_deref().unwrap_or("default"))
     }
 }
 

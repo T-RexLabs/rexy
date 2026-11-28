@@ -5,7 +5,7 @@ use crate::workspace::Workspace;
 use clap::{Parser, Subcommand};
 use harness_runtime::model::{self, triage::Classifier, Provider};
 use rexy_protocol::{ServerInfo, VERSION};
-pub(crate) use settings::MemoryPolicy;
+pub(crate) use settings::{MemoryPolicy, ModelProfile};
 use setup::Issue;
 pub(crate) use setup::{configure, setup_models, startup_failure};
 use sha2::{Digest, Sha256};
@@ -64,6 +64,7 @@ pub(crate) struct Config {
     pub(crate) info: ServerInfo,
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) provider: Box<dyn Provider + Send>,
+    pub(crate) model_profile: Option<ModelProfile>,
     pub(crate) triage: Option<Classifier>,
     pub(crate) memory_path: PathBuf,
     pub(crate) memory_scope: String,
@@ -97,12 +98,12 @@ impl Args {
             .memory()
             .map_err(|error| Issue::repair(error.as_ref()))?;
         let extension_settings = settings.extensions();
-        let account = (!self.offline).then(|| settings.chatgpt_label()).flatten();
-        let (provider, triage): (Box<dyn Provider + Send>, _) = if self.offline {
+        let (provider, triage, model_profile): (Box<dyn Provider + Send>, _, _) = if self.offline {
             (
                 Box::new(Offline(Duration::from_millis(
                     self.offline_delay_ms.unwrap_or_default(),
                 ))),
+                None,
                 None,
             )
         } else {
@@ -113,13 +114,19 @@ impl Args {
             let triage = settings
                 .triage()
                 .map_err(|error| Issue::repair(error.as_ref()))?;
-            let provider = settings
-                .provider(self.model)
+            let profile = settings
+                .model_profile(self.model)
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
-            (provider, triage)
+            let provider = profile
+                .connect(None)
+                .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
+            (provider, triage, Some(profile))
         };
         let mut model = provider.selection().model;
-        if let Some(account) = account {
+        if let Some(account) = model_profile
+            .as_ref()
+            .and_then(ModelProfile::chatgpt_account)
+        {
             use std::fmt::Write as _;
             write!(model, " (ChatGPT: {account})")?;
         }
@@ -149,6 +156,7 @@ impl Args {
             info,
             run_budget_ms: self.offline_run_budget_ms,
             provider,
+            model_profile,
             triage,
             memory_path,
             memory_scope,

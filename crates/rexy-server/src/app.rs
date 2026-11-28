@@ -1,5 +1,6 @@
 use crate::{
-    commands::Commands, edits::Edits, extensions::Registry, shares::Shares, workspace::Workspace,
+    commands::Commands, edits::Edits, extensions::Registry, models, shares::Shares,
+    workspace::Workspace,
 };
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
@@ -65,6 +66,21 @@ pub(crate) struct WorkspaceContext {
     pub(crate) files: Arc<Workspace>,
     pub(crate) extensions: Arc<Registry>,
     pub(crate) shares: Shares,
+    pub(crate) models: models::State,
+}
+
+enum ReplyWork {
+    Value(Value),
+    Catalog(models::Catalog),
+}
+
+impl ReplyWork {
+    fn resolve(self) -> Result<Value, RemoteError> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Catalog(catalog) => encode(catalog.resolve()),
+        }
+    }
 }
 
 impl Server {
@@ -107,7 +123,7 @@ impl Server {
                 },
                 Err(_) => (None, Err(rpc_error(-32700, "Invalid JSON"))),
             };
-            let body = match result {
+            let body = match result.and_then(ReplyWork::resolve) {
                 Ok(result) => ReplyBody::Success { result },
                 Err(error) => ReplyBody::Failure { error },
             };
@@ -123,7 +139,11 @@ impl Server {
         Ok(())
     }
 
-    fn request(&mut self, request: &Request, initialized: &mut bool) -> Result<Value, RemoteError> {
+    fn request(
+        &mut self,
+        request: &Request,
+        initialized: &mut bool,
+    ) -> Result<ReplyWork, RemoteError> {
         if request.jsonrpc != JSON_RPC {
             return Err(rpc_error(-32600, "Use JSON-RPC 2.0"));
         }
@@ -148,12 +168,21 @@ impl Server {
                 return Err(rpc_error(-32001, "Rexy protocol version is incompatible"));
             }
             *initialized = true;
-            return encode(&self.info);
+            return encode(&self.info).map(ReplyWork::Value);
         }
         if !*initialized {
             return Err(rpc_error(-32001, "Initialize the Rexy protocol first"));
         }
-        self.dispatch(call)
+        if let Call::ModelCatalog { session } = call {
+            self.require_owner(&session)?;
+            return self
+                .workspace
+                .models
+                .catalog(&self.store, &session)
+                .map(ReplyWork::Catalog)
+                .map_err(|error| store_error(&error));
+        }
+        self.dispatch(call).map(ReplyWork::Value)
     }
 
     fn dispatch(&mut self, call: Call) -> Result<Value, RemoteError> {
@@ -215,7 +244,16 @@ impl Server {
                 workspace,
                 enabled,
             } => self.memory_share(&key, &workspace, enabled),
-            Call::Initialize { .. } => Err(rpc_error(-32600, "Invalid session method")),
+            Call::ModelSelect { session, model } => {
+                self.require_owner(&session)?;
+                self.workspace
+                    .models
+                    .select(&mut self.store, &session, &model)?;
+                Ok(json!({ "model": model }))
+            }
+            Call::Initialize { .. } | Call::ModelCatalog { .. } => {
+                Err(rpc_error(-32600, "Invalid session method"))
+            }
         }
     }
 
@@ -609,6 +647,11 @@ impl Server {
             .list(session)
             .map_err(|error| command_error(&error))?;
         encode(EventPage {
+            model: self
+                .workspace
+                .models
+                .selected(&self.store, session)
+                .map_err(|error| store_error(&error))?,
             through,
             more,
             paused,
@@ -719,14 +762,14 @@ fn encode(value: impl Serialize) -> Result<Value, RemoteError> {
     serde_json::to_value(value).map_err(|_| rpc_error(-32603, "Could not encode response"))
 }
 
-fn rpc_error(code: i32, message: &str) -> RemoteError {
+pub(crate) fn rpc_error(code: i32, message: &str) -> RemoteError {
     RemoteError {
         code,
         message: message.into(),
     }
 }
 
-fn store_error(error: &Error) -> RemoteError {
+pub(crate) fn store_error(error: &Error) -> RemoteError {
     match error {
         Error::GoalUnavailable => rpc_error(-32002, "Session is unavailable"),
         Error::IdempotencyConflict => rpc_error(-32003, "Message ID already has different content"),

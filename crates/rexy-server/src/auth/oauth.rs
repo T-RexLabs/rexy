@@ -279,12 +279,16 @@ pub(super) fn revoke(agent: &ureq::Agent, client: &str, refresh: &str) -> bool {
     false
 }
 
-pub(super) fn models(agent: &ureq::Agent, token: &str) -> Result<Vec<Model>, Failure> {
+pub(super) fn models(
+    agent: &ureq::Agent,
+    token: &str,
+    timeout: Duration,
+) -> Result<Vec<Model>, Failure> {
     let response = agent
         .get("https://api.openai.com/v1/models")
         .set("Authorization", &format!("Bearer {token}"))
         .set("Accept", "application/json")
-        .timeout(HTTP_TIMEOUT)
+        .timeout(timeout.min(HTTP_TIMEOUT))
         .call()
         .map_err(|error| match error {
             ureq::Error::Status(status, _) => {

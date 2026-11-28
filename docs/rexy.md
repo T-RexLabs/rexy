@@ -85,8 +85,9 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Enter | Send the message. |
 | Alt+Enter | Insert a line break. |
 | Page Up or Page Down | Scroll the transcript. |
-| Ctrl+P | Open the command palette. |
-| Tab | Complete a slash command. |
+| `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
+| Ctrl+P | Open or close the searchable command palette. |
+| Tab | Fill in the selected slash command. |
 | Ctrl+S | Open the session picker. |
 | F1 | Show the workspace, model, and sandbox status. |
 | F2 | Open command requests and their results. |
@@ -98,6 +99,8 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 The server keeps a separate database for each canonical workspace path. The default state directory is `$XDG_STATE_HOME/rexy` when that variable names an absolute path on Unix. Otherwise, it is `~/Library/Application Support/Rexy` on macOS, `~/.local/state/rexy` on Linux, and `%LOCALAPPDATA%\Rexy` on Windows. Use `--state-dir PATH` to select a different location.
 
 Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy connects to the new server before releasing the old connection. The new server loads user settings. To allow a project's `.rexy/config.lua`, start Rexy for that directory with `--workspace-config`. In attached mode, use `/attach ENDPOINT` to connect to another running workspace server.
+
+Use `/models` or select `/models` in the command palette. Pick a model from the signed-in ChatGPT catalog, or enter an exact model ID for the configured provider. The change applies to the next turn and stays with this session. Finish any current turn before switching. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
 
 Use `/tag NAME` and `/untag NAME` to label the current session. Ctrl+S shows its tags in the session picker. Each workspace stores its own tags.
 

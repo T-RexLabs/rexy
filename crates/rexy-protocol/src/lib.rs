@@ -35,6 +35,19 @@ pub struct ChatGptModel {
     pub label: String,
 }
 
+/// Models available to a local session under the configured provider.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ModelChoices {
+    /// Currently selected model identifier.
+    pub current: String,
+    /// Available catalog entries.
+    pub models: Vec<ChatGptModel>,
+    /// Whether the session permits a model change.
+    pub selectable: bool,
+    /// Additional information about availability.
+    pub notice: Option<String>,
+}
+
 /// One client request. IDs correlate replies within a connection.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +122,20 @@ pub enum Call {
     Open {
         /// Stable session ID.
         session: String,
+    },
+    /// List models and the selection for a session.
+    #[serde(rename = "model.catalog")]
+    ModelCatalog {
+        /// Session owned in this workspace.
+        session: String,
+    },
+    /// Select the model for the next turn in an idle session.
+    #[serde(rename = "model.select")]
+    ModelSelect {
+        /// Session owned in this workspace.
+        session: String,
+        /// Exact provider model identifier.
+        model: String,
     },
     /// Admit a user message once by its stable ID.
     #[serde(rename = "session.send")]
@@ -353,6 +380,9 @@ pub struct SandboxInfo {
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Current model identifier for the session, when supplied by the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// Cursor to use on the next request.
     pub through: i64,
     /// Whether the client should request the next page immediately.

@@ -4,12 +4,14 @@ use crate::{
     composer::Composer,
     connection::{Connection, Notice},
     edits::{Action as EditAction, Edits},
+    models,
     references::{self, Target},
     ui::{State, Ui},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rexy_protocol::{
-    Call, EventItem, EventPage, Reference, ServerInfo, SessionSummary, ToolOutcome, VERSION,
+    Call, EventItem, EventPage, ModelChoices, Reference, ServerInfo, SessionSummary, ToolOutcome,
+    VERSION,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write as _, io, path::PathBuf};
@@ -31,6 +33,9 @@ pub(crate) struct App {
     pub(crate) scroll: usize,
     pub(crate) picker: Option<Picker>,
     pub(crate) palette: Option<Palette>,
+    pub(crate) slash: Option<usize>,
+    pub(crate) models: Option<models::Picker>,
+    pub(crate) current_model: Option<String>,
     pub(crate) references: Option<references::Picker>,
     pub(crate) switch: Option<Switch>,
     reference_target: Option<Target>,
@@ -51,6 +56,8 @@ enum Unanswered {
     History,
     Open,
     List,
+    ModelCatalog,
+    ModelSelect,
     Send,
 }
 
@@ -124,6 +131,9 @@ impl App {
             scroll: 0,
             picker: None,
             palette: None,
+            slash: None,
+            models: None,
+            current_model: None,
             references: None,
             switch: None,
             reference_target: None,
@@ -162,6 +172,8 @@ impl App {
         self.show_workspace = false;
         self.picker = None;
         self.palette = None;
+        self.slash = None;
+        self.models = None;
         self.references = None;
         self.reference_target = None;
     }
@@ -204,6 +216,18 @@ impl App {
                     Call::EditDecide { .. } => self.edits.deciding = false,
                     Call::Send { .. } => {
                         self.unanswered.remove(&Unanswered::Send);
+                    }
+                    Call::ModelCatalog { .. } => {
+                        self.unanswered.remove(&Unanswered::ModelCatalog);
+                        self.models = None;
+                    }
+                    Call::ModelSelect { .. } => {
+                        self.unanswered.remove(&Unanswered::ModelSelect);
+                        if let Some(picker) = &mut self.models {
+                            picker.saving = false;
+                            picker.failure = Some(error.message);
+                            return Ok(());
+                        }
                     }
                     Call::References { .. } => self.reference_target = None,
                     Call::Initialize { .. } => {
@@ -260,6 +284,23 @@ impl App {
                 self.reference_reply(&prefix, serde_json::from_value(result)?);
             }
             Call::Open { session } => self.open_reply(session, connection)?,
+            Call::ModelCatalog { session } => {
+                self.unanswered.remove(&Unanswered::ModelCatalog);
+                let choices: ModelChoices = serde_json::from_value(result)?;
+                if self.session.as_ref() == Some(&session) {
+                    if let Some(picker) = self.models.as_mut() {
+                        picker.load(choices);
+                    }
+                }
+            }
+            Call::ModelSelect { session, model } => {
+                self.unanswered.remove(&Unanswered::ModelSelect);
+                if self.session.as_ref() == Some(&session) {
+                    self.current_model = Some(model.clone());
+                    self.models = None;
+                    self.local_notice(format!("Model changed to {model}."));
+                }
+            }
             Call::Send { .. } => {
                 self.unanswered.remove(&Unanswered::Send);
                 self.composer = Composer::default();
@@ -398,6 +439,8 @@ impl App {
 
     fn open_reply(&mut self, session: String, connection: &Connection) -> io::Result<()> {
         self.session = Some(session);
+        self.current_model = None;
+        self.models = None;
         self.cursor = 0;
         self.transcript.clear();
         self.references = None;
@@ -544,6 +587,7 @@ impl App {
     }
 
     fn events(&mut self, page: EventPage, connection: &Connection) -> io::Result<()> {
+        self.current_model = page.model;
         self.edits.update(page.edits);
         let action = self.commands.update(page.commands);
         self.command_action(action, connection)?;
@@ -628,9 +672,17 @@ impl App {
     pub(crate) fn input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
         match input {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
+            Input::Paste(text) if self.palette.is_some() || self.models.is_some() => {
+                if let Some(palette) = &mut self.palette {
+                    actions::filter_text(&mut palette.query, &text, 128);
+                    palette.position = 0;
+                } else if let Some(picker) = &mut self.models {
+                    picker.insert(&text);
+                }
+                Ok(false)
+            }
             Input::Paste(text)
                 if self.picker.is_none()
-                    && self.palette.is_none()
                     && self.references.is_none()
                     && !self.show_workspace
                     && !self.commands.visible
@@ -679,8 +731,17 @@ impl App {
             }
         } else if self.picker.is_some() {
             self.picker_key(key.code, connection)?;
-        } else if self.palette.is_some() {
+        } else if self.models.is_some() {
             if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                self.model_key(key.code, connection)?;
+            }
+        } else if self.palette.is_some() {
+            if key.code == KeyCode::Char('p') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                self.palette = None;
+            } else if !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             {
@@ -759,7 +820,10 @@ impl App {
             return Ok(());
         }
         match key {
-            KeyCode::Char('p') => self.palette = Some(Palette::default()),
+            KeyCode::Char('p') => {
+                self.slash = None;
+                self.palette = Some(Palette::default());
+            }
             KeyCode::Char('s') => {
                 self.run_builtin("sessions", "", connection)?;
             }
@@ -799,8 +863,8 @@ impl App {
                 })?;
                 self.reference_target = Some(target);
             }
-        } else {
-            self.complete_slash();
+        } else if actions::slash_prefix(&self.composer.text).is_some() {
+            self.slash = Some(0);
         }
         Ok(())
     }
@@ -817,11 +881,7 @@ impl App {
                     return Ok(());
                 };
                 self.palette = None;
-                if entry.takes_arguments {
-                    self.complete_command(&entry.name);
-                } else {
-                    self.run_local(&entry.name, "", connection)?;
-                }
+                self.activate_entry(entry, connection)?;
             }
             _ => palette.key(key, &entries),
         }
@@ -833,32 +893,93 @@ impl App {
         self.insert(&format!("/{name} "));
     }
 
-    fn complete_slash(&mut self) {
-        let Some(prefix) = self.composer.text.strip_prefix('/') else {
-            return;
+    fn activate_entry(
+        &mut self,
+        entry: &actions::Entry,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        if entry.takes_arguments {
+            self.complete_command(&entry.name);
+            Ok(false)
+        } else {
+            self.run_local(&entry.name, "", connection)
+        }
+    }
+
+    fn slash_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<bool> {
+        let (Some(position), Some(prefix)) =
+            (self.slash, actions::slash_prefix(&self.composer.text))
+        else {
+            return Ok(false);
         };
-        if prefix.contains(char::is_whitespace) || self.composer.cursor != self.composer.text.len()
-        {
-            return;
-        }
         let entries = self.ui.entries();
-        if entries.iter().any(|entry| entry.name == prefix) {
-            self.complete_command(prefix.to_owned().as_str());
-            return;
-        }
-        let mut matches = entries
-            .iter()
-            .filter(|entry| entry.name.starts_with(prefix));
-        if let Some(first) = matches.next() {
-            if matches.next().is_none() {
-                self.complete_command(&first.name);
-            } else {
-                self.palette = Some(Palette {
-                    query: prefix.into(),
-                    position: 0,
-                });
+        let matches = actions::slash_matches(prefix, &entries);
+        let handled = match key {
+            KeyCode::Esc => {
+                self.slash = None;
+                true
             }
+            KeyCode::Up => {
+                self.slash = Some(position.saturating_sub(1));
+                true
+            }
+            KeyCode::Down => {
+                self.slash = Some((position + 1).min(matches.len().saturating_sub(1)));
+                true
+            }
+            KeyCode::Tab | KeyCode::Enter if !matches.is_empty() => {
+                let entry = matches[position.min(matches.len() - 1)];
+                self.slash = None;
+                if key == KeyCode::Tab {
+                    self.complete_command(&entry.name);
+                } else if self.activate_entry(entry, connection)? {
+                    self.composer = Composer::default();
+                }
+                true
+            }
+            KeyCode::Enter if prefix.is_empty() => true,
+            _ => false,
+        };
+        Ok(handled)
+    }
+
+    fn show_models(&mut self, connection: &Connection) -> io::Result<()> {
+        if let Some(session) = self.session.clone() {
+            if !self.unanswered.contains(&Unanswered::ModelCatalog)
+                && !self.unanswered.contains(&Unanswered::ModelSelect)
+            {
+                connection.send(Call::ModelCatalog { session })?;
+                self.unanswered.insert(Unanswered::ModelCatalog);
+            }
+            self.models = Some(models::Picker::default());
+        } else {
+            self.error = Some("Open a session to choose a model.".into());
         }
+        Ok(())
+    }
+
+    fn model_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
+        let (Some(picker), Some(session)) = (&mut self.models, &self.session) else {
+            return Ok(());
+        };
+        if picker.saving {
+            return Ok(());
+        }
+        match key {
+            KeyCode::Esc => self.models = None,
+            KeyCode::Enter => {
+                if let Some(model) = picker.selection() {
+                    connection.send(Call::ModelSelect {
+                        session: session.clone(),
+                        model,
+                    })?;
+                    self.unanswered.insert(Unanswered::ModelSelect);
+                    picker.saving = true;
+                }
+            }
+            _ => picker.key(key),
+        }
+        Ok(())
     }
 
     fn run_local(
@@ -895,6 +1016,7 @@ impl App {
         };
         self.error = None;
         match command.action {
+            Action::Models => self.show_models(connection)?,
             Action::Sessions => {
                 if !self.unanswered.contains(&Unanswered::List)
                     && !self.unanswered.contains(&Unanswered::Send)
@@ -1015,7 +1137,10 @@ impl App {
         self.ui.update(State {
             workspace: self.info.as_ref().map(|info| info.workspace.clone()),
             session: self.session.clone(),
-            model: self.info.as_ref().map(|info| info.model.clone()),
+            model: self
+                .current_model
+                .clone()
+                .or_else(|| self.info.as_ref().map(|info| info.model.clone())),
             phase: self.phase.label().into(),
             transcript_lines: self.transcript.len(),
             columns,
@@ -1048,6 +1173,14 @@ impl App {
     }
 
     fn editor_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        if !key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+            && !self.unanswered.contains(&Unanswered::Send)
+            && self.slash_key(key.code, connection)?
+        {
+            return Ok(());
+        }
         match key.code {
             KeyCode::F(1) if self.info.is_some() => self.show_workspace = true,
             KeyCode::F(2) if self.session.is_some() => self.commands.open(),
@@ -1071,35 +1204,50 @@ impl App {
             KeyCode::Right => self.composer.right(),
             KeyCode::Home => self.composer.home(),
             KeyCode::End => self.composer.end(),
-            KeyCode::Backspace => self.composer.backspace(),
-            KeyCode::Delete => self.composer.delete(),
+            KeyCode::Backspace => {
+                self.composer.backspace();
+                self.refresh_slash();
+            }
+            KeyCode::Delete => {
+                self.composer.delete();
+                self.refresh_slash();
+            }
             _ => {}
         }
         Ok(())
     }
 
     fn insert(&mut self, text: &str) {
-        if !self.composer.insert(&clean(text)) {
+        if self.composer.insert(&clean(text)) {
+            self.refresh_slash();
+        } else {
             self.error = Some("Message limit is 4 KiB".into());
         }
+    }
+
+    fn refresh_slash(&mut self) {
+        self.slash = actions::slash_prefix(&self.composer.text).map(|_| 0);
     }
 
     fn send(&mut self, connection: &Connection) -> io::Result<()> {
         if self.phase == Phase::Disconnected
             || self.unanswered.contains(&Unanswered::Open)
-            || self.replaying
             || self.composer.text.trim().is_empty()
         {
             return Ok(());
         }
-        if let Some(command) = self.composer.text.trim().strip_prefix('/') {
-            let input = command.to_owned();
-            let (command, arguments) = input
-                .split_once(char::is_whitespace)
-                .unwrap_or((&input, ""));
-            if self.run_local(command, arguments.trim(), connection)? {
+        let input = self.composer.text.trim();
+        let (command, arguments) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+        if let Some(name) = actions::slash_prefix(command).filter(|name| !name.is_empty()) {
+            let name = name.to_ascii_lowercase();
+            let arguments = arguments.trim().to_owned();
+            if self.run_local(&name, &arguments, connection)? {
+                self.slash = None;
                 self.composer = Composer::default();
             }
+            return Ok(());
+        }
+        if self.replaying {
             return Ok(());
         }
         if let Some(session) = &self.session {

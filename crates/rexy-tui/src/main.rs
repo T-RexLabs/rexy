@@ -7,6 +7,7 @@ mod commands;
 mod composer;
 mod connection;
 mod edits;
+mod models;
 mod references;
 mod setup;
 mod ui;
