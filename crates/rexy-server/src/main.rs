@@ -184,6 +184,7 @@ fn serve_workspace(
             models,
             goals,
             improvements,
+            local_improvement_review: config.listen.is_none(),
         },
     )));
     let result = transport.serve(&server, &stop);

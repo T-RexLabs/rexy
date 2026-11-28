@@ -117,6 +117,8 @@ fn qualify(sandbox: &SandboxInfo, checks: &mut Vec<&'static str>) -> io::Result<
     }
 }
 
+pub(crate) const COMMAND_EXIT_ERROR: &str = "Command exited with an error.";
+
 pub(crate) fn run_approved(
     snapshot: &crate::workspace::Snapshot,
     command: &rexy_protocol::CommandSummary,
@@ -157,7 +159,7 @@ pub(crate) fn run_approved(
             Termination::Exited if output.is_success() => {
                 (CommandState::Succeeded, "Command completed.")
             }
-            Termination::Exited => (CommandState::Failed, "Command exited with an error."),
+            Termination::Exited => (CommandState::Failed, COMMAND_EXIT_ERROR),
             Termination::Cancelled => (CommandState::Cancelled, "Command cancelled."),
             Termination::TimedOut => (CommandState::Failed, "Command exceeded its time limit."),
             Termination::OutputLimit => {

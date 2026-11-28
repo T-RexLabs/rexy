@@ -207,6 +207,14 @@ impl Improvements {
         let mut connection = connect(&path)?;
         connection.execute_batch(SCHEMA)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_suggestion: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('drafts') WHERE name = 'suggestion')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_suggestion {
+            tx.execute_batch("ALTER TABLE drafts ADD COLUMN suggestion INTEGER;")?;
+        }
         if active(&tx).optional()?.is_none() {
             let initial = Guidance {
                 instructions: settings.conversation.instructions().to_owned(),
@@ -278,6 +286,35 @@ impl Improvements {
             .map_err(|error| rpc_error(-32002, &error.to_string()))
     }
 
+    pub(crate) fn setup_needed(&self) -> Option<&str> {
+        self.settings.management.as_ref().err().map(String::as_str)
+    }
+
+    pub(crate) fn suggestion_review(
+        &self,
+        id: i64,
+    ) -> Result<(Option<Value>, Option<Value>), Failure> {
+        let draft = self
+            .connection
+            .query_row(
+                "SELECT id FROM drafts WHERE suggestion = ?1 ORDER BY id DESC LIMIT 1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let Some(id) = draft else {
+            return Ok((None, None));
+        };
+        let draft = self.draft_status(id)?;
+        let trial = self.connection.query_row(
+            "SELECT trials.id, trials.candidate, trials.status, trials.report, trials.failure
+             FROM trials JOIN drafts ON trials.candidate = drafts.revision AND trials.baseline = drafts.base
+             WHERE drafts.id = ?1 ORDER BY trials.id DESC LIMIT 1",
+            [id], read_trial,
+        ).optional()?;
+        Ok((Some(draft), trial))
+    }
+
     fn operate(&mut self, model: &str, request: ImprovementCall) -> Result<Value, Failure> {
         if self
             .running
@@ -290,7 +327,12 @@ impl Improvements {
         }
         match request {
             ImprovementCall::List => self.list(),
-            ImprovementCall::Draft { description } => self.start_draft(model, &description),
+            ImprovementCall::Draft { description } => self.start_draft(model, &description, None),
+            ImprovementCall::ReviewSuggestion { .. }
+            | ImprovementCall::DismissSuggestion { .. }
+            | ImprovementCall::DraftSuggestion { .. } => {
+                Err("Review the workspace suggestion first".into())
+            }
             ImprovementCall::DraftStatus { id } => self.draft_status(id),
             ImprovementCall::SealDraft { id, revision } => self.seal_draft(id, &revision),
             ImprovementCall::Inspect { revision } => self.inspect(&revision),
@@ -343,12 +385,9 @@ impl Improvements {
         let mut trials = self.connection.prepare(
             "SELECT id, candidate, status, report, failure FROM trials ORDER BY id DESC LIMIT 8",
         )?;
-        let results = trials.query_map([], |row| {
-            let report: Option<String> = row.get(3)?;
-            Ok(json!({ "id": row.get::<_, i64>(0)?, "candidate": row.get::<_, String>(1)?,
-                "status": row.get::<_, String>(2)?, "results": report.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
-                "reason": row.get::<_, Option<String>>(4)? }))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let results = trials
+            .query_map([], read_trial)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut staged = self
             .connection
             .prepare("SELECT digest, description FROM revisions ORDER BY rowid DESC LIMIT 8")?;
@@ -576,6 +615,15 @@ impl Drop for Improvements {
     }
 }
 
+fn read_trial(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let report: Option<String> = row.get(3)?;
+    Ok(
+        json!({ "id": row.get::<_, i64>(0)?, "candidate": row.get::<_, String>(1)?,
+        "status": row.get::<_, String>(2)?, "results": report.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
+        "reason": row.get::<_, Option<String>>(4)? }),
+    )
+}
+
 impl Evaluation {
     fn open(path: PathBuf) -> Result<Self, Failure> {
         let id = digest(&bounded_read(&path, MAX_GUIDANCE_BYTES)?);
@@ -600,7 +648,7 @@ impl Management {
             return Err("Workspace improvement trials require a supported file checker".into());
         }
         let fixtures = trusted_path("REXY_IMPROVEMENT_SUITE", workspace)?
-            .ok_or("Set REXY_IMPROVEMENT_SUITE to enable improvements")?;
+            .ok_or("Set REXY_IMPROVEMENT_SUITE to draft and evaluate guidance changes")?;
         let registry = trusted_path("REXY_GOAL_REGISTRY", workspace)?
             .ok_or("Install the workspace file contract before enabling improvements")?;
         let evaluation = trusted_path("REXY_EVALUATION_CONFIG", workspace)?

@@ -14,8 +14,8 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rexy_protocol::{
-    Call, EventItem, EventPage, Generation, ModelChoices, Reference, ServerInfo, SessionSummary,
-    VERSION,
+    Call, EventItem, EventPage, Generation, ImprovementCall, ModelChoices, Reference, ServerInfo,
+    SessionSummary, VERSION,
 };
 use serde_json::Value;
 use std::{
@@ -71,6 +71,7 @@ pub(crate) struct App {
     pub(crate) commands: CommandPanel,
     pub(crate) edits: Edits,
     pub(crate) activity: Activity,
+    pub(crate) improvement_suggestion: Option<i64>,
     requested_session: Option<String>,
     cursor: i64,
     pub(crate) replaying: bool,
@@ -114,6 +115,7 @@ pub(crate) struct ResultView {
     pub(crate) text: String,
     pub(crate) scroll: u16,
     pub(crate) shares: Vec<rexy_protocol::SessionShare>,
+    pub(crate) suggestion: Option<crate::improvements::SuggestionReview>,
 }
 
 #[derive(Default)]
@@ -285,6 +287,7 @@ impl App {
             switch: None,
             reference_target: None,
             activity: Activity::new(ui.tools, ui.activity_notices),
+            improvement_suggestion: None,
             ui,
             show_workspace: false,
             commands: CommandPanel::default(),
@@ -363,9 +366,9 @@ impl App {
 
     fn handle_notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
         match notice {
-            Notice::Reply(Call::Improvement { session, .. }, result) => {
+            Notice::Reply(Call::Improvement { session, request }, result) => {
                 if self.session.as_ref() == Some(&session) {
-                    self.show_result("Improvements", crate::improvements::result(&result)?);
+                    self.improvement_reply(&request, &result, connection)?;
                 }
                 Ok(())
             }
@@ -633,13 +636,6 @@ impl App {
     }
 
     fn improvements(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
-        let Some(session) = self.session.clone() else {
-            return Ok(false);
-        };
-        if self.mode == ConnectionMode::Attached {
-            self.error = Some("Open Rexy locally to manage improvements.".into());
-            return Ok(false);
-        }
         let request = match crate::improvements::request(arguments) {
             Ok(request) => request,
             Err(reason) => {
@@ -647,8 +643,61 @@ impl App {
                 return Ok(false);
             }
         };
+        self.request_improvement(request, connection)
+    }
+
+    fn request_improvement(
+        &mut self,
+        request: ImprovementCall,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let Some(session) = self.session.clone() else {
+            return Ok(false);
+        };
+        if self.mode == ConnectionMode::Attached {
+            self.error = Some("Open Rexy locally to manage improvements.".into());
+            return Ok(false);
+        }
         connection.send(Call::Improvement { session, request })?;
         Ok(true)
+    }
+
+    fn improvement_reply(
+        &mut self,
+        request: &ImprovementCall,
+        value: &Value,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        self.error = None;
+        if let ImprovementCall::DismissSuggestion { id } = request {
+            if self.improvement_suggestion == Some(*id) {
+                self.improvement_suggestion = None;
+            }
+            self.result = None;
+            return self.refresh(connection);
+        }
+        if value["suggestion"].is_object() {
+            let (text, suggestion) = crate::improvements::suggestion_review(value)?;
+            let scroll = self
+                .result
+                .as_ref()
+                .filter(|view| {
+                    view.suggestion
+                        .as_ref()
+                        .is_some_and(|previous| previous.id == suggestion.id)
+                })
+                .map_or(0, |view| view.scroll);
+            self.result = Some(ResultView {
+                title: "Improvement suggestion",
+                text,
+                scroll,
+                shares: Vec::new(),
+                suggestion: Some(suggestion),
+            });
+        } else {
+            self.show_result("Improvements", crate::improvements::result(value)?);
+        }
+        Ok(())
     }
 
     fn send_reply(&mut self, reply: &Value, connection: &Connection) -> io::Result<()> {
@@ -767,6 +816,7 @@ impl App {
                     text: "No transcripts shared with this workspace.".into(),
                     scroll: 0,
                     shares,
+                    suggestion: None,
                 });
                 return Ok(());
             }
@@ -1038,6 +1088,7 @@ impl App {
         self.title = page.title;
         if !page.more {
             self.activity.observe_edits(&page.edits);
+            self.improvement_suggestion = page.improvement_suggestion;
         }
         self.edits.update(page.edits);
         let action = self.commands.update(page.commands);
@@ -1357,6 +1408,22 @@ impl App {
         let Some(result) = &mut self.result else {
             return Ok(());
         };
+        if let Some(suggestion) = &result.suggestion {
+            let id = suggestion.id;
+            let request = match key.code {
+                KeyCode::Char('d' | 'D') => Some(ImprovementCall::DismissSuggestion { id }),
+                KeyCode::Char('r' | 'R') | KeyCode::F(6) => {
+                    Some(ImprovementCall::ReviewSuggestion { id })
+                }
+                KeyCode::Enter if suggestion.can_draft => {
+                    Some(ImprovementCall::DraftSuggestion { id })
+                }
+                _ => None,
+            };
+            if let Some(request) = request {
+                return self.request_improvement(request, connection).map(|_| ());
+            }
+        }
         match key.code {
             KeyCode::Esc => self.result = self.return_result.take(),
             KeyCode::Enter => {
@@ -2284,6 +2351,11 @@ impl App {
             KeyCode::F(1) if self.info.is_some() => self.show_workspace = true,
             KeyCode::F(2) if self.session.is_some() => self.commands.open(),
             KeyCode::F(3) if self.session.is_some() => self.edits.open(),
+            KeyCode::F(6) if self.improvement_suggestion.is_some() => {
+                if let Some(id) = self.improvement_suggestion {
+                    self.request_improvement(ImprovementCall::ReviewSuggestion { id }, connection)?;
+                }
+            }
             KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::ALT => {
                 self.navigate_turn(key.code == KeyCode::Down);
             }
@@ -2427,6 +2499,7 @@ impl App {
             text,
             scroll: 0,
             shares: Vec::new(),
+            suggestion: None,
         });
     }
 }

@@ -22,6 +22,20 @@ CREATE TABLE IF NOT EXISTS commands (
 
 CREATE INDEX IF NOT EXISTS commands_by_session ON commands(session, id);
 CREATE INDEX IF NOT EXISTS due_commands ON commands(id) WHERE state = 'approved';
+CREATE INDEX IF NOT EXISTS completed_commands ON commands(argv, directory, policy, resolved_at DESC, id DESC)
+    WHERE state IN ('succeeded', 'failed');
+
+CREATE TABLE IF NOT EXISTS improvement_suggestions (
+    id INTEGER PRIMARY KEY REFERENCES commands(id),
+    first_command INTEGER NOT NULL REFERENCES commands(id),
+    second_command INTEGER NOT NULL REFERENCES commands(id),
+    argv TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    dismissed INTEGER NOT NULL DEFAULT 0 CHECK(dismissed IN (0,1)),
+    UNIQUE(argv, directory, policy)
+) STRICT;
+CREATE INDEX IF NOT EXISTS pending_suggestions ON improvement_suggestions(id) WHERE dismissed = 0;
 
 CREATE TRIGGER IF NOT EXISTS command_intent_immutable
 BEFORE UPDATE OF action, session, argv, directory, snapshot, policy ON commands

@@ -13,7 +13,7 @@ pub mod windows_local;
 pub use command::{CommandDecision, CommandOutput, CommandState, CommandSummary};
 pub use edit::{EditState, EditSummary};
 pub use goal::{FileExpectation, FileGoal, GoalCall, GoalReply};
-pub use improvement::{Guidance, ImprovementCall};
+pub use improvement::{Guidance, ImprovementCall, ImprovementSuggestion};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -458,6 +458,9 @@ pub struct SandboxInfo {
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Most recent pending improvement suggestion in the current workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub improvement_suggestion: Option<i64>,
     /// Optional activity projection for clients that show detailed progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ActivityPage>,

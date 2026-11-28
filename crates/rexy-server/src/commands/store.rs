@@ -1,4 +1,6 @@
-use rexy_protocol::{CommandDecision, CommandOutput, CommandState, CommandSummary};
+use rexy_protocol::{
+    CommandDecision, CommandOutput, CommandState, CommandSummary, ImprovementSuggestion,
+};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use std::{
     path::{Path, PathBuf},
@@ -202,14 +204,93 @@ impl Ledger {
         state: &str,
         output: &CommandOutput,
     ) -> rusqlite::Result<()> {
+        let failed_exit = state == "failed"
+            && output.detail == crate::sandbox::COMMAND_EXIT_ERROR
+            && output.exit_code.is_some_and(|code| code != 0);
         let output = serde_json::to_string(output)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
-        self.connection.execute(
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
             "UPDATE commands SET state = ?2, output = ?3, resolved_at = ?4 WHERE state = 'running' AND id = ?1",
             params![id, state, output, crate::now_ms()],
         )?;
-        Ok(())
+        if changed == 1 && failed_exit {
+            record_suggestion(&transaction, id)?;
+        }
+        transaction.commit()
     }
+
+    pub(super) fn pending_suggestion(&self) -> rusqlite::Result<Option<i64>> {
+        self.connection.query_row(
+            "SELECT id FROM improvement_suggestions WHERE dismissed = 0 ORDER BY id DESC LIMIT 1",
+            [], |row| row.get(0),
+        ).optional()
+    }
+
+    pub(super) fn suggestions(&self) -> rusqlite::Result<Vec<ImprovementSuggestion>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, argv, directory, first_command, second_command FROM improvement_suggestions
+             WHERE dismissed = 0 ORDER BY id DESC LIMIT 8",
+        )?;
+        let rows = statement.query_map([], read_suggestion)?;
+        rows.collect()
+    }
+
+    pub(super) fn suggestion(&self, id: i64) -> rusqlite::Result<Option<ImprovementSuggestion>> {
+        self.connection.query_row(
+            "SELECT id, argv, directory, first_command, second_command FROM improvement_suggestions
+             WHERE id = ?1 AND dismissed = 0",
+            [id], read_suggestion,
+        ).optional()
+    }
+
+    pub(super) fn dismiss_suggestion(&self, id: i64) -> rusqlite::Result<bool> {
+        let matched = self.connection.execute(
+            "UPDATE improvement_suggestions SET dismissed = 1 WHERE id = ?1",
+            [id],
+        )?;
+        Ok(matched != 0)
+    }
+}
+
+fn record_suggestion(connection: &Connection, id: i64) -> rusqlite::Result<()> {
+    // Keep the two preceding executions in order, before testing their outcomes.
+    connection.execute(
+        "WITH subject AS (
+             SELECT id, argv, directory, policy FROM commands WHERE id = ?1 AND edit_id IS NULL
+         ), previous AS (
+             SELECT commands.id, commands.state, commands.output, commands.resolved_at
+             FROM subject JOIN commands USING (argv, directory, policy)
+             WHERE commands.id <> ?1 AND commands.edit_id IS NULL
+               AND commands.state IN ('succeeded', 'failed')
+             ORDER BY commands.resolved_at DESC, commands.id DESC LIMIT 2
+         ), failures AS (
+             SELECT id, resolved_at FROM previous WHERE state = 'failed'
+               AND json_extract(output, '$.exit_code') <> 0
+               AND json_extract(output, '$.detail') = ?2
+         )
+         INSERT INTO improvement_suggestions (id, first_command, second_command, argv, directory, policy)
+         SELECT id,
+                (SELECT id FROM failures ORDER BY resolved_at DESC, id DESC LIMIT 1 OFFSET 1),
+                (SELECT id FROM failures ORDER BY resolved_at DESC, id DESC LIMIT 1),
+                argv, directory, policy
+         FROM subject WHERE (SELECT count(*) FROM failures) = 2
+         ON CONFLICT(argv, directory, policy) DO NOTHING",
+        params![id, crate::sandbox::COMMAND_EXIT_ERROR],
+    )?;
+    Ok(())
+}
+
+fn read_suggestion(row: &Row<'_>) -> rusqlite::Result<ImprovementSuggestion> {
+    let id = row.get(0)?;
+    Ok(ImprovementSuggestion {
+        id,
+        argv: read_json(row.get_ref(1)?.as_str()?, 1)?,
+        directory: row.get(2)?,
+        commands: [row.get(3)?, row.get(4)?, id],
+    })
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(text: &str, column: usize) -> rusqlite::Result<T> {
@@ -311,5 +392,74 @@ mod tests {
         );
         assert!(ledger.claim()?.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn repeated_exits_suggest_one_workspace_improvement() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let db = root.path().join("commands.sqlite3");
+        let mut ledger = Ledger::open(&db)?;
+        let failed = ("failed", Some(1), crate::sandbox::COMMAND_EXIT_ERROR);
+        let success = ("succeeded", Some(0), "Command completed.");
+        let timeout = ("failed", Some(1), "Command exceeded its time limit.");
+
+        for (number, outcome) in [failed, failed, success, failed, timeout, failed, failed]
+            .into_iter()
+            .enumerate()
+        {
+            run_command(&mut ledger, number, "make", outcome)?;
+            assert!(ledger.pending_suggestion()?.is_none());
+        }
+        run_command(&mut ledger, 7, "cargo", failed)?;
+        assert!(ledger.pending_suggestion()?.is_none());
+        let id = run_command(&mut ledger, 8, "make", failed)?;
+        let suggestion = ledger.suggestion(id)?.ok_or("missing suggestion")?;
+        assert_eq!(suggestion.commands, [6, 7, id]);
+        assert_eq!(ledger.pending_suggestion()?, Some(id));
+        assert!(Ledger::open(&root.path().join("another-workspace"))?
+            .suggestions()?
+            .is_empty());
+
+        drop(ledger);
+        let mut ledger = Ledger::open(&db)?;
+        assert_eq!(ledger.pending_suggestion()?, Some(id));
+        assert!(ledger.dismiss_suggestion(id)?);
+        assert!(ledger.dismiss_suggestion(id)?);
+        run_command(&mut ledger, 9, "make", failed)?;
+        assert!(ledger.pending_suggestion()?.is_none());
+        assert!(ledger.suggestion(id)?.is_none());
+        assert!(ledger.suggestions()?.is_empty());
+        Ok(())
+    }
+
+    fn run_command(
+        ledger: &mut Ledger,
+        number: usize,
+        executable: &str,
+        outcome: (&str, Option<i32>, &str),
+    ) -> Result<i64, crate::Failure> {
+        let session = if number % 2 == 0 { "one" } else { "two" };
+        let args = super::super::Arguments {
+            argv: vec![executable.into(), "test".into()],
+            directory: ".".into(),
+            edit_id: None,
+        };
+        let snap = "a".repeat(64);
+        let id = ledger
+            .request(&format!("tool-{number}"), session, &args, &snap)?
+            .ok_or("command not saved")?;
+        assert!(ledger.decide(session, id, &snap, CommandDecision::Approve)?);
+        assert_eq!(ledger.claim()?.ok_or("approval not claimed")?.id, id);
+        ledger.finish(
+            id,
+            outcome.0,
+            &CommandOutput {
+                exit_code: outcome.1,
+                detail: outcome.2.into(),
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        )?;
+        Ok(id)
     }
 }

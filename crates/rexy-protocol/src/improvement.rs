@@ -11,12 +11,40 @@ pub struct Guidance {
     pub skills: BTreeMap<String, String>,
 }
 
+/// A workspace guidance change suggested by observed command outcomes.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ImprovementSuggestion {
+    /// Durable number of the suggestion and newest command in its evidence.
+    pub id: i64,
+    /// Executable and arguments as approved for execution.
+    pub argv: Vec<String>,
+    /// Working directory shared by the observed executions.
+    pub directory: String,
+    /// Approved command IDs in order of completion.
+    pub commands: [i64; 3],
+}
+
 /// Operator actions for staging and evaluating workspace guidance.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImprovementCall {
     /// Read the active revision and recent trial results.
     List,
+    /// Read a detected issue and any linked draft and trial.
+    ReviewSuggestion {
+        /// Suggestion number.
+        id: i64,
+    },
+    /// Dismiss this issue for the workspace.
+    DismissSuggestion {
+        /// Suggestion number.
+        id: i64,
+    },
+    /// Request a guidance draft for a detected issue.
+    DraftSuggestion {
+        /// Suggestion number.
+        id: i64,
+    },
     /// Ask the current provider for an isolated guidance draft.
     Draft {
         /// Problem the draft should address.

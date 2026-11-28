@@ -56,6 +56,12 @@ Rexy keeps command requests in a separate SQLite ledger for each workspace and p
 
 One runner holds an operating system file lock for the workspace ledger. It marks a claim running, releases the database operation, and then stages and checks the workspace. It records an output only after the sandbox exits. The next lock holder settles abandoned claims as interrupted. Approved requests that were never claimed remain eligible.
 
+## Improvement suggestions
+
+The command runner records a suggestion with the third matching failed exit in the same workspace, working directory, and sandbox policy. It saves the three command IDs and the suggestion in the same transaction as the last command outcome. This rule uses the local command ledger and needs no evaluation suite or provider request. It reports the observed pattern as a possible guidance change. The operator can dismiss it or request a draft.
+
+The command ledger adds a suggestion table and indexes when it opens. Existing command records retain their IDs and can supply prior failures when the runner records a new outcome. The improvement database adds an optional suggestion ID to its drafts. Older drafts remain available with no suggestion link. Trials still require the approved contract, fixture suite, and explicit run request. Promotion still records the operator decision against a qualifying trial.
+
 ## Reviewed workspace edits
 
 Rexy persists the exact starting file and proposed contents as one edit. The client fetches a derived diff and sends the stored digest with its decision. Approval checks the starting bytes again, moves the current file into a private recovery directory, checks the moved original, and publishes the proposed file only if the live name is free.

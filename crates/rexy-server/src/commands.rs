@@ -5,7 +5,9 @@ mod tools;
 
 use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Gateway};
-use rexy_protocol::{CommandDecision, CommandOutput, CommandState, CommandSummary};
+use rexy_protocol::{
+    CommandDecision, CommandOutput, CommandState, CommandSummary, ImprovementSuggestion,
+};
 use serde::Deserialize;
 use std::{
     cell::Cell,
@@ -53,6 +55,22 @@ impl Commands {
 
     pub(crate) fn list(&self, session: &str) -> rusqlite::Result<Vec<CommandSummary>> {
         self.ledger.list(session)
+    }
+
+    pub(crate) fn pending_suggestion(&self) -> rusqlite::Result<Option<i64>> {
+        self.ledger.pending_suggestion()
+    }
+
+    pub(crate) fn suggestions(&self) -> rusqlite::Result<Vec<ImprovementSuggestion>> {
+        self.ledger.suggestions()
+    }
+
+    pub(crate) fn suggestion(&self, id: i64) -> rusqlite::Result<Option<ImprovementSuggestion>> {
+        self.ledger.suggestion(id)
+    }
+
+    pub(crate) fn dismiss_suggestion(&self, id: i64) -> rusqlite::Result<bool> {
+        self.ledger.dismiss_suggestion(id)
     }
 
     pub(crate) fn output(&self, session: &str, id: i64) -> rusqlite::Result<Option<CommandOutput>> {

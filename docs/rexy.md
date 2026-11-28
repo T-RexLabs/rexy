@@ -339,6 +339,10 @@ Rexy reads the file within the workspace and compares its SHA-256 digest with th
 
 ## Improve workspace instructions and skills
 
+Rexy shows **Improvement suggested** above the input box when the same approved command exits with an error three times in a row in the same working directory. The workspace command history supplies the evidence. Detection uses no model calls and needs no evaluation setup. Successful executions break the sequence. Commands against staged edits, timeouts, and cancellations do not count as failed exits.
+
+Press F6 to review the evidence and the suggested change. Press D to dismiss the suggestion for this workspace. Open **Improvements** from Ctrl+P to find other pending suggestions. When drafting is configured, press Enter in the review to draft a change. Press R to refresh the same suggestion and see its draft diff and the result of any trial you run for it. Drafting, trials, and promotion each start with an explicit action.
+
 Keep the workspace state directory, the approved file-check registry, and the evaluation suite outside the workspace. Set `REXY_IMPROVEMENT_SUITE` to the suite's absolute path when starting a local TUI. An optional `REXY_EVALUATION_CONFIG` points to a separate, operator-managed Rexy Lua configuration with a `conversation` provider and model. Without it, trials use the current session's provider and model.
 
 The suite defines a budget for each run and the initial and expected text of each fixture. The example expects an exact trailing newline.

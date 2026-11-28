@@ -1426,7 +1426,13 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     } else if app.show_workspace {
         "Esc Back"
     } else if let Some(result) = &app.result {
-        if result.shares.is_empty() {
+        if let Some(suggestion) = &result.suggestion {
+            if suggestion.can_draft {
+                "Enter Draft  D Dismiss  R Refresh  Esc Back"
+            } else {
+                "D Dismiss  R Refresh  Esc Back"
+            }
+        } else if result.shares.is_empty() {
             "↑↓ Scroll  Esc Back"
         } else {
             "↑↓ Move  Enter Open  Esc Back"
@@ -1635,6 +1641,9 @@ fn current_work(app: &App) -> Cow<'_, str> {
                 .any(|command| command.state == CommandState::Running) =>
         {
             "Running approved command".into()
+        }
+        Phase::Ready if app.improvement_suggestion.is_some() => {
+            "Improvement suggested · F6 Review".into()
         }
         Phase::Ready => "".into(),
         Phase::Running => app.activity.work_label().map_or_else(

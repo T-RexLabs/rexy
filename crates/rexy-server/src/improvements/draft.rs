@@ -7,27 +7,35 @@ use serde_json::{json, Value};
 use std::{thread, time::Duration};
 
 impl Improvements {
-    pub(super) fn start_draft(&self, model: &str, description: &str) -> Result<Value, Failure> {
+    pub(crate) fn start_draft(
+        &self,
+        model: &str,
+        description: &str,
+        suggestion: Option<i64>,
+    ) -> Result<Value, Failure> {
+        self.settings.management()?;
         if description.trim().is_empty() || description.len() > 512 {
             return Err("Describe the improvement in 1 to 512 bytes".into());
         }
         let base = active(&self.connection)?;
         let bundle = load_bundle(&self.connection, &base)?;
+        let database = connect(&self.path)?;
         let id: Option<i64> = self
             .connection
             .query_row(
-                "INSERT INTO drafts(base,description,status)
-             SELECT ?1,?2,'running' WHERE NOT EXISTS(SELECT 1 FROM drafts WHERE status='running')
+                "INSERT INTO drafts(base,description,status,suggestion)
+             SELECT ?1,?2,'running',?3 WHERE NOT EXISTS(
+                 SELECT 1 FROM drafts WHERE status='running' OR (suggestion = ?3 AND status = 'ready')
+             )
              RETURNING id",
-                params![base, description],
+                params![base, description, suggestion],
                 |row| row.get(0),
             )
             .optional()?;
-        let id = id.ok_or("A draft is already running")?;
+        let id = id.ok_or("A draft is already running or ready for this suggestion")?;
         let profile = self.settings.conversation.clone();
         let model = model.to_owned();
         let description = description.to_owned();
-        let database = connect(&self.path)?;
         let spawned = thread::Builder::new().name("rexy-improvement-draft".into()).spawn(move || {
             let outcome = propose(&profile, &model, &description, &bundle);
             let result = match outcome {

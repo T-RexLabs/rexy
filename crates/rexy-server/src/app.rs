@@ -6,8 +6,8 @@ use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
     read_frame, write_frame, Call, ContextRecord, ContextReport, Event, EventItem, EventPage,
-    Generation, QueueChange, QueuedPrompt, RemoteError, Reply, ReplyBody, Request, ServerInfo,
-    SessionSummary, SharedMessage, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
+    Generation, ImprovementCall, QueueChange, QueuedPrompt, RemoteError, Reply, ReplyBody, Request,
+    ServerInfo, SessionSummary, SharedMessage, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -69,6 +69,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) models: models::State,
     pub(crate) goals: Result<crate::goals::Goals, String>,
     pub(crate) improvements: Result<crate::improvements::Improvements, String>,
+    pub(crate) local_improvement_review: bool,
 }
 
 enum ReplyWork {
@@ -686,21 +687,101 @@ impl Server {
         Ok(())
     }
 
-    fn improve(
-        &mut self,
-        session: &str,
-        request: rexy_protocol::ImprovementCall,
-    ) -> Result<Value, RemoteError> {
+    fn improve(&mut self, session: &str, request: ImprovementCall) -> Result<Value, RemoteError> {
         self.require_owner(session)?;
+        if !self.workspace.local_improvement_review {
+            return Err(rpc_error(
+                -32002,
+                "Open Rexy locally to manage improvements",
+            ));
+        }
+        let setup = match &self.workspace.improvements {
+            Ok(improvements) => improvements.setup_needed(),
+            Err(reason) => Some(reason.as_str()),
+        };
+        match request {
+            ImprovementCall::List if setup.is_some() => {
+                return self.improvement_list(json!({"setup": setup}))
+            }
+            ImprovementCall::ReviewSuggestion { id } => return self.suggestion_review(id, setup),
+            ImprovementCall::DismissSuggestion { id } => {
+                let dismissed = self
+                    .commands
+                    .dismiss_suggestion(id)
+                    .map_err(|error| command_error(&error))?;
+                if !dismissed {
+                    return Err(rpc_error(-32004, "Improvement suggestion unavailable"));
+                }
+                return Ok(json!({ "dismissed": id }));
+            }
+            _ => {}
+        }
         let model = self
             .workspace
             .models
             .current(&self.store, session)
             .map_err(|error| store_error(&error))?;
-        match &mut self.workspace.improvements {
-            Ok(improvements) => improvements.call(&model, request),
-            Err(reason) => Err(rpc_error(-32002, reason)),
+        let improvements = self
+            .workspace
+            .improvements
+            .as_mut()
+            .map_err(|reason| rpc_error(-32002, reason))?;
+        match request {
+            ImprovementCall::List => {
+                let result = improvements.call(&model, request)?;
+                self.improvement_list(result)
+            }
+            ImprovementCall::DraftSuggestion { id } => {
+                let suggestion = self
+                    .commands
+                    .suggestion(id)
+                    .map_err(|error| command_error(&error))?
+                    .ok_or_else(|| rpc_error(-32004, "Improvement suggestion unavailable"))?;
+                let executable: String = suggestion
+                    .argv
+                    .first()
+                    .map_or("command", String::as_str)
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("command")
+                    .chars()
+                    .take(60)
+                    .collect();
+                let description = format!("The approved {executable} command exited with an error three times. Improve the workspace guidance for finding the correct command and checking its prerequisites.");
+                improvements
+                    .start_draft(&model, &description, Some(id))
+                    .map_err(|error| rpc_error(-32002, &error.to_string()))?;
+                self.suggestion_review(id, None)
+            }
+            _ => improvements.call(&model, request),
         }
+    }
+
+    fn improvement_list(&self, mut result: Value) -> Result<Value, RemoteError> {
+        let suggestions = self
+            .commands
+            .suggestions()
+            .map_err(|error| command_error(&error))?;
+        result["suggestions"] = encode(suggestions)?;
+        Ok(result)
+    }
+
+    fn suggestion_review(&self, id: i64, setup: Option<&str>) -> Result<Value, RemoteError> {
+        let suggestion = self
+            .commands
+            .suggestion(id)
+            .map_err(|error| command_error(&error))?
+            .ok_or_else(|| rpc_error(-32004, "Improvement suggestion unavailable"))?;
+        let (draft, trial) = self
+            .workspace
+            .improvements
+            .as_ref()
+            .ok()
+            .map(|improvements| improvements.suggestion_review(id))
+            .transpose()
+            .map_err(|error| rpc_error(-32002, &error.to_string()))?
+            .unwrap_or_default();
+        Ok(json!({"suggestion": suggestion, "draft": draft, "trial": trial, "setup": setup}))
     }
 
     fn file_goal(
@@ -850,6 +931,13 @@ impl Server {
             .conversation_view(session, after, through)
             .map_err(|error| store_error(&error))?;
         encode(EventPage {
+            improvement_suggestion: if self.workspace.local_improvement_review && !more {
+                self.commands
+                    .pending_suggestion()
+                    .map_err(|error| command_error(&error))?
+            } else {
+                None
+            },
             activity: Some(rexy_protocol::ActivityPage {
                 work: if paused || more {
                     None
