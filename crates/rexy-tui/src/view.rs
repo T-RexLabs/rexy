@@ -10,7 +10,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
     Frame,
 };
 use rexy_protocol::CommandState;
@@ -32,9 +32,11 @@ const MESSAGE_DETAILS: Color = Color::Rgb(132, 145, 159);
 const INLINE_INSET: u16 = 2;
 const COLUMN_WIDTH: u16 = 176;
 const REPLY_WIDTH: u16 = 132;
-const PICKER_WIDTH: u16 = 92;
+const DIALOG_WIDTH: u16 = 68;
+const INLINE_MENU_WIDTH: u16 = 92;
 const MENU_PADDING: u16 = 2;
-const MENU_CHROME: usize = 2;
+const INLINE_MENU_CHROME: u16 = 2;
+const DIALOG_CHROME: u16 = 3;
 
 pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let outer = frame.area();
@@ -47,17 +49,15 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let area = centered(outer, COLUMN_WIDTH);
     let editor = Editor::new(&app.composer, area.width.saturating_sub(INLINE_INSET * 2));
     let editor_rows = editor.height(area.height);
-    let modal = modal_rows(app);
-    let compact = modal > 0 && (area.width < 58 || area.height < 21);
-    let dialog = modal > 0 || app.references.is_some();
-    let header_rows = if outer.height >= 15 { 2 } else { 1 };
-    let status_rows = if dialog {
-        0
+    let dialog_rows = if auxiliary { 0 } else { modal_rows(app) };
+    let suggestions = if auxiliary || dialog_rows > 0 || app.phase == Phase::Disconnected {
+        None
     } else {
-        1 + u16::from(feedback(app).is_some())
+        Suggestions::from_app(app)
     };
-    let show_draft = modal == 0 || !app.composer.text.is_empty();
-    let composer_rows = if auxiliary || compact || !show_draft {
+    let header_rows = if outer.height >= 15 { 2 } else { 1 };
+    let status_rows = 1 + u16::from(feedback(app).is_some());
+    let composer_rows = if auxiliary {
         0
     } else {
         editor_rows + 1 + 2 * u16::from(area.height >= 18)
@@ -66,17 +66,18 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let spare = area
         .height
         .saturating_sub(header_rows + composer_rows + composer_gap + status_rows);
-    let overlay_rows = if compact {
-        spare
-    } else {
-        u16::try_from(modal)
-            .unwrap_or(u16::MAX)
-            .min(spare.saturating_sub(3))
-    };
-    let [header, body, overlay, _, composer, status] = Layout::vertical([
+    let inline_rows = suggestions.as_ref().map_or(0, |menu| {
+        let rows = menu.height().min(spare.saturating_sub(1));
+        if rows > INLINE_MENU_CHROME {
+            rows
+        } else {
+            0
+        }
+    });
+    let [header, body, inline, _, composer, status] = Layout::vertical([
         Constraint::Length(header_rows),
         Constraint::Min(0),
-        Constraint::Length(overlay_rows),
+        Constraint::Length(inline_rows),
         Constraint::Length(composer_gap),
         Constraint::Length(composer_rows),
         Constraint::Length(status_rows),
@@ -102,35 +103,48 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else if let Some(result) = &app.result {
         result_view(frame, result, body);
     } else {
-        let focused = !dialog && app.phase != Phase::Disconnected;
-        if !compact {
-            match &app.ui.panel {
-                Some(panel) => panel_view(frame, app, panel, body),
-                None => transcript_view(frame, app, body),
-            }
-            editor.draw(frame, app, composer, editor_rows, focused);
+        match &app.ui.panel {
+            Some(panel) => panel_view(frame, app, panel, body),
+            None => transcript_view(frame, app, body),
         }
-        let target = if modal > 0 { overlay } else { body };
-        draw_overlay(frame, app, target, focused);
+        let focused =
+            dialog_rows == 0 && app.references.is_none() && app.phase != Phase::Disconnected;
+        editor.draw(frame, app, composer, editor_rows, focused);
+        if let Some(suggestions) = suggestions {
+            suggestions.draw(frame, inline);
+        }
     }
-    footer(frame, app, inset_row(status), dialog);
+    if app.references.is_none() {
+        footer(frame, app, inset_row(status));
+    }
+    if dialog_rows > 0 {
+        let scene = Rect {
+            y: header.bottom(),
+            height: area.height - header.height,
+            ..area
+        };
+        draw_dialog(frame, app, scene, dialog_rows);
+    }
 }
 
 fn modal_rows(app: &App) -> usize {
-    let content = if let Some(palette) = &app.palette {
-        let entries = app.command_entries(palette.priority);
-        palette.matches(&entries).len().clamp(1, 8) + 4
+    let content = if app.palette.is_some() {
+        8 + 4
     } else if let Some(picker) = &app.models {
         if picker.manual.is_some() {
             5
         } else {
-            picker.matches().len().clamp(1, 7) + 5
+            picker
+                .choices
+                .as_ref()
+                .map_or(2, |choices| choices.models.len().clamp(2, 7))
+                + 5
         }
     } else if let Some(picker) = &app.picker {
         if picker.rename.is_some() {
             5
         } else {
-            picker.matches().len().clamp(1, 6) * 2 + 4
+            picker.sessions.len().clamp(1, 6) * 2 + 4
         }
     } else if let Some(position) = app.activity.position {
         let turns = app.activity.turns(i64::MAX);
@@ -142,26 +156,38 @@ fn modal_rows(app: &App) -> usize {
     } else {
         return 0;
     };
-    content + MENU_CHROME
+    content + usize::from(DIALOG_CHROME)
 }
 
-fn draw_overlay(frame: &mut Frame, app: &App, body: Rect, focused: bool) {
-    let body = Rect {
-        width: body.width.min(PICKER_WIDTH),
-        ..body
+fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
+    let height = u16::try_from(rows).unwrap_or(u16::MAX);
+    let area = if scene.width < 58 || scene.height < height + 2 {
+        scene
+    } else {
+        frame
+            .buffer_mut()
+            .set_style(scene, Style::new().add_modifier(Modifier::DIM));
+        // A few columns beside each edge only show fragments of the transcript.
+        let width = if scene.width < DIALOG_WIDTH + 12 {
+            scene
+        } else {
+            centered(scene, DIALOG_WIDTH)
+        };
+        Rect {
+            y: scene.y + (scene.height - height) / 2,
+            height,
+            ..width
+        }
     };
+    let menu = Menu { area, dialog: true };
     if let Some(palette) = &app.palette {
-        palette_view(frame, app, palette, body);
+        palette_view(frame, app, palette, menu);
     } else if let Some(picker) = &app.models {
-        model_view(frame, app, picker, body);
+        model_view(frame, app, picker, menu);
     } else if let Some(picker) = &app.picker {
-        picker_view(frame, picker, app, body);
+        picker_view(frame, picker, app, menu);
     } else if let Some(position) = app.activity.position {
-        activity_view(frame, app, position, body);
-    } else if let Some(picker) = &app.references {
-        reference_view(frame, picker, body);
-    } else if focused {
-        slash_view(frame, app, body);
+        activity_view(frame, app, position, menu);
     }
 }
 
@@ -199,11 +225,13 @@ pub(crate) fn section(frame: &mut Frame, area: Rect, title: &str) -> Rect {
     inner
 }
 
-fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, body: Rect) {
+fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, menu: Menu) {
     let entries = app.command_entries(palette.priority);
     let matches = palette.matches(&entries);
-    let area = body;
-    let rows = menu_rows(area).saturating_sub(search_rows(area) + 1);
+    let show_description = menu.rows() > menu.search_rows() + 1;
+    let rows = menu
+        .rows()
+        .saturating_sub(menu.search_rows() + usize::from(show_description));
     let mut lines = menu_entries(
         matches.iter().map(|entry| {
             let shortcut = entry
@@ -214,18 +242,20 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, body: Rect) {
         }),
         palette.position,
         rows,
-        menu_width(area),
+        menu.width(),
     );
     let selected = matches.get(palette.position).copied();
     if let Some(entry) = selected {
-        lines.push(Line::styled(single_line(&entry.description), muted()));
+        if show_description {
+            lines.push(Line::styled(single_line(&entry.description), muted()));
+        }
     } else {
         lines.push(Line::styled("No matching commands", muted()));
     }
     let hint = list_hint(matches.len(), palette.position, rows, action_hint(selected));
     search_menu(
         frame,
-        area,
+        menu,
         "Commands",
         (&palette.query, "Search commands"),
         lines,
@@ -233,29 +263,81 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, body: Rect) {
     );
 }
 
-fn slash_view(frame: &mut Frame, app: &App, body: Rect) {
-    let (Some(position), Some(prefix)) = (app.slash, actions::slash_prefix(&app.composer.text))
-    else {
-        return;
-    };
-    let entries = app.command_entries(actions::Priority::Regular);
-    let matches = actions::slash_matches(prefix, &entries);
-    let area = inline_menu(body, matches.len().clamp(1, 5));
-    let rows = menu_rows(area);
-    let mut lines = menu_entries(
-        matches
-            .iter()
-            .map(|entry| (format!("/{}", entry.name), entry.description.clone())),
-        position,
-        rows,
-        menu_width(area),
-    );
-    if lines.is_empty() && rows > 0 {
-        lines.push(Line::styled("No matching commands", muted()));
+struct Suggestions {
+    title: Option<&'static str>,
+    rows: Vec<(String, String)>,
+    position: usize,
+    action: &'static str,
+}
+
+impl Suggestions {
+    fn from_app(app: &App) -> Option<Self> {
+        if let Some(picker) = &app.references {
+            return Some(Self {
+                title: Some("Workspace files"),
+                rows: picker
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let path =
+                            format!("{}{}", entry.path, if entry.directory { "/" } else { "" });
+                        (path, String::new())
+                    })
+                    .collect(),
+                position: picker.position,
+                action: "Enter Insert",
+            });
+        }
+        let position = app.slash?;
+        let prefix = actions::slash_prefix(&app.composer.text)?;
+        let entries = app.command_entries(actions::Priority::Regular);
+        let matches = actions::slash_matches(prefix, &entries);
+        Some(Self {
+            title: None,
+            rows: matches
+                .iter()
+                .map(|entry| (format!("/{}", entry.name), entry.description.clone()))
+                .collect(),
+            position,
+            action: action_hint(matches.get(position).copied()),
+        })
     }
-    let action = action_hint(matches.get(position).copied());
-    let hint = list_hint(matches.len(), position, rows, action);
-    paint_menu(frame, area, lines, &hint);
+
+    fn height(&self) -> u16 {
+        let rows = u16::try_from(self.rows.len().clamp(1, 6)).unwrap_or(6);
+        rows + INLINE_MENU_CHROME + u16::from(self.title.is_some())
+    }
+
+    fn draw(self, frame: &mut Frame, area: Rect) {
+        let area = Rect {
+            width: area.width.min(INLINE_MENU_WIDTH),
+            ..area
+        };
+        let menu = Menu {
+            area,
+            dialog: false,
+        };
+        let rows = menu
+            .rows()
+            .saturating_sub(usize::from(self.title.is_some()));
+        let total = self.rows.len();
+        let mut lines: Vec<_> = self
+            .title
+            .into_iter()
+            .map(|title| Line::styled(title, accent()))
+            .collect();
+        lines.extend(menu_entries(
+            self.rows.into_iter(),
+            self.position,
+            rows,
+            menu.width(),
+        ));
+        if lines.is_empty() && rows > 0 {
+            lines.push(Line::styled("No matching commands", muted()));
+        }
+        let hint = list_hint(total, self.position, rows, self.action);
+        menu.paint(frame, lines, &hint);
+    }
 }
 
 fn action_hint(entry: Option<&actions::Entry>) -> &'static str {
@@ -281,9 +363,8 @@ fn list_hint(total: usize, position: usize, rows: usize, action: &str) -> String
     }
 }
 
-fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, body: Rect) {
+fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
     let matches = picker.matches();
-    let area = body;
     let provider = app
         .info
         .as_ref()
@@ -313,7 +394,7 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, body: Rect) {
     if let Some(input) = &picker.manual {
         search_menu(
             frame,
-            area,
+            menu,
             "Enter model ID",
             (input, "Exact provider model ID"),
             detail,
@@ -321,7 +402,9 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, body: Rect) {
         );
         return;
     }
-    let rows = menu_rows(area).saturating_sub(search_rows(area) + detail.len());
+    let rows = menu
+        .rows()
+        .saturating_sub(menu.search_rows() + detail.len());
     detail.extend(menu_entries(
         matches.iter().map(|entry| {
             let active = picker
@@ -339,12 +422,12 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, body: Rect) {
         }),
         picker.position,
         rows,
-        menu_width(area),
+        menu.width(),
     ));
     let hint = model_hint(app, picker, matches.len(), rows);
     search_menu(
         frame,
-        area,
+        menu,
         "Switch model",
         (&picker.query, "Search models"),
         detail,
@@ -375,29 +458,6 @@ fn model_hint(app: &App, picker: &ModelPicker, total: usize, rows: usize) -> Str
     )
 }
 
-fn inline_menu(body: Rect, rows: usize) -> Rect {
-    let height = u16::try_from(rows + MENU_CHROME)
-        .unwrap_or(u16::MAX)
-        .min(body.height);
-    Rect {
-        y: body.bottom().saturating_sub(height),
-        height,
-        ..body
-    }
-}
-
-fn menu_rows(area: Rect) -> usize {
-    usize::from(area.height).saturating_sub(MENU_CHROME)
-}
-
-fn search_rows(area: Rect) -> usize {
-    2 + usize::from(menu_rows(area) >= 7)
-}
-
-fn menu_width(area: Rect) -> usize {
-    usize::from(area.width.saturating_sub(MENU_PADDING * 2))
-}
-
 fn menu_entries(
     entries: impl Iterator<Item = (String, String)>,
     position: usize,
@@ -414,7 +474,7 @@ fn menu_entries(
         .skip(offset)
         .take(height)
         .map(|(index, (name, description))| {
-            let description = trim_menu_text(&single_line(&description), width * 2 / 5);
+            let description = trim_menu_text(&single_line(&description), width / 2);
             let gap = usize::from(!description.is_empty()) * 2;
             let name_room = width.saturating_sub(3 + gap + description.width());
             let name = trim_menu_text(&single_line(&name), name_room);
@@ -461,14 +521,14 @@ fn trim_menu_text(text: &str, width: usize) -> String {
 
 fn search_menu(
     frame: &mut Frame,
-    area: Rect,
+    menu: Menu,
     title: &str,
     input: (&str, &str),
     entries: Vec<Line<'static>>,
     hint: &str,
 ) {
     let (query, placeholder) = input;
-    let width = menu_width(area);
+    let width = menu.width();
     let room = width.saturating_sub(3);
     let first = query
         .graphemes(true)
@@ -485,7 +545,7 @@ fn search_menu(
         .map_or(query.len(), |(index, _)| index);
     let visible = if first == 0 { "" } else { &query[start..] };
     let value = if query.is_empty() {
-        trim_menu_text(placeholder, room)
+        format!(" {}", trim_menu_text(placeholder, room.saturating_sub(1)))
     } else {
         visible.to_owned()
     };
@@ -504,59 +564,94 @@ fn search_menu(
         ])
         .style(Style::new().bg(SEARCH_BG)),
     ];
-    if search_rows(area) > 2 {
+    if menu.search_rows() > 2 {
         lines.push(Line::default());
     }
     lines.extend(entries);
-    paint_menu(frame, area, lines, hint);
-    if menu_rows(area) >= 2 && room > 0 {
+    menu.paint(frame, lines, hint);
+    if menu.rows() >= 2 && room > 0 {
         let column = MENU_PADDING + 2 + u16::try_from(visible.width()).unwrap_or_default();
-        frame.set_cursor_position(Position::new(area.x + column, area.y + 2));
+        frame.set_cursor_position(Position::new(menu.area.x + column, menu.area.y + 2));
     }
 }
 
-fn paint_menu(frame: &mut Frame, area: Rect, lines: Vec<Line<'_>>, hint: &str) {
-    if area.is_empty() {
-        return;
+#[derive(Clone, Copy)]
+struct Menu {
+    area: Rect,
+    dialog: bool,
+}
+
+impl Menu {
+    fn outlined(self) -> bool {
+        self.dialog && self.area.height >= 6
     }
-    frame.render_widget(Clear, area);
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::TOP)
-            .border_style(Style::new().fg(MENU_EDGE))
-            .style(Style::new().bg(MENU_BG)),
-        area,
-    );
-    let body = Rect::new(
-        area.x + MENU_PADDING.min(area.width),
-        area.y + 1,
-        area.width.saturating_sub(MENU_PADDING * 2),
-        area.height.saturating_sub(2),
-    );
-    if !body.is_empty() {
-        frame.render_widget(
-            Paragraph::new(lines).style(Style::new().fg(SURFACE_TEXT).bg(MENU_BG)),
-            body,
-        );
+
+    fn rows(self) -> usize {
+        let chrome = if self.outlined() {
+            DIALOG_CHROME
+        } else {
+            INLINE_MENU_CHROME
+        };
+        usize::from(self.area.height.saturating_sub(chrome))
     }
-    if area.height > 1 {
-        frame.render_widget(
-            Paragraph::new(hint).style(muted().bg(MENU_BG)),
-            Rect::new(body.x, area.bottom() - 1, body.width, 1),
+
+    fn search_rows(self) -> usize {
+        2 + usize::from(self.rows() >= 7)
+    }
+
+    fn width(self) -> usize {
+        usize::from(self.area.width.saturating_sub(MENU_PADDING * 2))
+    }
+
+    fn paint(self, frame: &mut Frame, lines: Vec<Line<'_>>, hint: &str) {
+        let area = self.area;
+        if area.is_empty() {
+            return;
+        }
+        let borders = if self.outlined() {
+            Borders::ALL
+        } else {
+            Borders::TOP
+        };
+        let body = Rect::new(
+            area.x + MENU_PADDING.min(area.width),
+            area.y + 1,
+            area.width.saturating_sub(MENU_PADDING * 2),
+            u16::try_from(self.rows()).unwrap_or_default(),
         );
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Block::new()
+                .borders(borders)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(MENU_EDGE))
+                .style(Style::new().bg(MENU_BG)),
+            area,
+        );
+        if !body.is_empty() {
+            frame.render_widget(
+                Paragraph::new(lines).style(Style::new().fg(SURFACE_TEXT).bg(MENU_BG)),
+                body,
+            );
+        }
+        if area.height > 1 {
+            frame.render_widget(
+                Paragraph::new(hint).style(muted().bg(MENU_BG)),
+                Rect::new(body.x, body.bottom(), body.width, 1),
+            );
+        }
     }
 }
 
-fn activity_view(frame: &mut Frame, app: &App, position: usize, body: Rect) {
+fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
     let turns = app.activity.turns(i64::MAX);
     let expanded = turns
         .get(position)
         .filter(|turn| app.activity.is_expanded(turn.id));
     let details = expanded.map_or_else(Vec::new, crate::activity::Turn::details);
     let rows = turns.len().clamp(1, 6);
-    let area = body;
-    let width = menu_width(area);
-    let available = menu_rows(area).saturating_sub(2);
+    let width = menu.width();
+    let available = menu.rows().saturating_sub(2);
     let rows = rows.min(
         available
             .saturating_sub(2 * usize::from(!details.is_empty()))
@@ -608,29 +703,7 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, body: Rect) {
         "Enter Expand"
     };
     let hint = list_hint(turns.len(), position, rows, action);
-    paint_menu(frame, area, lines, &hint);
-}
-
-fn reference_view(frame: &mut Frame, picker: &crate::references::Picker, body: Rect) {
-    let area = inline_menu(body, picker.entries.len().clamp(1, 6) + 1);
-    let height = menu_rows(area).saturating_sub(1);
-    let mut lines = vec![Line::styled("Workspace files", accent())];
-    lines.extend(menu_entries(
-        picker.entries.iter().map(|entry| {
-            let path = format!("{}{}", entry.path, if entry.directory { "/" } else { "" });
-            (path, String::new())
-        }),
-        picker.position,
-        height,
-        menu_width(area),
-    ));
-    let hint = list_hint(
-        picker.entries.len(),
-        picker.position,
-        height,
-        "Enter Insert",
-    );
-    paint_menu(frame, area, lines, &hint);
+    menu.paint(frame, lines, &hint);
 }
 
 fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
@@ -856,7 +929,9 @@ impl TranscriptBlock {
 
     fn draw(self, frame: &mut Frame, area: Rect, skip: usize) {
         let right = self.user == Some(UserAlignment::Right);
-        if self.user.is_some() {
+        let shows_content =
+            skip < self.padding + self.rows && skip + usize::from(area.height) > self.padding;
+        if self.user.is_some() && shows_content {
             paint_surface(frame, area, USER_BG, Color::Rgb(102, 141, 150), right);
         }
         let blank = u16::try_from(self.padding.saturating_sub(skip))
@@ -1079,9 +1154,8 @@ fn workspace_label(path: &str) -> Cow<'_, str> {
     Cow::Borrowed(path)
 }
 
-fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, body: Rect) {
+fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
     let matches = picker.matches();
-    let area = body;
     if let Some((_, draft)) = &picker.rename {
         let lines = app
             .error
@@ -1091,23 +1165,23 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, body: Rect) {
             .collect();
         search_menu(
             frame,
-            area,
+            menu,
             "Rename session",
             (&draft.text, "Session title"),
             lines,
             "Enter Save  Esc Back",
         );
         let column = draft.text[..draft.cursor].width() + usize::from(MENU_PADDING) + 2;
-        if draft.text.width() + 3 < menu_width(area) && menu_rows(area) >= 2 {
+        if draft.text.width() + 3 < menu.width() && menu.rows() >= 2 {
             frame.set_cursor_position((
-                area.x + u16::try_from(column).unwrap_or_default(),
-                area.y + 2,
+                menu.area.x + u16::try_from(column).unwrap_or_default(),
+                menu.area.y + 2,
             ));
         }
         return;
     }
-    let width = menu_width(area);
-    let rows = menu_rows(area).saturating_sub(search_rows(area) + 1) / 2;
+    let width = menu.width();
+    let rows = menu.rows().saturating_sub(menu.search_rows() + 1) / 2;
     let offset = (picker.position + 1).saturating_sub(rows);
     let mut lines = vec![Line::styled("Ctrl+N  New session", accent())];
     for (index, item) in matches.iter().enumerate().skip(offset).take(rows) {
@@ -1134,7 +1208,7 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, body: Rect) {
     let hint = list_hint(matches.len(), picker.position, rows, action);
     search_menu(
         frame,
-        area,
+        menu,
         "Sessions",
         (&picker.query, "Search this workspace"),
         lines,
@@ -1270,10 +1344,7 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
         .map(|status| (status, muted()))
 }
 
-fn footer(frame: &mut Frame, app: &App, area: Rect, dialog: bool) {
-    if dialog {
-        return;
-    }
+fn footer(frame: &mut Frame, app: &App, area: Rect) {
     let [hints, message] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let shortcuts = if app.edits.visible {
@@ -1445,7 +1516,7 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
                 .map_or(info.model.as_str(), |(model, _)| model)
         })
     });
-    let action = if focused && width >= 42 {
+    let action = if focused && app.slash.is_none() && width >= 42 {
         match app.phase {
             Phase::Ready => "Enter send",
             Phase::Queued | Phase::Running | Phase::Pausing => "Enter queue",
@@ -1631,6 +1702,117 @@ mod tests {
             "{palette}"
         );
         assert!(!palette.contains("/models"), "{palette}");
+        Ok(())
+    }
+
+    #[test]
+    fn wide_dialog_keeps_the_transcript_position_while_filtering() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        app.transcript.push(TranscriptLine::message(
+            1,
+            1,
+            LineKind::Assistant,
+            format!("{}Last reply line", "Earlier reply\n".repeat(36)),
+            MessageMetadata::default(),
+        ));
+        let width = 212;
+        let height = 31;
+        let baseline = screen(&app, width, height)?;
+        let before = baseline
+            .lines()
+            .position(|row| row.contains("Last reply line"));
+        assert!(before.is_some());
+        app.palette = Some(Palette::default());
+        let opened = screen(&app, width, height)?;
+        let border = |display: &str| {
+            display
+                .lines()
+                .enumerate()
+                .find_map(|(row, line)| line.find('╭').map(|byte| (row, line[..byte].width())))
+        };
+        let (top, left) =
+            border(&opened).ok_or_else(|| io::Error::other("dialog outline missing"))?;
+        assert_eq!(left, usize::from((width - DIALOG_WIDTH) / 2));
+        assert!(top > 2);
+        assert_eq!(
+            opened
+                .lines()
+                .position(|row| row.contains("Last reply line")),
+            before,
+            "{opened}"
+        );
+
+        app.palette = Some(Palette {
+            query: "memory".into(),
+            ..Palette::default()
+        });
+        let filtered = screen(&app, width, height)?;
+        assert_eq!(border(&filtered), Some((top, left)), "{filtered}");
+        assert!(filtered.contains("Search memory"), "{filtered}");
+        assert_eq!(
+            filtered
+                .lines()
+                .position(|row| row.contains("Last reply line")),
+            before,
+            "{filtered}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wide_slash_menu_has_six_rows_without_covering_the_reply() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        let reply = format!("{} reply suffix\n", "word ".repeat(21)).repeat(32);
+        app.transcript.push(TranscriptLine::message(
+            1,
+            1,
+            LineKind::Assistant,
+            reply,
+            MessageMetadata::default(),
+        ));
+        app.composer.insert("/");
+        app.slash = Some(0);
+        let display = screen(&app, 212, 31)?;
+        let lines: Vec<_> = display.lines().collect();
+        let menu_top = lines
+            .iter()
+            .position(|row| row.contains("──────"))
+            .ok_or_else(|| io::Error::other("inline menu boundary missing"))?;
+        assert!(lines[..menu_top]
+            .iter()
+            .any(|row| row.contains("reply suffix")));
+        assert!(
+            !lines[menu_top..]
+                .iter()
+                .any(|row| row.contains("reply suffix")),
+            "{display}"
+        );
+        assert_eq!(
+            lines[menu_top + 1..menu_top + 7]
+                .iter()
+                .filter(|row| row.trim_start_matches([' ', '›']).starts_with('/'))
+                .count(),
+            6,
+            "{display}"
+        );
+        assert!(!display.contains("Enter send"), "{display}");
+        Ok(())
+    }
+
+    #[test]
+    fn clipped_message_padding_does_not_leave_an_empty_user_card() -> io::Result<()> {
+        let mut terminal = Terminal::new(TestBackend::new(40, 1))?;
+        let block = TranscriptBlock::new(
+            text_rows("A user message"),
+            LineKind::User,
+            Rect::new(0, 0, 40, 20),
+            UserAlignment::Left,
+        );
+        let skip = block.height() - 1;
+        terminal.draw(|frame| block.draw(frame, frame.area(), skip))?;
+        assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), " ");
         Ok(())
     }
 

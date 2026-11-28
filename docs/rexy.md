@@ -107,7 +107,7 @@ Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy
 
 Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
 
-Pickers open along the bottom of the conversation. On small terminals they use the full conversation area.
+The command palette and the model, session, and activity pickers open over the conversation. On small terminals they use the full conversation area. Slash commands and file suggestions appear directly above the composer.
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
