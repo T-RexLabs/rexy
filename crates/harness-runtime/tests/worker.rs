@@ -1,0 +1,679 @@
+//! Tests the worker's model boundaries with a file-backed store.
+
+use harness_runtime::{
+    gateway::{Capability, Context, Gateway, Tool},
+    model::{self, Content, Proposal, Provider, Request, Response, Scripted, Selection, Usage},
+    worker::{Limits, Outcome, Worker, SHUTDOWN_REQUESTED},
+};
+use harness_store::{
+    ActivationReason, ActivationStatus, ContractPin, EventKind, GoalKind, GoalStatus, Message,
+    Store, Submission,
+};
+use serde_json::{json, Value};
+use std::{
+    cell::Cell,
+    io::{self, BufRead, BufReader, Write},
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+const SESSION: &str = "fixture-session";
+const NOTIFY: Capability<'static> = Capability {
+    name: "fixture.notify",
+    version: "1",
+};
+
+fn submission() -> Submission<'static> {
+    Submission {
+        actor: "owner",
+        session: SESSION,
+        source: "worker-fixture",
+        idempotency_key: "request-104",
+        kind: GoalKind::new("fixture"),
+        contract: ContractPin {
+            id: "fixture-verification",
+            digest: "sha256:approved",
+        },
+        payload: b"start",
+    }
+}
+
+fn enqueue(store: &mut Store, id: &str, payload: &[u8]) -> Result<(), harness_store::Error> {
+    store.enqueue(
+        &Message {
+            session: SESSION,
+            actor: "owner",
+            id,
+            payload,
+        },
+        2,
+    )?;
+    store.activate(SESSION, 2)?;
+    Ok(())
+}
+
+fn response(content: Content, request_id: &str) -> Response {
+    Response {
+        schema: model::SCHEMA,
+        request_id: request_id.to_owned(),
+        model: "fixture-model".to_owned(),
+        content,
+        usage: Usage {
+            input_tokens: 2,
+            output_tokens: 1,
+        },
+    }
+}
+
+fn reply(text: &str) -> Response {
+    response(
+        Content::Reply {
+            text: text.to_owned(),
+        },
+        text,
+    )
+}
+
+struct Probe<F>(F);
+
+impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F> {
+    fn selection(&self) -> Selection {
+        Selection {
+            provider: "scripted".to_owned(),
+            model: "fixture-model".to_owned(),
+        }
+    }
+
+    fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, model::Error> {
+        assert!(!timeout.is_zero());
+        (self.0)(request)
+    }
+}
+
+#[test]
+fn imports_a_message_arriving_during_the_next_model_boundary() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let admitted = store.submit(&submission(), 1)?;
+    let mut client = Store::open(&path)?;
+    let mut seen = Vec::<Request>::new();
+    let mut model = Probe(|request: &Request| {
+        if seen.is_empty() {
+            let delivered = enqueue(&mut client, "followup", b"new details");
+            assert!(delivered.is_ok());
+            let current = client.events(SESSION, 0);
+            assert!(current
+                .is_ok_and(|events| events.iter().all(|event| event.kind != EventKind::Message)));
+        }
+        seen.push(request.clone());
+        Ok(reply("The goal is complete"))
+    });
+
+    let worker = Worker::new(Limits::default())?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut model, &mut Gateway::new(), &|| 2)?,
+        Outcome::Finished
+    );
+    assert_eq!(seen.len(), 2);
+    assert!(seen
+        .iter()
+        .flat_map(|request| &request.messages)
+        .all(|message| !matches!(message.kind.as_str(), "run_started" | "run_ended")));
+    assert!(seen[0]
+        .messages
+        .iter()
+        .all(|message| message.text != "new details"));
+    assert_eq!(
+        seen[1]
+            .messages
+            .iter()
+            .filter(|message| message.text == "new details")
+            .count(),
+        1
+    );
+    let log = store.events(SESSION, 0)?;
+    let kinds: Vec<_> = log.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            EventKind::RunStarted,
+            EventKind::Request,
+            EventKind::ModelInput,
+            EventKind::ModelOutput,
+            EventKind::Message,
+            EventKind::ModelInput,
+            EventKind::ModelOutput,
+            EventKind::RunEnded
+        ]
+    );
+    let goal = store.goal(admitted.goal_id)?.ok_or("missing goal")?;
+    assert_eq!(goal.status, GoalStatus::Queued);
+    let manifest: Request =
+        serde_json::from_slice(&store.event_payload(SESSION, log[5].sequence)?)?;
+    assert_eq!(manifest, seen[1]);
+    Ok(())
+}
+
+#[test]
+fn a_new_worker_replays_the_interrupted_call_with_its_exact_context() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut child = Command::new(std::env::current_exe()?)
+        .args(["--exact", "wait_in_the_second_model_call", "--nocapture"])
+        .env("HARNESS_MODEL_TEST_DB", &path)
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let out = child.stdout.take().ok_or("missing child output")?;
+    let reached = BufReader::new(out)
+        .lines()
+        .any(|line| line.is_ok_and(|line| line.ends_with("second model call recorded")));
+    if reached {
+        child.kill()?;
+    }
+    let status = child.wait()?;
+    assert!(reached);
+    assert!(!status.success());
+
+    let mut store = Store::open(&path)?;
+    let turn = store
+        .latest_model_turn(SESSION)?
+        .ok_or("missing model request")?;
+    assert!(turn.output_sequence.is_none());
+    let original: Request =
+        serde_json::from_slice(&store.event_payload(SESSION, turn.input_sequence)?)?;
+    assert!(original
+        .messages
+        .iter()
+        .any(|message| message.text == "waiting"));
+    let mut provider = Probe(|request: &Request| {
+        assert_eq!(*request, original);
+        Ok(reply("recovered"))
+    });
+    let worker = Worker::new(Limits::default())?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut Gateway::new(), &|| 70_000)?,
+        Outcome::Finished
+    );
+
+    let history = store.events(SESSION, 0)?;
+    let kinds: Vec<_> = history.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            EventKind::RunStarted,
+            EventKind::Request,
+            EventKind::ModelInput,
+            EventKind::ModelOutput,
+            EventKind::Message,
+            EventKind::ModelInput,
+            EventKind::RunEnded,
+            EventKind::RunStarted,
+            EventKind::ModelRetry,
+            EventKind::ModelOutput,
+            EventKind::RunEnded,
+        ]
+    );
+    assert_ne!(history[3].run_id, history[9].run_id);
+    let latest = store
+        .latest_model_turn(SESSION)?
+        .ok_or("missing recovered turn")?;
+    assert_eq!(latest.input_sequence, turn.input_sequence);
+    assert!(latest.handled);
+    Ok(())
+}
+
+#[test]
+fn wait_in_the_second_model_call() -> TestResult {
+    let Some(path) = std::env::var_os("HARNESS_MODEL_TEST_DB") else {
+        return Ok(());
+    };
+    let path = Path::new(&path);
+    let mut store = Store::open(path)?;
+    store.submit(&submission(), 1)?;
+    let mut client = Store::open(path)?;
+    let mut first = true;
+    let mut provider = Probe(|_request: &Request| {
+        if first {
+            first = false;
+            enqueue(&mut client, "waiting", b"waiting").map_err(|_| model::Error {
+                code: "fixture_enqueue",
+            })?;
+            return Ok(reply("first reply"));
+        }
+        println!("second model call recorded");
+        let _ = io::stdout().flush();
+        let _ = io::stdin().read_line(&mut String::new());
+        Err(model::Error {
+            code: "fixture_should_stop",
+        })
+    });
+    Worker::new(Limits::default())?.run_next(
+        &mut store,
+        &mut provider,
+        &mut Gateway::new(),
+        &|| 2,
+    )?;
+    Err("fixture worker should have been killed".into())
+}
+
+struct Notify<'a>(&'a Cell<usize>);
+
+impl Tool for Notify<'_> {
+    fn capability(&self) -> Capability<'static> {
+        NOTIFY
+    }
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
+        if arguments == &json!({"fixture": "record-104"}) {
+            Ok(())
+        } else {
+            Err("invalid_record")
+        }
+    }
+    fn execute(&mut self, context: &Context<'_>, _: &Value) -> harness_runtime::gateway::Outcome {
+        assert_eq!(context.actor, "owner");
+        assert!(context.deadline_ms.is_some());
+        self.0.set(self.0.get() + 1);
+        harness_runtime::gateway::Outcome::Succeeded(json!({"notification": "stored"}))
+    }
+}
+
+#[test]
+fn shutdown_releases_the_claim_and_resumes_at_the_first_unfinished_boundary() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+    store.activate(SESSION, 1)?;
+    let stopping = Cell::new(false);
+    let model_calls = Cell::new(0);
+    let mut model = Probe(|_: &Request| {
+        model_calls.set(model_calls.get() + 1);
+        if model_calls.get() == 1 {
+            stopping.set(true);
+            let calls = (0..2)
+                .map(|_| Proposal {
+                    goal_id: admitted.goal_id,
+                    name: NOTIFY.name.to_owned(),
+                    arguments: json!({"fixture":"record-104"}),
+                })
+                .collect();
+            Ok(response(Content::Tools { calls }, "two-intents"))
+        } else {
+            Ok(reply("Two outcomes recorded."))
+        }
+    });
+    let count = Cell::new(0);
+    let mut gateway = Gateway::new();
+    gateway.register(Notify(&count))?;
+    let worker = Worker::new(Limits::default())?;
+    assert_eq!(
+        worker.run_next_until(&mut store, &mut model, &mut gateway, &|| 2, None, &|| {
+            stopping.get()
+        },)?,
+        Outcome::Suspended(SHUTDOWN_REQUESTED)
+    );
+    assert_eq!(count.get(), 0);
+    let turn = store
+        .latest_model_turn(SESSION)?
+        .ok_or("unfinished turn disappeared")?;
+    assert!(turn.output_sequence.is_some() && !turn.handled);
+
+    let mut reopened = Store::open(&path)?;
+    let activations = reopened.activations(SESSION)?;
+    assert_eq!(activations[1].reason, ActivationReason::WorkerDeferred);
+    assert_eq!(activations[1].status, ActivationStatus::Pending);
+    assert_eq!(
+        worker.run_next_until(
+            &mut reopened,
+            &mut model,
+            &mut gateway,
+            &|| 2,
+            None,
+            &|| count.get() == 1,
+        )?,
+        Outcome::Suspended(SHUTDOWN_REQUESTED)
+    );
+    assert_eq!(count.get(), 1);
+    assert_eq!(model_calls.get(), 1);
+    assert_eq!(
+        worker.run_next(&mut reopened, &mut model, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    assert_eq!(count.get(), 2);
+    assert_eq!(model_calls.get(), 2);
+    let history = reopened.events(SESSION, 0)?;
+    assert_eq!(
+        history
+            .iter()
+            .filter(|event| event.kind == EventKind::ToolResult)
+            .count(),
+        2
+    );
+    assert_eq!(
+        history
+            .iter()
+            .filter(|event| event.kind == EventKind::RunSuspended)
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn worker_exposes_pinned_tools_and_rejects_foreign_goal_proposals() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+    let foreign = Submission {
+        session: "other",
+        idempotency_key: "foreign",
+        ..submission()
+    };
+    let foreign = store.submit_with_tools(&foreign, &[NOTIFY], 1)?;
+    store.activate(SESSION, 1)?;
+    let mut observed = Vec::<Request>::new();
+    let mut provider = Probe(|request: &Request| {
+        observed.push(request.clone());
+        if observed.len() == 1 {
+            let calls = [foreign.goal_id, admitted.goal_id].map(|goal_id| Proposal {
+                goal_id,
+                name: NOTIFY.name.to_owned(),
+                arguments: json!({"fixture":"record-104"}),
+            });
+            Ok(response(
+                Content::Tools {
+                    calls: calls.to_vec(),
+                },
+                "tools",
+            ))
+        } else {
+            Ok(reply("notification recorded"))
+        }
+    });
+    let count = Cell::new(0);
+    let mut gateway = Gateway::new();
+    gateway.register(Notify(&count))?;
+    let worker = Worker::new(Limits::default())?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    assert_eq!(count.get(), 1);
+    assert_eq!(observed[0].tools.len(), 1);
+    assert_eq!(observed[0].tools[0].version, NOTIFY.version);
+    assert_eq!(observed[0].tools[0].goal_id, admitted.goal_id);
+    assert!(observed[1]
+        .messages
+        .iter()
+        .any(|message| message.kind == "tool_rejected"));
+    assert!(observed[1]
+        .messages
+        .iter()
+        .any(|message| message.kind == "tool_result"
+            && message.action_state.as_deref() == Some("succeeded")
+            && message.action_id.is_some()));
+    let pins = store.goal_tools(admitted.goal_id)?;
+    assert_eq!(pins[0].version, "1");
+    let new_version = Capability {
+        version: "2",
+        ..NOTIFY
+    };
+    assert!(matches!(
+        store.submit_with_tools(&submission(), &[new_version], 3),
+        Err(harness_store::Error::IdempotencyConflict)
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_missing_pin_preserves_the_request_until_the_adapter_returns() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+    let calls = Cell::new(0);
+    let mut provider = Probe(|request: &Request| {
+        calls.set(calls.get() + 1);
+        assert_eq!(request.tools.len(), 1);
+        assert_eq!(request.tools[0].version, NOTIFY.version);
+        Ok(reply("finished"))
+    });
+    let worker = Worker::new(Limits::default())?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut Gateway::new(), &|| 2)?,
+        Outcome::Suspended("pinned_tool_unavailable")
+    );
+    assert_eq!(calls.get(), 0);
+    assert!(store.latest_model_turn(SESSION)?.is_none());
+    let events = store.events(SESSION, 0)?;
+    let suspension = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunSuspended)
+        .ok_or("missing durable suspension")?;
+    assert_eq!(
+        store.payload(&suspension.payload_digest)?,
+        b"pinned_tool_unavailable"
+    );
+    assert_eq!(
+        store.goal(admitted.goal_id)?.ok_or("missing goal")?.status,
+        GoalStatus::Queued
+    );
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut Gateway::new(), &|| 3)?,
+        Outcome::Idle
+    );
+
+    drop(store);
+    let mut store = Store::open(&path)?;
+    let count = Cell::new(0);
+    let mut gateway = Gateway::new();
+    gateway.register(Notify(&count))?;
+    assert!(store.resume_worker(SESSION, 4)?);
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 4)?,
+        Outcome::Finished
+    );
+    assert_eq!(calls.get(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_saved_tool_proposal_remains_unhandled_while_its_pin_is_missing() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+    let proposal = response(
+        Content::Tools {
+            calls: vec![Proposal {
+                goal_id: admitted.goal_id,
+                name: NOTIFY.name.to_owned(),
+                arguments: json!({"fixture":"record-104"}),
+            }],
+        },
+        "notification",
+    );
+    let mut provider = Scripted::new("fixture-model", [proposal, reply("finished")]);
+    let count = Cell::new(0);
+    let mut gateway = Gateway::new();
+    gateway.register(Notify(&count))?;
+    let first = Worker::new(Limits {
+        tool_calls: 0,
+        ..Limits::default()
+    })?;
+    assert_eq!(
+        first.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Suspended("tool_call_limit")
+    );
+    let pending = store
+        .latest_model_turn(SESSION)?
+        .ok_or("missing saved proposal")?;
+    assert!(!pending.handled && pending.output_sequence.is_some());
+
+    let worker = Worker::new(Limits::default())?;
+    assert!(store.resume_worker(SESSION, 3)?);
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut Gateway::new(), &|| 3)?,
+        Outcome::Suspended("pinned_tool_unavailable")
+    );
+    assert_eq!(store.latest_model_turn(SESSION)?, Some(pending));
+    assert_eq!(count.get(), 0);
+    assert!(store
+        .events(SESSION, 0)?
+        .iter()
+        .all(|event| event.kind != EventKind::ToolRejected));
+    assert!(store.resume_worker(SESSION, 4)?);
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 4)?,
+        Outcome::Finished
+    );
+    assert_eq!(count.get(), 1);
+    Ok(())
+}
+
+#[test]
+fn projection_limit_preserves_waiting_deliveries_across_suspension() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(), 1)?;
+    enqueue(&mut store, "second", b"second event")?;
+    enqueue(&mut store, "third", b"third event")?;
+    let limits = Limits {
+        context_records: 1,
+        context_bytes_per_record: 5,
+        model_calls: 1,
+        ..Limits::default()
+    };
+    let mut provider = Scripted::new("fixture-model", [reply("first")]);
+    let worker = Worker::new(limits)?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut Gateway::new(), &|| 2)?,
+        Outcome::Suspended("model_call_limit")
+    );
+    assert_eq!(
+        store
+            .latest_model_turn(SESSION)?
+            .ok_or("missing turn")?
+            .source_through,
+        2
+    );
+    let events = store.events(SESSION, 0)?;
+    let final_kinds: Vec<_> = events
+        .iter()
+        .rev()
+        .take(2)
+        .map(|event| event.kind)
+        .collect();
+    assert_eq!(final_kinds, [EventKind::RunEnded, EventKind::RunSuspended]);
+
+    drop(store);
+    let mut reopened = Store::open(&path)?;
+    assert!(reopened.resume_worker(SESSION, 3)?);
+    let activations = reopened.activations(SESSION)?;
+    assert_eq!(activations[1].reason, ActivationReason::WorkerResume);
+    assert_eq!(activations[1].status, ActivationStatus::Pending);
+    let mut seen = Vec::<Request>::new();
+    let mut observer = Probe(|request: &Request| {
+        seen.push(request.clone());
+        Ok(reply("continued"))
+    });
+    let worker = Worker::new(Limits {
+        model_calls: 2,
+        ..limits
+    })?;
+    assert_eq!(
+        worker.run_next(&mut reopened, &mut observer, &mut Gateway::new(), &|| 3)?,
+        Outcome::Finished
+    );
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].messages[0].text, "secon");
+    assert_eq!(seen[1].messages[0].text, "third");
+    assert!(seen.iter().all(|turn| turn.messages[0].truncated));
+    Ok(())
+}
+
+#[test]
+fn token_overrun_keeps_the_response_for_audit_without_dispatching_it_on_resume() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+    let content = Content::Tools {
+        calls: vec![Proposal {
+            goal_id: admitted.goal_id,
+            name: NOTIFY.name.to_owned(),
+            arguments: json!({"fixture": "record-104"}),
+        }],
+    };
+    let mut overrun = response(content, "excess");
+    overrun.usage.output_tokens = 18;
+    let mut provider = Scripted::new("fixture-model", [overrun]);
+    let count = Cell::new(0);
+    let mut gateway = Gateway::new();
+    gateway.register(Notify(&count))?;
+
+    let worker = Worker::new(Limits {
+        tokens: 12,
+        ..Limits::default()
+    })?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Suspended("token_limit")
+    );
+    let turn = store.latest_model_turn(SESSION)?.ok_or("missing turn")?;
+    assert!(turn.handled && turn.output_sequence.is_some());
+    drop(store);
+
+    let mut reopened = Store::open(&path)?;
+    assert!(reopened.resume_worker(SESSION, 3)?);
+    assert_eq!(
+        worker.run_next(&mut reopened, &mut provider, &mut gateway, &|| 3)?,
+        Outcome::Finished
+    );
+    assert_eq!(count.get(), 0);
+    Ok(())
+}
+
+#[test]
+fn tool_budget_resumes_at_the_first_unhandled_proposal() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+    let proposal = Proposal {
+        goal_id: admitted.goal_id,
+        name: NOTIFY.name.to_owned(),
+        arguments: json!({"fixture": "record-104"}),
+    };
+    let proposals = response(
+        Content::Tools {
+            calls: vec![proposal.clone(), proposal],
+        },
+        "two",
+    );
+    let mut provider = Scripted::new("fixture-model", [proposals, reply("finished")]);
+    let count = Cell::new(0);
+    let mut gateway = Gateway::new();
+    gateway.register(Notify(&count))?;
+    let worker = Worker::new(Limits {
+        tool_calls: 1,
+        ..Limits::default()
+    })?;
+
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Suspended("tool_call_limit")
+    );
+    assert_eq!(count.get(), 1);
+    assert!(store.resume_worker(SESSION, 3)?);
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 3)?,
+        Outcome::Finished
+    );
+    assert_eq!(count.get(), 2);
+    Ok(())
+}

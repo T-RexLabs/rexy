@@ -1,0 +1,531 @@
+//! Behavior checks against file-backed `SQLite` with independent connections.
+
+use harness_store::{
+    ActivationReason, ActivationStatus, ContractPin, Error, EventKind, GoalKind, GoalTimer,
+    Message, ModelEventKind, RunOutcome, Store, Submission, Timer,
+};
+use std::error::Error as StdError;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Barrier};
+use std::thread;
+
+type TestResult = Result<(), Box<dyn StdError>>;
+
+fn submission(payload: &[u8]) -> Submission<'_> {
+    Submission {
+        actor: "reviewer",
+        session: "fixture-session",
+        source: "test-client",
+        idempotency_key: "request-104",
+        kind: GoalKind::new("fixture"),
+        contract: ContractPin {
+            id: "fixture-verification",
+            digest: "sha256:approved-revision",
+        },
+        payload,
+    }
+}
+
+fn message(id: &str, payload: &[u8], at_ms: i64, path: &Path) -> TestResult {
+    let mut store = Store::open(path)?;
+    assert!(store.enqueue(
+        &Message {
+            session: "fixture-session",
+            actor: "reviewer",
+            id,
+            payload,
+        },
+        at_ms,
+    )?);
+    Ok(())
+}
+
+#[test]
+fn duplicate_request_returns_the_original_ids_after_reopen() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let original = submission(b"Process request 104");
+    let admitted = store.submit(&original, 10)?;
+    drop(store);
+
+    let mut store = Store::open(&path)?;
+    assert_eq!(store.submit(&original, 20)?, admitted);
+    let conflict = submission(b"Process another request");
+    assert!(matches!(
+        store.submit(&conflict, 20),
+        Err(Error::IdempotencyConflict)
+    ));
+    let mut proposed_contract = submission(original.payload);
+    proposed_contract.contract.digest = "sha256:different-revision";
+    assert!(matches!(
+        store.submit(&proposed_contract, 20),
+        Err(Error::IdempotencyConflict)
+    ));
+    let saved = store.goal(admitted.goal_id)?.ok_or("missing goal")?;
+    assert_eq!(saved.contract_digest, original.contract.digest);
+    assert_eq!(saved.request_id, admitted.request_id);
+    let direct = rusqlite::Connection::open(&path)?;
+    let goals = direct.query_row("SELECT COUNT(*) FROM goals", [], |row| row.get::<_, i64>(0))?;
+    assert_eq!(goals, 1);
+
+    assert_eq!(store.reconcile(21)?, 1);
+    let run = store.claim_next(22, 10)?.ok_or("missing activation")?;
+    assert_eq!(store.import_inbox(&run, 23)?, 1);
+    assert_eq!(store.import_inbox(&run, 24)?, 0);
+    let events = store.events(run.session(), 0)?;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, EventKind::RunStarted);
+    assert_eq!(events[1].kind, EventKind::Request);
+    assert_eq!(store.payload(&events[1].payload_digest)?, original.payload);
+    Ok(())
+}
+
+#[test]
+fn a_busy_session_imports_new_messages_once_at_the_next_boundary() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut worker = Store::open(&path)?;
+    worker.submit(&submission(b"start"), 10)?;
+    assert!(worker.activate("fixture-session", 10)?);
+    assert!(!worker.activate("fixture-session", 11)?);
+    let active = worker.claim_next(11, 20)?.ok_or("missing activation")?;
+    assert_eq!(worker.import_inbox(&active, 11)?, 1);
+    worker.append_model_event(&active, ModelEventKind::Input, b"context", 12)?;
+
+    message("follow-up", b"new fact", 13, &path)?;
+    let mut scheduler = Store::open(&path)?;
+    assert!(scheduler.activate("fixture-session", 13)?);
+    assert!(scheduler.claim_next(14, 20)?.is_none());
+    assert_eq!(worker.events("fixture-session", 0)?.len(), 3);
+
+    worker.append_model_event(&active, ModelEventKind::Output, b"first reply", 15)?;
+    assert_eq!(worker.import_inbox(&active, 16)?, 1);
+    assert_eq!(worker.import_inbox(&active, 17)?, 0);
+    worker.finish_run(&active, RunOutcome::Succeeded, 18)?;
+    assert!(scheduler.claim_next(19, 20)?.is_none());
+    let activations = scheduler.activations("fixture-session")?;
+    assert_eq!(activations.len(), 2);
+    assert_ne!(activations[0].id, activations[1].id);
+    assert_eq!(activations[0].status, ActivationStatus::Claimed);
+    assert_eq!(activations[1].status, ActivationStatus::Satisfied);
+    assert_eq!(activations[1].run_id, None);
+
+    let events = scheduler.events("fixture-session", 0)?;
+    let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            EventKind::RunStarted,
+            EventKind::Request,
+            EventKind::ModelInput,
+            EventKind::ModelOutput,
+            EventKind::Message,
+            EventKind::RunEnded
+        ]
+    );
+    assert_eq!(events[4].sequence, 5);
+    assert_eq!(events[4].actor.as_deref(), Some("reviewer"));
+    assert_eq!(events[4].message_id.as_deref(), Some("follow-up"));
+    assert_eq!(scheduler.payload(&events[4].payload_digest)?, b"new fact");
+    Ok(())
+}
+
+#[test]
+fn run_boundaries_commit_with_the_claim_and_release() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let inspector = rusqlite::Connection::open(&path)?;
+    store.submit(&submission(b"start"), 5)?;
+    assert!(store.activate("fixture-session", 5)?);
+    let pending = store.activations("fixture-session")?;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].status, ActivationStatus::Pending);
+    assert_eq!(pending[0].reason, ActivationReason::Inbox);
+    assert!(!store.activate("fixture-session", 6)?);
+    inspector.execute_batch(
+        "CREATE TRIGGER reject_start BEFORE INSERT ON events WHEN NEW.kind = 'run_started'
+         BEGIN SELECT RAISE(ABORT, 'start unavailable'); END;",
+    )?;
+    assert!(store.claim_next(6, 20).is_err());
+    assert_eq!(store.activations("fixture-session")?, pending);
+    assert!(store.run_timings("fixture-session")?.is_empty());
+    assert!(store.events("fixture-session", 0)?.is_empty());
+    inspector.execute_batch("DROP TRIGGER reject_start;")?;
+
+    let lease = store
+        .claim_next(7, 20)?
+        .ok_or("claim did not survive rollback")?;
+    inspector.execute_batch(
+        "CREATE TRIGGER reject_end BEFORE INSERT ON events WHEN NEW.kind = 'run_ended'
+         BEGIN SELECT RAISE(ABORT, 'end unavailable'); END;",
+    )?;
+    assert!(store.finish_run(&lease, RunOutcome::Succeeded, 8).is_err());
+    assert!(store.run_timings("fixture-session")?[0].ended_at_ms.is_none());
+    assert_eq!(store.import_inbox(&lease, 9)?, 1);
+    inspector.execute_batch("DROP TRIGGER reject_end;")?;
+    store.finish_run(&lease, RunOutcome::Succeeded, 10)?;
+    assert!(matches!(
+        store.finish_run(&lease, RunOutcome::Succeeded, 10),
+        Err(Error::StaleLease)
+    ));
+
+    let observer = Store::open(&path)?;
+    let claimed = observer.activations("fixture-session")?;
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, pending[0].id);
+    assert_eq!(claimed[0].status, ActivationStatus::Claimed);
+    assert_eq!(claimed[0].run_id, Some(lease.run_id()));
+    let events = observer.events("fixture-session", 0)?;
+    assert_eq!(events.len(), 3);
+    for (event, kind, data) in [
+        (
+            &events[0],
+            EventKind::RunStarted,
+            serde_json::json!({
+                "schema": 1, "activation_id": pending[0].id, "activation_reason": "inbox",
+                "ready_at_ms": 5, "expires_at_ms": 27,
+            }),
+        ),
+        (
+            &events[2],
+            EventKind::RunEnded,
+            serde_json::json!({"schema": 1, "status": "succeeded", "ended_at_ms": 10}),
+        ),
+    ] {
+        assert_eq!(event.kind, kind);
+        assert_eq!(event.run_id, lease.run_id());
+        assert_eq!(event.actor.as_deref(), Some("scheduler"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&observer.payload(&event.payload_digest)?)?,
+            data
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expired_claim_cannot_append_after_recovery() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(b"start"), 2)?;
+    store.activate("fixture-session", 2)?;
+    let old = store.claim_next(2, 5)?.ok_or("missing run")?;
+    store.import_inbox(&old, 3)?;
+    let output = store.append_model_event(&old, ModelEventKind::Output, b"saved reply", 4)?;
+    drop(store);
+
+    let mut reopened = Store::open(&path)?;
+    assert_eq!(reopened.reconcile(7)?, 1);
+    message("while-down", b"new fact", 7, &path)?;
+    let new = reopened.claim_next(7, 5)?.ok_or("missing recovery run")?;
+    assert_ne!(old.run_id(), new.run_id());
+    let activations = reopened.activations("fixture-session")?;
+    assert_eq!(activations[1].reason, ActivationReason::LeaseExpired);
+    assert_eq!(activations[1].run_id, Some(new.run_id()));
+    assert!(matches!(
+        reopened.append_model_event(&old, ModelEventKind::Output, b"stale reply", 8),
+        Err(Error::StaleLease)
+    ));
+    assert!(matches!(
+        reopened.finish_run(&old, RunOutcome::Succeeded, 8),
+        Err(Error::StaleLease)
+    ));
+    assert_eq!(reopened.import_inbox(&new, 8)?, 1);
+    let replay = reopened.events("fixture-session", 0)?;
+    assert_eq!(replay.len(), 6);
+    assert_eq!(replay[2].sequence, output);
+    assert_eq!(reopened.payload(&replay[2].payload_digest)?, b"saved reply");
+    assert_eq!(replay[3].kind, EventKind::RunEnded);
+    assert_eq!(replay[3].run_id, old.run_id());
+    assert_eq!(replay[4].kind, EventKind::RunStarted);
+    assert_eq!(reopened.payload(&replay[5].payload_digest)?, b"new fact");
+    let runs = reopened.run_timings("fixture-session")?;
+    assert!(runs[0].lease_expired);
+    assert_eq!(runs[0].ended_at_ms, Some(7));
+    assert_eq!(runs[1].ready_at_ms, Some(7));
+    assert!(!runs[1].lease_expired);
+    assert_eq!(runs[1].ended_at_ms, None);
+    Ok(())
+}
+
+#[test]
+fn two_workers_racing_for_an_activation_get_one_claim() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut first = Store::open(&path)?;
+    first.submit(&submission(b"start"), 10)?;
+    first.activate("fixture-session", 10)?;
+    let mut second = Store::open(&path)?;
+    let barrier = Arc::new(Barrier::new(2));
+    let worker_barrier = Arc::clone(&barrier);
+
+    let worker = thread::spawn(move || {
+        worker_barrier.wait();
+        first.claim_next(11, 10)
+    });
+    barrier.wait();
+    let second_claim = second.claim_next(11, 10);
+    let first_claim = worker.join().map_err(|_| "first worker panicked")??;
+    let held = usize::from(first_claim.is_some()) + usize::from(second_claim?.is_some());
+    assert_eq!(held, 1);
+    let events = second.events("fixture-session", 0)?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, EventKind::RunStarted);
+    Ok(())
+}
+
+#[test]
+fn a_process_exit_preserves_the_last_model_output_and_pending_inbox() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let status = Command::new(std::env::current_exe()?)
+        .args(["--exact", "exit_after_model_output"])
+        .env("HARNESS_TEST_PROCESS_DB", &path)
+        .output()?;
+    assert_eq!(
+        status.status.code(),
+        Some(77),
+        "child output: {}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+
+    let mut store = Store::open(&path)?;
+    assert_eq!(store.reconcile(20)?, 1);
+    let recovered = store.claim_next(20, 10)?.ok_or("missing recovery run")?;
+    assert_eq!(store.import_inbox(&recovered, 21)?, 1);
+    let history = store.events("fixture-session", 0)?;
+    let kinds: Vec<_> = history.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            EventKind::RunStarted,
+            EventKind::Request,
+            EventKind::ModelInput,
+            EventKind::ModelOutput,
+            EventKind::RunEnded,
+            EventKind::RunStarted,
+            EventKind::Message,
+        ]
+    );
+    assert_eq!(history[4].run_id, history[0].run_id);
+    assert_ne!(history[3].run_id, recovered.run_id());
+    assert_eq!(store.payload(&history[3].payload_digest)?, b"saved reply");
+    assert_eq!(history[4].at_ms, 20);
+    let ended: serde_json::Value =
+        serde_json::from_slice(&store.payload(&history[4].payload_digest)?)?;
+    assert_eq!(
+        ended,
+        serde_json::json!({
+            "schema": 1, "status": "suspended", "ended_at_ms": 15, "reason": "lease_expired",
+        })
+    );
+    assert_eq!(history[5].run_id, recovered.run_id());
+    assert_eq!(history[6].message_id.as_deref(), Some("while-busy"));
+    assert_eq!(history[6].run_id, recovered.run_id());
+    Ok(())
+}
+
+#[test]
+fn exit_after_model_output() -> TestResult {
+    let Some(path) = std::env::var_os("HARNESS_TEST_PROCESS_DB") else {
+        return Ok(());
+    };
+    let path = Path::new(&path);
+    let mut store = Store::open(path)?;
+    store.submit(&submission(b"start"), 5)?;
+    store.activate("fixture-session", 5)?;
+    let lease = store.claim_next(5, 10)?.ok_or("missing claim")?;
+    store.import_inbox(&lease, 6)?;
+    store.append_model_event(&lease, ModelEventKind::Input, b"context", 7)?;
+    message("while-busy", b"arrived during call", 8, path)?;
+    store.append_model_event(&lease, ModelEventKind::Output, b"saved reply", 9)?;
+    // Exit without releasing the lease or dropping the connection.
+    std::process::exit(77);
+}
+
+#[test]
+fn stored_history_rejects_update_delete_and_replacement() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(b"start"), 5)?;
+    store.activate("fixture-session", 5)?;
+    let lease = store.claim_next(5, 10)?.ok_or("missing claim")?;
+    store.import_inbox(&lease, 6)?;
+
+    let direct = rusqlite::Connection::open(&path)?;
+    for statement in [
+        "UPDATE events SET at_ms = 99",
+        "DELETE FROM events",
+        "INSERT OR REPLACE INTO events SELECT * FROM events",
+        "UPDATE payloads SET bytes = x'5374616c65'",
+    ] {
+        assert!(direct.execute(statement, []).is_err(), "{statement}");
+    }
+    let history = store.events("fixture-session", 0)?;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].kind, EventKind::RunStarted);
+    assert_eq!(history[1].at_ms, 6);
+    assert_eq!(store.payload(&history[1].payload_digest)?, b"start");
+    Ok(())
+}
+
+#[test]
+fn timer_occurrences_enter_the_inbox_once_across_restarts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(b"start"), 1)?;
+    let timer = Timer {
+        id: "fixture-reminder",
+        session: "fixture-session",
+        first_due_ms: 10,
+        interval_ms: Some(5),
+        payload: b"review request",
+    };
+    assert!(store.schedule_timer(&timer)?);
+    assert_eq!(store.fire_due_timers(9, 10)?, 0);
+    assert_eq!(store.fire_due_timers(10, 10)?, 1);
+    drop(store);
+
+    let mut reopened = Store::open(&path)?;
+    assert!(!reopened.schedule_timer(&timer)?);
+    let conflicting_timer = Timer {
+        interval_ms: None,
+        ..timer
+    };
+    assert!(matches!(
+        reopened.schedule_timer(&conflicting_timer),
+        Err(Error::IdempotencyConflict)
+    ));
+    assert_eq!(reopened.fire_due_timers(10, 10)?, 0);
+    assert_eq!(reopened.fire_due_timers(15, 10)?, 1);
+    assert_eq!(reopened.fire_due_timers(15, 10)?, 0);
+    let run = reopened
+        .claim_next(15, 10)?
+        .ok_or("missing timer wake-up")?;
+    assert_eq!(reopened.import_inbox(&run, 16)?, 3);
+    let history = reopened.events("fixture-session", 0)?;
+    assert_eq!(history[2].kind, EventKind::Timer);
+    assert_eq!(history[2].message_id.as_deref(), Some("fixture-reminder:10"));
+    assert_eq!(history[3].kind, EventKind::Timer);
+    assert_eq!(history[3].message_id.as_deref(), Some("fixture-reminder:15"));
+    assert_eq!(
+        reopened.payload(&history[3].payload_digest)?,
+        b"review request"
+    );
+    Ok(())
+}
+
+#[test]
+fn cancellation_stops_future_goal_occurrences_and_preserves_queued_ones() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut worker = Store::open(&path)?;
+    let goal_id = worker.submit(&submission(b"start"), 1)?.goal_id;
+    let request = GoalTimer {
+        goal_id,
+        actor: "reviewer",
+        id: "goal",
+        first_due_ms: 5,
+        interval_ms: 5,
+        payload: b"goal reminder",
+    };
+    assert!(worker.schedule_goal_timer(&request)?);
+    assert!(worker.schedule_timer(&Timer {
+        id: "session",
+        session: "fixture-session",
+        first_due_ms: 10,
+        interval_ms: Some(5),
+        payload: b"session reminder",
+    })?);
+    assert_eq!(worker.fire_due_timers(5, 10)?, 1);
+    let mut owner = Store::open(&path)?;
+    assert!(owner.request_cancellation(goal_id, "reviewer", 10)?);
+
+    let mut restarted = Store::open(&path)?;
+    assert_eq!(restarted.fire_due_timers(10, 10)?, 1);
+    let lease = restarted.claim_next(10, 20)?.ok_or("missing claim")?;
+    assert_eq!(restarted.finish_cancellations(&lease, 11)?, 1);
+    assert_eq!(restarted.import_inbox(&lease, 11)?, 3);
+    let history = restarted.events("fixture-session", 0)?;
+    let delivered: Vec<_> = history
+        .iter()
+        .filter(|event| event.kind == EventKind::Timer)
+        .map(|event| (event.message_id.as_deref(), event.goal_id))
+        .collect();
+    assert_eq!(
+        delivered,
+        [(Some("goal:5"), Some(goal_id)), (Some("session:10"), None)]
+    );
+    assert!(!restarted.schedule_goal_timer(&request)?);
+    assert_eq!(restarted.fire_due_timers(15, 10)?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_goal_owner_without_session_access_cannot_schedule_a_timer() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    store.submit(&submission(b"start"), 1)?;
+    let other = Submission {
+        actor: "other-requester",
+        ..submission(b"second goal")
+    };
+    let goal_id = store.submit(&other, 2)?.goal_id;
+    assert!(matches!(
+        store.schedule_goal_timer(&GoalTimer {
+            goal_id,
+            actor: other.actor,
+            id: "reminder",
+            first_due_ms: 10,
+            interval_ms: 5,
+            payload: b"reminder",
+        }),
+        Err(Error::GoalUnavailable)
+    ));
+    assert_eq!(store.fire_due_timers(10, 10)?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_newer_schema_is_rejected_without_modifying_it() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let direct = rusqlite::Connection::open(&path)?;
+    direct.pragma_update(None, "user_version", 100)?;
+    assert!(matches!(Store::open(&path), Err(Error::SchemaVersion(100))));
+    let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+    assert_eq!(version, 100);
+    Ok(())
+}
+
+#[test]
+fn finishing_a_run_preserves_a_wake_up_for_unimported_input() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut worker = Store::open(&path)?;
+    worker.submit(&submission(b"start"), 10)?;
+    worker.activate("fixture-session", 10)?;
+    let first = worker.claim_next(11, 20)?.ok_or("missing initial run")?;
+    assert_eq!(worker.import_inbox(&first, 12)?, 1);
+
+    message("late", b"more work", 13, &path)?;
+    let mut scheduler = Store::open(&path)?;
+    assert!(scheduler.activate("fixture-session", 13)?);
+    worker.finish_run(&first, RunOutcome::Succeeded, 14)?;
+
+    let next = scheduler.claim_next(15, 20)?.ok_or("lost activation")?;
+    assert_eq!(scheduler.import_inbox(&next, 16)?, 1);
+    assert_eq!(
+        scheduler.events("fixture-session", 4)?[0]
+            .message_id
+            .as_deref(),
+        Some("late")
+    );
+    Ok(())
+}

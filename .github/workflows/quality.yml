@@ -1,0 +1,52 @@
+name: Harness quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install pinned tools
+        shell: bash
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal --component rustfmt --component clippy
+
+      - name: Test and build the base harness
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p build/verification
+          rustc --version | tee build/verification/rust-version.txt
+          make check 2>&1 | tee build/verification/check.log
+          make build 2>&1 | tee build/verification/build.log
+          target/debug/harness-cli --db build/verification/smoke.sqlite --json doctor | tee build/verification/doctor.json
+          cp target/debug/harness-cli build/verification/harness-cli
+          shasum -a 256 build/verification/harness-cli | tee build/verification/harness-cli.sha256
+
+      - name: Audit locked Rust dependencies
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p build/advisory
+          ./scripts/check-dependencies.sh > build/advisory/audit.json 2> build/advisory/audit.log
+
+      - name: Retain acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: harness-evidence-${{ github.run_attempt }}
+          path: |
+            build/verification/
+            build/advisory/

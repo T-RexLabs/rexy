@@ -1,0 +1,191 @@
+//! Model request, response and provider adapters.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::VecDeque, time::Duration};
+
+mod openai;
+
+pub use openai::OpenAi;
+
+/// Version of the persisted worker request and response format.
+pub const SCHEMA: u32 = 1;
+
+/// Identity used to reproduce a request after interruption.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    /// Provider implementation.
+    pub provider: String,
+    /// Requested model revision or name.
+    pub model: String,
+}
+
+/// One referenced item in the model context.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    /// Source sequence in the durable event stream.
+    pub sequence: i64,
+    /// Source event type.
+    pub kind: String,
+    /// Goal associated with the source, when available.
+    pub goal_id: Option<i64>,
+    /// Data supplied to the model for this event.
+    pub text: String,
+    /// Whether the source exceeded the context byte limit.
+    pub truncated: bool,
+    /// Stable tool action ID, when this message records an action result.
+    pub action_id: Option<String>,
+    /// Durable state of the tool action.
+    pub action_state: Option<String>,
+}
+
+/// Model-facing definition for a tool allowed on one goal.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolDefinition {
+    /// Goal that grants the capability.
+    pub goal_id: i64,
+    /// Registered tool name.
+    pub name: String,
+    /// Pinned adapter version.
+    pub version: String,
+    /// Description of the tool.
+    pub description: String,
+    /// JSON schema for its arguments.
+    pub arguments: Value,
+}
+
+/// Exact provider input stored before a model call.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Persisted schema version.
+    pub schema: u32,
+    /// Session the model is processing.
+    pub session: String,
+    /// Provider and requested model.
+    pub selection: Selection,
+    /// Bounded session context.
+    pub messages: Vec<Message>,
+    /// Available tools and their schemas.
+    pub tools: Vec<ToolDefinition>,
+    /// Provider output token limit for this call.
+    pub max_output_tokens: u32,
+}
+
+/// A model-proposed action with no granted authority of its own.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proposal {
+    /// Goal on whose behalf the model proposes the tool.
+    pub goal_id: i64,
+    /// Proposed tool name.
+    pub name: String,
+    /// Proposed tool arguments.
+    pub arguments: Value,
+}
+
+/// Why the provider ended this turn.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "finish", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Content {
+    /// The model supplied a reply.
+    Reply {
+        /// Assistant response text.
+        text: String,
+    },
+    /// The model proposed tool calls.
+    Tools {
+        /// Tool proposals, in dispatch order.
+        calls: Vec<Proposal>,
+    },
+    /// The model asks the host to consider a saved user request for a new goal.
+    GoalRequest {
+        /// Sequence of the user message that authorizes the request.
+        source_sequence: i64,
+    },
+    /// The provider exhausted its token limit.
+    Limit,
+    /// The provider blocked the request or response.
+    Blocked,
+}
+
+/// Token counts reported by the provider.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Usage {
+    /// Input tokens for this request.
+    pub input_tokens: u32,
+    /// Output tokens for this request.
+    pub output_tokens: u32,
+}
+
+/// One finalized model response stored in the event log.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Response {
+    /// Persisted schema version.
+    pub schema: u32,
+    /// Provider-assigned response identifier.
+    pub request_id: String,
+    /// Actual model version reported by the provider.
+    pub model: String,
+    /// Response body and finish reason.
+    pub content: Content,
+    /// Measured token consumption.
+    pub usage: Usage,
+}
+
+/// A provider failure with a stable diagnostic code and no raw response body.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("model provider error: {code}")]
+pub struct Error {
+    /// Credential-free reason code.
+    pub code: &'static str,
+}
+
+/// A provider for synchronous, bounded model calls.
+pub trait Provider {
+    /// Returns the provider and model selection for this instance.
+    fn selection(&self) -> Selection;
+
+    /// Returns a finalized response within the supplied timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns a credential-free diagnostic on transport or protocol failure.
+    fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error>;
+}
+
+/// A deterministic provider for offline runs and regression fixtures.
+pub struct Scripted {
+    selection: Selection,
+    replies: VecDeque<Response>,
+}
+
+impl Scripted {
+    /// Creates a scripted provider for the specified model and responses.
+    pub fn new(model: impl Into<String>, replies: impl IntoIterator<Item = Response>) -> Self {
+        Self {
+            selection: Selection {
+                provider: "scripted".to_owned(),
+                model: model.into(),
+            },
+            replies: replies.into_iter().collect(),
+        }
+    }
+}
+
+impl Provider for Scripted {
+    fn selection(&self) -> Selection {
+        self.selection.clone()
+    }
+
+    fn complete(&mut self, _request: &Request, _timeout: Duration) -> Result<Response, Error> {
+        self.replies.pop_front().ok_or(Error {
+            code: "script_exhausted",
+        })
+    }
+}

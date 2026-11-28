@@ -1,0 +1,308 @@
+use crate::{scheduler::require_lease, Error, Lease, Store};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
+use sha2::{Digest, Sha256};
+
+/// A model event a worker may append to the session history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModelEventKind {
+    /// The context used for a model call.
+    Input,
+    /// The finalized response from a model call.
+    Output,
+}
+
+impl ModelEventKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "model_input",
+            Self::Output => "model_output",
+        }
+    }
+}
+
+/// A committed session event type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    /// The scheduler granted a session claim.
+    RunStarted,
+    /// The claim ended at an orderly boundary or was closed after expiry.
+    RunEnded,
+    /// An admitted goal request.
+    Request,
+    /// An owner's decision to reopen a goal in another attempt.
+    GoalRetry,
+    /// An outcome recorded by the harness for a linked child goal.
+    ChildResult,
+    /// An imported inbox message.
+    Message,
+    /// A scheduled timer occurrence delivered through the inbox.
+    Timer,
+    /// Model call context.
+    ModelInput,
+    /// Finalized model response.
+    ModelOutput,
+    /// A recorded model request is being tried again after interruption.
+    ModelRetry,
+    /// An action committed for dispatch.
+    ToolIntent,
+    /// A tool outcome or recovery observation.
+    ToolResult,
+    /// The gateway rejected a proposed tool call before dispatch.
+    ToolRejected,
+    /// The host declined a goal proposed by the model.
+    GoalProposalRejected,
+    /// The worker ended its run at a limit or a recoverable error.
+    RunSuspended,
+    /// A cancelled goal with no outstanding dispatches.
+    GoalCancelled,
+    /// A target observation saved for verification.
+    EvidenceCollected,
+    /// The approved checker or the coordinator recorded a verdict.
+    Verification,
+    /// Verification could not establish a trusted result.
+    VerificationError,
+    /// A goal owner appended a correction to the historical record.
+    GoalCorrection,
+}
+
+impl EventKind {
+    fn read(row: &Row<'_>, index: usize) -> rusqlite::Result<Self> {
+        match row.get_ref(index)?.as_str()? {
+            "run_started" => Ok(Self::RunStarted),
+            "run_ended" => Ok(Self::RunEnded),
+            "request" => Ok(Self::Request),
+            "goal_retry" => Ok(Self::GoalRetry),
+            "child_result" => Ok(Self::ChildResult),
+            "message" => Ok(Self::Message),
+            "timer" => Ok(Self::Timer),
+            "model_input" => Ok(Self::ModelInput),
+            "model_output" => Ok(Self::ModelOutput),
+            "model_retry" => Ok(Self::ModelRetry),
+            "tool_intent" => Ok(Self::ToolIntent),
+            "tool_result" => Ok(Self::ToolResult),
+            "tool_rejected" => Ok(Self::ToolRejected),
+            "goal_proposal_rejected" => Ok(Self::GoalProposalRejected),
+            "run_suspended" => Ok(Self::RunSuspended),
+            "goal_cancelled" => Ok(Self::GoalCancelled),
+            "evidence_collected" => Ok(Self::EvidenceCollected),
+            "verification" => Ok(Self::Verification),
+            "verification_error" => Ok(Self::VerificationError),
+            "goal_correction" => Ok(Self::GoalCorrection),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        }
+    }
+}
+
+/// An immutable record in a session's ordered history.
+#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+pub struct Event {
+    /// Sequence within the session, starting at one.
+    pub sequence: i64,
+    /// Persisted event envelope version.
+    pub schema_version: i64,
+    /// Run that appended the event.
+    pub run_id: i64,
+    /// Kind of event.
+    pub kind: EventKind,
+    /// Original actor for an inbox event.
+    pub actor: Option<String>,
+    /// Inbox message ID, when this event came from the inbox.
+    pub message_id: Option<String>,
+    /// Unix millisecond time at which the event was appended.
+    pub at_ms: i64,
+    /// Digest of the immutable payload bytes.
+    pub payload_digest: String,
+    /// Goal affected by this event, if recorded.
+    pub goal_id: Option<i64>,
+    /// Tool action affected by this event, if recorded.
+    pub action_id: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RunEvent<'a> {
+    pub kind: &'static str,
+    pub at_ms: i64,
+    pub payload_digest: &'a str,
+    pub actor: Option<&'a str>,
+    pub goal_id: Option<i64>,
+    pub action_id: Option<&'a str>,
+}
+
+impl Store {
+    /// Reads the arrival time of the first inbox item in a session.
+    /// # Errors
+    /// Returns an error if the database rejects the read.
+    pub fn first_inbox_arrival(&self, session: &str) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT arrived_at_ms FROM inbox WHERE session_id = ?1 ORDER BY ordinal LIMIT 1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Appends waiting messages and records their delivery in one transaction.
+    ///
+    /// The worker calls this before a model call. Messages that arrive after
+    /// the transaction are available at the next boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease is stale or the database rejects the import.
+    pub fn import_inbox(&mut self, lease: &Lease, now_ms: i64) -> Result<usize, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let count = transaction.execute(
+            "WITH previous AS (
+                 SELECT COALESCE(MAX(sequence), 0) AS sequence FROM events WHERE session_id = ?1
+             )
+             INSERT INTO events (session_id, sequence, schema_version, run_id, kind, actor,
+                                 message_id, inbox_ordinal, at_ms, payload_digest, goal_id)
+             SELECT inbox.session_id, previous.sequence + ROW_NUMBER() OVER (ORDER BY inbox.ordinal),
+                    1, ?2, CASE WHEN a.retry_inbox IS NOT NULL THEN 'goal_retry'
+                                WHEN c.inbox_ordinal IS NOT NULL THEN 'child_result' ELSE inbox.kind END,
+                    inbox.actor, inbox.message_id, inbox.ordinal, ?3, inbox.payload_digest,
+                    COALESCE(a.goal_id, link.parent_goal, inbox.timer_goal_id)
+             FROM inbox CROSS JOIN previous
+             LEFT JOIN goal_attempts a ON a.retry_inbox = inbox.ordinal
+             LEFT JOIN child_results c ON c.inbox_ordinal = inbox.ordinal
+             LEFT JOIN child_sessions link ON link.child_goal = c.child_goal
+             WHERE inbox.session_id = ?1 AND inbox.consumed_sequence IS NULL",
+            params![lease.session(), lease.run_id(), now_ms],
+        )?;
+        transaction.execute(
+            "UPDATE inbox
+             SET consumed_sequence = (SELECT sequence FROM events WHERE inbox_ordinal = inbox.ordinal)
+             WHERE session_id = ?1 AND consumed_sequence IS NULL",
+            [lease.session()],
+        )?;
+        transaction.commit()?;
+        Ok(count)
+    }
+
+    /// Appends a model event and returns its committed sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease is stale or the database rejects the append.
+    pub fn append_model_event(
+        &mut self,
+        lease: &Lease,
+        kind: ModelEventKind,
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<i64, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let digest = save_payload(&transaction, payload)?;
+        let sequence = append_run_event(
+            &transaction,
+            lease,
+            RunEvent {
+                kind: kind.as_str(),
+                at_ms: now_ms,
+                payload_digest: &digest,
+                actor: None,
+                goal_id: None,
+                action_id: None,
+            },
+        )?;
+        transaction.commit()?;
+        Ok(sequence)
+    }
+
+    /// Reads events after the supplied sequence, ordered by delivery.
+    ///
+    /// Pass zero to replay from the start.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the history cannot be read.
+    pub fn events(&self, session: &str, after: i64) -> Result<Vec<Event>, Error> {
+        let mut statement = self.connection.prepare(
+            "SELECT sequence, schema_version, run_id, kind, actor, message_id, at_ms, payload_digest,
+                    goal_id, action_id
+             FROM events WHERE session_id = ?1 AND sequence > ?2 ORDER BY sequence",
+        )?;
+        let rows = statement.query_map(params![session, after], |row| {
+            Ok(Event {
+                sequence: row.get(0)?,
+                schema_version: row.get(1)?,
+                run_id: row.get(2)?,
+                kind: EventKind::read(row, 3)?,
+                actor: row.get(4)?,
+                message_id: row.get(5)?,
+                at_ms: row.get(6)?,
+                payload_digest: row.get(7)?,
+                goal_id: row.get(8)?,
+                action_id: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Loads the original bytes for a payload digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the digest is absent or the payload cannot be read.
+    pub fn payload(&self, digest: &str) -> Result<Vec<u8>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT bytes FROM payloads WHERE digest = ?1",
+            [digest],
+            |row| row.get(0),
+        )?)
+    }
+}
+
+// The caller checks the lease within this same write transaction.
+pub(crate) fn append_run_event(
+    transaction: &Transaction<'_>,
+    lease: &Lease,
+    event: RunEvent<'_>,
+) -> Result<i64, Error> {
+    append_session_event(transaction, lease.session(), lease.run_id(), event)
+}
+
+// The scheduler may append lifecycle records for a run it changes in this
+// transaction. All worker records must go through the lease-checked caller.
+pub(crate) fn append_session_event(
+    transaction: &Transaction<'_>,
+    session: &str,
+    run_id: i64,
+    event: RunEvent<'_>,
+) -> Result<i64, Error> {
+    Ok(transaction.query_row(
+        "INSERT INTO events (session_id, sequence, schema_version, run_id, kind, at_ms,
+                             payload_digest, actor, goal_id, action_id)
+         SELECT ?1, COALESCE(MAX(sequence), 0) + 1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+         FROM events WHERE session_id = ?1 RETURNING sequence",
+        params![
+            session,
+            run_id,
+            event.kind,
+            event.at_ms,
+            event.payload_digest,
+            event.actor,
+            event.goal_id,
+            event.action_id
+        ],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn save_payload(transaction: &Transaction<'_>, payload: &[u8]) -> Result<String, Error> {
+    let digest = payload_digest(payload);
+    transaction.execute(
+        "INSERT INTO payloads (digest, bytes) VALUES (?1, ?2) ON CONFLICT (digest) DO NOTHING",
+        params![digest, payload],
+    )?;
+    Ok(digest)
+}
+
+pub(crate) fn payload_digest(payload: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(payload))
+}

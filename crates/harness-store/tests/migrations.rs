@@ -1,0 +1,298 @@
+//! Checks upgrade of an existing database with consumed inbox records.
+
+use harness_store::{ActivationReason, ActivationStatus, Store};
+use rusqlite::Connection;
+
+#[test]
+fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = Connection::open(&path)?;
+    previous.pragma_update(None, "foreign_keys", true)?;
+    previous.execute_batch(include_str!("../migrations/001_sessions.sql"))?;
+    previous.execute_batch(
+        "PRAGMA user_version = 1;
+         INSERT INTO sessions VALUES ('s');
+         INSERT INTO sessions VALUES ('pending-s');
+         INSERT INTO activations VALUES ('pending-s', 40);
+         INSERT INTO payloads VALUES ('digest', x'74657374');
+         INSERT INTO runs VALUES (1, 's', 'token', 10, 20, 15, 'succeeded');
+         INSERT INTO inbox VALUES (1, 's', 'message', 'msg-1', 'owner', 'digest', 11, NULL);
+         INSERT INTO events VALUES ('s', 1, 1, 1, 'message', 'owner', 'msg-1', 1, 12, 'digest');
+         INSERT INTO timers VALUES ('s', 'legacy', 15, 25, 10, 'digest');
+         UPDATE inbox SET consumed_sequence = 1;",
+    )?;
+    drop(previous);
+
+    let mut upgraded = Store::open(&path)?;
+    assert_eq!(upgraded.reconcile(25)?, 0);
+    let pending = upgraded.activations("pending-s")?;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].reason, ActivationReason::Legacy);
+    assert_eq!(pending[0].status, ActivationStatus::Pending);
+    assert_eq!(pending[0].ready_at_ms, 40);
+    let history = upgraded.events("s", 0)?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].sequence, 1);
+    assert_eq!(history[0].message_id.as_deref(), Some("msg-1"));
+    assert_eq!(upgraded.payload(&history[0].payload_digest)?, b"test");
+    assert_eq!(upgraded.fire_due_timers(24, 10)?, 0);
+    assert_eq!(upgraded.fire_due_timers(25, 10)?, 1);
+    let lease = upgraded
+        .claim_next(25, 10)?
+        .ok_or("missing timer activation")?;
+    assert_eq!(upgraded.import_inbox(&lease, 26)?, 1);
+    let timer = upgraded.events("s", 1)?;
+    assert_eq!(timer[0].kind, harness_store::EventKind::RunStarted);
+    assert_eq!(timer[1].message_id.as_deref(), Some("legacy:25"));
+    assert_eq!(timer[1].goal_id, None);
+    assert_eq!(
+        upgraded.activations("s")?[0].reason,
+        ActivationReason::Timer
+    );
+    assert!(upgraded.claim_next(39, 10)?.is_none());
+    let pending_run = upgraded
+        .claim_next(40, 10)?
+        .ok_or("missing migrated activation")?;
+    let claimed = upgraded.activations("pending-s")?;
+    assert_eq!(claimed[0].id, pending[0].id);
+    assert_eq!(claimed[0].status, ActivationStatus::Claimed);
+    assert_eq!(claimed[0].run_id, Some(pending_run.run_id()));
+
+    let direct = Connection::open(&path)?;
+    let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+    assert_eq!(version, 13);
+    let runs = upgraded.run_timings("s")?;
+    assert_eq!(runs[0].ready_at_ms, None);
+    assert_eq!(runs[1].ready_at_ms, Some(25));
+    assert!(direct.execute("DELETE FROM events", []).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_broken_foreign_key_rolls_back_the_upgrade() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = Connection::open(&path)?;
+    previous.pragma_update(None, "foreign_keys", false)?;
+    previous.execute_batch(include_str!("../migrations/001_sessions.sql"))?;
+    previous.execute_batch(
+        "PRAGMA user_version = 1;
+         INSERT INTO activations VALUES ('missing-session', 10);",
+    )?;
+    drop(previous);
+
+    assert!(matches!(
+        Store::open(&path),
+        Err(harness_store::Error::MigrationIntegrity(table)) if table == "activations"
+    ));
+    let unchanged = Connection::open(&path)?;
+    let version = unchanged.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+    let added_table = unchanged.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'actions')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    assert_eq!(version, 1);
+    assert!(!added_table);
+    Ok(())
+}
+
+#[test]
+fn schema_two_actions_survive_without_granting_new_tool_access(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = Connection::open(&path)?;
+    previous.pragma_update(None, "foreign_keys", false)?;
+    previous.execute_batch(include_str!("../migrations/001_sessions.sql"))?;
+    previous.execute_batch(include_str!("../migrations/002_actions.sql"))?;
+    previous.execute_batch(
+        "PRAGMA user_version = 2;
+         INSERT INTO sessions VALUES ('s');
+         INSERT INTO payloads VALUES ('digest', x'74657374');
+         INSERT INTO requests VALUES (1, 's', 'owner', 'fixture', 'key', 'digest', 10);
+         INSERT INTO goals VALUES (1, 1, 'case', 'checked', 'revision', 'active', NULL);
+         INSERT INTO runs VALUES (1, 's', 'token', 10, 20, 15, 'succeeded');
+         INSERT INTO actions VALUES ('past', 's', 1, 1, 'owner', 'case.notify', '1', 'digest', 'succeeded', 'digest');",
+    )?;
+    drop(previous);
+
+    let upgraded = Store::open(&path)?;
+    assert!(upgraded.goal_tools(1)?.is_empty());
+    assert_eq!(upgraded.session_owner("s")?.as_deref(), Some("owner"));
+    let past = upgraded.action("past")?.ok_or("missing action")?;
+    assert_eq!(past.state, harness_store::ActionState::Succeeded);
+    assert_eq!(past.tool_version, "1");
+    assert!(upgraded.latest_model_turn("s")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn schema_three_pending_model_turn_survives_verification_upgrade(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = Connection::open(&path)?;
+    previous.pragma_update(None, "foreign_keys", false)?;
+    previous.execute_batch(include_str!("../migrations/001_sessions.sql"))?;
+    previous.execute_batch(include_str!("../migrations/002_actions.sql"))?;
+    previous.execute_batch(include_str!("../migrations/003_worker.sql"))?;
+    previous.execute_batch(
+        "PRAGMA user_version = 3;
+         INSERT INTO sessions VALUES ('s');
+         INSERT INTO payloads VALUES ('digest', x'74657374');
+         INSERT INTO runs VALUES (1, 's', 'token', 10, 20, NULL, 'leased');
+         INSERT INTO events (session_id, sequence, schema_version, run_id, kind, at_ms, payload_digest)
+             VALUES ('s', 1, 1, 1, 'model_input', 11, 'digest');
+         INSERT INTO model_turns (session_id, input_sequence, source_through) VALUES ('s', 1, 0);",
+    )?;
+    drop(previous);
+
+    let mut upgraded = Store::open(&path)?;
+    let pending = upgraded
+        .latest_model_turn("s")?
+        .ok_or("missing pending turn")?;
+    assert_eq!(pending.input_sequence, 1);
+    assert!(pending.output_sequence.is_none());
+    assert_eq!(
+        upgraded.event_payload("s", pending.input_sequence)?,
+        b"test"
+    );
+    assert!(upgraded.verification(1)?.is_none());
+    assert_eq!(upgraded.reconcile(20)?, 1);
+    let later = upgraded
+        .claim_next(21, 20)?
+        .ok_or("missing replacement claim")?;
+    let history = upgraded.events("s", 0)?;
+    assert_eq!(history[0].sequence, 1);
+    assert_eq!(history[0].kind, harness_store::EventKind::ModelInput);
+    assert_eq!(history[1].kind, harness_store::EventKind::RunEnded);
+    assert_eq!(history[1].run_id, 1);
+    assert_eq!(history[2].kind, harness_store::EventKind::RunStarted);
+    assert_eq!(history[2].run_id, later.run_id());
+    Ok(())
+}
+
+#[test]
+fn schema_five_certificate_is_retained_as_the_first_attempt(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = Connection::open(&path)?;
+    previous.pragma_update(None, "foreign_keys", false)?;
+    for migration in [
+        include_str!("../migrations/001_sessions.sql"),
+        include_str!("../migrations/002_actions.sql"),
+        include_str!("../migrations/003_worker.sql"),
+        include_str!("../migrations/004_verification.sql"),
+        include_str!("../migrations/005_conversations.sql"),
+    ] {
+        previous.execute_batch(migration)?;
+    }
+    let certificate = serde_json::json!({"schema": 1, "goal_id": 1, "contract_digest": "approved",
+        "evidence_digest": "evidence", "verifier_digest": "verifier", "verdict": "fail",
+        "checks": [], "diagnostic": null});
+    previous.execute(
+        "INSERT INTO payloads VALUES ('certificate', ?1)",
+        [serde_json::to_vec(&certificate)?],
+    )?;
+    previous.execute_batch(
+        "PRAGMA user_version = 5;
+         INSERT INTO sessions (id, owner) VALUES ('case', 'owner');
+         INSERT INTO payloads VALUES ('request', x'74657374'), ('evidence', x'74657374');
+         INSERT INTO requests VALUES (1, 'case', 'owner', 'fixture', 'start', 'request', 10);
+         INSERT INTO goals VALUES (1, 1, 'case', 'fixture', 'approved', 'failed', NULL);
+         INSERT INTO evidence VALUES (1, 'evidence', 21);
+         INSERT INTO verifications VALUES (1, 1, 'evidence', 'approved', 'verifier', 'fail', 'certificate', 22);",
+    )?;
+    drop(previous);
+    let mut store = Store::open(&path)?;
+    let (goal, attempts) = store.inspect_goal(1)?.ok_or("missing goal")?;
+    assert_eq!(goal.attempt, 1);
+    assert_eq!(attempts[0].status, harness_store::AttemptStatus::Rejected);
+    assert_eq!(attempts[0].started_at_ms, 10);
+    assert_eq!(
+        serde_json::to_value(&attempts[0].verification)?,
+        certificate
+    );
+    let limit = std::num::NonZeroU16::MIN;
+    let prior_outcomes = store.pending_notifications("owner", limit)?;
+    assert_eq!(prior_outcomes.len(), 1);
+    let outcome = &prior_outcomes[0];
+    assert_eq!(outcome.attempt, 1);
+    assert_eq!(outcome.status, harness_store::GoalStatus::Failed);
+    assert_eq!(outcome.certificate_digest.as_deref(), Some("certificate"));
+    assert_eq!(outcome.recorded_at_ms, 22);
+    store.retry_goal(
+        &harness_store::Retry {
+            goal_id: 1,
+            actor: "owner",
+            key: "retry",
+            reason: "Check corrected source data.",
+            confirmed_uncertain_effects: false,
+        },
+        23,
+    )?;
+    assert!(store.verification(1)?.is_none());
+    assert_eq!(
+        serde_json::to_value(&store.attempts(1)?[0].verification)?,
+        certificate
+    );
+    assert_eq!(store.pending_notifications("owner", limit)?, prior_outcomes);
+    Ok(())
+}
+
+#[test]
+fn schema_eight_outcomes_are_recovered_without_inventing_run_boundaries(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = Connection::open(&path)?;
+    previous.pragma_update(None, "foreign_keys", false)?;
+    for migration in [
+        include_str!("../migrations/001_sessions.sql"),
+        include_str!("../migrations/002_actions.sql"),
+        include_str!("../migrations/003_worker.sql"),
+        include_str!("../migrations/004_verification.sql"),
+        include_str!("../migrations/005_conversations.sql"),
+        include_str!("../migrations/006_attempts.sql"),
+        include_str!("../migrations/007_child_results.sql"),
+        include_str!("../migrations/008_goal_timers.sql"),
+    ] {
+        previous.execute_batch(migration)?;
+    }
+    previous.execute_batch(
+        "PRAGMA user_version = 8;
+         INSERT INTO sessions VALUES ('s', 'owner');
+         INSERT INTO payloads VALUES ('data', x'616263');
+         INSERT INTO requests VALUES
+            (1, 's', 'owner', 'fixture', 'first', 'data', 10),
+            (2, 's', 'owner', 'fixture', 'second', 'data', 10);
+         INSERT INTO goals VALUES
+            (1, 1, 'case', 'rule', 'approved', 'needs_review', NULL, 1),
+            (2, 2, 'case', 'rule', 'approved', 'cancelled', 11, 1);
+         INSERT INTO runs VALUES (1, 's', 'token', 10, 21, 14, 'succeeded');
+         INSERT INTO actions VALUES ('effect', 's', 1, 1, 'owner', 'case.notify', '1',
+                                     'data', 'unknown', 'data', 1);
+         INSERT INTO events (session_id, sequence, schema_version, run_id, kind, at_ms,
+                             payload_digest, goal_id, action_id) VALUES
+            ('s', 1, 1, 1, 'tool_result', 12, 'data', 1, 'effect'),
+            ('s', 2, 1, 1, 'goal_cancelled', 13, 'data', 2, NULL);",
+    )?;
+    drop(previous);
+
+    let upgraded = Store::open(&path)?;
+    let limit = std::num::NonZeroU16::new(2).ok_or("invalid limit")?;
+    let outbox = upgraded.pending_notifications("owner", limit)?;
+    assert_eq!(outbox.len(), 2);
+    assert_eq!(outbox[0].status, harness_store::GoalStatus::NeedsReview);
+    assert_eq!(outbox[0].uncertain_action_id.as_deref(), Some("effect"));
+    assert_eq!(outbox[1].status, harness_store::GoalStatus::Cancelled);
+    let events = upgraded.events("s", 0)?;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, harness_store::EventKind::ToolResult);
+    assert_eq!(events[1].kind, harness_store::EventKind::GoalCancelled);
+    Ok(())
+}

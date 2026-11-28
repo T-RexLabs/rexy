@@ -1,0 +1,36 @@
+# Embed the harness
+
+Use the harness as a Rust framework. Your application is the host. It decides how to authenticate actors, interpret requests, and select approved contracts and tools. The harness runs authorized work and records the result in SQLite.
+
+## Add the framework
+
+Add both crates as path dependencies. If your application is in another repository, point the paths at your checkout of this repository.
+
+```toml
+[dependencies]
+harness-store = { path = "../rexy/crates/harness-store" }
+harness-runtime = { path = "../rexy/crates/harness-runtime" }
+```
+
+## Assemble a host
+
+1. Open `harness_store::Store` with the database path. Open an operator-controlled `verification::Registry` for verifiable work.
+2. Authenticate the requester. For a goal, look up the approved contract and give `Store::submit_with_tools` the authenticated actor, idempotency key, canonical request bytes, and exact contract and tool pins. Use the contract's `goal_kind`. Call `Store::activate` after the admission commits. For a message-only session, use `Store::open_session` and `Store::enqueue_owned`.
+3. Register the tools in `harness_runtime::gateway::Gateway`. Each tool declares its name and version, validates arguments, and supplies an observed result. When a tool can change an external system, use its stable action ID to reconcile interrupted calls.
+4. Register observation collectors with `harness_runtime::verification::ContractFinalizer`. The approved contract chooses the collector name and version and the checker artifacts. The collector reads the actual target state.
+5. Provide a `harness_runtime::model::Provider`. The host can use the OpenAI adapter or implement a provider for another backend. If the host supplies a custom system prompt, assign that policy its own provider revision for replay.
+6. Run `Worker::run_next_with` with the store, provider, gateway, clock, and finalizer. Use a Unix millisecond clock. In a long-running host, poll timers and use one store connection per worker. The store grants one active writer per session.
+
+A custom listener, job queue, SDK wrapper, or HTTP endpoint can call the same Rust APIs. The CLI has its own local worker. An application that registers custom tools and collectors runs its own host process.
+
+The [host integration test](../crates/harness-runtime/tests/host_workload.rs) shows the complete setup with a custom goal type, configured tool, independent target state, approved checker, and a saved certificate. Run it with:
+
+```sh
+cargo test --locked -p harness-runtime --test host_workload
+```
+
+## Read results
+
+Use `Store::inspect_goal` for status and attempts, `Store::events` for history, and `Store::pending_notifications` for durable outcome delivery. A passing certificate identifies the exact evidence and contract used to complete a checkable goal.
+
+Only the host chooses the trusted registry, configures capabilities, and authenticates requests. A model output can propose a goal or a tool action. The host applies authority checks before those proposals affect durable state. [Authority boundaries](security.md)

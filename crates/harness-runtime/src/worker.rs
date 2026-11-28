@@ -1,0 +1,641 @@
+//! Connects durable session history to a provider and the tool gateway.
+
+use crate::{
+    gateway::{self, Call, Capability, Gateway, Grant},
+    model::{self, Content, Message, Proposal, Provider, Request, Response, ToolDefinition},
+};
+use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store};
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::json;
+use std::time::Duration;
+
+const MAX_RECORD_BYTES: usize = 1_048_576;
+const MAX_TOOL_DEFINITIONS: usize = 64;
+const PINNED_TOOL_UNAVAILABLE: &str = "pinned_tool_unavailable";
+
+/// Limits for one worker activation.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Maximum provider calls, including interrupted calls retried in this run.
+    pub model_calls: u32,
+    /// Input and output token budget, charged from reported usage.
+    pub tokens: u32,
+    /// Maximum new tool proposals handled in this run. Calls are sequential.
+    pub tool_calls: u32,
+    /// Limit for one activation's execution in milliseconds.
+    pub duration_ms: u32,
+    /// Maximum number of events included in one model request.
+    pub context_records: u32,
+    /// Maximum number of source bytes included from any one event.
+    pub context_bytes_per_record: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            model_calls: 8,
+            tokens: 32_768,
+            tool_calls: 12,
+            duration_ms: 60_000,
+            context_records: 32,
+            context_bytes_per_record: 2_048,
+        }
+    }
+}
+
+/// The observed result of checking the worker queue once.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Outcome {
+    /// No ready session was available.
+    Idle,
+    /// The run handled its current work.
+    Finished,
+    /// The run paused and recorded a diagnostic.
+    Suspended(&'static str),
+}
+
+/// A failure to use the persistent worker protocol.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// No positive, representable worker budget is configured.
+    #[error("invalid worker limits")]
+    Limits,
+    /// Storage rejected the operation.
+    #[error(transparent)]
+    Store(#[from] harness_store::Error),
+    /// A gateway persistence or encoding operation failed.
+    #[error(transparent)]
+    Gateway(#[from] gateway::Error),
+    /// A model record could not be decoded or encoded.
+    #[error("invalid worker record")]
+    Encoding(#[from] serde_json::Error),
+    /// A persisted request or response did not match this worker protocol.
+    #[error("worker record has an unsupported version or session")]
+    Protocol,
+    /// The approved verification could not be recorded.
+    #[error(transparent)]
+    Verification(#[from] harness_store::verification::Error),
+}
+
+/// A trusted host callback for goals whose model and tool work reached a safe boundary.
+pub trait Finalizer {
+    /// Checks a model proposal against the user's stored request before admitting a goal.
+    ///
+    /// Returns a diagnostic when the host must decline the request.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot record the transition.
+    fn propose_goal(
+        &mut self,
+        _store: &mut Store,
+        _lease: &Lease,
+        _source_sequence: i64,
+        _now_ms: i64,
+    ) -> Result<Result<(), &'static str>, Error> {
+        Ok(Err("goal_proposals_disabled"))
+    }
+
+    /// Checks saved target state before the run releases its lease.
+    ///
+    /// Returns false when some work must wait for another activation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot finish the durable transition.
+    fn finish(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        clock: &dyn Fn() -> i64,
+        deadline_ms: i64,
+    ) -> Result<bool, Error>;
+}
+
+/// Runs one session at a time with bounded model and tool work.
+pub struct Worker {
+    limits: Limits,
+}
+
+impl Worker {
+    /// Creates a worker that enforces the given limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unusable context, token, time, or call limits.
+    pub fn new(limits: Limits) -> Result<Self, Error> {
+        if limits.context_records == 0
+            || limits.context_records > 64
+            || limits.context_bytes_per_record == 0
+            || limits.context_bytes_per_record > 4_096
+            || limits.model_calls == 0
+            || limits.tokens == 0
+            || limits.duration_ms == 0
+        {
+            return Err(Error::Limits);
+        }
+        Ok(Self { limits })
+    }
+
+    /// Claims the next session, recovers unfinished work, and runs to a boundary.
+    ///
+    /// Supply a trusted Unix millisecond clock for durable deadlines. A suspended
+    /// session can be inspected and woken with [`Store::resume_worker`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the worker could not read or save durable state.
+    pub fn run_next(
+        &self,
+        store: &mut Store,
+        provider: &mut dyn Provider,
+        gateway: &mut Gateway<'_>,
+        clock: &dyn Fn() -> i64,
+    ) -> Result<Outcome, Error> {
+        self.run_next_with(store, provider, gateway, clock, None)
+    }
+
+    /// Runs the next session and lets a trusted host finish its goals before releasing the lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if execution or finalization could not read or save its state.
+    pub fn run_next_with<'run>(
+        &self,
+        store: &'run mut Store,
+        provider: &'run mut dyn Provider,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        finalizer: Option<&'run mut dyn Finalizer>,
+    ) -> Result<Outcome, Error> {
+        self.run_next_until(store, provider, gateway, clock, finalizer, &|| false)
+    }
+
+    /// Runs a session until it completes, reaches a limit, or receives a stop request.
+    ///
+    /// The stop request is checked at model and tool boundaries. The worker
+    /// records a suspension and requeues any claimed session before it returns.
+    /// # Errors
+    /// Returns an error if execution or suspension could not be recorded.
+    pub fn run_next_until<'run>(
+        &self,
+        store: &'run mut Store,
+        provider: &'run mut dyn Provider,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        finalizer: Option<&'run mut dyn Finalizer>,
+        stopping: &'run dyn Fn() -> bool,
+    ) -> Result<Outcome, Error> {
+        if stopping() {
+            return Ok(Outcome::Idle);
+        }
+        let now = clock();
+        let duration = i64::from(self.limits.duration_ms);
+        let deadline = now.checked_add(duration).ok_or(Error::Limits)?;
+        store.reconcile(now)?;
+        // Keep time to record a bounded operation's outcome after its deadline.
+        let Some(lease) = store.claim_next(now, duration + 5_000)? else {
+            return Ok(Outcome::Idle);
+        };
+        if !stopping() {
+            gateway.recover_before(store, &lease, clock, Some(deadline))?;
+        }
+        let mut run = Run {
+            store,
+            lease,
+            provider,
+            gateway,
+            finalizer,
+            clock,
+            stopping,
+            deadline,
+            limits: self.limits,
+            turns_left: self.limits.model_calls,
+            tokens_left: self.limits.tokens,
+            tools_left: self.limits.tool_calls,
+        };
+        run.advance()
+    }
+}
+
+struct Run<'a, 'tool> {
+    store: &'a mut Store,
+    lease: Lease,
+    provider: &'a mut dyn Provider,
+    gateway: &'a mut Gateway<'tool>,
+    finalizer: Option<&'a mut dyn Finalizer>,
+    clock: &'a dyn Fn() -> i64,
+    stopping: &'a dyn Fn() -> bool,
+    deadline: i64,
+    limits: Limits,
+    turns_left: u32,
+    tokens_left: u32,
+    tools_left: u32,
+}
+
+enum Step {
+    Continue,
+    Stop(&'static str),
+}
+
+/// Reason recorded when the worker suspends for process shutdown.
+pub const SHUTDOWN_REQUESTED: &str = "shutdown_requested";
+
+impl Run<'_, '_> {
+    fn advance(&mut self) -> Result<Outcome, Error> {
+        loop {
+            if (self.stopping)() {
+                return self.suspend(SHUTDOWN_REQUESTED);
+            }
+            self.store
+                .finish_cancellations(&self.lease, (self.clock)())?;
+            self.store.import_inbox(&self.lease, (self.clock)())?;
+            let Some(tools) = self.tool_definitions()? else {
+                return self.suspend(PINNED_TOOL_UNAVAILABLE);
+            };
+            let latest = self.store.latest_model_turn(self.lease.session())?;
+            let step = if let Some(turn) = latest.as_ref().filter(|turn| !turn.handled) {
+                self.resume_turn(turn)?
+            } else {
+                let through = latest.as_ref().map_or(0, |turn| turn.source_through);
+                let followup = latest.as_ref().is_some_and(|turn| turn.followup);
+                let Some((next_through, request)) = self.build_request(through, followup, tools)?
+                else {
+                    return self.finish();
+                };
+                self.start_turn(next_through, &request)?
+            };
+            if let Step::Stop(reason) = step {
+                return self.suspend(reason);
+            }
+        }
+    }
+
+    fn suspend(&mut self, reason: &'static str) -> Result<Outcome, Error> {
+        if reason == SHUTDOWN_REQUESTED {
+            self.store
+                .defer_worker(&self.lease, reason, (self.clock)())?;
+        } else {
+            self.store
+                .suspend_worker(&self.lease, reason, (self.clock)())?;
+        }
+        Ok(Outcome::Suspended(reason))
+    }
+
+    fn finish(&mut self) -> Result<Outcome, Error> {
+        if (self.stopping)() {
+            return self.suspend(SHUTDOWN_REQUESTED);
+        }
+        if let Some(finalizer) = self.finalizer.as_deref_mut() {
+            if !finalizer.finish(self.store, &self.lease, self.clock, self.deadline)? {
+                self.store
+                    .defer_worker(&self.lease, "verification_time_limit", (self.clock)())?;
+                return Ok(Outcome::Suspended("verification_time_limit"));
+            }
+        }
+        self.store
+            .finish_run(&self.lease, RunOutcome::Succeeded, (self.clock)())?;
+        Ok(Outcome::Finished)
+    }
+
+    fn build_request(
+        &self,
+        through: i64,
+        followup: bool,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Option<(i64, Request)>, Error> {
+        let context = self.store.model_context(
+            self.lease.session(),
+            through,
+            self.limits.context_records,
+            self.limits.context_bytes_per_record,
+        )?;
+        let next_through = context
+            .iter()
+            .filter(|item| item.delivery)
+            .fold(through, |latest, item| latest.max(item.sequence));
+        if next_through == through && !followup {
+            return Ok(None);
+        }
+        let messages = context
+            .into_iter()
+            .map(|item| Message {
+                sequence: item.sequence,
+                kind: item.kind,
+                goal_id: item.goal_id,
+                text: String::from_utf8_lossy(&item.bytes).into_owned(),
+                truncated: item.truncated,
+                action_id: item.action_id,
+                action_state: item.action_state,
+            })
+            .collect();
+        let request = Request {
+            schema: model::SCHEMA,
+            session: self.lease.session().to_owned(),
+            selection: self.provider.selection(),
+            messages,
+            tools,
+            max_output_tokens: self.tokens_left.min(4_096),
+        };
+        Ok(Some((next_through, request)))
+    }
+
+    fn tool_definitions(&self) -> Result<Option<Vec<ToolDefinition>>, Error> {
+        let mut definitions = Vec::new();
+        for goal_id in self.store.runnable_goals(self.lease.session())? {
+            for tool in self.store.goal_tools(goal_id)? {
+                let pin = Capability {
+                    name: &tool.name,
+                    version: &tool.version,
+                };
+                let Some(adapter) = self.gateway.approved_adapter(pin) else {
+                    return Ok(None);
+                };
+                if definitions.len() < MAX_TOOL_DEFINITIONS {
+                    definitions.push(ToolDefinition {
+                        goal_id,
+                        name: tool.name,
+                        version: tool.version,
+                        description: adapter.description().to_owned(),
+                        arguments: adapter.argument_schema(),
+                    });
+                }
+            }
+        }
+        Ok(Some(definitions))
+    }
+
+    fn start_turn(&mut self, through: i64, request: &Request) -> Result<Step, Error> {
+        if let Some(reason) = self.model_limit() {
+            return Ok(Step::Stop(reason));
+        }
+        let Some(payload) = encode(request)? else {
+            return Ok(Step::Stop("projection_size_limit"));
+        };
+        let sequence =
+            self.store
+                .begin_model_turn(&self.lease, through, &payload, (self.clock)())?;
+        self.call_model(sequence, request)
+    }
+
+    fn resume_turn(&mut self, turn: &ModelTurn) -> Result<Step, Error> {
+        let request: Request = self.read_record(turn.input_sequence)?;
+        if request.schema != model::SCHEMA || request.session != self.lease.session() {
+            return Err(Error::Protocol);
+        }
+        if let Some(output_sequence) = turn.output_sequence {
+            let response: Response = self.read_record(output_sequence)?;
+            if response.schema != model::SCHEMA {
+                return Err(Error::Protocol);
+            }
+            return self.handle_response(turn, output_sequence, &request, &response.content);
+        }
+        if let Some(reason) = self.model_limit() {
+            return Ok(Step::Stop(reason));
+        }
+        if request.selection != self.provider.selection() {
+            return Ok(Step::Stop("provider_selection_changed"));
+        }
+        if request.max_output_tokens > self.tokens_left {
+            return Ok(Step::Stop("token_limit"));
+        }
+        self.store
+            .record_model_retry(&self.lease, turn.input_sequence, (self.clock)())?;
+        self.call_model(turn.input_sequence, &request)
+    }
+
+    fn model_limit(&self) -> Option<&'static str> {
+        if (self.stopping)() {
+            Some(SHUTDOWN_REQUESTED)
+        } else if (self.clock)() >= self.deadline {
+            Some("time_limit")
+        } else if self.turns_left == 0 {
+            Some("model_call_limit")
+        } else if self.tokens_left == 0 {
+            Some("token_limit")
+        } else {
+            None
+        }
+    }
+
+    fn call_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
+        let remaining = self.deadline.saturating_sub((self.clock)());
+        let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
+        if millis == 0 {
+            return Ok(Step::Stop("time_limit"));
+        }
+        self.turns_left -= 1;
+        let response = match self
+            .provider
+            .complete(request, Duration::from_millis(millis))
+        {
+            Ok(response) => response,
+            Err(error) => return Ok(Step::Stop(error.code)),
+        };
+        if response.schema != model::SCHEMA
+            || response.model.is_empty()
+            || response.request_id.is_empty()
+        {
+            return Ok(Step::Stop("invalid_provider_response"));
+        }
+        let Some(payload) = encode(&response)? else {
+            return Ok(Step::Stop("response_size_limit"));
+        };
+        let used = u64::from(response.usage.input_tokens) + u64::from(response.usage.output_tokens);
+        let over_budget = used > u64::from(self.tokens_left)
+            || response.usage.output_tokens > request.max_output_tokens;
+        self.store.record_model_response(
+            &self.lease,
+            input,
+            &payload,
+            over_budget,
+            (self.clock)(),
+        )?;
+        if over_budget {
+            return Ok(Step::Stop("token_limit"));
+        }
+        self.tokens_left -= u32::try_from(used).map_err(|_| Error::Limits)?;
+        Ok(Step::Continue)
+    }
+
+    fn handle_response(
+        &mut self,
+        turn: &ModelTurn,
+        output: i64,
+        request: &Request,
+        content: &Content,
+    ) -> Result<Step, Error> {
+        let (followup, step) = match content {
+            Content::Reply { .. } => (false, Step::Continue),
+            Content::GoalRequest { source_sequence } => {
+                return self.handle_goal_proposal(turn, request, *source_sequence);
+            }
+            Content::Limit => (false, Step::Stop("provider_output_limit")),
+            Content::Blocked => (false, Step::Stop("provider_blocked")),
+            Content::Tools { calls } if calls.is_empty() => {
+                (false, Step::Stop("empty_tool_response"))
+            }
+            Content::Tools { calls } => {
+                if let Some(reason) = self.dispatch_proposals(output, request, calls)? {
+                    if reason != "unknown_action" {
+                        return Ok(Step::Stop(reason));
+                    }
+                    (false, Step::Stop(reason))
+                } else {
+                    (true, Step::Continue)
+                }
+            }
+        };
+        self.store
+            .finish_model_turn(&self.lease, turn.input_sequence, followup, (self.clock)())?;
+        Ok(step)
+    }
+
+    fn handle_goal_proposal(
+        &mut self,
+        turn: &ModelTurn,
+        request: &Request,
+        sequence: i64,
+    ) -> Result<Step, Error> {
+        if (self.clock)() >= self.deadline {
+            return Ok(Step::Stop("time_limit"));
+        }
+        let now = (self.clock)();
+        let visible = request.messages.iter().any(|message| {
+            message.sequence == sequence && message.kind == "message" && !message.truncated
+        });
+        let decision = match (visible, self.finalizer.as_deref_mut()) {
+            (true, Some(host)) => host.propose_goal(self.store, &self.lease, sequence, now)?,
+            (true, None) => Err("goal_proposals_disabled"),
+            (false, _) => Err("goal_source_not_visible"),
+        };
+        match decision {
+            Ok(()) => self
+                .store
+                .finish_model_turn(&self.lease, turn.input_sequence, false, now)?,
+            Err(code) => {
+                let payload =
+                    serde_json::to_vec(&json!({"source_sequence": sequence, "code": code}))?;
+                self.store
+                    .reject_goal_proposal(&self.lease, turn.input_sequence, &payload, now)?;
+            }
+        }
+        Ok(Step::Continue)
+    }
+
+    fn dispatch_proposals(
+        &mut self,
+        output: i64,
+        request: &Request,
+        calls: &[Proposal],
+    ) -> Result<Option<&'static str>, Error> {
+        for (index, proposal) in calls.iter().enumerate() {
+            if (self.stopping)() {
+                return Ok(Some(SHUTDOWN_REQUESTED));
+            }
+            let id = format!("model:{}:{output}:{index}", self.lease.session());
+            if let Some(prior) = self.store.action(&id)? {
+                if matches!(prior.state, ActionState::Unknown | ActionState::Dispatched) {
+                    return Ok(Some("unknown_action"));
+                }
+                continue;
+            }
+            if self.store.tool_rejected(self.lease.session(), &id)? {
+                continue;
+            }
+            if (self.clock)() >= self.deadline {
+                return Ok(Some("time_limit"));
+            }
+            if self.tools_left == 0 {
+                return Ok(Some("tool_call_limit"));
+            }
+            self.tools_left -= 1;
+            if self.dispatch_proposal(&id, request, proposal)? {
+                return Ok(Some("unknown_action"));
+            }
+        }
+        Ok(None)
+    }
+
+    fn dispatch_proposal(
+        &mut self,
+        id: &str,
+        request: &Request,
+        proposal: &Proposal,
+    ) -> Result<bool, Error> {
+        let Some(tool) = request
+            .tools
+            .iter()
+            .find(|tool| tool.goal_id == proposal.goal_id && tool.name == proposal.name)
+        else {
+            self.reject(id, "tool_not_advertised")?;
+            return Ok(false);
+        };
+        let Some(goal) = self.store.goal(proposal.goal_id)?.filter(|goal| {
+            goal.session == self.lease.session()
+                && matches!(goal.status, GoalStatus::Queued | GoalStatus::Running)
+        }) else {
+            self.reject(id, "goal_unavailable")?;
+            return Ok(false);
+        };
+        let capability = Capability {
+            name: &tool.name,
+            version: &tool.version,
+        };
+        let grant = Grant {
+            goal_id: proposal.goal_id,
+            actor: &goal.owner,
+            capabilities: &[capability],
+        };
+        let call = Call {
+            id,
+            name: &proposal.name,
+            arguments: proposal.arguments.clone(),
+        };
+        match self.gateway.execute_before(
+            self.store,
+            &self.lease,
+            &grant,
+            &call,
+            self.clock,
+            Some(self.deadline),
+        ) {
+            Ok(action) => Ok(action.state == ActionState::Unknown),
+            Err(error) => {
+                let code = match error {
+                    gateway::Error::InvalidArguments(code) => code,
+                    gateway::Error::Denied
+                    | gateway::Error::Store(harness_store::Error::ToolUnapproved) => "tool_denied",
+                    gateway::Error::Unavailable => "tool_unavailable",
+                    gateway::Error::PayloadLimit => "tool_argument_limit",
+                    gateway::Error::Store(
+                        harness_store::Error::GoalUnavailable | harness_store::Error::GoalInactive,
+                    ) => "goal_unavailable",
+                    other => return Err(other.into()),
+                };
+                self.reject(id, code)?;
+                Ok(false)
+            }
+        }
+    }
+
+    fn reject(&mut self, id: &str, code: &str) -> Result<(), Error> {
+        let payload = serde_json::to_vec(&json!({"action_id": id, "code": code}))?;
+        self.store
+            .record_tool_rejection(&self.lease, id, &payload, (self.clock)())?;
+        Ok(())
+    }
+
+    fn read_record<T: DeserializeOwned>(&self, sequence: i64) -> Result<T, Error> {
+        let bytes = self.store.event_payload(self.lease.session(), sequence)?;
+        if bytes.len() > MAX_RECORD_BYTES {
+            return Err(Error::Protocol);
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+fn encode(payload: &impl Serialize) -> Result<Option<Vec<u8>>, Error> {
+    let bytes = serde_json::to_vec(payload)?;
+    Ok((bytes.len() <= MAX_RECORD_BYTES).then_some(bytes))
+}

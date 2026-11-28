@@ -1,0 +1,337 @@
+//! Validates and records tool actions before handing control to adapters.
+
+use harness_store::{Action, ActionIntent, ActionOutcome, ActionStart, GoalStatus, Lease, Store};
+use serde_json::{json, Value};
+use std::fmt;
+
+const MAX_PAYLOAD_BYTES: usize = 65_536;
+
+pub use harness_store::ToolPin as Capability;
+
+/// Authority assembled by the control plane for the current goal.
+#[derive(Debug)]
+pub struct Grant<'a> {
+    /// Goal on whose behalf this tool runs.
+    pub goal_id: i64,
+    /// Authenticated owner of the goal.
+    pub actor: &'a str,
+    /// Tool names and exact versions available to the goal.
+    pub capabilities: &'a [Capability<'a>],
+}
+
+/// A tool invocation with a stable ID assigned by the worker.
+#[derive(Debug)]
+pub struct Call<'a> {
+    /// Durable action ID used to correlate dispatch and recovery.
+    pub id: &'a str,
+    /// Tool proposed by the model or supplied by a trusted caller.
+    pub name: &'a str,
+    /// Tool arguments. The adapter checks its own schema before dispatch.
+    pub arguments: Value,
+}
+
+/// Dispatch metadata supplied by the gateway to the tool.
+pub struct Context<'a> {
+    /// Stable identifier for downstream reconciliation.
+    pub action_id: &'a str,
+    /// Authorized goal ID.
+    pub goal_id: i64,
+    /// Attempt which owns this action.
+    pub attempt: i64,
+    /// Initiating requester.
+    pub actor: &'a str,
+    /// Worker deadline in Unix milliseconds, when a worker limit applies.
+    pub deadline_ms: Option<i64>,
+    /// Immutable request bytes supplied by the trusted goal registry.
+    pub request_payload: &'a [u8],
+    store: &'a Store,
+}
+
+impl Context<'_> {
+    /// Returns whether an in-flight read-only tool should stop.
+    #[must_use]
+    pub fn cancellation_requested(&self) -> bool {
+        match self.store.goal(self.goal_id) {
+            Ok(Some(goal)) => matches!(goal.status, GoalStatus::Cancelling | GoalStatus::Cancelled),
+            _ => true,
+        }
+    }
+}
+
+impl fmt::Debug for Context<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Context")
+            .field("action_id", &self.action_id)
+            .field("goal_id", &self.goal_id)
+            .field("attempt", &self.attempt)
+            .field("actor", &self.actor)
+            .field("deadline_ms", &self.deadline_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A result supplied by a trusted tool adapter.
+pub enum Outcome {
+    /// The effect is known and the output contains only fields safe to record.
+    Succeeded(Value),
+    /// The adapter confirmed failure. The code is safe to record.
+    Failed(&'static str),
+    /// The adapter cannot determine the effect. The code is safe to record.
+    Unknown(&'static str),
+}
+
+/// An adapter available to the gateway. Adapters own downstream time limits.
+pub trait Tool {
+    /// Returns this tool's name and version.
+    fn capability(&self) -> Capability<'_>;
+
+    /// Describes the tool to the model.
+    fn description(&self) -> &'static str {
+        ""
+    }
+
+    /// Returns the schema advertised for the arguments.
+    fn argument_schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    /// Checks the argument schema, including whether its fields are safe to record.
+    ///
+    /// # Errors
+    ///
+    /// Returns a stable error code for invalid input.
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str>;
+
+    /// Executes the requested operation after durable dispatch has committed.
+    fn execute(&mut self, context: &Context<'_>, arguments: &Value) -> Outcome;
+
+    /// Reads the downstream outcome by action ID if the target supports it.
+    ///
+    /// This operation must leave the target unchanged.
+    fn reconcile(&mut self, _context: &Context<'_>) -> Option<Outcome> {
+        None
+    }
+}
+
+/// An action rejected by the gateway.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The current goal lacks the requested capability.
+    #[error("tool capability denied")]
+    Denied,
+    /// The approved tool version is unavailable.
+    #[error("approved tool version unavailable")]
+    Unavailable,
+    /// The tool version is already registered.
+    #[error("tool version already registered")]
+    DuplicateTool,
+    /// The arguments failed the tool's schema checks.
+    #[error("invalid tool arguments: {0}")]
+    InvalidArguments(&'static str),
+    /// The tool arguments exceed the gateway byte limit.
+    #[error("tool argument size limit exceeded")]
+    PayloadLimit,
+    /// The gateway could not encode a value.
+    #[error("could not encode tool payload")]
+    Encoding(#[from] serde_json::Error),
+    /// The persistent dispatch or result could not be recorded.
+    #[error(transparent)]
+    Store(#[from] harness_store::Error),
+}
+
+/// Coordinates registered tool adapters and their durable dispatch records.
+#[derive(Default)]
+pub struct Gateway<'a> {
+    tools: Vec<Box<dyn Tool + 'a>>,
+}
+
+impl<'a> Gateway<'a> {
+    /// Creates a gateway with no registered tools.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds one host-owned tool adapter.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this name and version are already registered.
+    pub fn register(&mut self, tool: impl Tool + 'a) -> Result<(), Error> {
+        let capability = tool.capability();
+        if self.find_tool(capability).is_some() {
+            return Err(Error::DuplicateTool);
+        }
+        self.tools.push(Box::new(tool));
+        Ok(())
+    }
+
+    /// Validates an invocation, commits its intent, calls the tool and saves the outcome.
+    ///
+    /// An exact replay returns the prior action. The supplied clock is read before
+    /// dispatch and again after the external call.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if authorization, validation, encoding or persistence fails.
+    pub fn execute(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        grant: &Grant<'_>,
+        call: &Call<'_>,
+        clock: impl Fn() -> i64,
+    ) -> Result<Action, Error> {
+        self.execute_before(store, lease, grant, call, clock, None)
+    }
+
+    pub(crate) fn execute_before(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        grant: &Grant<'_>,
+        call: &Call<'_>,
+        clock: impl Fn() -> i64,
+        deadline_ms: Option<i64>,
+    ) -> Result<Action, Error> {
+        let mut matches = grant
+            .capabilities
+            .iter()
+            .filter(|capability| capability.name == call.name);
+        let capability = *matches.next().ok_or(Error::Denied)?;
+        if matches.next().is_some() {
+            return Err(Error::Denied);
+        }
+        let tool = self.find_tool(capability).ok_or(Error::Unavailable)?;
+        let input = serde_json::to_vec(&call.arguments)?;
+        if input.len() > MAX_PAYLOAD_BYTES {
+            return Err(Error::PayloadLimit);
+        }
+        tool.validate(&call.arguments)
+            .map_err(Error::InvalidArguments)?;
+        let request_payload = store.goal_request(grant.goal_id)?;
+
+        let intent = ActionIntent {
+            id: call.id,
+            goal_id: grant.goal_id,
+            actor: grant.actor,
+            tool: capability.name,
+            tool_version: capability.version,
+            input: &input,
+        };
+        match store.begin_action(lease, &intent, clock())? {
+            ActionStart::Existing(action) => return Ok(action),
+            ActionStart::Dispatch => {}
+        }
+        let action = store
+            .action(call.id)?
+            .ok_or(harness_store::Error::NoOutstandingAction)?;
+
+        let context = Context {
+            action_id: call.id,
+            goal_id: grant.goal_id,
+            attempt: action.attempt,
+            actor: grant.actor,
+            deadline_ms,
+            request_payload: &request_payload,
+            store,
+        };
+        let outcome = tool.execute(&context, &call.arguments);
+        let saved = record_outcome(store, lease, call.id, outcome, clock())?;
+        store.finish_cancellations(lease, clock())?;
+        Ok(saved)
+    }
+
+    /// Resolves interrupted dispatches by action ID before the worker starts new work.
+    ///
+    /// An unavailable observation produces a durable unknown result.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or persistence checks fail.
+    pub fn recover(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        clock: impl Fn() -> i64,
+    ) -> Result<Vec<Action>, Error> {
+        self.recover_before(store, lease, clock, None)
+    }
+
+    pub(crate) fn recover_before(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        clock: impl Fn() -> i64,
+        deadline_ms: Option<i64>,
+    ) -> Result<Vec<Action>, Error> {
+        let interrupted = store.interrupted_actions(lease, clock())?;
+        let mut recovered = Vec::with_capacity(interrupted.len());
+        for action in &interrupted {
+            let request_payload = store.goal_request(action.goal_id)?;
+            let capability = Capability {
+                name: &action.tool,
+                version: &action.tool_version,
+            };
+            let context = Context {
+                action_id: &action.id,
+                goal_id: action.goal_id,
+                attempt: action.attempt,
+                actor: &action.actor,
+                deadline_ms,
+                request_payload: &request_payload,
+                store,
+            };
+            let outcome = self
+                .find_tool(capability)
+                .and_then(|tool| tool.reconcile(&context))
+                .unwrap_or(Outcome::Unknown("no_confirmed_outcome"));
+            recovered.push(record_outcome(store, lease, &action.id, outcome, clock())?);
+        }
+        store.finish_cancellations(lease, clock())?;
+        Ok(recovered)
+    }
+
+    pub(crate) fn approved_adapter(&self, pin: Capability<'_>) -> Option<&dyn Tool> {
+        self.tools
+            .iter()
+            .map(Box::as_ref)
+            .find(|tool| tool.capability() == pin)
+    }
+
+    fn find_tool(&mut self, capability: Capability<'_>) -> Option<&mut Box<dyn Tool + 'a>> {
+        self.tools
+            .iter_mut()
+            .find(|tool| tool.capability() == capability)
+    }
+}
+
+fn record_outcome(
+    store: &mut Store,
+    lease: &Lease,
+    id: &str,
+    outcome: Outcome,
+    now_ms: i64,
+) -> Result<Action, Error> {
+    let bytes;
+    let recorded = match outcome {
+        Outcome::Succeeded(output) => {
+            bytes = serde_json::to_vec(&output)?;
+            if bytes.len() > MAX_PAYLOAD_BYTES {
+                ActionOutcome::Unknown(br#"{"code":"result_over_limit"}"#)
+            } else {
+                ActionOutcome::Succeeded(&bytes)
+            }
+        }
+        Outcome::Failed(code) => {
+            bytes = serde_json::to_vec(&json!({"code": code}))?;
+            ActionOutcome::Failed(&bytes)
+        }
+        Outcome::Unknown(code) => {
+            bytes = serde_json::to_vec(&json!({"code": code}))?;
+            ActionOutcome::Unknown(&bytes)
+        }
+    };
+    Ok(store.record_action_outcome(lease, id, recorded, now_ms)?)
+}

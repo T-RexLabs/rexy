@@ -1,0 +1,128 @@
+//! `SQLite` storage for durable harness sessions.
+//!
+//! The caller supplies authorized identities, approved contract references and
+//! Unix millisecond timestamps. Each write finishes its transaction before
+//! the caller can begin external work.
+
+mod actions;
+mod activations;
+mod admission;
+mod attempts;
+mod children;
+mod goals;
+mod history;
+mod migrations;
+mod notifications;
+mod scheduler;
+mod timers;
+mod turns;
+pub mod verification;
+
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::{path::Path, time::Duration};
+
+pub use actions::{Action, ActionIntent, ActionOutcome, ActionStart, ActionState};
+pub use activations::{Activation, ActivationReason, ActivationStatus};
+pub use admission::{Admission, ContractPin, GoalKind, Message, Submission, ToolPin};
+pub use attempts::{Attempt, Retry, RetryReceipt};
+pub use children::ParentLink;
+pub use goals::{PinnedTool, StoredGoal};
+pub use harness_core::{AttemptStatus, GoalStatus, Verdict};
+pub use history::{Event, EventKind, ModelEventKind};
+pub use notifications::GoalNotification;
+pub use scheduler::{Lease, RunOutcome, RunTiming};
+pub use timers::{GoalTimer, Timer};
+pub use turns::{ContextRecord, ModelTurn};
+
+/// A file-backed store. Open a separate connection for each worker.
+pub struct Store {
+    connection: Connection,
+}
+
+/// An operation rejected by the store.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// `SQLite` rejected the operation.
+    #[error(transparent)]
+    Database(#[from] rusqlite::Error),
+    /// This process cannot safely open the database.
+    #[error("unsupported database schema version {0}")]
+    SchemaVersion(i64),
+    /// The migrated database contains a broken foreign key.
+    #[error("migration left a broken foreign key in table {0}")]
+    MigrationIntegrity(String),
+    /// The caller reused a key with different request or message data.
+    #[error("idempotency key was already used for different data")]
+    IdempotencyConflict,
+    /// The worker no longer holds a current lease.
+    #[error("session lease is stale")]
+    StaleLease,
+    /// The actor or session does not own this goal.
+    #[error("goal is unavailable to the caller")]
+    GoalUnavailable,
+    /// The goal has stopped accepting new work.
+    #[error("goal does not accept new work")]
+    GoalInactive,
+    /// A worker or an earlier model turn still has work for this session.
+    #[error("retry requires a session with no active run or unfinished work")]
+    RetryBusy,
+    /// An uncertain tool effect needs a recorded owner decision before retry.
+    #[error("the owner must confirm it is safe to retry after an uncertain effect")]
+    RetryUncertain,
+    /// A child must start in a separate, newly created session.
+    #[error("child work requires a new session")]
+    ChildSessionExists,
+    /// This goal has no matching pinned tool version.
+    #[error("tool version is not approved for the goal")]
+    ToolUnapproved,
+    /// The model turn is already open, handled, or no longer current.
+    #[error("invalid model turn transition")]
+    TurnState,
+    /// The action is absent, belongs to another session, or has a recorded result.
+    #[error("action has no outstanding dispatch for this session")]
+    NoOutstandingAction,
+    /// A required input is absent or out of range.
+    #[error("invalid {0}")]
+    InvalidInput(&'static str),
+}
+
+impl Store {
+    /// Returns the schema version of this database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database rejects the read.
+    pub fn schema_version(&self) -> Result<i64, Error> {
+        Ok(self
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))?)
+    }
+
+    /// Opens a database and applies pending migrations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be opened or its schema cannot be used.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "recursive_triggers", true)?;
+
+        let mut store = Self { connection };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    fn write(&mut self) -> Result<Transaction<'_>, Error> {
+        Ok(self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+}
+
+fn require_value(value: &str, field: &'static str) -> Result<(), Error> {
+    if value.trim().is_empty() {
+        return Err(Error::InvalidInput(field));
+    }
+    Ok(())
+}

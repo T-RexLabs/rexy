@@ -1,0 +1,424 @@
+use crate::{
+    activations::queue_activation,
+    history::{append_run_event, save_payload, RunEvent},
+    scheduler::{close_run, require_lease},
+    ActivationReason, Error, Lease, RunOutcome, Store,
+};
+use rusqlite::{params, OptionalExtension, Row};
+
+/// The latest durable model call and subsequent handling state.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ModelTurn {
+    /// Sequence of the event with the exact model request.
+    pub input_sequence: i64,
+    /// Most recent context event included in the model request.
+    pub source_through: i64,
+    /// Sequence of the finalized response, if the provider returned one.
+    pub output_sequence: Option<i64>,
+    /// Whether the worker handled every proposal from this response.
+    pub handled: bool,
+    /// Whether a handled tool turn needs another model call.
+    pub followup: bool,
+}
+
+/// One bounded context record from the durable event log.
+#[derive(Debug)]
+pub struct ContextRecord {
+    /// Sequence used to bind the projection to the event log.
+    pub sequence: i64,
+    /// Persisted event kind.
+    pub kind: String,
+    /// Goal affected by this record.
+    pub goal_id: Option<i64>,
+    /// Prefix of the persisted payload, limited by the caller.
+    pub bytes: Vec<u8>,
+    /// Whether the prefix omitted part of the persisted payload.
+    pub truncated: bool,
+    /// Whether this record came from the inbox.
+    pub delivery: bool,
+    /// Action that produced this record, when present.
+    pub action_id: Option<String>,
+    /// Recorded disposition of the tool action.
+    pub action_state: Option<String>,
+}
+
+impl Store {
+    /// Reads the latest worker model turn for this session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the storage read fails.
+    pub fn latest_model_turn(&self, session: &str) -> Result<Option<ModelTurn>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT input_sequence, source_through, output_sequence, handled, followup
+             FROM model_turns WHERE session_id = ?1 ORDER BY input_sequence DESC LIMIT 1",
+                [session],
+                |row| {
+                    Ok(ModelTurn {
+                        input_sequence: row.get(0)?,
+                        source_through: row.get(1)?,
+                        output_sequence: row.get(2)?,
+                        handled: row.get(3)?,
+                        followup: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Reads an event payload using its session and sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the event does not exist or storage cannot read it.
+    pub fn event_payload(&self, session: &str, sequence: i64) -> Result<Vec<u8>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT p.bytes FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence = ?2",
+            params![session, sequence],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Selects new records in order and fills space with the most recent prior context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the events.
+    pub fn model_context(
+        &self,
+        session: &str,
+        through: i64,
+        limit: u32,
+        bytes_per_record: u32,
+    ) -> Result<Vec<ContextRecord>, Error> {
+        let select = "SELECT e.sequence, e.kind,
+                      COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
+                          SELECT g.id FROM goals g WHERE g.request_id = CAST(e.message_id AS INTEGER)
+                      ) END),
+                      substr(p.bytes, 1, ?4), length(p.bytes) > ?4,
+                      e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result'), e.action_id, a.state
+                      FROM events e JOIN payloads p ON p.digest = e.payload_digest
+                      LEFT JOIN actions a ON a.id = e.action_id
+                      LEFT JOIN goals action_goal ON action_goal.id = a.goal_id
+                      WHERE e.session_id = ?1 AND e.kind IN (
+                         'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
+                         'tool_rejected', 'goal_proposal_rejected'
+                      ) AND (e.kind <> 'tool_result' OR a.attempt_number = action_goal.current_attempt)";
+        let mut next_query = self.connection.prepare(&format!(
+            "{select} AND e.sequence > ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
+             ORDER BY e.sequence LIMIT ?3"
+        ))?;
+        let next_rows = next_query.query_map(
+            params![session, through, limit, bytes_per_record],
+            map_context,
+        )?;
+        let next = next_rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let selected =
+            u32::try_from(next.len()).map_err(|_| Error::InvalidInput("context limit"))?;
+        let available = limit - selected;
+        if available == 0 {
+            return Ok(next);
+        }
+
+        let mut prior_query = self.connection.prepare(&format!(
+            "{select} AND (e.sequence <= ?2 OR e.kind NOT IN ('request', 'message', 'timer', 'goal_retry', 'child_result'))
+             ORDER BY e.sequence DESC LIMIT ?3"
+        ))?;
+        let prior_rows = prior_query.query_map(
+            params![session, through, available, bytes_per_record],
+            map_context,
+        )?;
+        let mut prior = prior_rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        prior.extend(next);
+        prior.sort_unstable_by_key(|record| record.sequence);
+        Ok(prior)
+    }
+
+    /// Records a model request before the provider receives it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a stale lease, an open turn, or a database failure.
+    pub fn begin_model_turn(
+        &mut self,
+        lease: &Lease,
+        source_through: i64,
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<i64, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let sequence = append_worker_record(&transaction, lease, "model_input", payload, now_ms)?;
+        transaction.execute(
+            "INSERT INTO model_turns (session_id, input_sequence, source_through)
+             VALUES (?1, ?2, ?3)",
+            params![lease.session(), sequence, source_through],
+        )?;
+        transaction.commit()?;
+        Ok(sequence)
+    }
+
+    /// Records a response linked to its still-open model request.
+    ///
+    /// Set `suppress_actions` when a response exceeded its budget. This saves the
+    /// response for audit and closes its turn before any proposal can be dispatched.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a stale lease, a resolved turn, or a database failure.
+    pub fn record_model_response(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        payload: &[u8],
+        suppress_actions: bool,
+        now_ms: i64,
+    ) -> Result<i64, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let sequence = append_worker_record(&transaction, lease, "model_output", payload, now_ms)?;
+        let changed = transaction.execute(
+            "UPDATE model_turns SET output_sequence = ?3, handled = ?4
+             WHERE session_id = ?1 AND input_sequence = ?2 AND output_sequence IS NULL",
+            params![lease.session(), input_sequence, sequence, suppress_actions],
+        )?;
+        if changed == 0 {
+            return Err(Error::TurnState);
+        }
+        transaction.commit()?;
+        Ok(sequence)
+    }
+
+    /// Records that work from this response was handled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a stale lease, invalid turn, or a database failure.
+    pub fn finish_model_turn(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        followup: bool,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        close_turn(&transaction, lease, input_sequence, followup)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Records a rejected goal proposal and closes the model turn atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or model turn is stale, or the write fails.
+    pub fn reject_goal_proposal(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        close_turn(&transaction, lease, input_sequence, true)?;
+        append_worker_record(
+            &transaction,
+            lease,
+            "goal_proposal_rejected",
+            payload,
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Logs that recovery may repeat a provider request whose outcome is unknown.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or database write fails.
+    pub fn record_model_retry(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let reference = input_sequence.to_string();
+        append_worker_record(
+            &transaction,
+            lease,
+            "model_retry",
+            reference.as_bytes(),
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Records a proposed tool call rejected before dispatch, once per action key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or database write fails.
+    pub fn record_tool_rejection(
+        &mut self,
+        lease: &Lease,
+        action_key: &str,
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let known = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tool_rejections WHERE session_id = ?1 AND action_key = ?2)",
+            params![lease.session(), action_key], |row| row.get::<_, bool>(0),
+        )?;
+        if known {
+            return Ok(());
+        }
+        let sequence = append_worker_record(&transaction, lease, "tool_rejected", payload, now_ms)?;
+        transaction.execute(
+            "INSERT INTO tool_rejections VALUES (?1, ?2, ?3)",
+            params![lease.session(), action_key, sequence],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Checks whether a proposed action already has a recorded rejection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot read the rejection.
+    pub fn tool_rejected(&self, session: &str, action_key: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tool_rejections WHERE session_id = ?1 AND action_key = ?2)",
+            params![session, action_key], |row| row.get(0),
+        )?)
+    }
+
+    /// Records why a worker paused and releases the run atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or database write fails.
+    pub fn suspend_worker(
+        &mut self,
+        lease: &Lease,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        self.pause_worker(lease, reason, now_ms, false)
+    }
+
+    /// Records a suspension and schedules the ready session again in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or database write fails.
+    pub fn defer_worker(&mut self, lease: &Lease, reason: &str, now_ms: i64) -> Result<(), Error> {
+        self.pause_worker(lease, reason, now_ms, true)
+    }
+
+    fn pause_worker(
+        &mut self,
+        lease: &Lease,
+        reason: &str,
+        now_ms: i64,
+        requeue: bool,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        append_worker_record(
+            &transaction,
+            lease,
+            "run_suspended",
+            reason.as_bytes(),
+            now_ms,
+        )?;
+        close_run(&transaction, lease, RunOutcome::Suspended, now_ms)?;
+        if requeue {
+            queue_activation(
+                &transaction,
+                lease.session(),
+                now_ms,
+                ActivationReason::WorkerDeferred,
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Wakes an existing session after a reviewed suspension.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database rejects the wake-up.
+    pub fn resume_worker(&mut self, session: &str, now_ms: i64) -> Result<bool, Error> {
+        queue_activation(
+            &self.connection,
+            session,
+            now_ms,
+            ActivationReason::WorkerResume,
+        )
+    }
+}
+
+fn append_worker_record(
+    transaction: &rusqlite::Transaction<'_>,
+    lease: &Lease,
+    kind: &'static str,
+    payload: &[u8],
+    at_ms: i64,
+) -> Result<i64, Error> {
+    let digest = save_payload(transaction, payload)?;
+    append_run_event(
+        transaction,
+        lease,
+        RunEvent {
+            kind,
+            at_ms,
+            payload_digest: &digest,
+            actor: None,
+            goal_id: None,
+            action_id: None,
+        },
+    )
+}
+
+fn map_context(row: &Row<'_>) -> rusqlite::Result<ContextRecord> {
+    Ok(ContextRecord {
+        sequence: row.get(0)?,
+        kind: row.get(1)?,
+        goal_id: row.get(2)?,
+        bytes: row.get(3)?,
+        truncated: row.get(4)?,
+        delivery: row.get(5)?,
+        action_id: row.get(6)?,
+        action_state: row.get(7)?,
+    })
+}
+
+fn close_turn(
+    transaction: &rusqlite::Transaction<'_>,
+    lease: &Lease,
+    input_sequence: i64,
+    followup: bool,
+) -> Result<(), Error> {
+    let changed = transaction.execute(
+        "UPDATE model_turns SET handled = 1, followup = ?3 WHERE session_id = ?1
+         AND input_sequence = ?2 AND output_sequence IS NOT NULL AND handled = 0",
+        params![lease.session(), input_sequence, followup],
+    )?;
+    if changed == 0 {
+        return Err(Error::TurnState);
+    }
+    Ok(())
+}

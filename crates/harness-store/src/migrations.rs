@@ -1,0 +1,59 @@
+use crate::{Error, Store};
+use rusqlite::OptionalExtension;
+
+const MIGRATIONS: [(i64, &str); 13] = [
+    (1, include_str!("../migrations/001_sessions.sql")),
+    (2, include_str!("../migrations/002_actions.sql")),
+    (3, include_str!("../migrations/003_worker.sql")),
+    (4, include_str!("../migrations/004_verification.sql")),
+    (5, include_str!("../migrations/005_conversations.sql")),
+    (6, include_str!("../migrations/006_attempts.sql")),
+    (7, include_str!("../migrations/007_child_results.sql")),
+    (8, include_str!("../migrations/008_goal_timers.sql")),
+    (9, include_str!("../migrations/009_goal_notifications.sql")),
+    (10, include_str!("../migrations/010_run_timing.sql")),
+    (11, include_str!("../migrations/011_run_boundaries.sql")),
+    (12, include_str!("../migrations/012_activation_history.sql")),
+    (
+        13,
+        include_str!("../migrations/013_workload_goal_kinds.sql"),
+    ),
+];
+const SCHEMA_VERSION: i64 = 13;
+
+impl Store {
+    pub(crate) fn migrate(&mut self) -> Result<(), Error> {
+        // The event table and the inbox reference each other. Rebuild the event
+        // table within one transaction, then check both sides before commit.
+        self.connection.pragma_update(None, "foreign_keys", false)?;
+        let transaction = self.write()?;
+        let version: i64 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if !(0..=SCHEMA_VERSION).contains(&version) {
+            return Err(Error::SchemaVersion(version));
+        }
+
+        if version < SCHEMA_VERSION {
+            for (target, sql) in MIGRATIONS {
+                if target > version {
+                    transaction.execute_batch(sql)?;
+                }
+            }
+            let broken_table = transaction
+                .query_row(
+                    "SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            if let Some(table) = broken_table {
+                return Err(Error::MigrationIntegrity(table));
+            }
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+
+        transaction.commit()?;
+        self.connection.pragma_update(None, "foreign_keys", true)?;
+        Ok(())
+    }
+}

@@ -1,0 +1,476 @@
+use crate::{
+    goals::{read_goal, read_goal_tools},
+    history::save_payload,
+    require_value, Error, Store,
+};
+use crate::{scheduler::require_lease, Lease};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use std::collections::BTreeMap;
+
+/// A workload-defined class of goal, stored as a stable string.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+pub struct GoalKind(String);
+
+impl GoalKind {
+    /// Creates an identifier. Admission and registry loading validate the name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    /// Returns the stored name without changing its spelling.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        !self.0.is_empty()
+            && self.0.len() <= 128
+            && self
+                .0
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    }
+
+    pub(crate) fn read(row: &Row<'_>, index: usize) -> rusqlite::Result<Self> {
+        row.get(index).map(Self)
+    }
+}
+
+/// The approved rule selected by the caller before admission.
+#[derive(Clone, Copy, Debug)]
+pub struct ContractPin<'a> {
+    /// Stable contract identifier.
+    pub id: &'a str,
+    /// Digest of the approved revision.
+    pub digest: &'a str,
+}
+
+/// An approved tool name and exact version selected at goal admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ToolPin<'a> {
+    /// Registered tool name.
+    pub name: &'a str,
+    /// Approved version.
+    pub version: &'a str,
+}
+
+/// A request to create a goal.
+#[derive(Debug)]
+pub struct Submission<'a> {
+    /// Authenticated actor identifier.
+    pub actor: &'a str,
+    /// Destination session identifier.
+    pub session: &'a str,
+    /// Source application or transport.
+    pub source: &'a str,
+    /// Stable submission key scoped to the actor.
+    pub idempotency_key: &'a str,
+    /// Type of requested outcome.
+    pub kind: GoalKind,
+    /// Approved rule that will apply to the goal.
+    pub contract: ContractPin<'a>,
+    /// Canonical request bytes supplied by the caller.
+    pub payload: &'a [u8],
+}
+
+/// The durable IDs returned for an accepted request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Admission {
+    /// Request identifier.
+    pub request_id: i64,
+    /// Goal identifier.
+    pub goal_id: i64,
+}
+
+/// A new message for an existing session.
+#[derive(Debug)]
+pub struct Message<'a> {
+    /// Destination session ID.
+    pub session: &'a str,
+    /// Authenticated actor identifier.
+    pub actor: &'a str,
+    /// Stable ID assigned by the caller.
+    pub id: &'a str,
+    /// Canonical message bytes supplied by the caller.
+    pub payload: &'a [u8],
+}
+
+#[derive(Clone, Copy)]
+enum AdmissionAuthority<'a> {
+    Trusted,
+    Owner,
+    ChildOf(i64),
+    Session(&'a Lease),
+}
+
+impl Store {
+    /// Records the request, queued goal and inbox item in one transaction.
+    ///
+    /// Call [`Self::activate`] after commit for prompt delivery.
+    /// [`Self::reconcile`] also discovers submissions that missed activation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for missing identifiers, a key conflict or a database failure.
+    pub fn submit(&mut self, request: &Submission<'_>, now_ms: i64) -> Result<Admission, Error> {
+        self.submit_with_tools(request, &[], now_ms)
+    }
+
+    /// Admits a request with a fixed set of approved tool versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for missing identifiers, duplicate tool names, a key
+    /// conflict, or a database failure.
+    pub fn submit_with_tools(
+        &mut self,
+        request: &Submission<'_>,
+        tools: &[ToolPin<'_>],
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        self.submit_request(request, tools, now_ms, AdmissionAuthority::Trusted)
+    }
+
+    /// Admits a request only to a new session or one owned by this actor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if ownership, admission, or persistence checks fail.
+    pub fn submit_owned(
+        &mut self,
+        request: &Submission<'_>,
+        tools: &[ToolPin<'_>],
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        self.submit_request(request, tools, now_ms, AdmissionAuthority::Owner)
+    }
+
+    /// Admits a child goal in a new session owned by the parent goal's owner.
+    ///
+    /// The child result is delivered to the parent through its inbox.
+    /// # Errors
+    /// Returns an error for invalid ownership, a conflicting parent or session,
+    /// or a database failure.
+    pub fn submit_child(
+        &mut self,
+        parent_goal: i64,
+        request: &Submission<'_>,
+        tools: &[ToolPin<'_>],
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        self.submit_request(
+            request,
+            tools,
+            now_ms,
+            AdmissionAuthority::ChildOf(parent_goal),
+        )
+    }
+
+    /// Admits an owner-authorized goal from a live worker in this session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease, ownership, or admission checks fail.
+    pub fn submit_from_session(
+        &mut self,
+        lease: &Lease,
+        request: &Submission<'_>,
+        tools: &[ToolPin<'_>],
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        self.submit_request(request, tools, now_ms, AdmissionAuthority::Session(lease))
+    }
+
+    fn submit_request(
+        &mut self,
+        request: &Submission<'_>,
+        tools: &[ToolPin<'_>],
+        now_ms: i64,
+        authority: AdmissionAuthority<'_>,
+    ) -> Result<Admission, Error> {
+        if !request.kind.valid() {
+            return Err(Error::InvalidInput("goal kind"));
+        }
+        for (value, field) in [
+            (request.session, "session ID"),
+            (request.actor, "actor ID"),
+            (request.source, "request source"),
+            (request.idempotency_key, "idempotency key"),
+            (request.contract.id, "contract ID"),
+            (request.contract.digest, "contract digest"),
+        ] {
+            require_value(value, field)?;
+        }
+        let mut pins = BTreeMap::new();
+        for tool in tools {
+            require_value(tool.name, "tool name")?;
+            require_value(tool.version, "tool version")?;
+            if pins.insert(tool.name, tool.version).is_some() {
+                return Err(Error::InvalidInput("duplicate tool name"));
+            }
+        }
+
+        let transaction = self.write()?;
+        authorize_session(&transaction, authority, request, now_ms)?;
+        let parent_goal = match authority {
+            AdmissionAuthority::ChildOf(goal_id) => Some(goal_id),
+            _ => None,
+        };
+        let digest = save_payload(&transaction, request.payload)?;
+        if let Some(admitted) = find_submission(&transaction, request, &digest)? {
+            let prior = read_goal_tools(&transaction, admitted.goal_id)?;
+            let approved = prior
+                .iter()
+                .map(|pin| (pin.name.as_str(), pin.version.as_str()));
+            let prior_parent: Option<i64> = transaction
+                .query_row(
+                    "SELECT parent_goal FROM child_sessions WHERE child_goal = ?1",
+                    [admitted.goal_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if prior_parent != parent_goal || !approved.eq(pins.into_iter()) {
+                return Err(Error::IdempotencyConflict);
+            }
+            return Ok(admitted);
+        }
+
+        let parent = parent_goal
+            .map(|id| child_parent(&transaction, request, id))
+            .transpose()?;
+
+        transaction.execute(
+            "INSERT INTO sessions (id, owner) VALUES (?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET owner = excluded.owner WHERE sessions.owner IS NULL",
+            params![request.session, request.actor],
+        )?;
+        let request_id = transaction.query_row(
+            "INSERT INTO requests (session_id, actor, source, idempotency_key, payload_digest, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![request.session, request.actor, request.source, request.idempotency_key, digest, now_ms],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let goal_id = transaction.query_row(
+            "INSERT INTO goals (request_id, kind, contract_id, contract_digest, status)
+             VALUES (?1, ?2, ?3, ?4, 'queued') RETURNING id",
+            params![
+                request_id,
+                request.kind.as_str(),
+                request.contract.id,
+                request.contract.digest
+            ],
+            |row| row.get(0),
+        )?;
+        if let Some((id, attempt)) = parent {
+            transaction.execute(
+                "INSERT INTO child_sessions (session_id, child_goal, parent_goal, parent_attempt) VALUES (?1, ?2, ?3, ?4)",
+                params![request.session, goal_id, id, attempt],
+            )?;
+        }
+        for (name, version) in pins {
+            transaction.execute(
+                "INSERT INTO goal_tools (goal_id, name, version) VALUES (?1, ?2, ?3)",
+                params![goal_id, name, version],
+            )?;
+        }
+        transaction.execute(
+            "INSERT INTO inbox (session_id, kind, message_id, actor, payload_digest, arrived_at_ms)
+             VALUES (?1, 'request', ?2, ?3, ?4, ?5)",
+            params![
+                request.session,
+                request_id.to_string(),
+                request.actor,
+                digest,
+                now_ms
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(Admission {
+            request_id,
+            goal_id,
+        })
+    }
+
+    /// Saves a message for import at a worker boundary.
+    ///
+    /// Returns whether the message was new. After commit, the caller can request
+    /// activation as for [`Self::submit`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identifiers, an unknown session, conflicting
+    /// content under an existing ID or a database failure.
+    pub fn enqueue(&mut self, message: &Message<'_>, now_ms: i64) -> Result<bool, Error> {
+        self.enqueue_message(message, now_ms, false)
+    }
+
+    /// Saves a message only when the actor owns the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unauthorized actor, invalid message, or database failure.
+    pub fn enqueue_owned(&mut self, message: &Message<'_>, now_ms: i64) -> Result<bool, Error> {
+        self.enqueue_message(message, now_ms, true)
+    }
+
+    fn enqueue_message(
+        &mut self,
+        message: &Message<'_>,
+        now_ms: i64,
+        require_owner: bool,
+    ) -> Result<bool, Error> {
+        require_value(message.session, "session ID")?;
+        require_value(message.actor, "actor ID")?;
+        require_value(message.id, "message ID")?;
+
+        let transaction = self.write()?;
+        if require_owner
+            && session_owner(&transaction, message.session)?.as_deref() != Some(message.actor)
+        {
+            return Err(Error::GoalUnavailable);
+        }
+        let digest = save_payload(&transaction, message.payload)?;
+        let added = transaction.execute(
+            "INSERT INTO inbox (session_id, kind, message_id, actor, payload_digest, arrived_at_ms)
+             VALUES (?1, 'message', ?2, ?3, ?4, ?5)
+             ON CONFLICT (session_id, kind, message_id) DO NOTHING",
+            params![message.session, message.id, message.actor, digest, now_ms],
+        )?;
+        if added == 0 {
+            let matches = transaction.query_row(
+                "SELECT actor = ?3 AND payload_digest = ?4 FROM inbox
+                 WHERE session_id = ?1 AND kind = 'message' AND message_id = ?2",
+                params![message.session, message.id, message.actor, digest],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !matches {
+                return Err(Error::IdempotencyConflict);
+            }
+        }
+        transaction.commit()?;
+        Ok(added == 1)
+    }
+
+    /// Creates a conversation session with no goal, or confirms its existing owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the owner is different or storage rejects the operation.
+    pub fn open_session(&mut self, id: &str, actor: &str) -> Result<bool, Error> {
+        require_value(id, "session ID")?;
+        require_value(actor, "actor ID")?;
+        let transaction = self.write()?;
+        let created = transaction.execute(
+            "INSERT INTO sessions (id, owner) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING",
+            params![id, actor],
+        )? == 1;
+        if session_owner(&transaction, id)?.as_deref() != Some(actor) {
+            return Err(Error::GoalUnavailable);
+        }
+        transaction.commit()?;
+        Ok(created)
+    }
+}
+
+fn authorize_session(
+    transaction: &Transaction<'_>,
+    authority: AdmissionAuthority<'_>,
+    request: &Submission<'_>,
+    now_ms: i64,
+) -> Result<(), Error> {
+    match authority {
+        AdmissionAuthority::Session(lease) => {
+            require_lease(transaction, lease, now_ms)?;
+            if lease.session() != request.session
+                || session_owner(transaction, request.session)?.as_deref() != Some(request.actor)
+            {
+                return Err(Error::GoalUnavailable);
+            }
+        }
+        AdmissionAuthority::Owner | AdmissionAuthority::ChildOf(_) => {
+            if session_owner(transaction, request.session)?
+                .is_some_and(|owner| owner != request.actor)
+            {
+                return Err(Error::GoalUnavailable);
+            }
+        }
+        AdmissionAuthority::Trusted => {}
+    }
+    Ok(())
+}
+
+fn child_parent(
+    connection: &Connection,
+    request: &Submission<'_>,
+    id: i64,
+) -> Result<(i64, i64), Error> {
+    let goal = read_goal(connection, id)?
+        .filter(|goal| goal.owner == request.actor)
+        .ok_or(Error::GoalUnavailable)?;
+    if session_owner(connection, &goal.session)?.as_deref() != Some(request.actor) {
+        return Err(Error::GoalUnavailable);
+    }
+    let exists = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1)",
+        [request.session],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if exists {
+        return Err(Error::ChildSessionExists);
+    }
+    Ok((id, goal.attempt))
+}
+
+pub(crate) fn session_owner(
+    connection: &rusqlite::Connection,
+    session: &str,
+) -> Result<Option<String>, Error> {
+    let owner: Option<Option<String>> = connection
+        .query_row(
+            "SELECT owner FROM sessions WHERE id = ?1",
+            [session],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(owner.flatten())
+}
+
+fn find_submission(
+    transaction: &Transaction<'_>,
+    request: &Submission<'_>,
+    digest: &str,
+) -> Result<Option<Admission>, Error> {
+    let prior = transaction
+        .query_row(
+            "SELECT r.id, g.id, r.session_id = ?3 AND r.source = ?4 AND r.payload_digest = ?5
+                               AND g.kind = ?6 AND g.contract_id = ?7 AND g.contract_digest = ?8
+             FROM requests r JOIN goals g ON g.request_id = r.id
+             WHERE r.actor = ?1 AND r.idempotency_key = ?2",
+            params![
+                request.actor,
+                request.idempotency_key,
+                request.session,
+                request.source,
+                digest,
+                request.kind.as_str(),
+                request.contract.id,
+                request.contract.digest,
+            ],
+            |row| {
+                let admission = Admission {
+                    request_id: row.get(0)?,
+                    goal_id: row.get(1)?,
+                };
+                Ok((admission, row.get::<_, bool>(2)?))
+            },
+        )
+        .optional()?;
+
+    match prior {
+        Some((admission, true)) => Ok(Some(admission)),
+        Some((_, false)) => Err(Error::IdempotencyConflict),
+        None => Ok(None),
+    }
+}

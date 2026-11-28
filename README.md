@@ -1,0 +1,27 @@
+# Rust agent harness
+
+A Rust framework for running agents with durable sessions, authorized tools, and verifiable outcomes. Embed the library crates in an application to supply model policy, tools, and verification for your workload. Use the CLI to run and inspect a local worker.
+
+## Start locally
+
+Install Rustup, then run:
+
+```sh
+make
+make build
+make doctor
+```
+
+The default `make` target prints help. The CLI creates its SQLite database on first use. Use `--db PATH` to select a different database. For a provider-backed session, configure the key in the worker process environment and follow the [CLI guide](docs/cli.md). Git ignores local `.env` files.
+
+## Integrate with an application
+
+| Surface | Responsibility |
+|---|---|
+| [`harness-store`](crates/harness-store) | Persistent sessions, request admission, scheduling, action history, and contract verification |
+| [`harness-runtime`](crates/harness-runtime) | Worker, model adapters, capability gateway, and host-registered collectors |
+| [`harness-cli`](crates/harness-cli) | Local session commands, background worker, status, event history, and readiness |
+
+Use the [integration guide](docs/integration.md) for host setup and the [architecture](docs/architecture.md) for responsibility boundaries. The distribution exposes Rust APIs and a local CLI. Applications that need an HTTP service supply their own authenticated transport around the host.
+
+Run `make check` for repository checks. The [acceptance criteria](docs/acceptance.md) describe the shared behavior these checks protect.

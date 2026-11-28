@@ -1,0 +1,29 @@
+# Assumptions and decisions to review
+
+The user requested a Rust general-purpose harness that can extend itself, verify suitable goals with Bend or Lean, and improve through evaluation. The following implementation choices make a first release testable. They can be changed through a recorded design decision while preserving the accepted behavior.
+
+| Choice | Why it was selected | Change procedure |
+|---|---|---|
+| SQLite in one process | Transactions and restart tests are easy to run locally | Preserve event, inbox, claim, and migration tests when replacing storage |
+| One real HTTP model adapter plus fake model | Real operation and offline replay are both testable | Keep the model interface and offline acceptance suite stable |
+| Bend for one formal contract | Exercises the intended proof path without requiring a law for every conversation | Review contract meaning and retain pass/fail fixtures |
+| Lua plugin in a separate process | Provides one concrete extension path with bounded authority | Keep the manifest, gateway, and isolation tests |
+| OpenEnv adapter after the native eval runner | Offline reset, step, and state can be established in Rust first | Reuse the same scenarios and verdicts through the adapter |
+| Human approval for promoting self-changes | Prevents a candidate from selecting itself as the active judge | A later promotion policy must have its own approved evaluation |
+| Deliver child results through the parent inbox | One transaction can record the result and wake the parent. The same lease rule and delivery order apply to messages and child results. | Schema 7 adds links for new child sessions. Existing sessions keep their current delivery history. |
+| Stop recurring timers on a goal status change | One SQLite transaction updates the goal and stops its schedules, so a separate scheduler connection cannot enqueue another occurrence after closure. | Schema 8 adds optional goal links to timers and their inbox items. Saved session timers continue from their next due time. |
+| Check rollback readers before release migration | Apply migrations to consistent SQLite copies and open them with the rollback executable before changing either live database. | Bind the database paths to the control record. If the original executable cannot read the new schema, review a compatibility build with its own revision. |
+| Store requester notifications with the goal outcome | The client can retrieve a result after the worker exits. Separate acknowledgment permits repeated delivery by stable ID. | Schema 9 creates the outbox and reconstructs outcomes from existing certificates and audit events. |
+| Run the operator-approved evaluator before accepting a candidate | The evaluator compares both executables on the same private inputs and retains separate evidence for each. | Staged candidates can acquire this evidence before acceptance. The active release and rollback records keep their existing format. |
+| Keep verifier storage filenames distinct from runtime names | A registry can retain distinct compiled rules, and each verifier gets the file its interface expects in a private execution directory. | A manifest may set an artifact's `runtime_name`. Legacy manifests retain their prior digests and execution paths. |
+| Keep Lua revisions available after rollback | Goals keep the Lua version they received at admission. The rollback executable still needs those revisions when it restores the previous default. | An explicit `null` default allows previously pinned versions to run while leaving Lua disabled for new goals. |
+
+Use the [Code with intent procedure](intent-integration.md) for source organization. Domain vocabulary remains a project design decision. Keep the existing formatter and lint configuration.
+
+## Workload boundary
+
+The host owns request interpretation, goal classification, tool registration, model instructions, and observation collectors. The shared harness owns durable admission, scheduling, tool authority, and certificate persistence.
+
+Schema 13 accepts host-defined goal identifiers while retaining the existing goal rows and their pins. The default CLI builds without workload adapters. The default OpenAI policy uses a new replay identity. A host that restores saved work must supply the provider and policy revision used to record it.
+
+Exercise the boundary with a host that registers a tool, a collector, and a contract for a goal type it defines itself. Keep migration and pinned-artifact checks as regressions. [Integration guide](integration.md)
