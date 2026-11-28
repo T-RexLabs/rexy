@@ -9,6 +9,7 @@ mod composer;
 mod connection;
 mod edits;
 mod history;
+mod keys;
 mod markdown;
 mod models;
 mod queue;

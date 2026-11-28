@@ -1183,7 +1183,7 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
     let width = menu.width();
     let rows = menu.rows().saturating_sub(menu.search_rows() + 1) / 2;
     let offset = (picker.position + 1).saturating_sub(rows);
-    let mut lines = vec![Line::styled("Ctrl+N  New session", accent())];
+    let mut lines = vec![Line::styled("F5  New session", accent())];
     for (index, item) in matches.iter().enumerate().skip(offset).take(rows) {
         lines.extend(session_row(
             item,
@@ -2361,7 +2361,7 @@ mod tests {
             "{narrow}"
         );
         assert!(narrow.contains("Open · First prompt preview"), "{narrow}");
-        assert!(narrow.contains("Ctrl+N  New session"));
+        assert!(narrow.contains("F5  New session"));
         assert!(!narrow.contains("Private unsent draft"));
         app.picker = None;
         assert!(screen(&app, 48, 20)?.contains("Private unsent draft"));

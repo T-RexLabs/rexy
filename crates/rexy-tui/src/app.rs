@@ -6,7 +6,7 @@ use crate::{
     connection::{Connection, Notice},
     edits::{Action as EditAction, Edits},
     history::{Context, Jump, Search},
-    models,
+    keys, models,
     queue::{Action as QueueAction, Queue},
     references::{self, Target},
     ui::{State, Ui},
@@ -983,6 +983,7 @@ impl App {
             self.erase_active_word();
             return Ok(false);
         }
+        let key = self.list_navigation_key(key);
         if self.search.is_some() || self.context.is_some() || self.queue.is_some() {
             self.session_dialog_key(key, connection)?;
             return Ok(false);
@@ -1034,10 +1035,7 @@ impl App {
                 self.model_key(key.code, connection)?;
             }
         } else if self.palette.is_some() {
-            if key.code == KeyCode::Char('p') && key.modifiers.contains(KeyModifiers::CONTROL) {
-                self.palette = None;
-                self.refresh_slash();
-            } else if !key
+            if !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             {
@@ -1061,6 +1059,14 @@ impl App {
             self.palette = self.return_palette.take();
         }
         Ok(false)
+    }
+
+    fn list_navigation_key(&self, key: KeyEvent) -> KeyEvent {
+        if self.has_surface() || self.slash.is_some() {
+            keys::list_navigation(key)
+        } else {
+            key
+        }
     }
 
     fn erase_active_word(&mut self) {
@@ -1921,25 +1927,22 @@ impl App {
         }
         let selected = picker.matches().get(picker.position).copied();
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('n') => self.new_session(connection)?,
-                KeyCode::Char('e') => {
-                    if let Some(item) = selected {
-                        let text = item.title.clone().unwrap_or_default();
-                        picker.rename = Some((
-                            item.session.clone(),
-                            Composer {
-                                cursor: text.len(),
-                                text,
-                            },
-                        ));
-                    }
+            if key.code == KeyCode::Char('e') {
+                if let Some(item) = selected {
+                    let text = item.title.clone().unwrap_or_default();
+                    picker.rename = Some((
+                        item.session.clone(),
+                        Composer {
+                            cursor: text.len(),
+                            text,
+                        },
+                    ));
                 }
-                _ => {}
             }
             return Ok(());
         }
         match key.code {
+            KeyCode::F(5) => self.new_session(connection)?,
             KeyCode::Up => picker.position = picker.position.saturating_sub(1),
             KeyCode::Down => {
                 picker.position =
@@ -2128,4 +2131,36 @@ fn identifier(length: usize) -> io::Result<String> {
         write!(id, "{byte:02x}").map_err(io::Error::other)?;
     }
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_shortcuts_take_priority_over_composer_shortcuts() {
+        let next = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        let previous = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        let mut app = App::new(None, Ui::default());
+        assert_eq!(app.list_navigation_key(next), next);
+        assert_eq!(app.list_navigation_key(previous), previous);
+
+        app.palette = Some(Palette::default());
+        assert_eq!(
+            app.list_navigation_key(previous),
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)
+        );
+        app.palette = None;
+        app.picker = Some(Picker::default());
+        assert_eq!(
+            app.list_navigation_key(next),
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)
+        );
+        app.picker = None;
+        app.slash = Some(0);
+        assert_eq!(
+            app.list_navigation_key(previous),
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)
+        );
+    }
 }

@@ -145,7 +145,9 @@ impl Setup {
 
     fn input(&mut self, event: Event) -> Action {
         match event {
-            Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                self.key(crate::keys::list_navigation(key))
+            }
             Event::Paste(text) if self.task.is_none() => {
                 if let Page::Model(form) = &mut self.page {
                     form.insert(text.trim());
