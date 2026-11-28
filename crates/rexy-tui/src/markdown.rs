@@ -8,9 +8,15 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const CODE: Style = Style::new()
+const INLINE_CODE: Style = Style::new().fg(Color::Rgb(166, 213, 174));
+const CODE_BLOCK: Style = Style::new()
     .fg(Color::Rgb(211, 224, 238))
     .bg(Color::Rgb(28, 34, 43));
+const CODE_LANGUAGE: Style = Style::new().fg(Color::Rgb(183, 163, 220));
+const LINK: Style = Style::new()
+    .fg(Color::Rgb(151, 187, 237))
+    .add_modifier(Modifier::UNDERLINED);
+const MARKER: Style = Style::new().fg(Color::Rgb(125, 170, 188));
 const MUTED: Style = Style::new().fg(Color::Gray);
 const HEADING: Style = Style::new()
     .fg(Color::LightCyan)
@@ -113,7 +119,7 @@ impl ParserState {
                     self.push(&value, Style::new());
                 }
             }
-            Event::Code(value) => self.push(&value, CODE),
+            Event::Code(value) => self.push(&value, INLINE_CODE),
             Event::SoftBreak | Event::HardBreak => self.finish_line(),
             Event::Rule => {
                 self.blank();
@@ -157,11 +163,7 @@ impl ParserState {
             Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
                 self.links
                     .push((clean(&dest_url).replace('\n', " "), self.line.len()));
-                self.styles.push(
-                    Style::new()
-                        .fg(Color::LightCyan)
-                        .add_modifier(Modifier::UNDERLINED),
-                );
+                self.styles.push(LINK);
             }
             Tag::List(first) => {
                 self.finish_line();
@@ -185,7 +187,7 @@ impl ParserState {
                 self.blank();
                 if let CodeBlockKind::Fenced(info) = kind {
                     if let Some(language) = info.split_whitespace().next() {
-                        self.push(language, MUTED);
+                        self.push(language, CODE_LANGUAGE);
                         self.finish_line();
                     }
                 }
@@ -330,7 +332,7 @@ impl TextRow {
             return vec![self.text.clone()];
         }
         if self.prefix.width() + self.text.width() <= width {
-            let mut spans = vec![Span::styled(self.prefix.clone(), MUTED)];
+            let mut spans = vec![Span::styled(self.prefix.clone(), MARKER)];
             spans.extend(self.text.spans.iter().cloned());
             return vec![Line::from(spans)];
         }
@@ -347,7 +349,7 @@ impl TextRow {
             let prefix = trim_prefix(leader, width.saturating_sub(2));
             let room = width.saturating_sub(prefix.width()).max(2);
             let (end, next) = wrap_break(&text[start..], room);
-            let mut spans = vec![Span::styled(prefix.to_owned(), MUTED)];
+            let mut spans = vec![Span::styled(prefix.to_owned(), MARKER)];
             spans.extend(self.styled_range(start..start + end));
             rows.push(Line::from(spans));
             start += next;
@@ -431,8 +433,8 @@ fn code_lines(text: &str, width: usize) -> Vec<Line<'static>> {
 
 fn code_row(text: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled("  ", CODE),
-        Span::styled(text.to_owned(), CODE),
+        Span::styled("  ", CODE_BLOCK),
+        Span::styled(text.to_owned(), CODE_BLOCK),
     ])
 }
 
@@ -504,6 +506,22 @@ fn stacked_table(header: &[Line<'static>], rows: &[Vec<Line<'static>>]) -> Vec<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_code_and_links_use_distinct_styles() {
+        let document = Document::parse("Run `cargo build`. See [the guide](guide.md).");
+        let lines = document.lines(80);
+        let spans = &lines[0].spans;
+        assert!(spans
+            .iter()
+            .any(|span| span.content == "cargo build" && span.style == INLINE_CODE));
+        assert!(spans
+            .iter()
+            .any(|span| span.content == "the guide" && span.style == LINK));
+        assert!(spans
+            .iter()
+            .any(|span| span.content == "Run " && span.style == Style::new()));
+    }
 
     #[test]
     fn wrapped_lists_and_quotes_keep_their_prefix() {

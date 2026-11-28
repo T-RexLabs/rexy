@@ -130,6 +130,7 @@ return {
     tools = "summary",
     activity_notices = true,
   },
+  composer = { model_alignment = "left" },
   commands = {
     notes = {
       description = "Find workspace notes",
@@ -155,6 +156,8 @@ return {
 ```
 
 User messages align to the left by default. Set `transcript.user_alignment` to `"right"` to place them on the right. The setting applies to sent messages in the transcript. Set `transcript.tools` to `"summary"`, `"expanded"`, or `"hidden"` for the startup tool view. Set `transcript.activity_notices` to `false` to start with routine notices hidden. Palette changes apply until Rexy exits. Restart Rexy to load Lua changes.
+
+The model and provider appear on the right side of the composer. Set `composer.model_alignment` to `"left"` to move them to the left.
 
 Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback selects a built-in action. Review decisions still require the keys on the review screen.
 

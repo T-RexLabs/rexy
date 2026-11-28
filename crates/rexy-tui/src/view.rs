@@ -3,7 +3,7 @@ use crate::{
     app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase, Picker},
     composer::Composer,
     models::Picker as ModelPicker,
-    ui::{Panel, Placement, UserAlignment},
+    ui::{ModelAlignment, Panel, Placement, UserAlignment},
 };
 use chrono::{DateTime, Local, NaiveDate};
 use ratatui::{
@@ -28,6 +28,7 @@ const PROMPT_BG: Color = Color::Rgb(28, 37, 44);
 const USER_BG: Color = Color::Rgb(32, 40, 49);
 const SURFACE_TEXT: Color = Color::Rgb(227, 232, 240);
 const SURFACE_MUTED: Color = Color::Rgb(168, 177, 190);
+const MESSAGE_DETAILS: Color = Color::Rgb(132, 145, 159);
 const INLINE_INSET: u16 = 2;
 const COLUMN_WIDTH: u16 = 176;
 const REPLY_WIDTH: u16 = 132;
@@ -904,7 +905,7 @@ fn message_details(metadata: MessageMetadata, today: NaiveDate) -> Option<Line<'
             parts.push(format!("{rate:.1} tok/s"));
         }
     }
-    (!parts.is_empty()).then(|| Line::styled(parts.join("  ·  "), muted()))
+    (!parts.is_empty()).then(|| Line::styled(parts.join("  ·  "), Style::new().fg(MESSAGE_DETAILS)))
 }
 
 fn text_rows(text: &str) -> Vec<Line<'static>> {
@@ -945,7 +946,15 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
             } else {
                 text_rows(&entry.text)
             };
-            lines.extend(message_details(entry.metadata, today));
+            if let Some(details) = message_details(entry.metadata, today) {
+                if matches!(entry.kind, LineKind::Assistant)
+                    && !lines.is_empty()
+                    && area.height >= 6
+                {
+                    lines.push(Line::default());
+                }
+                lines.push(details);
+            }
             (
                 entry.anchor,
                 entry.sequence,
@@ -1428,7 +1437,7 @@ impl Editor {
 }
 
 fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
-    let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
+    let width = usize::from(area.width);
     let model = app.current_model.as_deref().or_else(|| {
         app.info.as_ref().map(|info| {
             info.model
@@ -1436,26 +1445,45 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
                 .map_or(info.model.as_str(), |(model, _)| model)
         })
     });
-    let action = match app.phase {
-        Phase::Ready if focused => "Enter send",
-        Phase::Queued | Phase::Running | Phase::Pausing if focused => "Enter queue",
-        _ => "",
-    };
-    let action_width = if area.width >= 42 {
-        u16::try_from(action.width()).unwrap_or_default()
+    let action = if focused && width >= 42 {
+        match app.phase {
+            Phase::Ready => "Enter send",
+            Phase::Queued | Phase::Running | Phase::Pausing => "Enter queue",
+            _ => "",
+        }
     } else {
-        0
+        ""
     };
-    let available = usize::from(
-        area.width
-            .saturating_sub(action_width + u16::from(action_width > 0) * 2),
+    let status = composer_status(app);
+    let action_gap = usize::from(!action.is_empty() && !status.is_empty()) * 2;
+    let model_reserve = usize::from(width >= 42 && model.is_some()) * 10;
+    let status = trim_menu_text(
+        &status,
+        width.saturating_sub(action.width() + action_gap + model_reserve),
     );
-    let work = (app.phase == Phase::Running)
-        .then(|| app.activity.work_label())
-        .flatten()
-        .map(|label| single_line(&label));
-    let status = match app.phase {
-        Phase::Ready if app.edits.applying() => "Applying edit",
+    let reserved = [status.width(), action.width()]
+        .into_iter()
+        .filter(|part| *part > 0)
+        .map(|part| part + 2)
+        .sum::<usize>();
+    let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
+    let identity = model_label(model, provider, width.saturating_sub(reserved));
+    let status = Line::styled(status, phase_style(&app.phase));
+    let action = Line::styled(action, Style::new().fg(SURFACE_MUTED));
+
+    let (mut left, right) = match app.ui.model_alignment {
+        ModelAlignment::Left => (join_context(status, identity), action),
+        ModelAlignment::Right => (join_context(status, action), identity),
+    };
+    let padding = width.saturating_sub(left.width() + right.width());
+    left.spans.push(Span::raw(" ".repeat(padding)));
+    left.spans.extend(right.spans);
+    frame.render_widget(Paragraph::new(left), area);
+}
+
+fn composer_status(app: &App) -> Cow<'_, str> {
+    match app.phase {
+        Phase::Ready if app.edits.applying() => "Applying edit".into(),
         Phase::Ready
             if app
                 .commands
@@ -1463,51 +1491,44 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
                 .iter()
                 .any(|command| command.state == CommandState::Running) =>
         {
-            "Running approved command"
+            "Running approved command".into()
         }
-        Phase::Ready => "",
-        _ => work.as_deref().unwrap_or_else(|| app.phase.label()),
-    };
-    let separator = if status.is_empty() { "" } else { "  ·  " };
-    let model_width = available.saturating_sub(status.width() + separator.width());
-    let model = model
-        .filter(|_| model_width >= 5)
-        .map_or_else(String::new, |model| {
-            trim_menu_text(&single_line(model), model_width)
-        });
-    let show_provider = provider.filter(|provider| {
-        !model.is_empty()
-            && *provider != model
-            && status.is_empty()
-            && model.width() + provider.width() + 2 <= available
-    });
-    let mut spans = Vec::new();
-    if !status.is_empty() {
-        spans.push(Span::styled(status, phase_style(&app.phase)));
-        if !model.is_empty() {
-            spans.push(Span::raw(separator));
-        }
+        Phase::Ready => "".into(),
+        Phase::Running => app.activity.work_label().map_or_else(
+            || app.phase.label().into(),
+            |label| single_line(&label).into(),
+        ),
+        _ => app.phase.label().into(),
     }
-    spans.push(Span::styled(
+}
+
+fn model_label(model: Option<&str>, provider: Option<&str>, width: usize) -> Line<'static> {
+    let Some(model) = model.filter(|model| !model.is_empty() && width >= 5) else {
+        return Line::default();
+    };
+    let model = trim_menu_text(&single_line(model), width);
+    let provider = provider.map(single_line).filter(|name| {
+        !name.is_empty() && name != &model && model.width() + 2 + name.width() <= width
+    });
+    let mut label = Line::styled(
         model,
         Style::new().fg(SURFACE_TEXT).add_modifier(Modifier::BOLD),
-    ));
-    if let Some(provider) = show_provider {
-        spans.push(Span::styled(
-            format!("  {}", single_line(provider)),
+    );
+    if let Some(provider) = provider {
+        label.spans.push(Span::styled(
+            format!("  {provider}"),
             Style::new().fg(SURFACE_MUTED),
         ));
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().fg(SURFACE_MUTED)),
-        area,
-    );
-    if action_width != 0 {
-        frame.render_widget(
-            Paragraph::new(action).style(Style::new().fg(SURFACE_MUTED)),
-            Rect::new(area.right() - action_width, area.y, action_width, 1),
-        );
+    label
+}
+
+fn join_context(mut first: Line<'static>, second: Line<'static>) -> Line<'static> {
+    if first.width() > 0 && second.width() > 0 {
+        first.spans.push(Span::raw("  "));
     }
+    first.spans.extend(second.spans);
+    first
 }
 
 fn accent() -> Style {
@@ -1838,9 +1859,56 @@ mod tests {
             !display.contains("**") && !display.contains("```"),
             "{display}"
         );
+        let rows: Vec<_> = display.lines().collect();
+        let details = rows
+            .iter()
+            .position(|row| row.contains("75 tok"))
+            .ok_or_else(|| io::Error::other("missing reply details"))?;
+        assert!(rows[details - 1].trim().is_empty(), "{display}");
+        assert!(rows[details - 2].contains("run();"), "{display}");
         let today = message_details(metadata, stamp.date_naive())
             .ok_or_else(|| io::Error::other("missing metadata"))?;
         assert!(today.to_string().starts_with("16:07  ·"));
+        Ok(())
+    }
+
+    #[test]
+    fn composer_keeps_model_and_shortcuts_on_the_configured_sides() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        app.current_model = Some("fixture-model".into());
+        let display = screen(&app, 65, 22)?;
+        let context = display
+            .lines()
+            .find(|line| line.contains("fixture-model"))
+            .ok_or_else(|| io::Error::other("missing composer model"))?;
+        assert!(
+            context.trim_start().starts_with("▏ Enter send"),
+            "{display}"
+        );
+        assert!(context.trim_end().ends_with("fixture-model"), "{display}");
+
+        app.ui.model_alignment = ModelAlignment::Left;
+        let display = screen(&app, 65, 22)?;
+        let context = display
+            .lines()
+            .find(|line| line.contains("fixture-model"))
+            .ok_or_else(|| io::Error::other("missing composer model"))?;
+        assert!(
+            context.trim_start().starts_with("▏ fixture-model"),
+            "{display}"
+        );
+        assert!(context.trim_end().ends_with("Enter send"), "{display}");
+
+        app.ui.model_alignment = ModelAlignment::Right;
+        app.phase = Phase::Running;
+        let display = screen(&app, 25, 14)?;
+        let context = display
+            .lines()
+            .find(|line| line.contains("Working"))
+            .ok_or_else(|| io::Error::other("missing work status"))?;
+        assert!(context.trim_start().starts_with("▏ Working"), "{display}");
+        assert!(context.trim_end().ends_with("fixture-m…"), "{display}");
         Ok(())
     }
 

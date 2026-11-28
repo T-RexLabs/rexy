@@ -22,6 +22,7 @@ pub(crate) struct Ui {
     snapshot: Option<State>,
     pub(crate) panel: Option<Panel>,
     pub(crate) user_alignment: UserAlignment,
+    pub(crate) model_alignment: ModelAlignment,
     pub(crate) tools: ToolVisibility,
     pub(crate) activity_notices: bool,
     pub(crate) error: Option<String>,
@@ -33,6 +34,20 @@ pub(crate) enum UserAlignment {
     #[default]
     Left,
     Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ModelAlignment {
+    Left,
+    #[default]
+    Right,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ComposerSettings {
+    model_alignment: ModelAlignment,
 }
 
 #[derive(Default, Deserialize)]
@@ -50,6 +65,7 @@ impl Default for Ui {
             snapshot: None,
             panel: None,
             user_alignment: UserAlignment::default(),
+            model_alignment: ModelAlignment::default(),
             tools: ToolVisibility::default(),
             activity_notices: true,
             error: None,
@@ -59,6 +75,7 @@ impl Default for Ui {
 
 struct Script {
     transcript: TranscriptSettings,
+    composer: ComposerSettings,
     engine: Engine,
     commands: BTreeMap<String, Command>,
     mappings: BTreeMap<String, String>,
@@ -118,6 +135,7 @@ impl Ui {
         match Script::load(path) {
             Ok(script) => Self {
                 user_alignment: script.transcript.user_alignment,
+                model_alignment: script.composer.model_alignment,
                 tools: script.transcript.tools,
                 activity_notices: script.transcript.activity_notices.unwrap_or(true),
                 script: Some(script),
@@ -209,6 +227,8 @@ impl Script {
         let config: Table = engine.lua().unpack(engine.evaluate_value(source, path)?)?;
         let transcript: Option<TranscriptSettings> =
             engine.lua().from_value(config.get("transcript")?)?;
+        let composer: Option<ComposerSettings> =
+            engine.lua().from_value(config.get("composer")?)?;
         let mut commands = BTreeMap::new();
         if let Some(registered) = config.get::<Option<Table>>("commands")? {
             for item in registered.pairs::<String, Table>() {
@@ -255,6 +275,7 @@ impl Script {
         }
         Ok(Self {
             transcript: transcript.unwrap_or_default(),
+            composer: composer.unwrap_or_default(),
             engine,
             commands,
             mappings,
@@ -409,6 +430,21 @@ mod tests {
         assert!(Script::from_source(
             b"return { transcript = { user_alignment = 'center' } }",
             path
+        )
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn loads_composer_model_alignment_with_a_right_default() -> mlua::Result<()> {
+        let path = Path::new("fixture.lua");
+        assert_eq!(Ui::default().model_alignment, ModelAlignment::Right);
+        let script =
+            Script::from_source(b"return { composer = { model_alignment = 'left' } }", path)?;
+        assert_eq!(script.composer.model_alignment, ModelAlignment::Left);
+        assert!(Script::from_source(
+            b"return { composer = { model_alignment = 'center' } }",
+            path,
         )
         .is_err());
         Ok(())
