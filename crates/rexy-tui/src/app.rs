@@ -274,26 +274,12 @@ impl App {
                 let page: EventPage = serde_json::from_value(result)?;
                 self.events(page, connection)?;
             }
-            Call::CommandDecide { .. } => {
-                self.commands.deciding = false;
-                self.error = None;
-                self.refresh(connection)?;
-            }
-            Call::CommandOutput { session, id } => {
-                if self.session.as_deref() == Some(&session) {
-                    self.commands
-                        .save_output(id, serde_json::from_value(result)?);
-                }
-            }
-            Call::EditDecide { .. } => {
-                self.edits.deciding = false;
-                self.error = None;
-                self.refresh(connection)?;
-            }
-            Call::EditDiff { session, id } => {
-                if self.session.as_deref() == Some(&session) {
-                    self.edits.save_diff(id, serde_json::from_value(result)?);
-                }
+            call @ (Call::CommandDecide { .. }
+            | Call::CommandOutput { .. }
+            | Call::EditDecide { .. }
+            | Call::EditDiff { .. }) => self.review_reply(call, result, connection)?,
+            call @ (Call::SessionShare { .. } | Call::SharedCatalog | Call::SharedRead { .. }) => {
+                self.share_reply(&call, result)?;
             }
             Call::Interrupt { .. } => {
                 if result["accepted"] == true {
@@ -318,6 +304,81 @@ impl App {
             | Call::MemoryForget { .. }
             | Call::MemoryShare { .. }) => self.memory_reply(call, result)?,
         }
+        Ok(())
+    }
+
+    fn review_reply(
+        &mut self,
+        call: Call,
+        result: Value,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        match call {
+            Call::CommandDecide { .. } => {
+                self.commands.deciding = false;
+                self.error = None;
+                self.refresh(connection)?;
+            }
+            Call::CommandOutput { session, id } => {
+                if self.session.as_deref() == Some(&session) {
+                    self.commands
+                        .save_output(id, serde_json::from_value(result)?);
+                }
+            }
+            Call::EditDecide { .. } => {
+                self.edits.deciding = false;
+                self.error = None;
+                self.refresh(connection)?;
+            }
+            Call::EditDiff { session, id } => {
+                if self.session.as_deref() == Some(&session) {
+                    self.edits.save_diff(id, serde_json::from_value(result)?);
+                }
+            }
+            _ => return Err(io::Error::other("Invalid review reply")),
+        }
+        Ok(())
+    }
+
+    fn share_reply(&mut self, call: &Call, result: Value) -> io::Result<()> {
+        let text = match call {
+            Call::SessionShare { enabled: true, .. } => format!(
+                "Shared transcript {}",
+                result["id"].as_str().unwrap_or_default()
+            ),
+            Call::SessionShare { enabled: false, .. } if result["removed"] == true => {
+                "Revoked the shared transcript.".into()
+            }
+            Call::SessionShare { .. } => "No shared transcript to revoke.".into(),
+            Call::SharedCatalog => {
+                let shares: Vec<rexy_protocol::SessionShare> = serde_json::from_value(result)?;
+                if shares.is_empty() {
+                    "No transcripts shared with this workspace.".into()
+                } else {
+                    shares
+                        .iter()
+                        .map(|share| {
+                            format!("{}  {}  {}", share.id, share.session, share.workspace)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            }
+            Call::SharedRead { .. } => {
+                let snapshot: rexy_protocol::SharedTranscript = serde_json::from_value(result)?;
+                let mut text = format!(
+                    "Shared snapshot of {} from {}",
+                    snapshot.share.session, snapshot.share.workspace
+                );
+                for message in snapshot.messages {
+                    let sender = if message.assistant { "Rexy" } else { "User" };
+                    let _ = write!(text, "\n\n{sender}\n{}", message.text);
+                }
+                text
+            }
+            _ => return Err(io::Error::other("Invalid shared transcript reply")),
+        };
+        self.local_notice(text);
         Ok(())
     }
 
@@ -846,6 +907,12 @@ impl App {
             Action::SwitchWorkspace | Action::Attach => {
                 return Ok(self.request_switch(command.action, arguments))
             }
+            Action::ShareSession
+            | Action::UnshareSession
+            | Action::SharedCatalog
+            | Action::SharedRead => {
+                return self.run_share(command.action, arguments, connection);
+            }
             Action::Tag | Action::Untag => {
                 let Some(session) = self.session.clone() else {
                     return Ok(false);
@@ -888,6 +955,40 @@ impl App {
                 connection.send(call)?;
             }
         }
+        Ok(true)
+    }
+
+    fn run_share(
+        &mut self,
+        action: Action,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let call = match action {
+            Action::ShareSession | Action::UnshareSession => {
+                let Some(session) = self.session.clone() else {
+                    return Ok(false);
+                };
+                if !PathBuf::from(arguments).is_absolute() {
+                    self.error = Some("Enter an absolute workspace directory.".into());
+                    return Ok(false);
+                }
+                Call::SessionShare {
+                    session,
+                    workspace: arguments.into(),
+                    enabled: matches!(action, Action::ShareSession),
+                }
+            }
+            Action::SharedCatalog => Call::SharedCatalog,
+            Action::SharedRead if !arguments.is_empty() => Call::SharedRead {
+                id: arguments.into(),
+            },
+            _ => {
+                self.error = Some("Use /read-shared SNAPSHOT_ID".into());
+                return Ok(false);
+            }
+        };
+        connection.send(call)?;
         Ok(true)
     }
 

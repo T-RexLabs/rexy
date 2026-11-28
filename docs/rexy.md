@@ -91,6 +91,8 @@ Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy
 
 Use `/tag NAME` and `/untag NAME` to label the current session. Ctrl+S shows its tags in the session picker. Each workspace stores its own tags.
 
+Use `/share-session ABSOLUTE_DIRECTORY` to send a read-only snapshot of the current conversation to another workspace under the same state directory. The recipient runs `/shared` to get the snapshot ID, then `/read-shared ID` to read it. New messages stay in the source session. Use `/unshare-session ABSOLUTE_DIRECTORY` in the source session to revoke access. The recipient cannot resume the source session or act on its command and edit requests.
+
 ## Customize the terminal client
 
 Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use `--ui-config PATH` to select an explicit file. In offline mode, Rexy loads the UI file only when you pass this option.

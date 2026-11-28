@@ -342,7 +342,21 @@ fn allowed_name(name: &str) -> bool {
                 && suffix.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit)
                 && suffix[64..].starts_with(".sqlite3")
         });
+    let shared_state = [
+        "offline.sqlite3",
+        "workspace.sqlite3",
+        "rexy-shares-offline.sqlite3",
+        "rexy-shares-workspace.sqlite3",
+    ]
+    .iter()
+    .any(|filename| {
+        lower == *filename
+            || lower
+                .strip_prefix(filename)
+                .is_some_and(|suffix| matches!(suffix, "-wal" | "-shm" | "-journal"))
+    });
     !(private_name
+        || shared_state
         || private_extension
         || rexy_state
         || lower.starts_with("rexy-stage-")

@@ -72,6 +72,25 @@ pub enum Call {
     /// Lists extensions configured for the current workspace.
     #[serde(rename = "extensions.list")]
     ExtensionCatalog,
+    /// Grant or revoke an isolated transcript snapshot.
+    #[serde(rename = "session.share")]
+    SessionShare {
+        /// Session owned in the caller's workspace.
+        session: String,
+        /// Absolute destination workspace directory.
+        workspace: String,
+        /// Whether to create a current snapshot or revoke access.
+        enabled: bool,
+    },
+    /// Lists the snapshots explicitly shared with this workspace.
+    #[serde(rename = "session.shared")]
+    SharedCatalog,
+    /// Reads one previously shared snapshot.
+    #[serde(rename = "session.shared_read")]
+    SharedRead {
+        /// Snapshot identifier from the catalog.
+        id: String,
+    },
     /// Open a session or create it when it does not exist.
     #[serde(rename = "session.open")]
     Open {
@@ -178,6 +197,37 @@ pub enum Call {
         /// Whether to create the grant.
         enabled: bool,
     },
+}
+
+/// Metadata for a read-only snapshot of a shared session.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SessionShare {
+    /// Stable ID scoped to the receiving workspace.
+    pub id: String,
+    /// Session name in the source workspace.
+    pub session: String,
+    /// Canonical source workspace path.
+    pub workspace: String,
+    /// Timestamp when the snapshot was made.
+    pub saved_at_ms: i64,
+}
+
+/// One ordinary message in a shared transcript.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SharedMessage {
+    /// Whether the text came from the assistant.
+    pub assistant: bool,
+    /// The sender's saved text.
+    pub text: String,
+}
+
+/// A read-only snapshot explicitly shared with the calling workspace.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SharedTranscript {
+    /// Origin and snapshot time.
+    pub share: SessionShare,
+    /// Saved user and assistant messages in order.
+    pub messages: Vec<SharedMessage>,
 }
 
 /// One session in the calling workspace's catalog.

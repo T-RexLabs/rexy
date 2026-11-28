@@ -1,9 +1,12 @@
-use crate::{commands::Commands, edits::Edits, extensions::Registry, workspace::Workspace};
+use crate::{
+    commands::Commands, edits::Edits, extensions::Registry, shares::Shares, workspace::Workspace,
+};
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
     read_frame, write_frame, Call, Event, EventItem, EventPage, RemoteError, Reply, ReplyBody,
-    Request, ServerInfo, SessionSummary, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
+    Request, ServerInfo, SessionSummary, SharedMessage, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES,
+    VERSION,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -61,6 +64,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
     pub(crate) extensions: Arc<Registry>,
+    pub(crate) shares: Shares,
 }
 
 impl Server {
@@ -125,7 +129,7 @@ impl Server {
         }
         let params = if matches!(
             request.method.as_str(),
-            "session.list" | "session.catalog" | "extensions.list"
+            "session.list" | "session.catalog" | "extensions.list" | "session.shared"
         ) && matches!(&request.params, Value::Null)
         {
             json!({ "method": request.method })
@@ -187,6 +191,36 @@ impl Server {
                 self.worker.unpark();
                 Ok(json!({ "accepted": accepted }))
             }
+            call @ (Call::CommandDecide { .. }
+            | Call::CommandOutput { .. }
+            | Call::EditDiff { .. }
+            | Call::EditDecide { .. }) => self.review(call),
+            Call::SessionShare {
+                session,
+                workspace,
+                enabled,
+            } => self.share_session(&session, &workspace, enabled),
+            Call::SharedCatalog => encode(
+                self.workspace
+                    .shares
+                    .list(&self.workspace.identity)
+                    .map_err(|_| rpc_error(-32603, "Shared sessions are unavailable"))?,
+            ),
+            Call::SharedRead { id } => self.read_shared(&id),
+            Call::MemorySearch { query } => self.memory_search(&query),
+            Call::MemorySave { key, text } => self.memory_save(&key, &text),
+            Call::MemoryForget { key } => self.memory_forget(&key),
+            Call::MemoryShare {
+                key,
+                workspace,
+                enabled,
+            } => self.memory_share(&key, &workspace, enabled),
+            Call::Initialize { .. } => Err(rpc_error(-32600, "Invalid session method")),
+        }
+    }
+
+    fn review(&mut self, call: Call) -> Result<Value, RemoteError> {
+        match call {
             Call::CommandDecide {
                 session,
                 id,
@@ -243,15 +277,7 @@ impl Server {
                     ))
                 }
             }
-            Call::MemorySearch { query } => self.memory_search(&query),
-            Call::MemorySave { key, text } => self.memory_save(&key, &text),
-            Call::MemoryForget { key } => self.memory_forget(&key),
-            Call::MemoryShare {
-                key,
-                workspace,
-                enabled,
-            } => self.memory_share(&key, &workspace, enabled),
-            Call::Initialize { .. } => Err(rpc_error(-32600, "Invalid session method")),
+            _ => Err(rpc_error(-32600, "Invalid review method")),
         }
     }
 
@@ -376,20 +402,11 @@ impl Server {
         workspace: &str,
         enabled: bool,
     ) -> Result<Value, RemoteError> {
-        let requested = Path::new(workspace);
-        if !requested.is_absolute() {
-            return Err(rpc_error(-32602, "Enter an absolute workspace directory"));
-        }
-        let recipient = requested
-            .canonicalize()
-            .ok()
-            .filter(|path| path.is_dir())
-            .ok_or_else(|| rpc_error(-32602, "The workspace directory is unavailable"))?;
+        let recipient = workspace_recipient(workspace)?;
         let scope = MemoryScope {
             actor: ACTOR,
             workspace: &self.workspace.identity,
         };
-        let recipient = crate::config::workspace_identity(&recipient);
         let change = if enabled {
             self.workspace.memory.share(scope, key, &recipient)
         } else {
@@ -397,6 +414,118 @@ impl Server {
         }
         .map_err(|error| store_error(&error))?;
         Ok(json!({"changed": change}))
+    }
+
+    fn share_session(
+        &self,
+        session: &str,
+        target: &str,
+        enabled: bool,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        let target = workspace_recipient(target)?;
+        let origin = &self.workspace.identity;
+        if &target == origin {
+            return Err(rpc_error(-32602, "Choose a different workspace"));
+        }
+        if enabled {
+            let messages = self.share_messages(session)?;
+            let id = self
+                .workspace
+                .shares
+                .grant(origin, &target, &self.info.workspace, session, &messages)
+                .map_err(|error| rpc_error(-32006, &error.to_string()))?;
+            Ok(json!({"id": id}))
+        } else {
+            let removed = self
+                .workspace
+                .shares
+                .revoke(origin, &target, session)
+                .map_err(|_| rpc_error(-32603, "Could not revoke the shared transcript"))?;
+            Ok(json!({"removed": removed}))
+        }
+    }
+
+    fn read_shared(&self, id: &str) -> Result<Value, RemoteError> {
+        if id.len() != 24 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(rpc_error(-32602, "Enter the shared transcript ID"));
+        }
+        let transcript = self
+            .workspace
+            .shares
+            .read(&self.workspace.identity, id)
+            .map_err(|_| rpc_error(-32603, "Shared sessions are unavailable"))?
+            .ok_or_else(|| rpc_error(-32002, "Shared transcript is unavailable"))?;
+        encode(transcript)
+    }
+
+    fn share_messages(&self, session: &str) -> Result<Vec<SharedMessage>, RemoteError> {
+        let boundary = self
+            .store
+            .event_cursor(session)
+            .map_err(|error| store_error(&error))?;
+        let mut after = 0;
+        let mut messages = Vec::new();
+        let mut bytes = 0_usize;
+        for _ in 0..64 {
+            let page = self
+                .store
+                .events_page(session, after, 128)
+                .map_err(|error| store_error(&error))?;
+            for event in page.iter().take_while(|event| event.sequence <= boundary) {
+                after = event.sequence;
+                if !matches!(event.kind, EventKind::Message | EventKind::ModelOutput) {
+                    continue;
+                }
+                let Some(message) = self.stored_message(event)? else {
+                    continue;
+                };
+                bytes = bytes.saturating_add(message.text.len());
+                if messages.len() >= 256 || bytes > crate::shares::MAX_TRANSCRIPT_BYTES {
+                    return Err(rpc_error(
+                        -32006,
+                        "The session exceeds the transcript sharing limit",
+                    ));
+                }
+                messages.push(message);
+            }
+            if after >= boundary || page.len() < 128 {
+                return Ok(messages);
+            }
+        }
+        Err(rpc_error(
+            -32006,
+            "The session exceeds the transcript sharing limit",
+        ))
+    }
+
+    fn stored_message(
+        &self,
+        event: &harness_store::Event,
+    ) -> Result<Option<SharedMessage>, RemoteError> {
+        let bytes = self
+            .store
+            .payload(&event.payload_digest)
+            .map_err(|error| store_error(&error))?;
+        match event.kind {
+            EventKind::Message => Ok(Some(SharedMessage {
+                assistant: false,
+                text: String::from_utf8_lossy(&bytes).into_owned(),
+            })),
+            EventKind::ModelOutput => {
+                let response: model::Response = serde_json::from_slice(&bytes)
+                    .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
+                Ok(if let model::Content::Reply { text } = response.content {
+                    Some(SharedMessage {
+                        assistant: true,
+                        text,
+                    })
+                } else {
+                    None
+                })
+            }
+            _ => Ok(None),
+        }
     }
 
     fn require_owner(&self, session: &str) -> Result<(), RemoteError> {
@@ -494,25 +623,19 @@ impl Server {
     }
 
     fn project(&self, event: &harness_store::Event) -> Result<Option<EventItem>, RemoteError> {
-        let payload = || {
-            self.store
-                .payload(&event.payload_digest)
-                .map_err(|error| store_error(&error))
-        };
         let item = match event.kind {
-            EventKind::Message => EventItem::User {
-                message_id: event.message_id.clone().unwrap_or_default(),
-                text: display_text(&String::from_utf8_lossy(&payload()?)),
-            },
-            EventKind::ModelOutput => {
-                let response = serde_json::from_slice::<model::Response>(&payload()?)
-                    .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
-                if let model::Content::Reply { text } = response.content {
-                    EventItem::Assistant {
-                        text: display_text(&text),
-                    }
-                } else {
+            EventKind::Message | EventKind::ModelOutput => {
+                let Some(message) = self.stored_message(event)? else {
                     return Ok(None);
+                };
+                let text = display_text(&message.text);
+                if message.assistant {
+                    EventItem::Assistant { text }
+                } else {
+                    EventItem::User {
+                        message_id: event.message_id.clone().unwrap_or_default(),
+                        text,
+                    }
                 }
             }
             EventKind::ToolResult => {
@@ -539,9 +662,15 @@ impl Server {
             }
             EventKind::RunStarted => EventItem::Started,
             EventKind::RunEnded => EventItem::Ended,
-            EventKind::RunSuspended => EventItem::Suspended {
-                reason: display_text(&String::from_utf8_lossy(&payload()?)),
-            },
+            EventKind::RunSuspended => {
+                let bytes = self
+                    .store
+                    .payload(&event.payload_digest)
+                    .map_err(|error| store_error(&error))?;
+                EventItem::Suspended {
+                    reason: display_text(&String::from_utf8_lossy(&bytes)),
+                }
+            }
             _ => return Ok(None),
         };
         Ok(Some(item))
@@ -558,6 +687,19 @@ fn display_text(text: &str) -> String {
     } else {
         text.into()
     }
+}
+
+fn workspace_recipient(workspace: &str) -> Result<String, RemoteError> {
+    let requested = Path::new(workspace);
+    if !requested.is_absolute() {
+        return Err(rpc_error(-32602, "Enter an absolute workspace directory"));
+    }
+    let recipient = requested
+        .canonicalize()
+        .ok()
+        .filter(|path| path.is_dir() && path.parent().is_some())
+        .ok_or_else(|| rpc_error(-32602, "The workspace directory is unavailable"))?;
+    Ok(crate::config::workspace_identity(&recipient))
 }
 
 fn require_id(id: &str) -> Result<(), RemoteError> {

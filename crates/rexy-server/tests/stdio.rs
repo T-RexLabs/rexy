@@ -28,7 +28,11 @@ impl Server {
     }
 
     fn with_options(root: &Path, delay: u64, options: &[&str]) -> Result<Self> {
-        let workspace = root.join("project");
+        Self::in_workspace(root, "project", delay, options)
+    }
+
+    fn in_workspace(root: &Path, name: &str, delay: u64, options: &[&str]) -> Result<Self> {
+        let workspace = root.join(name);
         std::fs::create_dir_all(&workspace)?;
         let binary = std::env::var_os("REXY_TEST_SERVER")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
@@ -340,6 +344,43 @@ fn read_mcp_fixture_request(stream: &std::net::TcpStream) -> Result<(String, Val
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     Ok((headers, serde_json::from_slice(&body)?))
+}
+
+#[test]
+fn snapshots_require_an_explicit_workspace_grant_and_can_be_revoked() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut source = Server::in_workspace(root.path(), "source", 0, &[])?;
+    let mut target = Server::in_workspace(root.path(), "target", 0, &[])?;
+    let mut other = Server::in_workspace(root.path(), "other", 0, &[])?;
+    source.open("main")?;
+    target.open("main")?;
+    source.send("main", "one", "Visible only after sharing")?;
+    let (cursor, _) = source.until("main", 0, |_, events| ended(events))?;
+    assert_eq!(target.call(&Call::SharedCatalog)?, json!([]));
+    let target_path = root.path().join("target").display().to_string();
+    let share = |enabled| Call::SessionShare {
+        session: "main".into(),
+        workspace: target_path.clone(),
+        enabled,
+    };
+    let result = source.call(&share(true))?;
+    let id = result["id"].as_str().ok_or("Missing share ID")?.to_owned();
+    let read = Call::SharedRead { id };
+    assert_eq!(target.call(&Call::SharedCatalog)?[0]["session"], "main");
+    let snapshot = target.call(&read)?;
+    assert_eq!(
+        snapshot["messages"][0]["text"],
+        "Visible only after sharing"
+    );
+    assert!(target.history("main", 0)?.events.is_empty());
+    assert!(matches!(other.reply(&read)?, ReplyBody::Failure { .. }));
+    source.send("main", "two", "Arrived after the snapshot")?;
+    source.until("main", cursor, |_, events| ended(events))?;
+    assert_eq!(target.call(&read)?, snapshot);
+    assert_eq!(source.call(&share(false))?["removed"], true);
+    assert_eq!(target.call(&Call::SharedCatalog)?, json!([]));
+    assert!(matches!(target.reply(&read)?, ReplyBody::Failure { .. }));
+    Ok(())
 }
 
 fn messages(events: &[Event]) -> Vec<&str> {

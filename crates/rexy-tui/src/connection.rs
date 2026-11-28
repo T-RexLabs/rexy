@@ -234,9 +234,15 @@ impl Connection {
             Some(Owner::Child(mut child)) => {
                 // Give the stdio server time to record a safe pause on EOF.
                 let deadline = Instant::now() + Duration::from_millis(250);
-                while Instant::now() < deadline && child.try_wait().ok().flatten().is_none() {
+                while Instant::now() < deadline {
+                    if child.try_wait().ok().flatten().is_some() {
+                        return;
+                    }
                     thread::sleep(Duration::from_millis(10));
                 }
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Some(Owner::Socket { stream, .. }) => {

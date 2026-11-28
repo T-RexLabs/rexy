@@ -8,6 +8,7 @@ mod config;
 mod edits;
 mod extensions;
 mod sandbox;
+mod shares;
 mod workspace;
 mod workspace_tools;
 
@@ -79,6 +80,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let mut worker_store = Store::open(&config.database)?;
     let mut worker_memory = MemoryStore::open(&config.memory_path)?;
     let memory = MemoryStore::open(&config.memory_path)?;
+    let shares = shares::Shares::open(&config.shares_path)?;
     let memory_scope = config.memory_scope;
     let worker_scope = memory_scope.clone();
     let worker = worker_for(config.run_budget_ms)?;
@@ -152,6 +154,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
             identity: memory_scope,
             files: workspace_files,
             extensions,
+            shares,
         },
     )));
     let result = transport.serve(&server, &stop);

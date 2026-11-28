@@ -54,6 +54,7 @@ pub(crate) struct Config {
     pub(crate) triage: Option<Classifier>,
     pub(crate) memory_path: PathBuf,
     pub(crate) memory_scope: String,
+    pub(crate) shares_path: PathBuf,
     pub(crate) memory_policy: MemoryPolicy,
     pub(crate) extension_settings: crate::extensions::Settings,
     pub(crate) workspace_path: PathBuf,
@@ -98,6 +99,9 @@ impl Args {
         let memory_directory = state_dir.join("memory");
         create_state_dir(&memory_directory)?;
         let memory_path = memory_directory.join(format!("{mode}.sqlite3"));
+        let shares_directory = state_dir.join("shares");
+        create_state_dir(&shares_directory)?;
+        let shares_path = shares_directory.join(format!("rexy-shares-{mode}.sqlite3"));
         let sandbox = crate::sandbox::status();
         let commands_unavailable = sandbox.unavailable.clone();
         let info = ServerInfo {
@@ -116,6 +120,7 @@ impl Args {
             triage,
             memory_path,
             memory_scope,
+            shares_path,
             memory_policy,
             extension_settings,
             workspace_path: workspace,

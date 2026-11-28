@@ -225,6 +225,18 @@ impl Store {
         self.read_events(session, after, -1)
     }
 
+    /// Returns the most recent event sequence, or zero for empty history.
+    ///
+    /// # Errors
+    /// Returns an error if storage cannot read the boundary.
+    pub fn event_cursor(&self, session: &str) -> Result<i64, Error> {
+        Ok(self.connection.query_row(
+            "SELECT ifnull(max(sequence), 0) FROM events WHERE session_id = ?1",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Reads a bounded page of events after the given sequence.
     ///
     /// # Errors

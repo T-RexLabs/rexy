@@ -18,6 +18,10 @@ pub(crate) enum Action {
     Remember,
     Forget,
     ShareMemory,
+    ShareSession,
+    UnshareSession,
+    SharedCatalog,
+    SharedRead,
     UnshareMemory,
 }
 
@@ -63,6 +67,30 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         name: "attach",
         description: "Switch to a running workspace server",
         arguments: Some("ENDPOINT"),
+    },
+    Builtin {
+        action: Action::ShareSession,
+        name: "share-session",
+        description: "Share a read-only session snapshot",
+        arguments: Some("ABSOLUTE_DIRECTORY"),
+    },
+    Builtin {
+        action: Action::UnshareSession,
+        name: "unshare-session",
+        description: "Revoke a session snapshot",
+        arguments: Some("ABSOLUTE_DIRECTORY"),
+    },
+    Builtin {
+        action: Action::SharedCatalog,
+        name: "shared",
+        description: "List transcripts shared with this workspace",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::SharedRead,
+        name: "read-shared",
+        description: "Read one shared transcript",
+        arguments: Some("SNAPSHOT_ID"),
     },
     Builtin {
         action: Tag,
