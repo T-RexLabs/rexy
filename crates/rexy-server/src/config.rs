@@ -8,6 +8,9 @@ use std::{env, fs, io, path::PathBuf, time::Duration};
 #[derive(Parser)]
 #[command(about = "Serve a local Rexy workspace over standard input and output")]
 pub(crate) struct Args {
+    /// Run native sandbox checks without opening a session or contacting a provider.
+    #[arg(long, exclusive = true)]
+    pub(crate) sandbox_check: bool,
     /// Workspace directory to open.
     #[arg(long, default_value = ".")]
     workspace: PathBuf,
@@ -62,11 +65,17 @@ impl Args {
         let digest = Sha256::digest(workspace.as_os_str().as_encoded_bytes());
         let mode = if self.offline { "offline" } else { "workspace" };
         let database = state_dir.join(format!("{mode}-{digest:x}.sqlite3"));
+        let sandbox = crate::sandbox::status();
+        let commands_unavailable = sandbox
+            .unavailable
+            .clone()
+            .or_else(|| Some("Command approvals are unavailable.".into()));
         let info = ServerInfo {
             version: VERSION,
             workspace: workspace.to_string_lossy().into_owned(),
             model,
-            commands_unavailable: Some("No native sandbox is available".into()),
+            commands_unavailable,
+            sandbox,
         };
         Ok(Config {
             database,

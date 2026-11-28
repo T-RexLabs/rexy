@@ -39,3 +39,9 @@ Schema 14 adds a session pause record. The scheduler filters paused sessions and
 Hosts can pin tool names and versions for an owned session. The worker advertises those tools in the exact saved model request. A tool proposal identifies a name. The worker derives the turn identity and owner from trusted state. The gateway commits the dispatch and releases its write transaction before calling the adapter.
 
 Schema 15 adds session tool pins and lets the existing action ledger refer to a model input sequence. Existing goal actions retain their identity and attempt. Turn actions use the same lease and outcome audit events. The host can reconcile an interrupted action by its original ID. Legacy model requests keep their existing representation when the session has no turn tools.
+
+## Linux command boundary
+
+The server stages the workspace through the same directory handles and path policy as the read-only tools. The staging object owns the private directory until process execution and output collection finish. Its digest identifies the copied state for a later approval record.
+
+The Linux backend uses Bubblewrap with isolated user, process, network, IPC, and UTS namespaces. It uses separate mounts for the staged workspace and scratch space. The launcher clears inherited environment variables before entering the sandbox. The server kills and reaps the launcher on cancellation or failure. A Linux host that cannot create the required namespaces reports commands unavailable.

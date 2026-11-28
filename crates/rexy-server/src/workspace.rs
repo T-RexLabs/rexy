@@ -13,6 +13,11 @@ use std::{
     path::Path,
 };
 
+mod stage;
+
+#[cfg(target_os = "linux")]
+pub(crate) use stage::Snapshot;
+
 const MAX_DEPTH: usize = 24;
 const MAX_PATH_BYTES: usize = 512;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
@@ -388,19 +393,10 @@ fn read_text(directory: &Dir, name: &str, stop: &impl Fn() -> bool) -> Result<St
     if stop() {
         return Err(Error::Interrupted);
     }
-    // Check the entry before opening, then check the opened handle before reading.
-    let metadata = directory
-        .symlink_metadata(name)
-        .map_err(|_| Error::Unavailable)?;
-    check_regular(&metadata)?;
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    options.nonblock(true);
-    let mut file = directory
-        .open_with(name, &options)
-        .map_err(|_| Error::Unavailable)?;
-    check_regular(&file.metadata().map_err(|_| Error::Unavailable)?)?;
+    let (mut file, metadata) = open_regular(directory, name)?;
+    if metadata.len() > MAX_FILE_BYTES as u64 {
+        return Err(Error::FileTooLarge);
+    }
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
     loop {
@@ -426,12 +422,27 @@ fn read_text(directory: &Dir, name: &str, stop: &impl Fn() -> bool) -> Result<St
     Ok(text)
 }
 
+fn open_regular(directory: &Dir, name: &str) -> Result<(cap_std::fs::File, Metadata), Error> {
+    // Verify both the entry and the opened handle before reading any bytes.
+    let metadata = directory
+        .symlink_metadata(name)
+        .map_err(|_| Error::Unavailable)?;
+    check_regular(&metadata)?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    options.nonblock(true);
+    let file = directory
+        .open_with(name, &options)
+        .map_err(|_| Error::Unavailable)?;
+    let metadata = file.metadata().map_err(|_| Error::Unavailable)?;
+    check_regular(&metadata)?;
+    Ok((file, metadata))
+}
+
 fn check_regular(metadata: &Metadata) -> Result<(), Error> {
     if !plain(metadata) || !metadata.is_file() || metadata.nlink() != 1 {
         return Err(Error::Unavailable);
-    }
-    if metadata.len() > MAX_FILE_BYTES as u64 {
-        return Err(Error::FileTooLarge);
     }
     Ok(())
 }

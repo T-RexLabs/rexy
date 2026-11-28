@@ -16,6 +16,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Alt+Enter | Insert a line break. |
 | Page Up or Page Down | Scroll the transcript. |
 | Ctrl+S | Open the session picker. |
+| F1 | Show the workspace, model, and sandbox status. |
 | Ctrl+C | Request a pause at the next safe boundary. A model call already in progress can return before the pause takes effect. |
 | Ctrl+R | Resume a paused or stopped session. |
 | Ctrl+Q | Quit. |
@@ -29,3 +30,19 @@ Ask Rexy to list files, search for text, or read a file in the selected workspac
 Use the spelling returned by the file listing. Rexy excludes private paths such as `.env`, `.git`, credential stores, key files, its state database, and file or directory links. Reads accept regular UTF-8 files up to 1 MiB. The tools report when a result reaches its output or search limit.
 
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
+
+## Native sandbox
+
+Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`.
+
+On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through the system package manager. The launcher gives the process a private network and process view, clears its environment, mounts system tools read-only, and bounds scratch space, process time, memory, and output. The Workspace panel shows the host's launch result. When the host rejects namespace setup, it shows Bubblewrap's diagnostic.
+
+Run the sandbox checks without an API key.
+
+```sh
+./target/debug/rexy-server --sandbox-check
+```
+
+The check uses a temporary project and a local test listener. It checks access to the staged copy, denial of host file and network access, cancellation of detached children, and execution time and output bounds. It also checks a real C build when a system compiler is installed. The command returns a failing exit status when qualification fails.
+
+Command approvals and the macOS and Windows backends are pending.

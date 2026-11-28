@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod sandbox;
 mod workspace;
 mod workspace_tools;
 
@@ -25,12 +26,32 @@ use std::{
 type Failure = Box<dyn std::error::Error>;
 
 fn main() -> ExitCode {
-    match run(config::Args::parse()) {
+    let args = config::Args::parse();
+    if args.sandbox_check {
+        return check_sandbox();
+    }
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Rexy server: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn check_sandbox() -> ExitCode {
+    let report = sandbox::check();
+    match serde_json::to_string_pretty(&report) {
+        Ok(json) => println!("{json}"),
+        Err(error) => {
+            eprintln!("Could not encode sandbox check: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    if report.passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

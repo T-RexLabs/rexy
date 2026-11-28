@@ -44,13 +44,23 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     ])
     .areas(area);
     header_view(frame, app, header);
-    if let Some(picker) = &app.picker {
+    if app.show_workspace {
+        if let Some(info) = &app.info {
+            let panel = Rect {
+                height: body.height + composer.height,
+                ..body
+            };
+            workspace_view(frame, info, panel);
+        }
+    } else if let Some(picker) = &app.picker {
         picker_view(frame, picker, app.session.as_deref(), body);
     } else {
         transcript_view(frame, app, body);
     }
-    let composer_focused = app.picker.is_none() && app.phase != Phase::Disconnected;
-    editor.draw(frame, composer, editor_rows, composer_focused);
+    if !app.show_workspace {
+        let composer_focused = app.picker.is_none() && app.phase != Phase::Disconnected;
+        editor.draw(frame, composer, editor_rows, composer_focused);
+    }
     footer(frame, app, status);
 }
 
@@ -184,6 +194,41 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
+fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, area: Rect) {
+    let block = Block::new()
+        .title(" Workspace ")
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(ACCENT));
+    let body = block.inner(area);
+    frame.render_widget(block, area);
+
+    let backend = clean(&info.sandbox.backend);
+    let sandbox_status = if info.sandbox.unavailable.is_some() {
+        "unavailable"
+    } else {
+        "ready"
+    };
+    let mut lines = vec![
+        Line::styled(
+            clean(&info.workspace),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Line::raw(format!("Model  {}", clean(&info.model))),
+        Line::raw(""),
+        Line::raw(format!("Sandbox  {backend} {sandbox_status}")),
+    ];
+    if let Some(reason) = &info.sandbox.unavailable {
+        lines.push(Line::styled(clean(reason), muted()));
+    }
+    if info.sandbox.unavailable != info.commands_unavailable {
+        if let Some(reason) = &info.commands_unavailable {
+            lines.push(Line::raw(""));
+            lines.push(Line::raw(format!("Commands  {}", clean(reason))));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+}
+
 fn picker_view(frame: &mut Frame, picker: &Picker, current: Option<&str>, area: Rect) {
     let block = Block::new()
         .title(" Sessions ")
@@ -231,7 +276,9 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         row += 1;
     }
     let short = area.width < 67;
-    let shortcuts = if app.picker.is_some() {
+    let shortcuts = if app.show_workspace {
+        "Esc Back   Ctrl+Q Quit"
+    } else if app.picker.is_some() {
         "↑↓ Move   Enter Open   Esc Back"
     } else if app.phase == Phase::Disconnected {
         "Ctrl+Q Quit"
@@ -242,11 +289,11 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             "Enter Queue message   Ctrl+R Resume   Ctrl+S Sessions   Ctrl+Q Quit"
         }
     } else if short {
-        "Enter Send  Ctrl+S Sessions  Ctrl+Q Quit"
+        "F1 Info   Ctrl+S Sessions   Ctrl+Q Quit"
     } else if matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing) {
         "Enter Send   Ctrl+C Pause   Ctrl+S Sessions   Ctrl+Q Quit"
     } else {
-        "Enter Send   Alt+Enter Line break   Ctrl+S Sessions   Ctrl+Q Quit"
+        "Enter Send   F1 Info   Ctrl+S Sessions   Ctrl+Q Quit"
     };
     if row < area.bottom() {
         frame.render_widget(
@@ -425,6 +472,31 @@ mod tests {
         let display = screen(&app, 64, 16)?;
         assert!(display.contains("New session"));
         assert!(display.contains("main  (open)"));
+        assert!(display.contains("Esc Back"));
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_view_wraps_sandbox_reason_on_a_narrow_terminal() -> io::Result<()> {
+        let reason = "Bubblewrap cannot create an isolated user namespace.".to_owned();
+        let mut app = App::new(None);
+        app.show_workspace = true;
+        app.info = Some(rexy_protocol::ServerInfo {
+            version: rexy_protocol::VERSION,
+            workspace: "/local/project".into(),
+            model: "Offline".into(),
+            commands_unavailable: Some(reason.clone()),
+            sandbox: rexy_protocol::SandboxInfo {
+                backend: "Bubblewrap".into(),
+                unavailable: Some(reason),
+            },
+        });
+        let display = screen(&app, 44, 13)?;
+        assert!(
+            display.contains("Sandbox  Bubblewrap unavailable"),
+            "{display}"
+        );
+        assert!(display.contains("user namespace."));
         assert!(display.contains("Esc Back"));
         Ok(())
     }

@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Read, Write};
 /// JSON-RPC envelope version.
 pub const JSON_RPC: &str = "2.0";
 /// Rexy application protocol version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -126,6 +126,17 @@ pub struct ServerInfo {
     pub model: String,
     /// Reason command execution is unavailable, if any.
     pub commands_unavailable: Option<String>,
+    /// Native sandbox status.
+    pub sandbox: SandboxInfo,
+}
+
+/// Reported status of the platform sandbox.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SandboxInfo {
+    /// Platform backend name.
+    pub backend: String,
+    /// Reason the backend could not be enabled, if any.
+    pub unavailable: Option<String>,
 }
 
 /// The result of scanning a page, including events hidden from the client.

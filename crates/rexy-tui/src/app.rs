@@ -21,6 +21,7 @@ pub(crate) struct App {
     pub(crate) error: Option<String>,
     pub(crate) scroll: usize,
     pub(crate) picker: Option<Picker>,
+    pub(crate) show_workspace: bool,
     requested_session: Option<String>,
     cursor: i64,
     replaying: bool,
@@ -91,6 +92,7 @@ impl App {
             error: None,
             scroll: 0,
             picker: None,
+            show_workspace: false,
             requested_session,
             cursor: 0,
             replaying: false,
@@ -312,7 +314,9 @@ impl App {
         match input {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
             Input::Paste(text)
-                if self.picker.is_none() && !self.unanswered.contains(&Unanswered::Send) =>
+                if self.picker.is_none()
+                    && !self.show_workspace
+                    && !self.unanswered.contains(&Unanswered::Send) =>
             {
                 self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
                 Ok(false)
@@ -325,7 +329,11 @@ impl App {
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(true);
         }
-        if self.picker.is_some() {
+        if self.show_workspace {
+            if matches!(key.code, KeyCode::Esc | KeyCode::F(1)) {
+                self.show_workspace = false;
+            }
+        } else if self.picker.is_some() {
             self.picker_key(key.code, connection)?;
         } else if key.modifiers.contains(KeyModifiers::CONTROL) {
             self.control_key(key.code, connection)?;
@@ -392,6 +400,7 @@ impl App {
 
     fn editor_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         match key.code {
+            KeyCode::F(1) if self.info.is_some() => self.show_workspace = true,
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(8),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(8),
             _ if self.unanswered.contains(&Unanswered::Send) => {}
