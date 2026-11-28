@@ -37,7 +37,9 @@ pub(super) fn execute(
     timeout: Duration,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<RunOutput> {
-    run(&companion()?, snapshot, directory, argv, timeout, stopping)
+    run(&companion()?, snapshot, directory, argv, timeout, &|_| {
+        stopping()
+    })
 }
 
 fn run(
@@ -46,8 +48,10 @@ fn run(
     directory: &str,
     argv: &[&str],
     timeout: Duration,
-    stopping: &impl Fn() -> bool,
+    stopping: &impl Fn(&Path) -> bool,
 ) -> io::Result<RunOutput> {
+    let scratch = tempfile::Builder::new().prefix("rexy-win-").tempdir()?;
+    let stopping = || stopping(scratch.path());
     if stopping() {
         return Ok(RunOutput::empty(Termination::Cancelled));
     }
@@ -64,7 +68,6 @@ fn run(
     }
     let (name, arguments) = argv.split_first().ok_or_else(invalid_command)?;
     let (mode, executable) = executable(&cwd, name)?;
-    let scratch = tempfile::Builder::new().prefix("rexy-win-").tempdir()?;
     let mut command = Command::new(launcher);
     command
         .env_clear()
@@ -76,7 +79,7 @@ fn run(
         .arg(mode)
         .arg(executable)
         .args(arguments);
-    launcher::run(command, timeout, stopping)
+    launcher::run(command, timeout, &stopping)
 }
 
 fn executable(directory: &Path, name: &str) -> io::Result<(&'static str, PathBuf)> {
@@ -115,7 +118,7 @@ pub(super) fn qualify(
         ".",
         &["./rexy-fixture.exe", "--fixture-tree"],
         Duration::from_secs(2),
-        &|| false,
+        &|_| false,
     )?;
     if output.termination != Termination::TimedOut || output.stdout != "detached child started\n" {
         return Err(io::Error::other(format!(
@@ -127,9 +130,23 @@ pub(super) fn qualify(
         &launcher,
         snapshot,
         ".",
+        &["./rexy-fixture.exe", "--fixture-tree"],
+        Duration::from_secs(10),
+        &|scratch| scratch.join("child-ready").is_file(),
+    )?;
+    if output.termination != Termination::Cancelled || output.stdout != "detached child started\n" {
+        return Err(io::Error::other(format!(
+            "Windows job cancellation check failed: {output:?}"
+        )));
+    }
+    checks.push("job terminates an active command and its detached child after cancellation");
+    let output = run(
+        &launcher,
+        snapshot,
+        ".",
         &["./rexy-fixture.exe", "--fixture-output"],
         Duration::from_secs(10),
-        &|| false,
+        &|_| false,
     )?;
     if output.termination != Termination::OutputLimit
         || output.stdout.len() != super::windows_result::OUTPUT_LIMIT
@@ -162,7 +179,7 @@ fn check_access(launcher: &Path, snapshot: &Snapshot, outside: &Path) -> io::Res
             "",
         ],
         Duration::from_secs(10),
-        &|| false,
+        &|_| false,
     )?;
     if !output.is_success()
         || output.stdout != "fixture stdout\n"

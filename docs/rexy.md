@@ -77,7 +77,9 @@ Run the sandbox checks without an API key.
 ./target/debug/rexy-server --sandbox-check
 ```
 
-The check uses a temporary project and a local test listener. It checks access to the staged copy, denial of host file and network access, cleanup of detached children, and execution time and output bounds. The Linux and macOS checks also exercise a C build when a compiler is available. The Windows check exercises the staged Windows fixture and its subprocess. The command returns a failing exit status when qualification fails.
+The check uses a temporary project and a local test listener. It checks access to the staged copy, denial of host file and network access, cleanup of detached children, and execution time and output bounds. The Linux and macOS checks also exercise a C build when a compiler is available. The Windows check also cancels a running command after its detached child starts. The command returns a failing exit status when qualification fails.
+
+On installed Windows, run `powershell -NoProfile -File ./scripts/check-windows-sandbox.ps1` from a Visual Studio developer shell. It builds Rexy and the launcher, requires the native sandbox check to pass, and runs the command approval, detached broker, and terminal client tests in offline mode.
 
 ## Command approvals
 

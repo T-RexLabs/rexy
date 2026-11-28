@@ -294,6 +294,19 @@ static BOOL can_write(const wchar_t *path) {
     return TRUE;
 }
 
+static BOOL scratch_path(wchar_t scratch[COMMAND_LIMIT], const wchar_t *name) {
+    DWORD length = GetEnvironmentVariableW(L"TEMP", scratch, COMMAND_LIMIT);
+    size_t suffix = wcslen(name) + 1;
+    if (length == 0 || length >= COMMAND_LIMIT || suffix > COMMAND_LIMIT - length) return FALSE;
+    CopyMemory(scratch + length, name, suffix * sizeof(wchar_t));
+    return TRUE;
+}
+
+static BOOL write_scratch_marker(const wchar_t *name) {
+    wchar_t scratch[COMMAND_LIMIT];
+    return scratch_path(scratch, name) && can_write(scratch);
+}
+
 static BOOL network_blocked(unsigned short port) {
     WSADATA sockets;
     if (WSAStartup(MAKEWORD(2, 2), &sockets) != 0) return FALSE;
@@ -320,12 +333,7 @@ static int check_fixture(wchar_t *argv[]) {
         GetEnvironmentVariableW(L"SSH_AUTH_SOCK", NULL, 0)) return 21;
     if (!can_read(L"readable") || can_read(L".env") || can_read(argv[2]) ||
         can_write(L"blocked")) return 22;
-    wchar_t scratch[COMMAND_LIMIT];
-    DWORD length = GetEnvironmentVariableW(L"TEMP", scratch, COMMAND_LIMIT);
-    const wchar_t file[] = L"\\scratch-probe";
-    if (length == 0 || length + sizeof(file) / sizeof(wchar_t) > COMMAND_LIMIT) return 23;
-    CopyMemory(scratch + length, file, sizeof(file));
-    if (!can_write(scratch)) return 24;
+    if (!write_scratch_marker(L"\\scratch-probe")) return 24;
     if (!network_blocked((unsigned short)wcstoul(argv[3], NULL, 10))) return 25;
     if (_setmode(_fileno(stdout), _O_BINARY) == -1 || _setmode(_fileno(stderr), _O_BINARY) == -1) return 26;
     fputs("fixture stdout\n", stdout);
@@ -335,8 +343,9 @@ static int check_fixture(wchar_t *argv[]) {
 
 static int check_tree(void) {
     wchar_t executable[COMMAND_LIMIT];
+    wchar_t running[COMMAND_LIMIT];
     DWORD length = GetModuleFileNameW(NULL, executable, COMMAND_LIMIT);
-    if (length == 0 || length >= COMMAND_LIMIT) return 30;
+    if (length == 0 || length >= COMMAND_LIMIT || !scratch_path(running, L"\\child-running")) return 30;
     wchar_t wait[] = L"--fixture-wait";
     wchar_t *arguments[] = {executable, wait};
     wchar_t *line = quote_command(2, arguments, executable);
@@ -349,10 +358,16 @@ static int check_tree(void) {
     free(line);
     if (!started) return 32;
     close_handle(&child.hThread);
+    while (GetFileAttributesW(running) == INVALID_FILE_ATTRIBUTES) {
+        if (WaitForSingleObject(child.hProcess, 10) != WAIT_TIMEOUT) {
+            close_handle(&child.hProcess);
+            return 33;
+        }
+    }
     close_handle(&child.hProcess);
-    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 33;
-    fputs("detached child started\n", stdout);
-    fflush(stdout);
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 34;
+    if (fputs("detached child started\n", stdout) == EOF || fflush(stdout) == EOF ||
+        !write_scratch_marker(L"\\child-ready")) return 35;
     Sleep(30000);
     return 0;
 }
@@ -378,6 +393,7 @@ int wmain(int argc, wchar_t *argv[]) {
         return wprintf(L"%ls", argv[2]) < 0 ? 1 : 0;
     }
     if (argc == 2 && wcscmp(argv[1], L"--fixture-wait") == 0) {
+        if (!write_scratch_marker(L"\\child-running")) return 36;
         Sleep(30000);
         return 0;
     }

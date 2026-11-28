@@ -34,13 +34,14 @@ pub(super) fn run(
     let diagnostics = launcher.child.stderr.take().ok_or_else(missing_pipe)?;
     let output = read_pipe(output, FRAME_LIMIT)?;
     let diagnostics = read_pipe(diagnostics, 4096)?;
-    let (exit, stopped) = launcher.wait(timeout, stopping)?;
+    let completion = launcher.wait(timeout, stopping)?;
     let output = output.join().map_err(|_| broken_pipe())??;
     let diagnostics = diagnostics.join().map_err(|_| broken_pipe())??;
 
-    if let Some(stopped) = stopped {
-        return Ok(RunOutput::empty(stopped));
-    }
+    let (exit, requested) = match completion {
+        Completion::Reported(exit, requested) => (exit, requested),
+        Completion::Forced(reason) => return Ok(RunOutput::empty(reason)),
+    };
     if !exit.success() {
         let message = String::from_utf8_lossy(&diagnostics);
         return Err(io::Error::other(if message.trim().is_empty() {
@@ -49,7 +50,19 @@ pub(super) fn run(
             message.trim().to_owned()
         }));
     }
-    decode(&output)
+    let mut result = decode(&output)?;
+    // Both a host deadline and an operator cancellation close the same pipe.
+    if result.termination == Termination::Cancelled {
+        if let Some(reason) = requested {
+            result.termination = reason;
+        }
+    }
+    Ok(result)
+}
+
+enum Completion {
+    Reported(ExitStatus, Option<Termination>),
+    Forced(Termination),
 }
 
 struct Launcher {
@@ -58,23 +71,22 @@ struct Launcher {
 }
 
 impl Launcher {
-    fn wait(
-        &mut self,
-        timeout: Duration,
-        stopping: &impl Fn() -> bool,
-    ) -> io::Result<(ExitStatus, Option<Termination>)> {
+    fn wait(&mut self, timeout: Duration, stopping: &impl Fn() -> bool) -> io::Result<Completion> {
         let deadline = Instant::now() + timeout + START_BUDGET;
         let mut shutdown = None;
         loop {
             if let Some(status) = self.child.try_wait()? {
                 self.finished = true;
-                return Ok((status, shutdown.map(|(reason, _)| reason)));
+                return Ok(Completion::Reported(
+                    status,
+                    shutdown.map(|(reason, _)| reason),
+                ));
             }
             let now = Instant::now();
             if let Some((reason, stop_at)) = shutdown {
                 if now >= stop_at {
-                    let status = self.kill_and_wait()?;
-                    return Ok((status, Some(reason)));
+                    self.kill_and_wait()?;
+                    return Ok(Completion::Forced(reason));
                 }
             } else if stopping() || now >= deadline {
                 let reason = if now >= deadline {
@@ -90,12 +102,12 @@ impl Launcher {
         }
     }
 
-    fn kill_and_wait(&mut self) -> io::Result<ExitStatus> {
+    fn kill_and_wait(&mut self) -> io::Result<()> {
         self.child.stdin.take();
         let _ = self.child.kill();
-        let status = self.child.wait()?;
+        self.child.wait()?;
         self.finished = true;
-        Ok(status)
+        Ok(())
     }
 }
 
