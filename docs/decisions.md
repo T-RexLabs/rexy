@@ -45,3 +45,9 @@ Schema 15 adds session tool pins and lets the existing action ledger refer to a 
 The server stages the workspace through the same directory handles and path policy as the read-only tools. The staging object owns the private directory until process execution and output collection finish. Its digest identifies the copied state for a later approval record.
 
 The Linux backend uses Bubblewrap with isolated user, process, network, IPC, and UTS namespaces. It uses separate mounts for the staged workspace and scratch space. The launcher clears inherited environment variables before entering the sandbox. The server kills and reaps the launcher on cancellation or failure. A Linux host that cannot create the required namespaces reports commands unavailable.
+
+## Command approval and recovery
+
+Rexy keeps command requests in a separate SQLite ledger for each workspace and provider mode. The saved intent holds its session, tool action, argument vector, working directory, sandbox policy, and snapshot digest. The client sends the digest it reviewed with its decision. The server verifies session ownership and commits the decision before a runner can claim the request.
+
+One runner holds an operating system file lock for the workspace ledger. It marks a claim running, releases the database operation, and then stages and checks the workspace. It records an output only after the sandbox exits. The next lock holder settles abandoned claims as interrupted. Approved requests that were never claimed remain eligible.

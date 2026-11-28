@@ -32,6 +32,11 @@ pub trait TurnTool {
     /// Returns the tool name and version.
     fn capability(&self) -> Capability<'_>;
 
+    /// Reports whether new model requests can use this adapter.
+    fn available(&self) -> bool {
+        true
+    }
+
     /// Describes the tool to the model.
     fn description(&self) -> &'static str;
 

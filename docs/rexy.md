@@ -17,6 +17,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Page Up or Page Down | Scroll the transcript. |
 | Ctrl+S | Open the session picker. |
 | F1 | Show the workspace, model, and sandbox status. |
+| F2 | Open command requests and their results. |
 | Ctrl+C | Request a pause at the next safe boundary. A model call already in progress can return before the pause takes effect. |
 | Ctrl+R | Resume a paused or stopped session. |
 | Ctrl+Q | Quit. |
@@ -45,4 +46,18 @@ Run the sandbox checks without an API key.
 
 The check uses a temporary project and a local test listener. It checks access to the staged copy, denial of host file and network access, cancellation of detached children, and execution time and output bounds. It also checks a real C build when a system compiler is installed. The command returns a failing exit status when qualification fails.
 
-Command approvals and the macOS and Windows backends are pending.
+## Command approvals
+
+On a Linux host with a ready sandbox, Rexy can request a command. Press F2, select the request, and press Enter. The review shows the exact arguments in order, the working directory, the sandbox policy, and the snapshot digest. Press A to approve or R to reject. Press X to cancel an approved or running command.
+
+Approval permits one execution against the reviewed snapshot. If workspace contents change before launch, the request reports **Workspace changed**. A request that was pending when the server stopped is available on restart. An interrupted execution needs a new request.
+
+Commands can write to private scratch space. They access the staged project through a read-only mount. Open a completed request to see its exit code and output. The agent can read the saved outcome when asked about the command.
+
+To try the approval flow with the offline provider, enter this in the Rexy prompt.
+
+```text
+:run ["/usr/bin/printf","%s","two words"]
+```
+
+Reviewed edits and the macOS and Windows backends remain pending.

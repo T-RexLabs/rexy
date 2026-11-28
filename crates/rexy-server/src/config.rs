@@ -66,10 +66,7 @@ impl Args {
         let mode = if self.offline { "offline" } else { "workspace" };
         let database = state_dir.join(format!("{mode}-{digest:x}.sqlite3"));
         let sandbox = crate::sandbox::status();
-        let commands_unavailable = sandbox
-            .unavailable
-            .clone()
-            .or_else(|| Some("Command approvals are unavailable.".into()));
+        let commands_unavailable = sandbox.unavailable.clone();
         let info = ServerInfo {
             version: VERSION,
             workspace: workspace.to_string_lossy().into_owned(),
@@ -175,7 +172,21 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
     use serde_json::json;
 
     let text = message.text.trim();
-    let proposal = if let Some(path) = text.strip_prefix(":read ") {
+    let proposal = if let Some(argv) = text.strip_prefix(":run ") {
+        let Ok(argv) = serde_json::from_str::<Vec<String>>(argv) else {
+            return model::Content::Reply {
+                text: "Use :run followed by a JSON array of arguments.".into(),
+            };
+        };
+        ("workspace.command", json!({"argv": argv}))
+    } else if let Some(id) = text.strip_prefix(":result ") {
+        let Ok(id) = id.parse::<i64>() else {
+            return model::Content::Reply {
+                text: "Enter a command number after :result.".into(),
+            };
+        };
+        ("workspace.command_result", json!({"id": id}))
+    } else if let Some(path) = text.strip_prefix(":read ") {
         ("workspace.read", json!({"path": path.trim()}))
     } else if let Some(query) = text.strip_prefix(":search ") {
         (
@@ -207,7 +218,11 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
         .any(|tool| tool.name == proposal.0)
     {
         return model::Content::Reply {
-            text: "Workspace tools are unavailable.".into(),
+            text: if proposal.0 == "workspace.command" {
+                "Command execution is unavailable. Press F1 for details.".into()
+            } else {
+                "Workspace tools are unavailable.".into()
+            },
         };
     }
     model::Content::TurnTools {
@@ -233,6 +248,26 @@ fn offline_tool_reply(message: &model::Message) -> String {
             _ => "The workspace tool rejected the request.",
         };
         return detail.into();
+    }
+    if let Some(id) = result["command_id"].as_i64() {
+        if result["approval_required"] == true {
+            return format!("Command #{id} needs approval. Press F2 to review it.");
+        }
+        if let Ok(state) =
+            serde_json::from_value::<rexy_protocol::CommandState>(result["state"].clone())
+        {
+            let mut text = format!("Command #{id} · {}", state.label());
+            for pipe in ["stdout", "stderr"] {
+                if let Some(output) = result["output"][pipe]
+                    .as_str()
+                    .filter(|output| !output.is_empty())
+                {
+                    text.push('\n');
+                    text.push_str(output);
+                }
+            }
+            return text;
+        }
     }
     let Some(items) = result["items"].as_array() else {
         return "The workspace result could not be read.".into();

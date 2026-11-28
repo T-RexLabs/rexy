@@ -12,6 +12,7 @@ clap = { version = "4.5.28", default-features = false, features = ["derive", "st
 harness-runtime = { path = "../harness-runtime" }
 harness-store = { path = "../harness-store" }
 rexy-protocol = { path = "../rexy-protocol" }
+rusqlite.workspace = true
 serde = "1.0.229"
 serde_json = "1.0.149"
 sha2 = "0.10.9"

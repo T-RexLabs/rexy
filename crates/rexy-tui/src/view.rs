@@ -9,6 +9,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Wrap},
     Frame,
 };
+use rexy_protocol::CommandState;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -44,7 +45,13 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     ])
     .areas(area);
     header_view(frame, app, header);
-    if app.show_workspace {
+    if app.commands.visible {
+        let panel = Rect {
+            height: body.height + composer.height,
+            ..body
+        };
+        crate::command_view::draw(frame, &app.commands, panel);
+    } else if app.show_workspace {
         if let Some(info) = &app.info {
             let panel = Rect {
                 height: body.height + composer.height,
@@ -57,7 +64,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else {
         transcript_view(frame, app, body);
     }
-    if !app.show_workspace {
+    if !app.show_workspace && !app.commands.visible {
         let composer_focused = app.picker.is_none() && app.phase != Phase::Disconnected;
         editor.draw(frame, composer, editor_rows, composer_focused);
     }
@@ -276,12 +283,16 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         row += 1;
     }
     let short = area.width < 67;
-    let shortcuts = if app.show_workspace {
+    let shortcuts = if app.commands.visible {
+        command_shortcuts(app, area.width)
+    } else if app.show_workspace {
         "Esc Back   Ctrl+Q Quit"
     } else if app.picker.is_some() {
         "↑↓ Move   Enter Open   Esc Back"
     } else if app.phase == Phase::Disconnected {
         "Ctrl+Q Quit"
+    } else if app.commands.pending() != 0 {
+        "F2 Review command   Ctrl+Q Quit"
     } else if matches!(app.phase, Phase::Paused | Phase::Stopped(_)) {
         if short {
             "Ctrl+R Resume  Ctrl+S Sessions  Ctrl+Q Quit"
@@ -289,17 +300,30 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             "Enter Queue message   Ctrl+R Resume   Ctrl+S Sessions   Ctrl+Q Quit"
         }
     } else if short {
-        "F1 Info   Ctrl+S Sessions   Ctrl+Q Quit"
+        "F1 Info  F2 Commands  Ctrl+S  Ctrl+Q Quit"
     } else if matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing) {
         "Enter Send   Ctrl+C Pause   Ctrl+S Sessions   Ctrl+Q Quit"
     } else {
-        "Enter Send   F1 Info   Ctrl+S Sessions   Ctrl+Q Quit"
+        "Enter Send   F1 Info   F2 Commands   Ctrl+S Sessions   Ctrl+Q Quit"
     };
     if row < area.bottom() {
         frame.render_widget(
             Paragraph::new(shortcuts).style(muted()),
             Rect::new(area.x, row, area.width, 1),
         );
+    }
+}
+
+fn command_shortcuts(app: &App, width: u16) -> &'static str {
+    if !app.commands.reviewing {
+        return "↑↓ Move   Enter Review   Esc Back";
+    }
+    let state = app.commands.selected().map(|command| command.state);
+    match state {
+        Some(CommandState::Pending) if width >= 52 => "A Approve   R Reject   ↑↓ Scroll   Esc Back",
+        Some(CommandState::Pending) => "A Approve  R Reject  ↑↓  Esc Back",
+        Some(CommandState::Approved | CommandState::Running) => "X Cancel   ↑↓ Scroll   Esc Back",
+        _ => "↑↓ Scroll   Esc Back",
     }
 }
 
@@ -473,6 +497,26 @@ mod tests {
         assert!(display.contains("New session"));
         assert!(display.contains("main  (open)"));
         assert!(display.contains("Esc Back"));
+        Ok(())
+    }
+
+    #[test]
+    fn command_review_shows_separate_arguments_and_decision_controls() -> io::Result<()> {
+        let mut app = App::new(None);
+        app.commands.open();
+        app.commands.update(vec![rexy_protocol::CommandSummary {
+            id: 17,
+            argv: vec!["printf".into(), "two words".into()],
+            directory: ".".into(),
+            policy: "Bubblewrap · network off".into(),
+            snapshot: "a".repeat(64),
+            state: CommandState::Pending,
+        }]);
+        app.commands.key(crossterm::event::KeyCode::Enter);
+        let display = screen(&app, 44, 15)?;
+        assert!(display.contains("#17  Needs approval"), "{display}");
+        assert!(display.contains("1  \"two words\""));
+        assert!(display.contains("A Approve") && display.contains("R Reject"));
         Ok(())
     }
 

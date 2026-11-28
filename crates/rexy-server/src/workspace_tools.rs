@@ -28,9 +28,8 @@ pub(crate) const PINS: [Capability<'static>; 3] = [
 
 pub(crate) fn register(
     gateway: &mut Gateway<'_>,
-    workspace: Workspace,
+    workspace: &Arc<Workspace>,
 ) -> Result<(), harness_runtime::gateway::Error> {
-    let workspace = Arc::new(workspace);
     for kind in [Kind::List, Kind::Read, Kind::Search] {
         gateway.register_turn_tool(Adapter {
             workspace: workspace.clone(),

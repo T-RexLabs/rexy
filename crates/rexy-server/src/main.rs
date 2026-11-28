@@ -1,6 +1,7 @@
 //! Local workspace server for Rexy.
 
 mod app;
+mod commands;
 mod config;
 mod sandbox;
 mod workspace;
@@ -59,7 +60,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let config = args.resolve()?;
     let mut store = Store::open(&config.database)?;
     for session in store.owned_sessions(app::ACTOR)? {
-        store.pin_session_tools(&session, app::ACTOR, &workspace_tools::PINS)?;
+        pin_tools(&mut store, &session)?;
     }
     let mut worker_store = Store::open(&config.database)?;
     let mut limits = Limits {
@@ -71,14 +72,20 @@ fn run(args: config::Args) -> Result<(), Failure> {
     }
     let worker = Worker::new(limits)?;
     let mut provider = config.provider;
-    let workspace = config.workspace;
+    let workspace = Arc::new(config.workspace);
+    let enabled = config.info.commands_unavailable.is_none();
+    let commands = commands::Commands::open(&config.database, enabled)?;
     let stop = Arc::new(AtomicBool::new(false));
+    let command_worker = commands.worker(workspace.clone(), stop.clone())?;
     let worker_stop = stop.clone();
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
         .spawn(move || {
             let mut gateway = Gateway::new();
-            workspace_tools::register(&mut gateway, workspace)?;
+            commands::register_worker(&mut gateway, &config.database, workspace.clone(), enabled)
+                .map_err(|error| error.to_string())?;
+            workspace_tools::register(&mut gateway, &workspace)
+                .map_err(|error| error.to_string())?;
             while !worker_stop.load(Ordering::Relaxed) {
                 match worker.run_next_until(
                     &mut worker_store,
@@ -96,20 +103,31 @@ fn run(args: config::Args) -> Result<(), Failure> {
                     }
                 }
             }
-            Ok::<(), harness_runtime::gateway::Error>(())
+            Ok::<(), String>(())
         })?;
-    let mut server = app::Server::new(store, config.info, handle.thread().clone());
+    let mut server = app::Server::new(store, commands, config.info, handle.thread().clone());
     let result = server.serve(
         &mut BufReader::new(io::stdin().lock()),
         &mut BufWriter::new(io::stdout().lock()),
     );
     stop.store(true, Ordering::Relaxed);
     handle.thread().unpark();
+    if let Some(command_worker) = command_worker {
+        command_worker.thread().unpark();
+        command_worker
+            .join()
+            .map_err(|_| "command worker stopped unexpectedly")?;
+    }
     handle
         .join()
         .map_err(|_| "worker thread stopped unexpectedly")??;
     result?;
     Ok(())
+}
+
+fn pin_tools(store: &mut Store, session: &str) -> Result<(), harness_store::Error> {
+    store.pin_session_tools(session, app::ACTOR, &workspace_tools::PINS)?;
+    store.pin_session_tools(session, app::ACTOR, &commands::PINS)
 }
 
 fn now_ms() -> i64 {

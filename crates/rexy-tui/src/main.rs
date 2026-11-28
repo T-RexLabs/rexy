@@ -1,6 +1,8 @@
 //! Rexy terminal client.
 
 mod app;
+mod command_view;
+mod commands;
 mod composer;
 mod connection;
 mod view;

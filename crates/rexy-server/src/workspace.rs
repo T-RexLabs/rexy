@@ -15,7 +15,6 @@ use std::{
 
 mod stage;
 
-#[cfg(target_os = "linux")]
 pub(crate) use stage::Snapshot;
 
 const MAX_DEPTH: usize = 24;
@@ -317,7 +316,7 @@ fn allowed_name(name: &str) -> bool {
                 && suffix.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit)
                 && suffix[64..].starts_with(".sqlite3")
         });
-    !(private_name || private_extension || rexy_state)
+    !(private_name || private_extension || rexy_state || lower.starts_with("rexy-stage-"))
 }
 
 fn split_file(path: &str) -> Result<(&str, &str), Error> {

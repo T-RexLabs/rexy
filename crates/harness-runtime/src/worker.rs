@@ -385,7 +385,7 @@ impl Run<'_, '_> {
             let Some(adapter) = self.gateway.approved_turn_adapter(pin) else {
                 return Ok(None);
             };
-            if definitions.len() < MAX_TOOL_DEFINITIONS {
+            if adapter.available() && definitions.len() < MAX_TOOL_DEFINITIONS {
                 definitions.push(TurnToolDefinition {
                     name: tool.name,
                     version: tool.version,

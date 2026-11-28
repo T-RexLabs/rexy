@@ -1,4 +1,5 @@
 use crate::{
+    commands::{Action as CommandAction, CommandPanel},
     composer::Composer,
     connection::{Connection, Notice},
 };
@@ -22,6 +23,7 @@ pub(crate) struct App {
     pub(crate) scroll: usize,
     pub(crate) picker: Option<Picker>,
     pub(crate) show_workspace: bool,
+    pub(crate) commands: CommandPanel,
     requested_session: Option<String>,
     cursor: i64,
     replaying: bool,
@@ -93,6 +95,7 @@ impl App {
             scroll: 0,
             picker: None,
             show_workspace: false,
+            commands: CommandPanel::default(),
             requested_session,
             cursor: 0,
             replaying: false,
@@ -137,6 +140,7 @@ impl App {
                     Call::List => {
                         self.unanswered.remove(&Unanswered::List);
                     }
+                    Call::CommandDecide { .. } => self.commands.deciding = false,
                     Call::Send { .. } => {
                         self.unanswered.remove(&Unanswered::Send);
                     }
@@ -191,6 +195,7 @@ impl App {
                 self.session = Some(session);
                 self.cursor = 0;
                 self.transcript.clear();
+                self.commands = CommandPanel::default();
                 self.scroll = 0;
                 self.paused = false;
                 self.replaying = true;
@@ -212,6 +217,17 @@ impl App {
                 self.unanswered.remove(&Unanswered::History);
                 let page: EventPage = serde_json::from_value(result)?;
                 self.events(page, connection)?;
+            }
+            Call::CommandDecide { .. } => {
+                self.commands.deciding = false;
+                self.error = None;
+                self.refresh(connection)?;
+            }
+            Call::CommandOutput { session, id } => {
+                if self.session.as_deref() == Some(&session) {
+                    self.commands
+                        .save_output(id, serde_json::from_value(result)?);
+                }
             }
             Call::Interrupt { .. } => {
                 if result["accepted"] == true {
@@ -236,6 +252,8 @@ impl App {
     }
 
     fn events(&mut self, page: EventPage, connection: &Connection) -> io::Result<()> {
+        let action = self.commands.update(page.commands);
+        self.command_action(action, connection)?;
         if page.through < self.cursor {
             return Err(io::Error::other(
                 "Server returned an invalid history cursor",
@@ -262,6 +280,8 @@ impl App {
                         "workspace.list" => "Listed workspace files",
                         "workspace.read" => "Read workspace file",
                         "workspace.search" => "Searched workspace files",
+                        "workspace.command" => "Requested command approval",
+                        "workspace.command_result" => "Read command outcome",
                         _ => &name,
                     };
                     let text = match outcome {
@@ -316,6 +336,7 @@ impl App {
             Input::Paste(text)
                 if self.picker.is_none()
                     && !self.show_workspace
+                    && !self.commands.visible
                     && !self.unanswered.contains(&Unanswered::Send) =>
             {
                 self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
@@ -329,7 +350,15 @@ impl App {
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(true);
         }
-        if self.show_workspace {
+        if self.commands.visible {
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                let action = self.commands.key(key.code);
+                self.command_action(action, connection)?;
+            }
+        } else if self.show_workspace {
             if matches!(key.code, KeyCode::Esc | KeyCode::F(1)) {
                 self.show_workspace = false;
             }
@@ -341,6 +370,30 @@ impl App {
             self.editor_key(key, connection)?;
         }
         Ok(false)
+    }
+
+    fn command_action(&self, action: CommandAction, connection: &Connection) -> io::Result<()> {
+        let Some(session) = self.session.as_ref() else {
+            return Ok(());
+        };
+        let call = match action {
+            CommandAction::None => return Ok(()),
+            CommandAction::Fetch(id) => Call::CommandOutput {
+                session: session.clone(),
+                id,
+            },
+            CommandAction::Decide {
+                id,
+                snapshot,
+                decision,
+            } => Call::CommandDecide {
+                session: session.clone(),
+                id,
+                snapshot,
+                decision,
+            },
+        };
+        connection.send(call)
     }
 
     fn control_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
@@ -401,6 +454,7 @@ impl App {
     fn editor_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         match key.code {
             KeyCode::F(1) if self.info.is_some() => self.show_workspace = true,
+            KeyCode::F(2) if self.session.is_some() => self.commands.open(),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(8),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(8),
             _ if self.unanswered.contains(&Unanswered::Send) => {}

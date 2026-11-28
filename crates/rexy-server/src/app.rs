@@ -1,3 +1,4 @@
+use crate::commands::Commands;
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, Message, Store};
 use rexy_protocol::{
@@ -17,15 +18,17 @@ const DISPLAY_BYTES: usize = 24 * 1024;
 
 pub(crate) struct Server {
     store: Store,
+    commands: Commands,
     info: ServerInfo,
     worker: Thread,
     initialized: bool,
 }
 
 impl Server {
-    pub(crate) fn new(store: Store, info: ServerInfo, worker: Thread) -> Self {
+    pub(crate) fn new(store: Store, commands: Commands, info: ServerInfo, worker: Thread) -> Self {
         Self {
             store,
+            commands,
             info,
             worker,
             initialized: false,
@@ -103,9 +106,7 @@ impl Server {
                     .store
                     .open_session(&session, ACTOR)
                     .map_err(|error| store_error(&error))?;
-                self.store
-                    .pin_session_tools(&session, ACTOR, &crate::workspace_tools::PINS)
-                    .map_err(|error| store_error(&error))?;
+                crate::pin_tools(&mut self.store, &session).map_err(|error| store_error(&error))?;
                 Ok(json!({ "session": session, "created": created }))
             }
             Call::Send {
@@ -130,6 +131,34 @@ impl Server {
                     .map_err(|error| store_error(&error))?;
                 self.worker.unpark();
                 Ok(json!({ "accepted": accepted }))
+            }
+            Call::CommandDecide {
+                session,
+                id,
+                snapshot,
+                decision,
+            } => {
+                self.require_owner(&session)?;
+                let accepted = self
+                    .commands
+                    .decide(&session, id, &snapshot, decision)
+                    .map_err(|error| command_error(&error))?;
+                if accepted {
+                    Ok(json!({ "accepted": true }))
+                } else {
+                    Err(rpc_error(
+                        -32004,
+                        "The command or snapshot is unavailable for that decision.",
+                    ))
+                }
+            }
+            Call::CommandOutput { session, id } => {
+                self.require_owner(&session)?;
+                encode(
+                    self.commands
+                        .output(&session, id)
+                        .map_err(|error| command_error(&error))?,
+                )
             }
             Call::Initialize { .. } => Err(rpc_error(-32600, "Invalid session method")),
         }
@@ -199,11 +228,16 @@ impl Server {
                 });
             }
         }
+        let commands = self
+            .commands
+            .list(session)
+            .map_err(|error| command_error(&error))?;
         encode(EventPage {
             through,
             more,
             paused,
             events,
+            commands,
         })
     }
 
@@ -307,4 +341,9 @@ fn store_error(error: &Error) -> RemoteError {
             rpc_error(-32603, "Session storage failed")
         }
     }
+}
+
+fn command_error(error: &rusqlite::Error) -> RemoteError {
+    eprintln!("Rexy command ledger: {error}");
+    rpc_error(-32603, "Command storage is unavailable.")
 }

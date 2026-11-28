@@ -1,0 +1,266 @@
+//! Durable command approval and execution for the Rexy host.
+
+mod store;
+mod tools;
+
+use crate::workspace::Workspace;
+use harness_runtime::gateway::{Capability, Gateway};
+use rexy_protocol::{CommandDecision, CommandOutput, CommandState, CommandSummary};
+use serde::Deserialize;
+use std::{
+    cell::Cell,
+    fs::{OpenOptions, TryLockError},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use store::Ledger;
+
+const POLICY: &str = "Bubblewrap v1 · read-only workspace · network off";
+const MAX_ARG_BYTES: usize = 1_600;
+
+pub(crate) const PINS: [Capability<'static>; 2] = [
+    Capability {
+        name: "workspace.command",
+        version: "1",
+    },
+    Capability {
+        name: "workspace.command_result",
+        version: "1",
+    },
+];
+
+pub(crate) struct Commands {
+    ledger: Ledger,
+    path: PathBuf,
+    enabled: bool,
+}
+
+impl Commands {
+    pub(crate) fn open(database: &Path, enabled: bool) -> Result<Self, crate::Failure> {
+        let path = database.with_extension("sqlite3-commands");
+        let ledger = Ledger::open(&path)?;
+        Ok(Self {
+            ledger,
+            path,
+            enabled,
+        })
+    }
+
+    pub(crate) fn list(&self, session: &str) -> rusqlite::Result<Vec<CommandSummary>> {
+        self.ledger.list(session)
+    }
+
+    pub(crate) fn output(&self, session: &str, id: i64) -> rusqlite::Result<Option<CommandOutput>> {
+        self.ledger.output(session, id)
+    }
+
+    pub(crate) fn decide(
+        &mut self,
+        session: &str,
+        id: i64,
+        snapshot: &str,
+        decision: CommandDecision,
+    ) -> rusqlite::Result<bool> {
+        if !self.enabled && decision == CommandDecision::Approve {
+            return Ok(false);
+        }
+        self.ledger.decide(session, id, snapshot, decision)
+    }
+
+    pub(crate) fn worker(
+        &self,
+        workspace: Arc<Workspace>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Option<JoinHandle<()>>, crate::Failure> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let ledger = Ledger::open(&self.path)?;
+        let lock_path = self.path.with_extension("sqlite3-command-lock");
+        Ok(Some(
+            thread::Builder::new()
+                .name("rexy-commands".into())
+                .spawn(move || {
+                    if let Err(error) = run(ledger, &lock_path, &workspace, &stop) {
+                        eprintln!("Rexy command runner: {error}");
+                    }
+                })?,
+        ))
+    }
+}
+
+fn register(
+    gateway: &mut Gateway<'_>,
+    path: &Path,
+    workspace: Arc<Workspace>,
+    enabled: bool,
+) -> Result<(), crate::Failure> {
+    gateway.register_turn_tool(tools::Propose::new(Ledger::open(path)?, workspace, enabled))?;
+    gateway.register_turn_tool(tools::ResultTool::new(Ledger::open(path)?))?;
+    Ok(())
+}
+
+pub(crate) fn register_worker(
+    gateway: &mut Gateway<'_>,
+    database: &Path,
+    workspace: Arc<Workspace>,
+    enabled: bool,
+) -> Result<(), crate::Failure> {
+    register(
+        gateway,
+        &database.with_extension("sqlite3-commands"),
+        workspace,
+        enabled,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arguments {
+    argv: Vec<String>,
+    #[serde(default = "root")]
+    directory: String,
+}
+
+fn root() -> String {
+    ".".into()
+}
+
+impl Arguments {
+    fn parse(value: &serde_json::Value) -> Result<Self, &'static str> {
+        let args: Self =
+            serde_json::from_value(value.clone()).map_err(|_| "invalid_command_arguments")?;
+        if args.argv.is_empty()
+            || args.argv[0].trim().is_empty()
+            || args.argv.len() > 24
+            || args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES
+            || args.argv.iter().any(|arg| arg.chars().any(unsafe_display))
+            || args.directory.chars().any(unsafe_display)
+            || (args.directory != "." && !crate::workspace::valid_path(&args.directory))
+        {
+            return Err("invalid_command_arguments");
+        }
+        Ok(args)
+    }
+}
+
+fn unsafe_display(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn run(
+    mut ledger: Ledger,
+    lock_path: &Path,
+    workspace: &Workspace,
+    stop: &AtomicBool,
+) -> Result<(), crate::Failure> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => thread::park_timeout(Duration::from_millis(150)),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+    // A process owns the lock for the lifetime of its command worker.
+    // Only the new owner can settle abandoned claims.
+    ledger.recover_running()?;
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(command) = ledger.claim()? {
+            let (state, output) = execute(&ledger, &command, workspace, stop);
+            ledger.finish(command.id, state, &output)?;
+        } else {
+            thread::park_timeout(Duration::from_millis(125));
+        }
+    }
+    Ok(())
+}
+
+fn execute(
+    ledger: &Ledger,
+    command: &CommandSummary,
+    workspace: &Workspace,
+    stop: &AtomicBool,
+) -> (&'static str, CommandOutput) {
+    if command.policy != POLICY {
+        return (
+            "stale",
+            detail("The sandbox policy changed. Request a new approval."),
+        );
+    }
+    let allow = Instant::now();
+    let cancelled = Cell::new(false);
+    let next = Cell::new(allow);
+    let stopping = || {
+        let now = Instant::now();
+        if now >= next.get() {
+            next.set(now + Duration::from_millis(25));
+            cancelled.set(ledger.cancelled(command.id).unwrap_or(true));
+        }
+        stop.load(Ordering::Relaxed) || cancelled.get()
+    };
+    let snapshot = workspace.stage(&|| stopping() || allow.elapsed() >= Duration::from_secs(20));
+    if stopping() {
+        return stopped(cancelled.get());
+    }
+    let snapshot = match snapshot {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("Rexy staging: {error}");
+            return ("failed", detail("The workspace could not be staged."));
+        }
+    };
+    if snapshot.stamp() != command.snapshot {
+        return (
+            "stale",
+            detail("The workspace changed. Request a new approval."),
+        );
+    }
+    let run = crate::sandbox::run_approved(&snapshot, command, &stopping);
+    match run {
+        Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),
+        Ok((CommandState::Succeeded, output)) => ("succeeded", output),
+        Ok((_, output)) => ("failed", output),
+        Err(error) => {
+            eprintln!("Rexy execution: {error}");
+            (
+                "failed",
+                detail("The native sandbox could not start the command."),
+            )
+        }
+    }
+}
+
+fn stopped(requested: bool) -> (&'static str, CommandOutput) {
+    if requested {
+        ("cancelled", detail("Cancelled by the operator."))
+    } else {
+        (
+            "interrupted",
+            detail("The command stopped when the server shut down."),
+        )
+    }
+}
+
+fn detail(detail: &str) -> CommandOutput {
+    CommandOutput {
+        exit_code: None,
+        detail: detail.into(),
+        stdout: String::new(),
+        stderr: String::new(),
+    }
+}

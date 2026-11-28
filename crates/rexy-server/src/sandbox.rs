@@ -80,3 +80,54 @@ fn qualify(sandbox: &SandboxInfo, checks: &mut Vec<&'static str>) -> io::Result<
         Err(io::Error::other("Native sandbox unavailable"))
     }
 }
+
+pub(crate) fn run_approved(
+    snapshot: &crate::workspace::Snapshot,
+    command: &rexy_protocol::CommandSummary,
+    stopping: &impl Fn() -> bool,
+) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
+    #[cfg(target_os = "linux")]
+    {
+        use rexy_protocol::{CommandOutput, CommandState};
+        use std::time::Duration;
+        let argv: Vec<_> = command.argv.iter().map(String::as_str).collect();
+        let output = linux::execute(
+            snapshot,
+            &command.directory,
+            &argv,
+            Duration::from_secs(120),
+            false,
+            stopping,
+        )?;
+        let (state, detail) = match output.termination {
+            linux::Termination::Exited if output.is_success() => {
+                (CommandState::Succeeded, "Command completed.")
+            }
+            linux::Termination::Exited => (CommandState::Failed, "Command exited with an error."),
+            linux::Termination::Cancelled => (CommandState::Cancelled, "Command cancelled."),
+            linux::Termination::TimedOut => {
+                (CommandState::Failed, "Command exceeded its time limit.")
+            }
+            linux::Termination::OutputLimit => {
+                (CommandState::Failed, "Command exceeded its output limit.")
+            }
+        };
+        Ok((
+            state,
+            CommandOutput {
+                exit_code: output.exit_code,
+                detail: detail.into(),
+                stdout: output.stdout,
+                stderr: output.stderr,
+            },
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (snapshot, command, stopping);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native command sandbox unavailable",
+        ))
+    }
+}

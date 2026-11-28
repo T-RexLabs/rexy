@@ -29,7 +29,9 @@ impl Server {
     fn with_options(root: &Path, delay: u64, options: &[&str]) -> Result<Self> {
         let workspace = root.join("project");
         std::fs::create_dir_all(&workspace)?;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rexy-server"))
+        let binary = std::env::var_os("REXY_TEST_SERVER")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
+        let mut child = Command::new(binary)
             .args(["--offline", "--offline-delay-ms", &delay.to_string()])
             .args(options)
             .arg("--workspace")
@@ -225,8 +227,14 @@ fn a_crash_during_the_model_call_recovers_the_admitted_message_once() -> Result<
     server.open("test")?;
     server.send("test", "saved", "Recover this")?;
     let state = std::fs::read_dir(root.path().join("state"))?
-        .next()
-        .ok_or("missing database")??;
+        .filter_map(std::result::Result::ok)
+        .find(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "sqlite3")
+        })
+        .ok_or("missing database")?;
     let store = harness_store::Store::open(state.path())?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -340,8 +348,14 @@ fn workspace_tools_produce_real_references_without_creating_a_goal() -> Result<(
     }
 
     let database = std::fs::read_dir(root.path().join("state"))?
-        .next()
-        .ok_or("missing database")??;
+        .filter_map(std::result::Result::ok)
+        .find(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "sqlite3")
+        })
+        .ok_or("missing database")?;
     let store = Store::open(database.path())?;
     assert!(store.runnable_goals("workspace")?.is_empty());
     let history = store.events("workspace", 0)?;
@@ -369,4 +383,175 @@ fn workspace_tools_produce_real_references_without_creating_a_goal() -> Result<(
         );
     }
     Ok(())
+}
+
+#[test]
+fn an_unavailable_sandbox_does_not_offer_command_execution() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let info = server.call(&Call::Initialize { version: VERSION })?;
+    if info["commands_unavailable"].is_null() {
+        return Ok(());
+    }
+    server.open("sandbox")?;
+    server.send(
+        "sandbox",
+        "run",
+        r#":run ["/usr/bin/printf","must not run"]"#,
+    )?;
+    let (_, events) = server.until("sandbox", 0, |_, events| ended(events))?;
+    assert!(messages(&events)
+        .iter()
+        .any(|line| line.contains("Command execution is unavailable")));
+    assert!(server.history("sandbox", 0)?.commands.is_empty());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+mod native_commands {
+    use super::*;
+    use rexy_protocol::{CommandDecision, CommandOutput, CommandState, CommandSummary};
+
+    const SESSION: &str = "sandbox";
+
+    #[test]
+    fn approvals_reject_stale_requests_and_run_the_exact_command() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let mut server = Server::start(project.path(), 0)?;
+        let info = server.call(&Call::Initialize { version: VERSION })?;
+        if !info["commands_unavailable"].is_null() {
+            if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
+                return Err(format!("native sandbox unavailable: {info}").into());
+            }
+            return Ok(());
+        }
+        server.open(SESSION)?;
+        let rejected = propose(
+            &mut server,
+            "reject",
+            r#":run ["/usr/bin/printf","must not run"]"#,
+        )?;
+        drop(server);
+
+        let mut server = Server::start(project.path(), 0)?;
+        assert_eq!(get(&mut server, rejected.id)?.state, CommandState::Pending);
+        decide(&mut server, &rejected, CommandDecision::Reject)?;
+        assert_eq!(get(&mut server, rejected.id)?.state, CommandState::Rejected);
+        assert!(output(&mut server, rejected.id)?.is_none());
+        assert!(decide(&mut server, &rejected, CommandDecision::Approve).is_err());
+
+        let stale = propose(
+            &mut server,
+            "stale",
+            r#":run ["/usr/bin/printf","old snapshot"]"#,
+        )?;
+        std::fs::write(project.path().join("project/new.txt"), "changed")?;
+        decide(&mut server, &stale, CommandDecision::Approve)?;
+        wait_state(&mut server, stale.id, CommandState::Stale)?;
+        assert!(output(&mut server, stale.id)?
+            .ok_or("missing stale outcome")?
+            .stdout
+            .is_empty());
+
+        let command = propose(
+            &mut server,
+            "approve",
+            r#":run ["/usr/bin/printf","%s","two words"]"#,
+        )?;
+        assert_eq!(command.argv, ["/usr/bin/printf", "%s", "two words"]);
+        assert!(output(&mut server, command.id)?.is_none());
+        decide(&mut server, &command, CommandDecision::Approve)?;
+        wait_state(&mut server, command.id, CommandState::Succeeded)?;
+        decide(&mut server, &command, CommandDecision::Approve)?;
+        let result = output(&mut server, command.id)?.ok_or("missing result")?;
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.stdout, "two words");
+
+        let sleeping = propose(&mut server, "cancel", r#":run ["/usr/bin/sleep","30"]"#)?;
+        decide(&mut server, &sleeping, CommandDecision::Approve)?;
+        wait_state(&mut server, sleeping.id, CommandState::Running)?;
+        decide(&mut server, &sleeping, CommandDecision::Cancel)?;
+        wait_state(&mut server, sleeping.id, CommandState::Cancelled)?;
+
+        let interrupted = propose(&mut server, "crash", r#":run ["/usr/bin/sleep","30"]"#)?;
+        decide(&mut server, &interrupted, CommandDecision::Approve)?;
+        wait_state(&mut server, interrupted.id, CommandState::Running)?;
+        drop(server);
+        let mut server = Server::start(project.path(), 0)?;
+        wait_state(&mut server, interrupted.id, CommandState::Interrupted)?;
+        decide(&mut server, &interrupted, CommandDecision::Approve)?;
+        assert_eq!(
+            get(&mut server, interrupted.id)?.state,
+            CommandState::Interrupted
+        );
+        assert!(output(&mut server, interrupted.id)?.is_none());
+        Ok(())
+    }
+
+    fn propose(server: &mut Server, message: &str, input: &str) -> Result<CommandSummary> {
+        let after = server.history(SESSION, 0)?.through;
+        // The cursor may need more than one page after several tool calls.
+        let mut cursor = after;
+        loop {
+            let page = server.history(SESSION, cursor)?;
+            if !page.more {
+                cursor = page.through;
+                break;
+            }
+            cursor = page.through;
+        }
+        server.send(SESSION, message, input)?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        server
+            .history(SESSION, 0)?
+            .commands
+            .into_iter()
+            .find(|row| row.state == CommandState::Pending)
+            .ok_or_else(|| "approval was not saved".into())
+    }
+
+    fn decide(server: &mut Server, row: &CommandSummary, decision: CommandDecision) -> Result<()> {
+        server.call(&Call::CommandDecide {
+            session: SESSION.into(),
+            id: row.id,
+            snapshot: row.snapshot.clone(),
+            decision,
+        })?;
+        Ok(())
+    }
+
+    fn get(server: &mut Server, id: i64) -> Result<CommandSummary> {
+        server
+            .history(SESSION, 0)?
+            .commands
+            .into_iter()
+            .find(|row| row.id == id)
+            .ok_or_else(|| "missing command".into())
+    }
+
+    fn wait_state(server: &mut Server, id: i64, state: CommandState) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let command = get(server, id)?;
+            if command.state == state {
+                return Ok(());
+            }
+            if command.state.settled() || Instant::now() >= deadline {
+                return Err(format!(
+                    "command #{id} reached {:?}, expected {state:?}",
+                    command.state
+                )
+                .into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn output(server: &mut Server, id: i64) -> Result<Option<CommandOutput>> {
+        let response = server.call(&Call::CommandOutput {
+            session: SESSION.into(),
+            id,
+        })?;
+        Ok(serde_json::from_value(response)?)
+    }
 }
