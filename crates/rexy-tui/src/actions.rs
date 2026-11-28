@@ -6,6 +6,10 @@ pub(crate) enum Action {
     Models,
     Sessions,
     NewSession,
+    VerifyFile,
+    Improvements,
+    DraftImprovement,
+    FileChecks,
     History,
     Context,
     Queue,
@@ -46,6 +50,30 @@ use Action::{
 };
 
 pub(crate) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        action: Action::Improvements,
+        name: "improvements",
+        description: "Review instruction and skill revisions",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::DraftImprovement,
+        name: "draft-improvement",
+        description: "Draft a change to workspace instructions and skills",
+        arguments: Some("DESCRIPTION"),
+    },
+    Builtin {
+        action: Action::VerifyFile,
+        name: "verify-file",
+        description: "Check the contents of a workspace file",
+        arguments: Some(r#"{"path":"FILE","expected":"TEXT"}"#),
+    },
+    Builtin {
+        action: Action::FileChecks,
+        name: "goals",
+        description: "View saved workspace file checks",
+        arguments: None,
+    },
     Builtin {
         action: Action::Models,
         name: "models",
@@ -234,6 +262,10 @@ impl From<&Builtin> for Entry {
         let (title, group, shortcut) = match builtin.action {
             Action::Models => ("Switch model", "Session", Some("Ctrl+L")),
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
+            Action::DraftImprovement => ("Draft improvement", "Review", None),
+            Action::Improvements => ("Improvements", "Review", None),
+            Action::VerifyFile => ("Verify workspace file", "Review", None),
+            Action::FileChecks => ("File checks", "Review", None),
             Action::NewSession => ("New session", "Session", Some("Ctrl+N")),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
             Action::Context => ("Inspect model context", "Session", None),

@@ -134,6 +134,17 @@ impl Workspace {
         Ok(Page { items, truncated })
     }
 
+    pub(crate) fn file_digest(&self, path: &str) -> Result<String, Error> {
+        use sha2::{Digest, Sha256};
+        let (parent, name) = split_file(path)?;
+        let start = std::time::Instant::now();
+        let stop = || start.elapsed() >= std::time::Duration::from_millis(300);
+        let directory = self.directory(parent, &stop)?;
+        require_visible_name(&directory, name, &stop)?;
+        let text = read_text(&directory, name, &stop)?;
+        Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
+    }
+
     pub(crate) fn read(
         &self,
         path: &str,

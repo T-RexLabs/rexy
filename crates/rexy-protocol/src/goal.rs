@@ -1,0 +1,77 @@
+use serde::{Deserialize, Serialize};
+
+/// File check input. The text is compared byte for byte.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileExpectation {
+    /// Workspace-relative path.
+    pub path: String,
+    /// Expected UTF-8 contents, including any trailing newline.
+    pub expected: String,
+}
+
+/// File verification requests scoped to one conversation.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GoalCall {
+    /// Report whether this server can accept file checks.
+    Capabilities,
+    /// Submit a durable file check.
+    Check {
+        /// Stable client-generated key for a retry.
+        key: String,
+        /// File and expected text.
+        file: FileExpectation,
+    },
+    /// List recent file checks in the conversation.
+    List,
+    /// Get a file check's status and certificate summary.
+    Status {
+        /// Goal identifier.
+        id: i64,
+    },
+}
+
+/// Status and certificate summary for one file check.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct FileGoal {
+    /// Goal identifier.
+    pub id: i64,
+    /// Workspace-relative target.
+    pub path: String,
+    /// Durable goal status.
+    pub status: String,
+    /// Approved contract revision name.
+    pub revision: Option<String>,
+    /// Exact contract digest.
+    pub contract_digest: String,
+    /// Exact verifier digest when known.
+    pub verifier_digest: Option<String>,
+    /// Digest of the observed result used for the certificate.
+    pub observation_digest: Option<String>,
+    /// Final checker verdict, when saved.
+    pub verdict: Option<String>,
+    /// Reason that requires operator review.
+    pub diagnostic: Option<String>,
+}
+
+/// Reply to a file verification request.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GoalReply {
+    /// Capability information.
+    Capabilities {
+        /// Reason file checks cannot be submitted.
+        unavailable: Option<String>,
+    },
+    /// Recent checks, newest first.
+    List {
+        /// File checks for the conversation.
+        goals: Vec<FileGoal>,
+    },
+    /// One check.
+    Status {
+        /// Current status.
+        goal: FileGoal,
+    },
+}

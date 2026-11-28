@@ -8,6 +8,8 @@ mod commands;
 mod config;
 mod edits;
 mod extensions;
+mod goals;
+mod improvements;
 mod models;
 mod sandbox;
 mod shares;
@@ -73,20 +75,33 @@ fn check_sandbox() -> ExitCode {
 }
 
 fn run(args: config::Args) -> Result<(), Failure> {
-    let setup_client = args.setup_client();
-    let config = match args.resolve() {
-        Ok(config) => config,
-        Err(error) => return config::startup_failure(error, setup_client),
+    let Some(config) = resolve_startup(args)? else {
+        return Ok(());
     };
     let _workspace_lock = broker::lock_workspace(&config.database)?;
     let transport = broker::Transport::prepare(config.listen.as_deref())?;
-    let extensions = Arc::new(extensions::Registry::load(
-        config.extension_settings,
-        &config.workspace_path,
-        config.offline,
-    )?);
+    serve_workspace(config, transport)
+}
+
+fn resolve_startup(args: config::Args) -> Result<Option<config::Config>, Failure> {
+    let setup_client = args.setup_client();
+    match args.resolve() {
+        Ok(config) => Ok(Some(config)),
+        Err(error) => config::startup_failure(error, setup_client).map(|()| None),
+    }
+}
+
+fn serve_workspace(
+    mut config: config::Config,
+    transport: broker::Transport,
+) -> Result<(), Failure> {
+    let (store, extensions, improvements) = open_workspace_features(&mut config)?;
+    let routes = improvements
+        .as_ref()
+        .ok()
+        .map(improvements::Improvements::routes)
+        .transpose()?;
     let worker_extensions = extensions.clone();
-    let store = open_workspace_store(&config.database, &extensions)?;
     let mut worker_store = Store::open(&config.database)?;
     let mut worker_memory = MemoryStore::open(&config.memory_path)?;
     let memory = MemoryStore::open(&config.memory_path)?;
@@ -99,6 +114,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let mut triage = config.triage;
     let workspace = Arc::new(config.workspace);
     let workspace_files = workspace.clone();
+    let goals = goals::open(&config.workspace_path, &config.database, &workspace_files);
     let enabled = config.info.commands_unavailable.is_none();
     let commands = commands::Commands::open(&config.database, enabled)?;
     let edits = edits::Edits::open(&config.database, workspace.clone())?;
@@ -110,20 +126,16 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
         .spawn(move || {
-            let mut gateway = Gateway::new();
-            commands::register_worker(&mut gateway, &config.database, workspace.clone(), enabled)
-                .map_err(|error| error.to_string())?;
-            edits::register(&mut gateway, &config.database, workspace.clone())
-                .map_err(|error| error.to_string())?;
-            workspace_tools::register(&mut gateway, &workspace)
-                .map_err(|error| error.to_string())?;
-            worker_extensions
-                .register(&mut gateway)
-                .map_err(|error| error.to_string())?;
+            let mut gateway =
+                worker_gateway(&config.database, &workspace, enabled, &worker_extensions)
+                    .map_err(|error| error.to_string())?;
+            let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
-                match worker.run_next_routed(
+                match worker.run_next_configured_gateway(
                     &mut worker_store,
-                    |store, session| providers.route(store, session),
+                    |store, session| {
+                        route_provider(&mut providers, store, session, routes.borrow().as_ref())
+                    },
                     &mut gateway,
                     &now_ms,
                     RunOptions {
@@ -141,6 +153,9 @@ fn run(args: config::Args) -> Result<(), Failure> {
                             retrieve: config.memory_policy.retrieve,
                             capture: config.memory_policy.capture,
                         }),
+                    },
+                    |session, gateway| {
+                        configure_tools(routes.borrow_mut().as_mut(), session, gateway)
                     },
                 ) {
                     Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
@@ -167,12 +182,96 @@ fn run(args: config::Args) -> Result<(), Failure> {
             extensions,
             shares,
             models,
+            goals,
+            improvements,
         },
     )));
     let result = transport.serve(&server, &stop);
     stop_workers(&stop, command_worker, handle)?;
     result?;
     Ok(())
+}
+
+fn route_provider<'a>(
+    providers: &'a mut models::Pool,
+    store: &Store,
+    session: &str,
+    routes: Option<&improvements::Routes>,
+) -> Result<&'a mut dyn harness_runtime::model::Provider, harness_runtime::worker::Error> {
+    if let Some(routes) = routes {
+        let guidance = routes
+            .instruction(session)
+            .map_err(|_| harness_runtime::worker::Error::ProviderUnavailable)?;
+        providers.route_with_guidance(store, session, Some(guidance))
+    } else {
+        providers.route(store, session)
+    }
+}
+
+fn configure_tools(
+    routes: Option<&mut improvements::Routes>,
+    session: &str,
+    gateway: &mut Gateway<'_>,
+) -> Result<(), harness_runtime::worker::Error> {
+    if let Some(routes) = routes {
+        routes
+            .configure(session, gateway)
+            .map_err(|_| harness_runtime::worker::Error::ProviderUnavailable)?;
+    }
+    Ok(())
+}
+
+type WorkspaceFeatures = (
+    Store,
+    Arc<extensions::Registry>,
+    Result<improvements::Improvements, String>,
+);
+
+fn open_workspace_features(config: &mut config::Config) -> Result<WorkspaceFeatures, Failure> {
+    let has_guidance = config
+        .database
+        .with_extension("improvements.sqlite3")
+        .exists();
+    let mut settings = std::mem::take(&mut config.extension_settings);
+    if has_guidance {
+        settings.skip_workspace_skills();
+    }
+    let mut extensions =
+        extensions::Registry::load(settings, &config.workspace_path, config.offline)?;
+    let mut store = Store::open(&config.database)?;
+    let improvement_state = improvements::Improvements::start(
+        &config.workspace_path,
+        &config.database,
+        config.model_profile.as_ref(),
+        &extensions,
+        config.listen.is_none(),
+        || store.owned_sessions(app::ACTOR),
+    );
+    if has_guidance && improvement_state.is_err() {
+        return Err(improvement_state
+            .err()
+            .ok_or("Could not load pinned guidance")?);
+    }
+    let improvements = improvement_state.map_err(|error| error.to_string());
+    if improvements.is_ok() {
+        extensions.remove_workspace_skills();
+    }
+    store.pin_owned_session_tools(app::ACTOR, &workspace_tool_pins(&extensions))?;
+    Ok((store, Arc::new(extensions), improvements))
+}
+
+fn worker_gateway(
+    database: &std::path::Path,
+    workspace: &Arc<workspace::Workspace>,
+    enabled: bool,
+    extensions: &extensions::Registry,
+) -> Result<Gateway<'static>, Failure> {
+    let mut gateway = Gateway::new();
+    commands::register_worker(&mut gateway, database, workspace.clone(), enabled)?;
+    edits::register(&mut gateway, database, workspace.clone())?;
+    workspace_tools::register(&mut gateway, workspace)?;
+    extensions.register(&mut gateway)?;
+    Ok(gateway)
 }
 
 fn stop_workers(
@@ -191,15 +290,6 @@ fn stop_workers(
     runs.join()
         .map_err(|_| "worker thread stopped unexpectedly")??;
     Ok(())
-}
-
-fn open_workspace_store(
-    path: &std::path::Path,
-    extensions: &extensions::Registry,
-) -> Result<Store, harness_store::Error> {
-    let mut store = Store::open(path)?;
-    store.pin_owned_session_tools(app::ACTOR, &workspace_tool_pins(extensions))?;
-    Ok(store)
 }
 
 fn worker_for(run_budget_ms: Option<u32>) -> Result<Worker, Failure> {

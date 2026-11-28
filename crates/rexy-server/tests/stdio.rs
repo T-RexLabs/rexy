@@ -14,6 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod support;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 struct Server {
@@ -33,11 +36,22 @@ impl Server {
     }
 
     fn in_workspace(root: &Path, name: &str, delay: u64, options: &[&str]) -> Result<Self> {
+        Self::start_configured(root, name, delay, options, |_| {})
+    }
+
+    fn start_configured(
+        root: &Path,
+        name: &str,
+        delay: u64,
+        options: &[&str],
+        setup: impl FnOnce(&mut Command),
+    ) -> Result<Self> {
         let workspace = root.join(name);
         std::fs::create_dir_all(&workspace)?;
         let binary = std::env::var_os("REXY_TEST_SERVER")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .args(["--offline", "--offline-delay-ms", &delay.to_string()])
             .args(options)
             .arg("--workspace")
@@ -47,8 +61,10 @@ impl Server {
             .env_remove("OPENAI_API_KEY")
             .env_remove("HARNESS_OPENAI_API_KEY")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+            .env_remove("REXY_GOAL_REGISTRY")
+            .stdout(Stdio::piped());
+        setup(&mut command);
+        let mut child = command.spawn()?;
         let input = child.stdin.take().ok_or("input unavailable")?;
         let output = BufReader::new(child.stdout.take().ok_or("output unavailable")?);
         let mut server = Self {
@@ -1396,4 +1412,93 @@ fn edit_state(server: &mut Server, id: i64) -> Result<rexy_protocol::EditState> 
         .find(|edit| edit.id == id)
         .map(|edit| edit.state)
         .ok_or_else(|| "edit state unavailable".into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn workspace_file_goals_record_and_reopen_independent_verdicts() -> Result<()> {
+    use rexy_protocol::{FileExpectation, FileGoal, GoalCall, GoalReply};
+    let root = tempfile::tempdir()?;
+    let external_registry = std::env::var_os("REXY_TEST_GOAL_REGISTRY");
+    let registry_path = external_registry
+        .as_ref()
+        .map_or_else(|| root.path().join("registry"), std::path::PathBuf::from);
+    if external_registry.is_none() {
+        support::write_file_goal_registry(&registry_path).map_err(|error| error.to_string())?;
+    }
+    let start = || {
+        Server::start_configured(root.path(), "project", 0, &[], |command| {
+            command.env("REXY_GOAL_REGISTRY", &registry_path);
+        })
+    };
+    let goal_call = |server: &mut Server, session: &str, request: GoalCall| -> Result<GoalReply> {
+        Ok(serde_json::from_value(server.call(&Call::Goal {
+            session: session.into(),
+            request,
+        })?)?)
+    };
+    let mut server = start()?;
+    server.open("checks")?;
+    let workspace = root.path().join("project");
+    std::fs::write(workspace.join("note.txt"), "hello\n")?;
+    std::os::unix::fs::symlink(workspace.join("note.txt"), workspace.join("link.txt"))?;
+    assert!(matches!(
+        goal_call(&mut server, "checks", GoalCall::Capabilities)?,
+        GoalReply::Capabilities { unavailable: None }
+    ));
+    let mut passed = None;
+    for (path, expected, status) in [
+        ("note.txt", "hello\n", "completed"),
+        ("note.txt", "hello", "failed"),
+        ("missing.txt", "", "needs_review"),
+        ("link.txt", "hello\n", "needs_review"),
+    ] {
+        let submission = || GoalCall::Check {
+            key: format!("{path}-{status}"),
+            file: FileExpectation {
+                path: path.into(),
+                expected: expected.into(),
+            },
+        };
+        let GoalReply::Status { goal } = goal_call(&mut server, "checks", submission())? else {
+            return Err("missing file goal".into());
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let saved: FileGoal = loop {
+            let GoalReply::Status { goal: current } =
+                goal_call(&mut server, "checks", GoalCall::Status { id: goal.id })?
+            else {
+                return Err("missing goal status".into());
+            };
+            if matches!(
+                current.status.as_str(),
+                "completed" | "failed" | "needs_review"
+            ) {
+                break current;
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("File check did not settle: {current:?}").into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(saved.status, status, "{saved:?}");
+        assert_eq!(saved.revision.as_deref(), Some("1"));
+        assert!(saved.verifier_digest.is_some());
+        assert!(
+            matches!(goal_call(&mut server, "checks", submission())?, GoalReply::Status { goal: repeated } if repeated.id == saved.id)
+        );
+        if status == "completed" {
+            passed = Some(saved.id);
+        }
+    }
+    let id = passed.ok_or("missing passing verdict")?;
+    drop(server);
+    let mut reopened = start()?;
+    reopened.open("checks")?;
+    reopened.open("other")?;
+    assert!(
+        matches!(goal_call(&mut reopened, "checks", GoalCall::Status { id })?, GoalReply::Status { goal } if goal.status == "completed")
+    );
+    assert!(goal_call(&mut reopened, "other", GoalCall::Status { id }).is_err());
+    Ok(())
 }

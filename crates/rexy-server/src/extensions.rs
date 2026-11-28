@@ -31,6 +31,12 @@ pub(crate) struct Settings {
     allow: BTreeMap<String, Vec<String>>,
 }
 
+impl Settings {
+    pub(crate) fn skip_workspace_skills(&mut self) {
+        self.skills.clear();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
     catalog: Vec<Extension>,
@@ -78,6 +84,7 @@ struct Skill {
     description: String,
     revision: String,
     body: Arc<str>,
+    source: Arc<str>,
 }
 
 #[derive(Deserialize)]
@@ -252,7 +259,16 @@ impl Registry {
 
     fn add_skill(&mut self, plugin: Option<&str>, name: &str, dir: &Dir) -> Result<(), Failure> {
         let source = read_file(dir, Path::new("SKILL.md"))?;
-        let (metadata, body) = frontmatter(&source).ok_or("Invalid SKILL.md frontmatter.")?;
+        self.add_skill_source(plugin, name, &source)
+    }
+
+    fn add_skill_source(
+        &mut self,
+        plugin: Option<&str>,
+        name: &str,
+        source: &str,
+    ) -> Result<(), Failure> {
+        let (metadata, body) = frontmatter(source).ok_or("Invalid SKILL.md frontmatter.")?;
         let metadata: SkillMetadata = yaml_serde::from_str(metadata)?;
         if !skill_name(name)
             || metadata.name != name
@@ -280,6 +296,7 @@ impl Registry {
                 description: metadata.description,
                 revision,
                 body: Arc::from(body),
+                source: Arc::from(source),
             },
         );
         Ok(())
@@ -295,6 +312,41 @@ impl Registry {
 
     pub(crate) fn catalog(&self) -> &[Extension] {
         &self.catalog
+    }
+
+    pub(crate) fn workspace_skill_sources(&self) -> BTreeMap<String, String> {
+        self.skills
+            .iter()
+            .filter(|(name, _)| !name.contains('/'))
+            .map(|(name, skill)| (name.clone(), skill.source.to_string()))
+            .collect()
+    }
+
+    pub(crate) fn remove_workspace_skills(&mut self) {
+        self.skills.retain(|name, _| name.contains('/'));
+        self.catalog
+            .retain(|entry| entry.kind != "skill" || entry.name.contains('/'));
+    }
+
+    pub(crate) fn from_sources(sources: &BTreeMap<String, String>) -> Result<Self, Failure> {
+        let mut registry = Self::default();
+        for (name, source) in sources {
+            registry.add_skill_source(None, name, source)?;
+        }
+        Ok(registry)
+    }
+
+    pub(crate) fn register_new(
+        &self,
+        gateway: &mut Gateway<'_>,
+        registered: &mut std::collections::BTreeSet<String>,
+    ) -> Result<(), gateway::Error> {
+        for skill in self.skills.values() {
+            if registered.insert(skill.capability.clone()) {
+                gateway.register_turn_tool(skill.clone())?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn pins(&self) -> Vec<Capability<'_>> {

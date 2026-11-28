@@ -299,3 +299,51 @@ To try the flow with the offline provider, enter a proposal and then request a t
 :edit {"path":"sample.txt","content":"proposed"}
 :run-edit 1 ["/usr/bin/cat","sample.txt"]
 ```
+
+## Verify workspace files
+
+On macOS or Linux, an operator can install the workspace file contract with Bend 2.0.40 and Python 3. Choose a new registry directory that the workspace cannot modify. Supply your approval reference for the contract revision.
+
+```sh
+bash scripts/setup-file-verification.sh /absolute/path/to/registry approval-reference
+REXY_GOAL_REGISTRY=/absolute/path/to/registry make tui
+```
+
+Press Ctrl+P and select **Verify workspace file**. Complete the command with a workspace-relative path and expected UTF-8 text as JSON. Include any expected trailing newline.
+
+```text
+/verify-file {"path":"notes.txt","expected":"Approved\n"}
+```
+
+Use **File checks** in Ctrl+P or run `/goals` to refresh. Use `/goals ID` to look up a specific check after reopening its session. Run `/verify-file status` to check if the server can accept a file check.
+
+Rexy reads the file within the workspace and compares its SHA-256 digest with that of the expected text. This check uses no model calls. A match passes, a mismatch fails, and an unavailable or unstable observation requires review. The server stores the outcome against the exact approved contract and checker digests.
+
+## Improve workspace instructions and skills
+
+Keep the workspace state directory, the approved file-check registry, and the evaluation suite outside the workspace. Set `REXY_IMPROVEMENT_SUITE` to the suite's absolute path when starting a local TUI. An optional `REXY_EVALUATION_CONFIG` points to a separate, operator-managed Rexy Lua configuration with a `conversation` provider and model. Without it, trials use the current session's provider and model.
+
+The suite defines a budget for each run and the initial and expected text of each fixture. The example expects an exact trailing newline.
+
+```json
+{
+  "model_calls": 3,
+  "tokens": 2000,
+  "duration_ms": 15000,
+  "cases": [{
+    "name": "record note",
+    "prompt": "Write Approved with a trailing newline into notes.txt.",
+    "files": { "notes.txt": "Pending\n" },
+    "expected": { "notes.txt": "Approved\n" }
+  }]
+}
+```
+
+1. Press Ctrl+P and select **Draft improvement**. Describe the problem after `/draft-improvement`. This starts one bounded model call with the current instructions and skill text.
+2. Use `/improvements review-draft ID` to read the proposed changes. Run `/improvements seal ID REVISION` to accept that draft as a candidate.
+3. Run `/improvements preview REVISION` to check the provider, model, suite, and per-run budget. Run `/improvements run REVISION PLAN` with the returned plan digest to start both sets of trials. Use `/improvements cancel ID` to cancel, or open **Improvements** in Ctrl+P to refresh the results.
+4. Inspect the selected revision with `/improvements inspect REVISION`. Promote a qualifying report with `/improvements promote ID REVISION`. To restore the previous revision, use `/improvements rollback ACTIVE_REVISION GENERATION` with the active revision and generation shown in the Improvements view.
+
+Rexy sends trial prompts and disposable fixture contents to the selected provider. The checker keeps the expected contents separate. Each run can read its fixture and edit its declared file targets. It runs with an empty memory context and its own database. Promotion requires every candidate check to pass and at least one baseline failure to become a pass.
+
+The first launch with improvements enabled records the initial workspace instructions and standalone skills. Promotion and rollback apply to new sessions. Existing sessions keep their pinned revision. Changes to provider settings, plugins, and tool permissions use their existing configuration paths.

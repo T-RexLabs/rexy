@@ -14,6 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod support;
+
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Call = Box<dyn FnMut(&str, Value) -> Result<Value, Failure>>;
 
@@ -285,6 +288,16 @@ fn connect(
     config: &Path,
     override_config: bool,
 ) -> Result<(Server, Call), Failure> {
+    connect_configured(root, workspace, config, override_config, |_| {})
+}
+
+fn connect_configured(
+    root: &Path,
+    workspace: &Path,
+    config: &Path,
+    override_config: bool,
+    setup: impl FnOnce(&mut Command),
+) -> Result<(Server, Call), Failure> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rexy-server"));
     command
         .arg("--workspace")
@@ -303,6 +316,11 @@ fn connect(
     if override_config {
         command.arg("--workspace-config");
     }
+    command
+        .env_remove("REXY_IMPROVEMENT_SUITE")
+        .env_remove("REXY_GOAL_REGISTRY")
+        .env_remove("REXY_EVALUATION_CONFIG");
+    setup(&mut command);
     let mut server = Server(command.spawn()?);
     let mut input = server.0.stdin.take().ok_or("Missing input")?;
     let mut output = BufReader::new(server.0.stdout.take().ok_or("Missing output")?);
@@ -458,4 +476,346 @@ fn write_provider_reply(
     }
     write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}", events.len())?;
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn workspace_improvements_use_matched_runs_and_preserve_session_pins() -> Result<(), Failure> {
+    run_improvement_fixture(false)?;
+    run_improvement_fixture(true)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_improvement_fixture(override_provider: bool) -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    fs::create_dir(&workspace)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let registry = root.path().join("registry");
+    support::write_file_goal_registry(&registry)?;
+    let path = root.path().join("suite.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "model_calls": 3, "tokens": 400, "duration_ms": 5000,
+            "cases": [{"name":"record note", "prompt":"Set note.txt to the approved line.",
+                "files":{"note.txt":"before\n"}, "expected":{"note.txt":"approved fixture text\n"}}]
+        }))?,
+    )?;
+    let evaluation = root.path().join("evaluation.lua");
+    if override_provider {
+        let source = settings("openai", "chat/completions", listener.local_addr()?.port());
+        fs::write(
+            &evaluation,
+            source.replace("openai-fixture", "evaluation-fixture"),
+        )?;
+    }
+    let fixture = thread::spawn(move || improvement_provider(&listener, override_provider));
+    let (_server, mut call) =
+        connect_configured(root.path(), &workspace, &config, false, |command| {
+            command
+                .env("REXY_IMPROVEMENT_SUITE", &path)
+                .env("REXY_GOAL_REGISTRY", &registry);
+            if override_provider {
+                command.env("REXY_EVALUATION_CONFIG", &evaluation);
+            }
+        })?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"old"}))?;
+    let active = improve(&mut call, json!({"action":"list"}))?;
+    let draft = improve(
+        &mut call,
+        json!({"action":"draft", "description":"Complete the edit"}),
+    )?;
+    let draft = wait_for_draft(&mut call, &draft["id"])?;
+    assert!(draft["diff"]
+        .as_str()
+        .is_some_and(|diff| diff.contains("candidate instructions")));
+    let staged = improve(
+        &mut call,
+        json!({
+            "action":"seal_draft", "id":draft["id"], "revision":draft["revision"]
+        }),
+    )?;
+    let candidate = &staged["revision"];
+    let preview = improve(&mut call, json!({"action":"preview", "revision":candidate}))?;
+    let trial_model = if override_provider {
+        "evaluation-fixture"
+    } else {
+        "openai-fixture"
+    };
+    assert_eq!(preview["configuration"]["model"], trial_model);
+    let run = improve(
+        &mut call,
+        json!({"action":"run","revision":candidate,"plan":preview["plan"]}),
+    )?;
+    let trial = wait_for_trial(&mut call)?;
+    assert_eq!(trial["status"], "completed", "{trial}");
+    assert_eq!(trial["results"]["eligible"], true);
+    assert_eq!(
+        trial["results"]["cases"][0]["comparison"]["baseline"]["verdict"],
+        "fail"
+    );
+    assert_eq!(
+        trial["results"]["cases"][0]["comparison"]["candidate"]["verdict"],
+        "pass"
+    );
+    assert!(!workspace.join("note.txt").exists());
+    check_promotion_and_rollback(&mut call, candidate, &active["active"], &run["id"])?;
+    fixture
+        .join()
+        .map_err(|_| "Improvement provider panicked")??;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn check_promotion_and_rollback(
+    call: &mut Call,
+    candidate: &Value,
+    baseline: &Value,
+    id: &Value,
+) -> Result<(), Failure> {
+    let confirm = json!({"action":"promote","id":id,"revision":candidate});
+    assert_eq!(improve(call, confirm.clone())?["active"], *candidate);
+    assert!(improve(call, confirm.clone()).is_err());
+    for session in ["old", "new"] {
+        call("session.open", json!({"session":session}))?;
+        call(
+            "session.send",
+            json!({"session":session,"message_id":"one","text":session}),
+        )?;
+        wait_for_session_reply(call, session)?;
+    }
+    let rollback = improve(
+        call,
+        json!({"action":"rollback","active":candidate,"epoch":1}),
+    )?;
+    assert_eq!(rollback["active"], *baseline);
+    assert!(improve(call, confirm).is_err());
+    call("session.open", json!({"session":"restored"}))?;
+    call(
+        "session.send",
+        json!({"session":"restored","message_id":"one","text":"check rollback"}),
+    )?;
+    wait_for_session_reply(call, "restored")?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn improve(call: &mut Call, request: Value) -> Result<Value, Failure> {
+    call(
+        "workspace.improvements",
+        Value::Object(serde_json::Map::from_iter([
+            ("session".into(), "old".into()),
+            ("request".into(), request),
+        ])),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_draft(call: &mut Call, id: &Value) -> Result<Value, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let draft = improve(call, json!({"action":"draft_status","id":id}))?;
+        if draft["status"] == "ready" {
+            return Ok(draft);
+        }
+        if draft["status"] != "running" || Instant::now() >= deadline {
+            return Err(format!("Draft did not finish: {draft}").into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_trial(call: &mut Call) -> Result<Value, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let index = improve(call, json!({"action":"list"}))?;
+        if index["trials"][0]["status"] != "running" {
+            return Ok(index["trials"][0].clone());
+        }
+        if Instant::now() >= deadline {
+            return Err("Trial did not finish".into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_session_reply(call: &mut Call, session: &str) -> Result<(), Failure> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let page = call("session.events", json!({"session":session,"after":0}))?;
+        if assistant_event(&page).is_ok() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Missing reply for {session}: {page}").into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn improvement_provider(listener: &TcpListener, override_provider: bool) -> Result<(), Failure> {
+    for (turn, expect_candidate) in [false, false, true, true, false, true, false]
+        .into_iter()
+        .enumerate()
+    {
+        let (mut connection, headers, body) = read_provider_request(listener)?;
+        let system = body["messages"][0]["content"]
+            .as_str()
+            .ok_or("Missing system message")?;
+        let request: Value = serde_json::from_str(
+            body["messages"][1]["content"]
+                .as_str()
+                .ok_or("Missing request")?,
+        )?;
+        assert_eq!(
+            system.contains("Use the candidate instructions."),
+            expect_candidate
+        );
+        assert_eq!(
+            request["turn_tools"].to_string().contains("skill.notes."),
+            expect_candidate
+        );
+        assert!(!request.to_string().contains("approved fixture text") || turn == 3);
+        let mut reply = json!({"finish":"reply","text":"Done."});
+        if turn == 0 {
+            let guidance = json!({
+                "instructions":"Use the candidate instructions.",
+                "skills":{"notes":"---\nname: notes\ndescription: Write a note\n---\nRecord the approved line."}
+            });
+            reply = json!({"finish":"reply","text":guidance.to_string()});
+        }
+        if turn == 2 {
+            reply = json!({"finish":"turn_tools","calls":[{"name":"workspace.edit","arguments":{"path":"note.txt","content":"approved fixture text\n"}}]});
+        }
+        if turn >= 4 {
+            write_provider_reply(connection, &headers, &body, "openai", "openai-fixture")?;
+        } else {
+            let model = if turn > 0 && override_provider {
+                "evaluation-fixture"
+            } else {
+                "openai-fixture"
+            };
+            assert_eq!(body["model"], model);
+            let result = json!({"id": format!("trial-{turn}"),"model":model,
+                "choices":[{"finish_reason":"stop","message":{"content":reply.to_string()}}],
+                "usage":{"prompt_tokens":5,"completion_tokens":5}})
+            .to_string();
+            write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{result}", result.len())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn cancelled_and_interrupted_comparisons_cannot_promote() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    fs::create_dir(&workspace)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let registry = root.path().join("registry");
+    support::write_file_goal_registry(&registry)?;
+    let path = root.path().join("suite.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "model_calls":2,"tokens":100,"duration_ms":5000,
+            "cases":[{"name":"note","prompt":"Write it.","files":{},"expected":{"note.txt":"approved"}}]
+        }))?,
+    )?;
+    let (entered, requests) = mpsc::channel();
+    let (release, continue_provider) = mpsc::channel();
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        for _ in 0..2 {
+            let (mut connection, _, _) = read_provider_request(&listener)?;
+            entered.send(())?;
+            continue_provider.recv_timeout(Duration::from_secs(8))?;
+            let _ = write!(connection, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+        Ok(())
+    });
+    let open = || {
+        connect_configured(root.path(), &workspace, &config, false, |command| {
+            command
+                .env("REXY_IMPROVEMENT_SUITE", &path)
+                .env("REXY_GOAL_REGISTRY", &registry);
+        })
+    };
+    let (server, mut call) = open()?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"old"}))?;
+    let candidate = improve(
+        &mut call,
+        json!({
+            "action":"stage", "base":"active", "description":"Improve instructions",
+            "guidance":{"instructions":"Use a specific instruction.", "skills":{}}
+        }),
+    )?;
+    let revision = &candidate["revision"];
+    let preview = improve(&mut call, json!({"action":"preview","revision":revision}))?;
+    let start = json!({"action":"run","revision":revision,"plan":preview["plan"]});
+    let trial = improve(&mut call, start.clone())?;
+    requests.recv_timeout(Duration::from_secs(5))?;
+    assert_eq!(
+        improve(&mut call, json!({"action":"cancel","id":trial["id"]}))?["status"],
+        "cancelled"
+    );
+    assert!(improve(
+        &mut call,
+        json!({"action":"promote","revision":revision,"id":trial["id"]})
+    )
+    .is_err());
+    release.send(())?;
+
+    let next = wait_for_trial_slot(&mut call, &start)?;
+    requests.recv_timeout(Duration::from_secs(5))?;
+    drop(call);
+    drop(server);
+    release.send(())?;
+    let (_reopened, mut call) = open()?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"old"}))?;
+    let trials = improve(&mut call, json!({"action":"list"}))?;
+    assert_eq!(trials["trials"][0]["id"], next["id"]);
+    assert_eq!(trials["trials"][0]["status"], "interrupted");
+    assert_eq!(trials["trials"][1]["status"], "cancelled");
+    assert!(improve(
+        &mut call,
+        json!({"action":"promote","revision":revision,"id":next["id"]})
+    )
+    .is_err());
+    fixture.join().map_err(|_| "Trial fixture panicked")??;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_trial_slot(call: &mut Call, start: &Value) -> Result<Value, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        match improve(call, start.clone()) {
+            Err(error)
+                if error.to_string().contains("already running") && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
 }

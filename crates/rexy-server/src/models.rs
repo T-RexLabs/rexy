@@ -119,6 +119,7 @@ pub(crate) struct Pool {
     state: State,
     default: Box<dyn Provider + Send>,
     selected: Option<Box<dyn Provider + Send>>,
+    revision: Option<String>,
 }
 
 impl Pool {
@@ -127,6 +128,7 @@ impl Pool {
             state,
             default,
             selected: None,
+            revision: None,
         }
     }
 
@@ -135,27 +137,46 @@ impl Pool {
         store: &Store,
         session: &str,
     ) -> Result<&mut dyn Provider, worker::Error> {
+        self.route_with_guidance(store, session, None)
+    }
+
+    pub(crate) fn route_with_guidance(
+        &mut self,
+        store: &Store,
+        session: &str,
+        guidance: Option<(String, String)>,
+    ) -> Result<&mut dyn Provider, worker::Error> {
         let model = self.state.current(store, session)?;
-        if model == self.state.default.model {
+        if model == self.state.default.model && guidance.is_none() {
             return Ok(self.default.as_mut());
         }
-        if self
-            .selected
-            .as_ref()
-            .is_none_or(|provider| provider.selection().model != model)
+        let revision = guidance.as_ref().map(|(revision, _)| revision.as_str());
+        if self.revision.as_deref() != revision
+            || self
+                .selected
+                .as_ref()
+                .is_none_or(|provider| provider.selection().model != model)
         {
             let profile = self
                 .state
                 .profile
                 .as_ref()
                 .ok_or(worker::Error::ProviderUnavailable)?;
+            let managed;
+            let profile = if let Some((_, instructions)) = guidance.as_ref() {
+                managed = profile.with_instructions(instructions.clone());
+                &managed
+            } else {
+                profile
+            };
             let provider = profile
                 .connect(Some(&model))
                 .map_err(|_| worker::Error::ProviderUnavailable)?;
-            if provider.selection().provider != self.state.default.provider {
+            if guidance.is_none() && provider.selection().provider != self.state.default.provider {
                 return Err(worker::Error::ProviderUnavailable);
             }
             self.selected = Some(provider);
+            self.revision = guidance.map(|(revision, _)| revision);
         }
         self.selected
             .as_deref_mut()

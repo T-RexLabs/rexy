@@ -10,6 +10,7 @@ mod connection;
 mod drafts;
 mod edits;
 mod history;
+mod improvements;
 mod keys;
 mod markdown;
 mod models;

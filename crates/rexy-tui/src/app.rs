@@ -350,7 +350,30 @@ impl App {
 
     fn handle_notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
         match notice {
+            Notice::Reply(Call::Improvement { session, .. }, result) => {
+                if self.session.as_ref() == Some(&session) {
+                    self.show_result("Improvements", crate::improvements::result(&result)?);
+                }
+                Ok(())
+            }
+            Notice::Rejected(Call::Improvement { .. }, error) if error.code == -32601 => {
+                self.error = Some("This Rexy server does not support improvements.".into());
+                Ok(())
+            }
+            Notice::Reply(Call::Goal { session, request }, result) => {
+                if self.session.as_ref() == Some(&session) {
+                    self.goal_reply(
+                        serde_json::from_value(result)?,
+                        matches!(request, rexy_protocol::GoalCall::Status { .. }),
+                    );
+                }
+                Ok(())
+            }
             Notice::Reply(call, result) => self.reply(call, result, connection),
+            Notice::Rejected(Call::Goal { .. }, error) if error.code == -32601 => {
+                self.error = Some("This Rexy server does not support file checks.".into());
+                Ok(())
+            }
             Notice::Rejected(Call::SessionCatalog, error) if error.code == -32601 => {
                 connection.send(Call::List)
             }
@@ -419,6 +442,7 @@ impl App {
 
     fn reply(&mut self, call: Call, result: Value, connection: &Connection) -> io::Result<()> {
         match call {
+            Call::Goal { .. } | Call::Improvement { .. } => {}
             Call::Initialize { .. } => {
                 self.accept_server(serde_json::from_value(result)?, connection)?;
             }
@@ -514,6 +538,107 @@ impl App {
             | Call::MemoryShare { .. }) => self.memory_reply(call, result)?,
         }
         Ok(())
+    }
+
+    fn goal_reply(&mut self, reply: rexy_protocol::GoalReply, details: bool) {
+        let goals = match reply {
+            rexy_protocol::GoalReply::Capabilities { unavailable } => {
+                self.show_result(
+                    "File checks",
+                    unavailable.unwrap_or_else(|| "Workspace file checks are available.".into()),
+                );
+                return;
+            }
+            rexy_protocol::GoalReply::List { goals } => goals,
+            rexy_protocol::GoalReply::Status { goal } => vec![goal],
+        };
+        if goals.is_empty() {
+            self.show_result("File checks", "No checks in this session.".into());
+            return;
+        }
+        let mut text = String::new();
+        for goal in goals {
+            let status = match goal.status.as_str() {
+                "completed" => "Pass",
+                "failed" => "Fail",
+                "needs_review" => "Needs review",
+                status => status,
+            };
+            let revision = goal.revision.as_deref().unwrap_or(&goal.contract_digest);
+            let _ = writeln!(
+                text,
+                "#{}  {}  {status}  ·  workspace.file {revision}",
+                goal.id, goal.path
+            );
+            if details {
+                let _ = writeln!(text, "Contract digest  {}", goal.contract_digest);
+                if let Some(digest) = goal.verifier_digest {
+                    let _ = writeln!(text, "Checker digest  {digest}");
+                }
+                if let Some(digest) = goal.observation_digest {
+                    let _ = writeln!(text, "Observation digest  {digest}");
+                }
+            }
+            if let Some(reason) = goal.diagnostic {
+                let _ = writeln!(text, "  {}", reason.replace('_', " "));
+            }
+        }
+        text.push_str("\nUse /goals to refresh, or /goals ID to inspect one check.");
+        self.show_result("File checks", text);
+    }
+
+    fn file_goal(
+        &mut self,
+        action: Action,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let Some(session) = self.session.clone() else {
+            return Ok(false);
+        };
+        let request = match action {
+            Action::VerifyFile if arguments == "status" => rexy_protocol::GoalCall::Capabilities,
+            Action::VerifyFile => {
+                let Ok(file) = serde_json::from_str(arguments) else {
+                    self.error =
+                        Some(r#"Use /verify-file {"path":"FILE","expected":"TEXT"}"#.into());
+                    return Ok(false);
+                };
+                rexy_protocol::GoalCall::Check {
+                    key: identifier(16)?,
+                    file,
+                }
+            }
+            _ if arguments.is_empty() => rexy_protocol::GoalCall::List,
+            _ => {
+                let Ok(id) = arguments.parse() else {
+                    self.error = Some("Use /goals ID with the number of a file check.".into());
+                    return Ok(false);
+                };
+                rexy_protocol::GoalCall::Status { id }
+            }
+        };
+        connection.send(Call::Goal { session, request })?;
+        Ok(true)
+    }
+
+    fn improvements(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
+        let Some(session) = self.session.clone() else {
+            return Ok(false);
+        };
+        if self.mode == ConnectionMode::Attached {
+            self.error = Some("Open Rexy locally to manage improvements.".into());
+            return Ok(false);
+        }
+        let request = match crate::improvements::request(arguments) {
+            Ok(request) => request,
+            Err(reason) => {
+                self.error = Some(reason);
+                return Ok(false);
+            }
+        };
+        connection.send(Call::Improvement { session, request })?;
+        Ok(true)
     }
 
     fn send_reply(&mut self, connection: &Connection) -> io::Result<()> {
@@ -1861,6 +1986,16 @@ impl App {
         self.run_builtin(name, arguments, connection)
     }
 
+    fn request_session_catalog(&mut self, connection: &Connection) -> io::Result<()> {
+        if !self.unanswered.contains(&Unanswered::List)
+            && !self.unanswered.contains(&Unanswered::Send)
+        {
+            self.unanswered.insert(Unanswered::List);
+            connection.send(Call::SessionCatalog)?;
+        }
+        Ok(())
+    }
+
     fn run_builtin(
         &mut self,
         name: &str,
@@ -1884,15 +2019,14 @@ impl App {
                     connection.send(Call::SessionContext { session })?;
                 }
             }
-            Action::Sessions => {
-                if !self.unanswered.contains(&Unanswered::List)
-                    && !self.unanswered.contains(&Unanswered::Send)
-                {
-                    self.unanswered.insert(Unanswered::List);
-                    connection.send(Call::SessionCatalog)?;
-                }
-            }
+            Action::Sessions => self.request_session_catalog(connection)?,
             Action::NewSession => self.new_session(connection)?,
+            Action::Improvements | Action::DraftImprovement => {
+                return self.improvements("", connection)
+            }
+            Action::VerifyFile | Action::FileChecks => {
+                return self.file_goal(command.action, arguments, connection)
+            }
             Action::Extensions => connection.send(Call::ExtensionCatalog)?,
             Action::Workspace => self.show_workspace = self.info.is_some(),
             Action::SwitchWorkspace | Action::Attach => {
@@ -2223,7 +2357,18 @@ impl App {
         if let Some(name) = actions::slash_prefix(command).filter(|name| !name.is_empty()) {
             let name = name.to_ascii_lowercase();
             let arguments = arguments.trim().to_owned();
-            if self.run_local(&name, &arguments, connection)? {
+            let sent = match name.as_str() {
+                "improvements" => self.improvements(&arguments, connection)?,
+                "draft-improvement" if !arguments.is_empty() => {
+                    self.improvements(&format!("draft {arguments}"), connection)?
+                }
+                "draft-improvement" => {
+                    self.error = Some("Describe the change after /draft-improvement.".into());
+                    false
+                }
+                _ => self.run_local(&name, &arguments, connection)?,
+            };
+            if sent {
                 self.composer = Composer::default();
                 self.restore_command_draft();
                 self.refresh_slash();

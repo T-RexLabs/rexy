@@ -36,7 +36,7 @@ impl Default for MemoryPolicy {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ModelSettings {
     provider: Backend,
@@ -180,6 +180,31 @@ pub(crate) struct ModelProfile {
 }
 
 impl ModelProfile {
+    pub(crate) fn runtime_fingerprint(&self) -> Result<String, Failure> {
+        Ok(crate::improvements::digest(&serde_json::to_vec(
+            &self.settings,
+        )?))
+    }
+
+    pub(crate) fn instructions(&self) -> &str {
+        &self.instructions
+    }
+
+    pub(crate) fn with_instructions(&self, instructions: String) -> Self {
+        Self {
+            settings: self.settings.clone(),
+            instructions,
+        }
+    }
+
+    pub(crate) fn evaluation(path: &Path) -> Result<Self, Failure> {
+        Settings::load(Some(path), Path::new("."), false)?.model_profile(None)
+    }
+
+    pub(crate) fn default_model(&self) -> &str {
+        &self.settings.model
+    }
+
     pub(crate) fn connect(&self, model: Option<&str>) -> Result<Box<dyn Provider + Send>, Failure> {
         let mut settings = self.settings.clone();
         if let Some(model) = model {

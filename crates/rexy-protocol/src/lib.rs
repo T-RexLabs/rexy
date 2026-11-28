@@ -2,6 +2,8 @@
 
 mod command;
 mod edit;
+mod goal;
+mod improvement;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod local;
 pub mod state;
@@ -10,6 +12,8 @@ pub mod windows_local;
 
 pub use command::{CommandDecision, CommandOutput, CommandState, CommandSummary};
 pub use edit::{EditState, EditSummary};
+pub use goal::{FileExpectation, FileGoal, GoalCall, GoalReply};
+pub use improvement::{Guidance, ImprovementCall};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -68,6 +72,22 @@ pub struct Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
 pub enum Call {
+    /// Run the workspace guidance improvement workflow.
+    #[serde(rename = "workspace.improvements")]
+    Improvement {
+        /// Conversation that supplies the default model.
+        session: String,
+        /// Operation selected by the local operator.
+        request: ImprovementCall,
+    },
+    /// Submit or inspect a verified file goal.
+    #[serde(rename = "goal.file")]
+    Goal {
+        /// Conversation that owns the file check.
+        session: String,
+        /// Requested operation.
+        request: GoalCall,
+    },
     /// Select the application protocol version.
     #[serde(rename = "initialize")]
     Initialize {
@@ -332,7 +352,7 @@ pub struct SessionSummary {
 }
 
 /// One workspace extension and its current status.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Extension {
     /// Kind such as skill, plugin, or mcp.
     pub kind: String,

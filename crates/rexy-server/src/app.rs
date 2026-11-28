@@ -67,6 +67,8 @@ pub(crate) struct WorkspaceContext {
     pub(crate) extensions: Arc<Registry>,
     pub(crate) shares: Shares,
     pub(crate) models: models::State,
+    pub(crate) goals: Result<crate::goals::Goals, String>,
+    pub(crate) improvements: Result<crate::improvements::Improvements, String>,
 }
 
 enum ReplyWork {
@@ -187,6 +189,8 @@ impl Server {
 
     fn dispatch(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
+            Call::Goal { session, request } => self.file_goal(&session, request),
+            Call::Improvement { session, request } => self.improve(&session, request),
             Call::List => self.list(),
             Call::SessionCatalog => self.session_catalog(),
             Call::SessionTag {
@@ -195,7 +199,7 @@ impl Server {
                 enabled,
             } => self.session_tag(&session, &tag, enabled),
             Call::References { prefix } => self.references(&prefix),
-            Call::ExtensionCatalog => encode(self.workspace.extensions.catalog()),
+            Call::ExtensionCatalog => encode(self.extension_catalog()?),
             Call::Open { session } => self.open(&session),
             Call::SessionFork {
                 session,
@@ -390,13 +394,23 @@ impl Server {
         Ok(json!({"changed": changed}))
     }
 
+    fn extension_catalog(&self) -> Result<Vec<rexy_protocol::Extension>, RemoteError> {
+        let mut entries = self.workspace.extensions.catalog().to_vec();
+        if let Ok(improvements) = &self.workspace.improvements {
+            entries.extend(
+                improvements
+                    .catalog()
+                    .map_err(|_| rpc_error(-32603, "Could not load active skills"))?,
+            );
+        }
+        Ok(entries)
+    }
+
     fn references(&self, prefix: &str) -> Result<Value, RemoteError> {
         if let Some((kind, name)) = prefix.split_once(':') {
             let matches: Vec<_> = self
-                .workspace
-                .extensions
-                .catalog()
-                .iter()
+                .extension_catalog()?
+                .into_iter()
                 .filter(|entry| entry.kind == kind && entry.name.starts_with(name))
                 .map(|entry| rexy_protocol::Reference {
                     path: format!("{kind}:{}", entry.name),
@@ -419,8 +433,7 @@ impl Server {
             .store
             .open_session(session, ACTOR)
             .map_err(|error| store_error(&error))?;
-        crate::pin_tools(&mut self.store, session, &self.workspace.extensions)
-            .map_err(|error| store_error(&error))?;
+        self.pin_session(session)?;
         Ok(json!({ "session": session, "created": created }))
     }
 
@@ -430,8 +443,7 @@ impl Server {
         self.store
             .fork_conversation(ACTOR, source, through, target)
             .map_err(|error| store_error(&error))?;
-        crate::pin_tools(&mut self.store, target, &self.workspace.extensions)
-            .map_err(|error| store_error(&error))?;
+        self.pin_session(target)?;
         Ok(json!({ "session": target }))
     }
 
@@ -660,6 +672,51 @@ impl Server {
                 })
             }
             _ => Ok(None),
+        }
+    }
+
+    fn pin_session(&mut self, session: &str) -> Result<(), RemoteError> {
+        crate::pin_tools(&mut self.store, session, &self.workspace.extensions)
+            .map_err(|error| store_error(&error))?;
+        if let Ok(improvements) = &self.workspace.improvements {
+            improvements
+                .pin(&mut self.store, session)
+                .map_err(|_| rpc_error(-32603, "Could not restore the session guidance"))?;
+        }
+        Ok(())
+    }
+
+    fn improve(
+        &mut self,
+        session: &str,
+        request: rexy_protocol::ImprovementCall,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        let model = self
+            .workspace
+            .models
+            .current(&self.store, session)
+            .map_err(|error| store_error(&error))?;
+        match &mut self.workspace.improvements {
+            Ok(improvements) => improvements.call(&model, request),
+            Err(reason) => Err(rpc_error(-32002, reason)),
+        }
+    }
+
+    fn file_goal(
+        &mut self,
+        session: &str,
+        request: rexy_protocol::GoalCall,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        match &mut self.workspace.goals {
+            Ok(goals) => encode(goals.call(session, request)?),
+            Err(reason) if matches!(request, rexy_protocol::GoalCall::Capabilities) => {
+                encode(rexy_protocol::GoalReply::Capabilities {
+                    unavailable: Some(reason.clone()),
+                })
+            }
+            Err(reason) => Err(rpc_error(-32002, reason)),
         }
     }
 
