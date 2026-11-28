@@ -69,6 +69,8 @@ Pass `--workspace-config` to discover repository skills and load `.rexy/config.l
 
 Rexy allows 48 tool calls per run by default. Add `worker = { tool_calls = 24 }` to your Lua settings to set a different positive limit. The separate model-call, token, and time limits also apply. If a run reaches its tool-call limit, press Ctrl+R to continue the saved work with a new allowance.
 
+Rexy keeps the start of unfinished work in the model's context as tool results accumulate. Each request reuses up to 16 KiB of source text from earlier replies and tool results. The full results remain in the session history. Provider-reported input and output tokens still count toward the run budget.
+
 Add `triage = { provider = "openai", model = "your-decision-model", mode = "decisions" }` as a separate field to classify user messages with the Decisions API. Use `mode = "structured"` to select a conversation model on either provider for that role. Rexy saves the classifier selection and result and uses the classification as advice for the conversation model.
 
 ### Use your ChatGPT plan

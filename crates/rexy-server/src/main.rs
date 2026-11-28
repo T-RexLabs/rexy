@@ -302,7 +302,7 @@ fn worker_for(run_budget_ms: Option<u32>, tool_calls: u32) -> Result<Worker, Fai
     if let Some(budget) = run_budget_ms {
         limits.duration_ms = budget;
     }
-    Ok(Worker::new(limits)?)
+    Ok(Worker::new(limits)?.with_history_byte_limit(16 * 1024))
 }
 
 fn pin_tools(

@@ -82,7 +82,7 @@ impl Store {
         )?)
     }
 
-    /// Selects new records in order and fills space with the most recent prior context.
+    /// Selects new records in order, retaining the start of unfinished work when there is room.
     ///
     /// # Errors
     ///
@@ -98,7 +98,7 @@ impl Store {
                       COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
                           SELECT g.id FROM goals g WHERE g.request_id = CAST(e.message_id AS INTEGER)
                       ) END),
-                      substr(p.bytes, 1, ?4), length(p.bytes) > ?4,
+                      substr(p.bytes, 1, ?3), length(p.bytes) > ?3,
                       e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result'), e.action_id, a.state
                       FROM events e JOIN payloads p ON p.digest = e.payload_digest
                       LEFT JOIN actions a ON a.id = e.action_id
@@ -110,10 +110,10 @@ impl Store {
                              OR a.attempt_number = action_goal.current_attempt)";
         let mut next_query = self.connection.prepare(&format!(
             "{select} AND e.sequence > ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
-             ORDER BY e.sequence LIMIT ?3"
+             ORDER BY e.sequence LIMIT ?4"
         ))?;
         let next_rows = next_query.query_map(
-            params![session, through, limit, bytes_per_record],
+            params![session, through, bytes_per_record, limit],
             map_context,
         )?;
         let next = next_rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -124,23 +124,55 @@ impl Store {
             return Ok(next);
         }
 
+        let anchor = if available > 1 && through > 0 {
+            self.unanswered_context_anchor(select, session, through, bytes_per_record)?
+        } else {
+            None
+        };
+        let recent = available - u32::from(anchor.is_some());
         let mut prior_query = self.connection.prepare(&format!(
             "{select} AND (e.sequence <= ?2 OR e.kind NOT IN ('request', 'message', 'timer', 'goal_retry', 'child_result'))
-             ORDER BY e.sequence DESC LIMIT ?3"
+             AND e.sequence IS NOT ?5
+             ORDER BY e.sequence DESC LIMIT ?4"
         ))?;
         let prior_rows = prior_query.query_map(
-            params![session, through, available, bytes_per_record],
+            params![
+                session,
+                through,
+                bytes_per_record,
+                recent,
+                anchor.as_ref().map(|record| record.sequence)
+            ],
             map_context,
         )?;
         let mut prior = prior_rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        let unused = available
+        let unused = recent
             - u32::try_from(prior.len()).map_err(|_| Error::InvalidInput("context limit"))?;
         if unused > 0 {
             prior.extend(self.inherited_context(session, unused, bytes_per_record)?);
         }
+        prior.extend(anchor);
         prior.extend(next);
         prior.sort_unstable_by_key(|record| record.sequence);
         Ok(prior)
+    }
+
+    fn unanswered_context_anchor(
+        &self,
+        select: &str,
+        session: &str,
+        through: i64,
+        bytes_per_record: u32,
+    ) -> Result<Option<ContextRecord>, Error> {
+        Ok(self.connection.query_row(
+            &format!("{select} AND e.sequence <= ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
+             AND e.sequence > COALESCE((SELECT source_through FROM model_turns
+                 WHERE session_id = ?1 AND handled = 1 AND followup = 0
+                 ORDER BY input_sequence DESC LIMIT 1), 0)
+             ORDER BY e.sequence LIMIT 1"),
+            params![session, through, bytes_per_record],
+            map_context,
+        ).optional()?)
     }
 
     /// Records a model request before the provider receives it.

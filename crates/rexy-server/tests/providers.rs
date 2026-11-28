@@ -830,13 +830,14 @@ fn wait_for_trial_slot(call: &mut Call, start: &Value) -> Result<Value, Failure>
 
 #[test]
 fn tool_budget_handles_large_batches_and_resumes_from_an_explicit_limit() -> Result<(), Failure> {
-    exercise_tool_budget(None, 13)?;
+    exercise_tool_budget(None, 36)?;
     exercise_tool_budget(Some(2), 3)
 }
 
 fn exercise_tool_budget(limit: Option<usize>, requested: usize) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
-    fs::write(root.path().join("note.txt"), "fixture")?;
+    let line = format!("{}\n", "fixture ".repeat(20));
+    fs::write(root.path().join("note.txt"), line.repeat(20))?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let config = root.path().join("user.lua");
@@ -852,7 +853,33 @@ fn exercise_tool_budget(limit: Option<usize>, requested: usize) -> Result<(), Fa
             vec![json!({"name": "workspace.read", "arguments": {"path": "note.txt"}}); requested];
         let content = json!({"finish":"turn_tools","calls":proposals});
         write_openai_stream(connection, "openai-fixture", &content.to_string())?;
-        reply(&listener, "openai")
+        let (connection, headers, body) = read_provider_request(&listener)?;
+        let projection: Value = serde_json::from_str(
+            body["messages"][1]["content"]
+                .as_str()
+                .ok_or("Missing projected request")?,
+        )?;
+        let messages = projection["messages"]
+            .as_array()
+            .ok_or("Missing projected messages")?;
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|item| item["text"] == "Read the fixture.")
+                .count(),
+            1
+        );
+        let history = messages.iter().filter(|item| item["kind"] != "message");
+        assert!(history.clone().any(|item| item["kind"] == "tool_result"));
+        let history_bytes: usize = history
+            .filter_map(|item| item["text"].as_str())
+            .map(str::len)
+            .sum();
+        assert!(
+            history_bytes <= 16 * 1024,
+            "Projected history was {history_bytes} bytes"
+        );
+        write_provider_reply(connection, &headers, &body, "openai", "openai-fixture")
     });
     let (_rexy, mut call) = connect(root.path(), root.path(), &config, false)?;
     call("initialize", json!({"version":VERSION}))?;

@@ -121,6 +121,7 @@ pub trait Finalizer {
 /// Runs one session at a time with bounded model and tool work.
 pub struct Worker {
     limits: Limits,
+    history_bytes: usize,
 }
 
 impl Worker {
@@ -140,7 +141,18 @@ impl Worker {
         {
             return Err(Error::Limits);
         }
-        Ok(Self { limits })
+        Ok(Self {
+            limits,
+            history_bytes: usize::MAX,
+        })
+    }
+
+    /// Caps the source bytes replayed from earlier model replies and tool results.
+    /// Input deliveries keep their separate record and byte limits.
+    #[must_use]
+    pub fn with_history_byte_limit(mut self, bytes: usize) -> Self {
+        self.history_bytes = bytes;
+        self
     }
 
     /// Claims the next session, recovers unfinished work, and runs to a boundary.
@@ -343,6 +355,7 @@ impl Worker {
             memory: context.memory,
             deadline,
             limits: self.limits,
+            history_bytes: self.history_bytes,
             turns_left: self.limits.model_calls,
             tokens_left: self.limits.tokens,
             tools_left: self.limits.tool_calls,
@@ -386,6 +399,7 @@ struct Run<'a, 'tool> {
     memory: Option<crate::memory::MemoryContext<'a>>,
     deadline: i64,
     limits: Limits,
+    history_bytes: usize,
     turns_left: u32,
     tokens_left: u32,
     tools_left: u32,
@@ -473,7 +487,7 @@ impl Run<'_, '_> {
         tools: Vec<ToolDefinition>,
         turn_tools: Vec<TurnToolDefinition>,
     ) -> Result<Option<(i64, Request)>, Error> {
-        let context = self.store.model_context(
+        let mut context = self.store.model_context(
             self.lease.session(),
             through,
             self.limits.context_records,
@@ -486,6 +500,19 @@ impl Run<'_, '_> {
         if next_through == through && !followup {
             return Ok(None);
         }
+        context.reverse();
+        let mut remaining = self.history_bytes;
+        context.retain(|item| {
+            if item.delivery {
+                return true;
+            }
+            let Some(available) = remaining.checked_sub(item.bytes.len()) else {
+                return false;
+            };
+            remaining = available;
+            true
+        });
+        context.reverse();
         let messages = context
             .into_iter()
             .map(|item| Message {
