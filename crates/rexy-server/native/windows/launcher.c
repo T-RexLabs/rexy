@@ -367,6 +367,9 @@ static int check_output_limit(void) {
 }
 
 int wmain(int argc, wchar_t *argv[]) {
+    if ((argc == 2 || argc == 3) && wcscmp(argv[1], L"--pipe-account") == 0) {
+        return pipe_account(argc == 3 ? argv[2] : NULL);
+    }
     if (argc >= 8 && wcscmp(argv[1], L"--run") == 0) return run_command(argc, argv);
     if (argc == 8 && wcscmp(argv[1], L"--fixture") == 0) return check_fixture(argv);
     if (argc == 2 && wcscmp(argv[1], L"--fixture-tree") == 0) return check_tree();

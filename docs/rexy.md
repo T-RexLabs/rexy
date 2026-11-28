@@ -42,6 +42,13 @@ Attach from another terminal. You can attach more than one client to the same se
 ./target/debug/rexy --attach "$HOME/.rexy-run/rexy.sock" --session main
 ```
 
+On Windows, build the native launcher as described below. Use a local named pipe. Run the server and client commands in separate terminals under the same Windows account.
+
+```powershell
+.\target\debug\rexy-server.exe --offline --listen '\\.\pipe\rexy-workspace'
+.\target\debug\rexy.exe --attach '\\.\pipe\rexy-workspace' --session main
+```
+
 Press Ctrl+Q to close the client. The server continues to process admitted messages. If the server stops, start it again with the same settings and press Ctrl+R in the disconnected client. The client opens the same session and reads its saved history. Press Ctrl+C in the server terminal to stop the server. Each workspace and provider mode has one server for a given state directory.
 
 ## Workspace tools

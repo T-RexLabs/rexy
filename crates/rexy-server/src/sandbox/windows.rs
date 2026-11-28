@@ -2,8 +2,9 @@ mod launcher;
 
 use super::output::{RunOutput, Termination};
 use crate::workspace::{self, Snapshot};
+use rexy_protocol::windows_local::companion;
 use std::{
-    env, fs, io,
+    fs, io,
     net::TcpListener,
     path::{Path, PathBuf},
     process::Command,
@@ -12,30 +13,9 @@ use std::{
 
 const FIXTURE_EXE: &str = "rexy-fixture.exe";
 
-fn locate() -> io::Result<PathBuf> {
-    let bundle = env::var_os("REXY_WINDOWS_SANDBOX_DIR").map_or_else(
-        || env::current_exe().map(|path| path.with_file_name("rexy-windows-sandbox")),
-        |path| Ok(PathBuf::from(path)),
-    )?;
-    let launcher = bundle.join("launcher.exe");
-    if !launcher.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "Build the Windows sandbox with scripts/build-windows-sandbox.ps1.",
-        ));
-    }
-    let launcher = bundle.canonicalize()?.join("launcher.exe");
-    if !fs::symlink_metadata(&launcher)?.is_file() {
-        return Err(io::Error::other(
-            "The Windows sandbox launcher must be a regular file",
-        ));
-    }
-    Ok(launcher)
-}
-
 pub(super) fn readiness() -> Result<(), String> {
     let check = || {
-        let launcher = locate()?;
+        let launcher = companion()?;
         let root = tempfile::tempdir()?;
         let project = root.path().join("source");
         fs::create_dir(&project)?;
@@ -57,7 +37,7 @@ pub(super) fn execute(
     timeout: Duration,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<RunOutput> {
-    run(&locate()?, snapshot, directory, argv, timeout, stopping)
+    run(&companion()?, snapshot, directory, argv, timeout, stopping)
 }
 
 fn run(
@@ -125,7 +105,7 @@ pub(super) fn qualify(
     outside: &Path,
     checks: &mut Vec<&'static str>,
 ) -> io::Result<()> {
-    let launcher = locate()?;
+    let launcher = companion()?;
     fs::copy(&launcher, snapshot.path().join(FIXTURE_EXE))?;
     check_access(&launcher, snapshot, outside)?;
     checks.push("AppContainer output, argument boundaries, file permissions, and denied loopback");

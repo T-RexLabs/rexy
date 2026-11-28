@@ -1,5 +1,9 @@
 use rexy_protocol::{read_frame, write_frame, Call, Reply, ReplyBody, JSON_RPC};
 use serde_json::Value;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use std::path::PathBuf;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     io::{self, BufReader, Read, Write},
     path::Path,
@@ -15,7 +19,6 @@ use std::{
 use std::{
     net::Shutdown,
     os::unix::{fs::FileTypeExt, net::UnixStream},
-    path::PathBuf,
 };
 
 pub(crate) enum Notice {
@@ -35,6 +38,11 @@ enum Owner {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Socket {
         stream: UnixStream,
+        path: PathBuf,
+    },
+    #[cfg(windows)]
+    Pipe {
+        stop: Arc<AtomicBool>,
         path: PathBuf,
     },
 }
@@ -80,44 +88,78 @@ impl Connection {
             rexy_protocol::local::require_same_user(&stream)?;
             stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-            let (requests, notices) = transport(
+            Self::attached(
                 stream.try_clone()?,
                 stream.try_clone()?,
-                |error| match error.kind() {
-                    io::ErrorKind::BrokenPipe
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::UnexpectedEof => "The server connection closed".into(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
-                        "The server did not respond".into()
-                    }
-                    _ => error.to_string(),
-                },
-            )?;
-            Ok(Self {
-                owner: Some(Owner::Socket { stream, path }),
-                requests: Some(requests),
-                notices,
-            })
+                Owner::Socket { stream, path },
+            )
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let pipe = rexy_protocol::windows_local::Pipe::connect(path, Arc::clone(&stop))?;
+            Self::attached(
+                pipe.clone(),
+                pipe,
+                Owner::Pipe {
+                    stop,
+                    path: path.to_owned(),
+                },
+            )
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = path;
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Attaching requires Unix socket support on this host",
+                "Attaching requires a supported local transport",
             ))
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn attached(
+        input: impl Write + Send + 'static,
+        output: impl Read + Send + 'static,
+        owner: Owner,
+    ) -> io::Result<Self> {
+        let (requests, notices) = transport(input, output, |error| match error.kind() {
+            io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::UnexpectedEof => "The server connection closed".into(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                "The server did not respond".into()
+            }
+            _ => error.to_string(),
+        })?;
+        Ok(Self {
+            owner: Some(owner),
+            requests: Some(requests),
+            notices,
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn reconnect(&mut self) -> io::Result<()> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(Owner::Socket { path, .. }) = &self.owner {
-            let replacement = Self::attach(path)?;
-            self.close();
-            *self = replacement;
-            return Ok(());
-        }
-        Err(io::Error::other("Reconnect requires an attached session"))
+        #[cfg(unix)]
+        let Some(Owner::Socket { path, .. }) = &self.owner
+        else {
+            return Err(io::Error::other("Reconnect requires an attached session"));
+        };
+        #[cfg(windows)]
+        let Some(Owner::Pipe { path, .. }) = &self.owner
+        else {
+            return Err(io::Error::other("Reconnect requires an attached session"));
+        };
+        let replacement = Self::attach(path)?;
+        self.close();
+        *self = replacement;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    pub(crate) fn reconnect(&mut self) -> io::Result<()> {
+        Self::attach(Path::new("")).map(|connection| *self = connection)
     }
 
     fn pipes(child: &mut Child) -> io::Result<(SyncSender<Call>, Receiver<Notice>)> {
@@ -200,6 +242,8 @@ impl Connection {
             Some(Owner::Socket { stream, .. }) => {
                 let _ = stream.shutdown(Shutdown::Both);
             }
+            #[cfg(windows)]
+            Some(Owner::Pipe { stop, .. }) => stop.store(true, Ordering::Relaxed),
             None => {}
         }
     }

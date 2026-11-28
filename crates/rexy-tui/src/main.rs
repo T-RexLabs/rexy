@@ -45,7 +45,7 @@ struct Args {
     /// Path to the Rexy server executable.
     #[arg(long)]
     server: Option<PathBuf>,
-    /// Attach to a running server at this Unix socket.
+    /// Attach to a running server at this local socket or Windows named pipe.
     #[arg(long, conflicts_with_all = ["workspace", "state_dir", "model", "offline", "server"])]
     attach: Option<PathBuf>,
     #[arg(long, requires = "offline", hide = true)]

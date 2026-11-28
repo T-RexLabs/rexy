@@ -1,21 +1,24 @@
 //! Checks workspace ownership, shared connections, and detached recovery.
 
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use harness_store::Store;
 use rexy_protocol::{
     read_frame, write_frame, Call, EventItem, EventPage, Reply, ReplyBody, JSON_RPC, VERSION,
 };
 use serde_json::{json, Value};
+#[cfg(unix)]
+use std::os::unix::{fs::PermissionsExt, net::UnixStream as Transport};
 use std::{
     fs,
     io::BufReader,
-    os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+use {rexy_protocol::windows_local::Pipe as Transport, std::sync::Arc};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -42,8 +45,14 @@ impl Broker {
     fn connect(&mut self) -> Result<Client> {
         let until = Instant::now() + Duration::from_secs(12);
         loop {
-            match UnixStream::connect(&self.socket) {
-                Ok(stream) => return Client::new(stream),
+            match connect(&self.socket) {
+                Ok((stream, reader)) => {
+                    return Ok(Client {
+                        stream,
+                        reader: BufReader::new(reader),
+                        id: 0,
+                    })
+                }
                 Err(error) if Instant::now() >= until || self.child.try_wait()?.is_some() => {
                     return Err(error.into());
                 }
@@ -74,23 +83,12 @@ impl Drop for Broker {
 }
 
 struct Client {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
+    stream: Transport,
+    reader: BufReader<Transport>,
     id: u64,
 }
 
 impl Client {
-    fn new(stream: UnixStream) -> Result<Self> {
-        rexy_protocol::local::require_same_user(&stream)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-        Ok(Self {
-            reader: BufReader::new(stream.try_clone()?),
-            stream,
-            id: 0,
-        })
-    }
-
     fn call(&mut self, call: Call) -> Result<ReplyBody> {
         self.id += 1;
         let mut request = serde_json::to_value(call)?;
@@ -130,6 +128,21 @@ impl Client {
             })
             .collect())
     }
+}
+
+#[cfg(unix)]
+fn connect(path: &Path) -> std::io::Result<(Transport, Transport)> {
+    let stream = Transport::connect(path)?;
+    rexy_protocol::local::require_same_user(&stream)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    Ok((stream.try_clone()?, stream))
+}
+
+#[cfg(windows)]
+fn connect(path: &Path) -> std::io::Result<(Transport, Transport)> {
+    let stream = Transport::connect(path, Arc::default())?;
+    Ok((stream.clone(), stream))
 }
 
 fn server(root: &Path) -> Result<Command> {
@@ -183,11 +196,25 @@ fn wait_for_reply(root: &Path) -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "requires a built native Windows launcher")]
 fn clients_share_a_broker_and_recover_after_it_restarts() -> Result<()> {
+    #[cfg(unix)]
     let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
+    #[cfg(windows)]
+    let root = tempfile::tempdir()?;
+    #[cfg(unix)]
     let socket = root.path().join("rexy.sock");
+    #[cfg(windows)]
+    let socket = PathBuf::from(format!(
+        r"\\.\pipe\rexy-test-{}-{}",
+        std::process::id(),
+        root.path()
+            .file_name()
+            .ok_or("Missing test directory name")?
+            .to_string_lossy()
+    ));
     let mut broker = Broker::start(root.path(), &socket)?;
     let mut first = broker.connect()?;
     first.initialize()?;
@@ -206,11 +233,33 @@ fn clients_share_a_broker_and_recover_after_it_restarts() -> Result<()> {
     assert_eq!(first.result(message())?["added"], true);
     drop(first);
     drop(second);
-    wait_for_reply(root.path())?;
+    if let Err(error) = wait_for_reply(root.path()) {
+        let mut diagnostic = broker.connect()?;
+        diagnostic.initialize()?;
+        let events = diagnostic.result(Call::Events {
+            session: "shared".into(),
+            after: 0,
+        })?;
+        return Err(format!("{error}. Saved events: {events}").into());
+    }
 
+    assert_eq!(
+        broker.child.try_wait()?,
+        None,
+        "broker exited after peer disconnect"
+    );
     let duplicate = server(root.path())?.stdin(Stdio::null()).output()?;
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already owns this workspace"));
+    #[cfg(windows)]
+    {
+        let mut duplicate = Broker::start(&root.path().join("other"), &socket)?;
+        assert!(!duplicate.wait_for_exit()?.success());
+        assert!(
+            Transport::connect(Path::new(r"\\remote\pipe\rexy"), Arc::default())
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidInput)
+        );
+    }
     let mut first = broker.connect()?;
     let mut second = broker.connect()?;
     first.initialize()?;
@@ -222,25 +271,32 @@ fn clients_share_a_broker_and_recover_after_it_restarts() -> Result<()> {
 
     broker.child.kill()?;
     broker.wait_for_exit()?;
+    #[cfg(unix)]
     assert!(socket.exists());
     assert!(first.call(Call::List).is_err());
+    drop(first);
+    drop(second);
     drop(broker);
 
     let mut broker = Broker::start(root.path(), &socket)?;
     let mut reconnected = broker.connect()?;
     reconnected.initialize()?;
     assert_eq!(reconnected.history()?, expected);
-    let signaled = Command::new("/bin/kill")
-        .args(["-TERM", &broker.child.id().to_string()])
-        .status()?;
-    assert!(signaled.success());
-    assert!(broker.wait_for_exit()?.success());
-    assert!(!socket.exists());
-    assert!(reconnected.call(Call::List).is_err());
+    #[cfg(unix)]
+    {
+        let signaled = Command::new("/bin/kill")
+            .args(["-TERM", &broker.child.id().to_string()])
+            .status()?;
+        assert!(signaled.success());
+        assert!(broker.wait_for_exit()?.success());
+        assert!(!socket.exists());
+        assert!(reconnected.call(Call::List).is_err());
+    }
     Ok(())
 }
 
 #[test]
+#[cfg(unix)]
 fn refuses_a_public_socket_directory_and_preserves_an_existing_file() -> Result<()> {
     let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))

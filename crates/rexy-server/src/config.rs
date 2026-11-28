@@ -11,7 +11,7 @@ pub(crate) struct Args {
     /// Run native sandbox checks without opening a session or contacting a provider.
     #[arg(long, exclusive = true)]
     pub(crate) sandbox_check: bool,
-    /// Keep serving local clients at this Unix socket.
+    /// Keep serving clients at this local socket or Windows named pipe.
     #[arg(long)]
     listen: Option<PathBuf>,
     /// Workspace directory to open.

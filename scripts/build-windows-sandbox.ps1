@@ -13,7 +13,7 @@ $null = New-Item -ItemType Directory -Path $working -Force
 Push-Location $working
 try {
     & cl.exe /nologo /std:c11 /W4 /WX /O2 /guard:cf /DUNICODE /D_UNICODE `
-        (Join-Path $sources 'launcher.c') (Join-Path $sources 'isolation.c') `
+        (Join-Path $sources 'launcher.c') (Join-Path $sources 'isolation.c') (Join-Path $sources 'account.c') `
         /Fe:launcher.exe /link /GUARD:CF bcrypt.lib advapi32.lib userenv.lib ws2_32.lib
     if ($LASTEXITCODE -ne 0) { throw 'The Windows sandbox launcher build failed.' }
     Move-Item -LiteralPath 'launcher.exe' -Destination (Join-Path $output 'launcher.exe') -Force
