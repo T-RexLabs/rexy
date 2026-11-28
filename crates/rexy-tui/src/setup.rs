@@ -7,7 +7,7 @@ use ratatui::{
     widgets::{Block, Paragraph, Wrap},
     DefaultTerminal, Frame,
 };
-use rexy_protocol::{RemoteError, SETUP_REQUIRED};
+use rexy_protocol::{ChatGptModel, RemoteError, SETUP_REQUIRED};
 use std::{
     io::{self, Read},
     path::{Path, PathBuf},
@@ -64,13 +64,14 @@ enum Page {
     Welcome(usize),
     Credential { provider: Provider, selected: usize },
     Model(Form),
+    CatalogUnavailable(usize),
 }
 
 struct Form {
     provider: Provider,
     env_file: bool,
     input: Composer,
-    catalog: Vec<String>,
+    catalog: Vec<ChatGptModel>,
     selected: usize,
 }
 
@@ -90,7 +91,7 @@ struct Task {
 #[derive(Clone, Copy)]
 enum Activity {
     Login,
-    Models,
+    Models { sign_in_if_needed: bool },
     Save,
 }
 
@@ -156,7 +157,7 @@ impl Setup {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return match key.code {
                 KeyCode::Char('q' | 'c') => Action::Choose(Choice::Quit),
-                KeyCode::Char('r') if self.task.is_none() => Action::Choose(Choice::Retry),
+                KeyCode::Char('r') if self.task.is_none() => self.retry(),
                 _ => Action::None,
             };
         }
@@ -190,7 +191,9 @@ impl Setup {
                         self.error = None;
                         Action::None
                     }
-                    _ => Action::Begin(Activity::Login),
+                    _ => Action::Begin(Activity::Models {
+                        sign_in_if_needed: true,
+                    }),
                 },
                 code => {
                     move_selection(selected, if managed { 4 } else { 1 }, code);
@@ -207,6 +210,25 @@ impl Setup {
                 }
                 Action::None
             }
+            Page::CatalogUnavailable(selected) => match key.code {
+                KeyCode::Esc => {
+                    self.welcome();
+                    Action::None
+                }
+                KeyCode::Enter if *selected == 0 => Action::Begin(Activity::Models {
+                    sign_in_if_needed: false,
+                }),
+                KeyCode::Enter if *selected == 1 => Action::Begin(Activity::Login),
+                KeyCode::Enter => {
+                    self.page = Page::Model(Form::new(Provider::ChatGpt, false, Vec::new()));
+                    self.error = None;
+                    Action::None
+                }
+                code => {
+                    move_selection(selected, 3, code);
+                    Action::None
+                }
+            },
             Page::Model(form) => {
                 match key.code {
                     KeyCode::Esc if matches!(form.provider, Provider::ChatGpt) => self.welcome(),
@@ -228,6 +250,19 @@ impl Setup {
         }
     }
 
+    fn retry(&self) -> Action {
+        match &self.page {
+            Page::CatalogUnavailable(_)
+            | Page::Model(Form {
+                provider: Provider::ChatGpt,
+                ..
+            }) => Action::Begin(Activity::Models {
+                sign_in_if_needed: false,
+            }),
+            _ => Action::Choose(Choice::Retry),
+        }
+    }
+
     fn welcome(&mut self) {
         self.page = Page::Welcome(0);
         self.error = None;
@@ -240,7 +275,7 @@ impl Setup {
             Activity::Login => {
                 command.arg("login");
             }
-            Activity::Models => {
+            Activity::Models { .. } => {
                 command.arg("setup-models");
             }
             Activity::Save => {
@@ -280,22 +315,44 @@ impl Setup {
         };
         self.task = None;
         match activity {
-            Activity::Login if outcome.status.success() => self.start(server, Activity::Models),
-            Activity::Models => {
-                let catalog = if outcome.status.success() {
-                    serde_json::from_slice::<Vec<String>>(&outcome.stdout).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                if catalog.is_empty() {
-                    self.error = Some("Model list unavailable. You can enter a model ID.".into());
-                }
-                self.page = Page::Model(Form::new(Provider::ChatGpt, false, catalog));
+            Activity::Login if outcome.status.success() => {
+                self.start(
+                    server,
+                    Activity::Models {
+                        sign_in_if_needed: false,
+                    },
+                );
+            }
+            Activity::Models { sign_in_if_needed } => {
+                self.accept_catalog(server, &outcome, sign_in_if_needed);
             }
             Activity::Save if outcome.status.success() => return Some(Choice::Retry),
             _ => self.error = Some(outcome.error()),
         }
         None
+    }
+
+    fn accept_catalog(&mut self, server: &Path, outcome: &JobResult, sign_in_if_needed: bool) {
+        if !outcome.status.success() {
+            self.catalog_unavailable(outcome.error());
+            return;
+        }
+        match serde_json::from_slice::<Option<Vec<ChatGptModel>>>(&outcome.stdout) {
+            Ok(Some(catalog)) if !catalog.is_empty() => {
+                self.page = Page::Model(Form::new(Provider::ChatGpt, false, catalog));
+            }
+            Ok(None) if sign_in_if_needed => self.start(server, Activity::Login),
+            Ok(None) => self.catalog_unavailable("Sign in to list your ChatGPT models.".into()),
+            Ok(Some(_)) => self
+                .catalog_unavailable("Your ChatGPT account returned no selectable models.".into()),
+            Err(_) => self
+                .catalog_unavailable("Rexy could not read the model list from its server.".into()),
+        }
+    }
+
+    fn catalog_unavailable(&mut self, message: String) {
+        self.page = Page::CatalogUnavailable(0);
+        self.error = Some(message);
     }
 
     fn draw(&self, frame: &mut Frame) {
@@ -336,7 +393,9 @@ impl Setup {
             (Some(_), _) => "Esc Cancel   Ctrl+Q Quit",
             (None, Page::Welcome(_)) => "↑↓ Move   Enter Select   Ctrl+Q Quit",
             (None, Page::Model(_)) => "Enter Save   Esc Back   Ctrl+Q Quit",
-            (None, Page::Credential { .. }) => "↑↓ Move   Enter Select   Esc Back",
+            (None, Page::CatalogUnavailable(_) | Page::Credential { .. }) => {
+                "↑↓ Move   Enter Select   Esc Back"
+            }
         };
         frame.render_widget(Paragraph::new(keys).style(MUTED), footer);
     }
@@ -348,7 +407,9 @@ impl Setup {
                     Line::raw("Complete ChatGPT sign-in in your browser."),
                     Line::styled("Waiting for your account.", MUTED),
                 ],
-                Activity::Models => vec![Line::raw("Loading models for your ChatGPT account.")],
+                Activity::Models { .. } => {
+                    vec![Line::raw("Loading models for your ChatGPT account.")]
+                }
                 Activity::Save => vec![Line::raw("Checking and saving provider settings.")],
             };
         }
@@ -360,7 +421,7 @@ impl Setup {
                         "Try offline",
                         "Use an OpenAI API key",
                         "Use an Anthropic API key",
-                        "Sign in with ChatGPT",
+                        "Use a ChatGPT account",
                     ][..]
                 } else {
                     &["Try offline"][..]
@@ -400,13 +461,23 @@ impl Setup {
                 }
                 lines
             }
+            Page::CatalogUnavailable(selected) => {
+                let mut lines = vec![Line::styled("ChatGPT models", ACCENT), Line::raw("")];
+                lines.extend(
+                    ["Retry the model list", "Sign in again", "Enter a model ID"]
+                        .iter()
+                        .enumerate()
+                        .map(|(index, label)| option(label, index == *selected)),
+                );
+                lines
+            }
             Page::Model(form) => form.lines(rows, columns),
         }
     }
 }
 
 impl Form {
-    fn new(provider: Provider, env_file: bool, catalog: Vec<String>) -> Self {
+    fn new(provider: Provider, env_file: bool, catalog: Vec<ChatGptModel>) -> Self {
         Self {
             provider,
             env_file,
@@ -418,7 +489,9 @@ impl Form {
 
     fn model(&self) -> &str {
         if self.input.text.is_empty() {
-            self.catalog.get(self.selected).map_or("", String::as_str)
+            self.catalog
+                .get(self.selected)
+                .map_or("", |model| model.id.as_str())
         } else {
             self.input.text.trim()
         }
@@ -434,7 +507,9 @@ impl Form {
 
     fn key(&mut self, code: KeyCode) {
         match code {
-            KeyCode::Up | KeyCode::Down if self.input.text.is_empty() => {
+            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab
+                if self.input.text.is_empty() =>
+            {
                 move_selection(&mut self.selected, self.catalog.len(), code);
             }
             KeyCode::Backspace => self.input.backspace(),
@@ -484,7 +559,7 @@ impl Form {
                     .enumerate()
                     .skip(start)
                     .take(count)
-                    .map(|(i, name)| option(name, i == self.selected)),
+                    .map(|(i, model)| option(&model.label, i == self.selected)),
             );
         }
         lines
@@ -601,5 +676,54 @@ fn capture_done(receiver: &Receiver<Vec<u8>>, captured: &mut Option<Vec<u8>>) {
             Err(TryRecvError::Disconnected) => *captured = Some(Vec::new()),
             Err(TryRecvError::Empty) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_failure_keeps_retry_in_setup() {
+        let mut setup = Setup {
+            page: Page::Welcome(3),
+            env_file: None,
+            initial: RemoteError {
+                code: SETUP_REQUIRED,
+                message: String::new(),
+            },
+            error: None,
+            task: None,
+        };
+        setup.catalog_unavailable("OpenAI rejected the model list request (HTTP 403).".into());
+        assert!(matches!(setup.page, Page::CatalogUnavailable(0)));
+        assert!(setup
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("HTTP 403")));
+        let retry = setup.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            retry,
+            Action::Begin(Activity::Models {
+                sign_in_if_needed: false
+            })
+        ));
+    }
+
+    #[test]
+    fn catalog_picker_uses_the_model_id() {
+        let form = Form::new(
+            Provider::ChatGpt,
+            false,
+            vec![ChatGptModel {
+                id: "fixture-id".into(),
+                label: "Fixture Model".into(),
+            }],
+        );
+        assert_eq!(form.model(), "fixture-id");
+        assert!(form
+            .lines(18, 48)
+            .iter()
+            .any(|line| line.to_string().contains("Fixture Model")));
     }
 }

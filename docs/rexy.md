@@ -6,7 +6,7 @@ Run `make tui`. When Rexy needs a model, it opens a setup screen.
 
 - **Try offline** opens the current workspace with a local test provider. Type `hello` to try a reply without an account or API key. Offline sessions have separate storage.
 - **OpenAI or Anthropic** uses an exported API key or a `.env` file you choose from the current workspace. Enter the model ID for your provider. The saved settings contain the model and the credential source. The key stays in the environment or the selected file.
-- **ChatGPT** opens the browser for sign-in. Return to Rexy to pick a model available to your account. Press Esc to cancel setup.
+- **ChatGPT** uses your saved sign-in or opens the browser when needed. Return to Rexy to pick a model available to your account. If the list fails to load, you can retry it, sign in again, or enter a model ID. Press Esc to cancel setup.
 
 Rexy saves the provider choice in `provider.json` next to the user `init.lua`. A conversation defined in Lua takes precedence. If an existing configuration needs repair, follow the message on the setup screen and press Ctrl+R after saving the correction.
 

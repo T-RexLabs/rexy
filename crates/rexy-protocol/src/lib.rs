@@ -26,6 +26,15 @@ pub const SETUP_REQUIRED: i32 = -32020;
 pub const SETUP_REPAIR: i32 = -32021;
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
+/// A model available to the signed-in `ChatGPT` account during setup.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ChatGptModel {
+    /// Exact identifier to use in inference requests.
+    pub id: String,
+    /// Name shown in the model picker.
+    pub label: String,
+}
+
 /// One client request. IDs correlate replies within a connection.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

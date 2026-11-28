@@ -147,10 +147,12 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
     }
 }
 
-pub(crate) fn setup_model_ids() -> Result<Vec<String>, Failure> {
+pub(crate) fn setup_models() -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
     let vault = vault::Vault::local()?;
+    let Some(identity) = signed_in_identity(&vault, DEFAULT_ACCOUNT)? else {
+        return Ok(None);
+    };
     let agent = agent();
-    let identity = selected(&vault, DEFAULT_ACCOUNT)?;
     let token = active_token(
         &vault,
         &agent,
@@ -158,10 +160,30 @@ pub(crate) fn setup_model_ids() -> Result<Vec<String>, Failure> {
         &identity,
         oauth::HTTP_TIMEOUT,
     )?;
-    Ok(oauth::models(&agent, &token)?
+    let models = oauth::models(&agent, &token)?
         .into_iter()
-        .map(|model| display(&model.slug))
-        .collect())
+        .filter(|model| {
+            !model.slug.is_empty()
+                && model.slug.len() <= 256
+                && !model
+                    .slug
+                    .chars()
+                    .any(|ch| ch.is_control() || ch.is_whitespace())
+        })
+        .map(|model| {
+            let label = display(&model.display_name);
+            let label = if label.is_empty() {
+                model.slug.clone()
+            } else {
+                label
+            };
+            rexy_protocol::ChatGptModel {
+                id: model.slug,
+                label,
+            }
+        })
+        .collect();
+    Ok(Some(models))
 }
 
 pub(crate) fn provider(
@@ -183,16 +205,19 @@ pub(crate) fn provider(
 }
 
 fn selected(vault: &vault::Vault, label: &str) -> Result<Identity, Failure> {
+    signed_in_identity(vault, label)?
+        .ok_or_else(|| format!("Run rexy login --account {label} first.").into())
+}
+
+fn signed_in_identity(vault: &vault::Vault, label: &str) -> Result<Option<Identity>, Failure> {
     require_label(label)?;
     let store = vault.lock(deadline())?;
-    let identity = store
+    Ok(store
         .accounts
         .entries
         .get(label)
         .filter(|entry| entry.credential.is_some())
-        .map(|entry| entry.identity.clone())
-        .ok_or_else(|| format!("Run rexy login --account {label} first."))?;
-    Ok(identity)
+        .map(|entry| entry.identity.clone()))
 }
 
 fn active_token(

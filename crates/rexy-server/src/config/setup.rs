@@ -176,7 +176,7 @@ pub(super) fn read_choice(path: &Path) -> Result<Option<ModelSettings>, Failure>
 }
 
 pub(crate) fn setup_models() -> Result<(), Failure> {
-    let models = crate::auth::setup_model_ids()?;
+    let models = crate::auth::setup_models()?;
     serde_json::to_writer(io::stdout().lock(), &models)?;
     Ok(())
 }

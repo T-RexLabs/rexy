@@ -19,6 +19,7 @@ const REVOKE: &str = "https://auth.openai.com/api/accounts/oauth/revoke";
 const JWKS: &str = "https://auth.openai.com/.well-known/jwks.json";
 const CALLBACK: &str = "/auth/callback";
 const MAX_AUTH_BODY: u64 = 512 * 1024;
+const MAX_CATALOG_BODY: u64 = 16 * 1024 * 1024;
 pub(super) const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(super) struct Attempt {
@@ -282,10 +283,38 @@ pub(super) fn models(agent: &ureq::Agent, token: &str) -> Result<Vec<Model>, Fai
     let response = agent
         .get("https://api.openai.com/v1/models")
         .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/json")
         .timeout(HTTP_TIMEOUT)
         .call()
-        .map_err(|_| "The ChatGPT model catalog is unavailable.")?;
-    let catalog: ModelCatalog = read_json(response)?;
+        .map_err(|error| match error {
+            ureq::Error::Status(status, _) => {
+                format!("OpenAI rejected the ChatGPT model list request (HTTP {status}).")
+            }
+            ureq::Error::Transport(_) => "Could not reach the ChatGPT model list.".into(),
+        })?;
+    if response.status() != 200 {
+        return Err(format!(
+            "Unexpected ChatGPT model list response (HTTP {}).",
+            response.status()
+        )
+        .into());
+    }
+    read_catalog(response.into_reader())
+}
+
+fn read_catalog(reader: impl Read) -> Result<Vec<Model>, Failure> {
+    let mut reader = BufReader::new(reader).take(MAX_CATALOG_BODY + 1);
+    let catalog = serde_json::from_reader::<_, ModelCatalog>(&mut reader);
+    if reader.limit() == 0 {
+        return Err("The ChatGPT model list exceeds its size limit.".into());
+    }
+    let catalog = catalog.map_err(|error| {
+        if error.is_io() {
+            "The ChatGPT model list could not be read."
+        } else {
+            "OpenAI returned an invalid ChatGPT model list."
+        }
+    })?;
     Ok(catalog
         .models
         .into_iter()
@@ -301,6 +330,7 @@ struct ModelCatalog {
 #[derive(Deserialize)]
 pub(super) struct Model {
     pub(super) slug: String,
+    #[serde(default)]
     pub(super) display_name: String,
     visibility: String,
 }
@@ -494,6 +524,32 @@ fn open_browser(url: &str) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_accepts_responses_larger_than_the_oauth_limit() -> Result<(), Failure> {
+        let response = serde_json::json!({
+            "models": [
+                {"slug": "fixture-model", "display_name": "Fixture Model", "visibility": "list"},
+                {"slug": "hidden-model", "visibility": "hidden"}
+            ],
+            "extra": "x".repeat((MAX_AUTH_BODY + 1).try_into()?)
+        });
+        let bytes = serde_json::to_vec(&response)?;
+        assert!(bytes.len() as u64 > MAX_AUTH_BODY);
+        let models = read_catalog(bytes.as_slice())?;
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].slug, "fixture-model");
+        assert_eq!(models[0].display_name, "Fixture Model");
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_still_rejects_an_oversize_response() {
+        let first = br#"{"models":[]}"#.as_slice();
+        let body = first.chain(io::repeat(b' ').take(MAX_CATALOG_BODY));
+        assert!(read_catalog(body)
+            .is_err_and(|error| error.to_string().contains("exceeds its size limit")));
+    }
 
     #[test]
     fn verifies_signature_audience_nonce_and_expiration() -> Result<(), Failure> {
