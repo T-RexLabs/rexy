@@ -277,6 +277,33 @@ impl Worker {
         options: RunOptions<'run>,
         context: ContextOptions<'run>,
     ) -> Result<Outcome, Error> {
+        self.run_next_configured_gateway(
+            store,
+            provider_for,
+            gateway,
+            clock,
+            options,
+            context,
+            |_, _| Ok(()),
+        )
+    }
+
+    /// Configures the tool gateway for the claimed session before recovery and execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot configure its tools or run the session.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_next_configured_gateway<'run>(
+        &self,
+        store: &'run mut Store,
+        provider_for: impl FnOnce(&Store, &str) -> Result<&'run mut dyn Provider, Error>,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        options: RunOptions<'run>,
+        context: ContextOptions<'run>,
+        configure: impl FnOnce(&str, &mut Gateway<'_>) -> Result<(), Error>,
+    ) -> Result<Outcome, Error> {
         if (options.stopping)() {
             return Ok(Outcome::Idle);
         }
@@ -288,6 +315,10 @@ impl Worker {
         let Some(lease) = store.claim_next(now, duration + 5_000)? else {
             return Ok(Outcome::Idle);
         };
+        if let Err(error) = configure(lease.session(), gateway) {
+            store.suspend_worker(&lease, "pinned_tool_unavailable", clock())?;
+            return Err(error);
+        }
         if !(options.stopping)() && !store.worker_pause_requested(lease.session())? {
             gateway.recover_before(store, &lease, clock, Some(deadline))?;
             gateway.recover_turn_tools(store, &lease, clock, deadline)?;
