@@ -324,7 +324,11 @@ fn allowed_name(name: &str) -> bool {
         || lower.starts_with("rexy-stage-")
         || lower.starts_with("rexy-edit-")
         || lower.starts_with("rexy-vm-")
-        || lower == "rexy-macos-sandbox")
+        || lower.starts_with("rexy-win-")
+        || matches!(
+            lower.as_str(),
+            "rexy-macos-sandbox" | "rexy-windows-sandbox"
+        ))
 }
 
 fn split_file(path: &str) -> Result<(&str, &str), Error> {

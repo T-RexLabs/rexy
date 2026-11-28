@@ -10,6 +10,7 @@ use ratatui::{
     Frame,
 };
 use rexy_protocol::CommandState;
+use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -109,7 +110,10 @@ fn header_view(frame: &mut Frame, app: &App, area: Rect) {
     );
     if area.height == 2 {
         if let Some(info) = &app.info {
-            let detail = crop(&clean(&info.workspace), usize::from(area.width / 2));
+            let detail = crop(
+                &clean(&workspace_label(&info.workspace)),
+                usize::from(area.width / 2),
+            );
             let model = crop(&clean(&info.model), 24);
             let context = Line::styled(format!("{detail}  /  {model}"), muted());
             frame.render_widget(
@@ -229,7 +233,7 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, area: Rec
     };
     let mut lines = vec![
         Line::styled(
-            clean(&info.workspace),
+            clean(&workspace_label(&info.workspace)),
             Style::new().add_modifier(Modifier::BOLD),
         ),
         Line::raw(format!("Model  {}", clean(&info.model))),
@@ -246,6 +250,19 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, area: Rec
         }
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+}
+
+fn workspace_label(path: &str) -> Cow<'_, str> {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return Cow::Owned(format!(r"\\{share}"));
+    }
+    if let Some(drive_path) = path.strip_prefix(r"\\?\") {
+        if matches!(drive_path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        {
+            return Cow::Borrowed(drive_path);
+        }
+    }
+    Cow::Borrowed(path)
 }
 
 fn picker_view(frame: &mut Frame, picker: &Picker, current: Option<&str>, area: Rect) {
@@ -610,6 +627,13 @@ mod tests {
         assert!(display.contains("user namespace."));
         assert!(display.contains("Esc Back"));
         Ok(())
+    }
+
+    #[test]
+    fn windows_workspace_labels_hide_the_internal_path_prefix() {
+        assert_eq!(workspace_label(r"\\?\C:\source"), r"C:\source");
+        assert_eq!(workspace_label(r"\\?\UNC\server\share"), r"\\server\share");
+        assert_eq!(workspace_label("/source"), "/source");
     }
 
     #[test]

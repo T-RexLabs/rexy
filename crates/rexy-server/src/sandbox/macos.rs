@@ -1,6 +1,7 @@
 mod archive;
 
-use super::process::{capture, capture_parent_bound, RawOutput, RunOutput, Termination};
+use super::output::{RunOutput, Termination};
+use super::process::{capture, capture_parent_bound, RawOutput};
 use crate::workspace::{self, Snapshot};
 use std::{
     cell::Cell,

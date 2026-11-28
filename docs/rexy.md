@@ -60,13 +60,17 @@ On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through 
 
 On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder available. This creates a signed launcher and a Debian boot image under `target/debug/rexy-macos-sandbox`. Set `REXY_MACOS_SANDBOX_DIR` to use a different build location. Command execution uses Apple Virtualization. Each command runs with a Debian toolchain in a fresh guest with a read-only project copy and private scratch space. The VM has no shared folders, permanent disks, or network devices. The builder uses Docker during image assembly. This backend was verified on Apple Silicon.
 
+On Windows, run `powershell -NoProfile -File ./scripts/build-windows-sandbox.ps1` from a Visual Studio developer shell with the Windows SDK. The script places `launcher.exe` under `target/debug/rexy-windows-sandbox`. Set `REXY_WINDOWS_SANDBOX_DIR` to use a different build location. Rexy checks the AppContainer with a temporary project and a host loopback listener before it offers command execution. The launcher grants read and execute access to the staged project and write access to private scratch. It creates a profile with zero network capabilities and uses a Job Object to control the process tree.
+
+On Windows, use a bare executable name for a program in the Windows system directory. To run a staged executable, use a path such as `./tools/check.exe` relative to the command directory. Put any required development tools and dependencies in the staging scope before requesting approval. A script can run through a permitted interpreter.
+
 Run the sandbox checks without an API key.
 
 ```sh
 ./target/debug/rexy-server --sandbox-check
 ```
 
-The check uses a temporary project and a local test listener. It checks access to the staged copy, denial of host file and network access, cancellation of detached children, and execution time and output bounds. It also checks a real C build when a system compiler is installed. The command returns a failing exit status when qualification fails.
+The check uses a temporary project and a local test listener. It checks access to the staged copy, denial of host file and network access, cleanup of detached children, and execution time and output bounds. The Linux and macOS checks also exercise a C build when a compiler is available. The Windows check exercises the staged Windows fixture and its subprocess. The command returns a failing exit status when qualification fails.
 
 ## Command approvals
 
@@ -94,5 +98,3 @@ To try the flow with the offline provider, enter a proposal and then request a t
 :edit {"path":"sample.txt","content":"proposed"}
 :run-edit 1 ["/usr/bin/cat","sample.txt"]
 ```
-
-The Windows command sandbox backend remains pending.

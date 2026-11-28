@@ -4,8 +4,14 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
+mod output;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod process;
+#[cfg(windows)]
+mod windows;
+#[cfg(any(windows, test))]
+mod windows_result;
 
 use crate::workspace::Workspace;
 use rexy_protocol::SandboxInfo;
@@ -16,7 +22,9 @@ use std::{fs, io};
 pub(crate) const POLICY: &str = "Bubblewrap v1 · read-only workspace · network off";
 #[cfg(target_os = "macos")]
 pub(crate) const POLICY: &str = "Apple Virtualization v1 · read-only workspace · network off";
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+pub(crate) const POLICY: &str = "Windows AppContainer v1 · read-only workspace · network off";
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) const POLICY: &str = "Native sandbox unavailable";
 
 pub(crate) fn status() -> SandboxInfo {
@@ -34,14 +42,17 @@ pub(crate) fn status() -> SandboxInfo {
             unavailable: macos::readiness().err(),
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        let backend = match std::env::consts::OS {
-            "windows" => "Windows",
-            platform => platform,
-        };
         SandboxInfo {
-            backend: backend.into(),
+            backend: "Windows AppContainer".into(),
+            unavailable: windows::readiness().err(),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        SandboxInfo {
+            backend: std::env::consts::OS.into(),
             unavailable: Some("A native backend is unavailable on this platform.".into()),
         }
     }
@@ -96,7 +107,11 @@ fn qualify(sandbox: &SandboxInfo, checks: &mut Vec<&'static str>) -> io::Result<
     {
         macos::qualify(&snapshot, &outside, checks)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        windows::qualify(&snapshot, &outside, checks)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         Err(io::Error::other("Native sandbox unavailable"))
     }
@@ -107,9 +122,9 @@ pub(crate) fn run_approved(
     command: &rexy_protocol::CommandSummary,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
-        use process::Termination;
+        use output::Termination;
         use rexy_protocol::{CommandOutput, CommandState};
         use std::time::Duration;
         let argv: Vec<_> = command.argv.iter().map(String::as_str).collect();
@@ -122,8 +137,16 @@ pub(crate) fn run_approved(
             false,
             stopping,
         )?;
-        #[cfg(target_os = "macos")]
-        let output = macos::execute(
+        #[cfg(any(target_os = "macos", windows))]
+        let execute = {
+            #[cfg(target_os = "macos")]
+            let execute = macos::execute;
+            #[cfg(windows)]
+            let execute = windows::execute;
+            execute
+        };
+        #[cfg(any(target_os = "macos", windows))]
+        let output = execute(
             snapshot,
             &command.directory,
             &argv,
@@ -151,7 +174,7 @@ pub(crate) fn run_approved(
             },
         ))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (snapshot, command, stopping);
         Err(io::Error::new(

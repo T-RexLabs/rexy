@@ -436,6 +436,64 @@ fn an_unavailable_sandbox_does_not_offer_command_execution() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_approval_runs_a_staged_executable() -> Result<()> {
+    use rexy_protocol::{CommandDecision, CommandOutput, CommandState};
+
+    const SESSION: &str = "windows-sandbox";
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let info = server.call(&Call::Initialize { version: VERSION })?;
+    if !info["commands_unavailable"].is_null() {
+        if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
+            return Err(format!("native sandbox unavailable: {info}").into());
+        }
+        return Ok(());
+    }
+    let program = std::env::var_os("REXY_TEST_SERVER")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
+    let bundle = std::env::var_os("REXY_WINDOWS_SANDBOX_DIR").map_or_else(
+        || Path::new(&program).with_file_name("rexy-windows-sandbox"),
+        std::path::PathBuf::from,
+    );
+    std::fs::copy(
+        bundle.join("launcher.exe"),
+        root.path().join("project/tool.exe"),
+    )?;
+    server.open(SESSION)?;
+    server.send(
+        SESSION,
+        "windows",
+        r#":run ["./tool.exe","--fixture-echo","approved Windows output"]"#,
+    )?;
+    server.until(SESSION, 0, |page, _| !page.commands.is_empty())?;
+    let command = server
+        .history(SESSION, 0)?
+        .commands
+        .pop()
+        .ok_or("command expected")?;
+    assert_eq!(command.state, CommandState::Pending);
+    server.call(&Call::CommandDecide {
+        session: SESSION.into(),
+        id: command.id,
+        snapshot: command.snapshot,
+        decision: CommandDecision::Approve,
+    })?;
+    server.until(SESSION, 0, |page, _| {
+        page.commands
+            .iter()
+            .any(|command| command.state == CommandState::Succeeded)
+    })?;
+    let output: CommandOutput = serde_json::from_value(server.call(&Call::CommandOutput {
+        session: SESSION.into(),
+        id: command.id,
+    })?)?;
+    assert_eq!(output.exit_code, Some(0));
+    assert_eq!(output.stdout, "approved Windows output");
+    Ok(())
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_commands {
     use super::*;

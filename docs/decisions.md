@@ -67,3 +67,9 @@ A signed App Sandbox probe denied access to its host fixture. Direct Xcode Clang
 The signed VM launcher owns one short-lived guest. It configures entropy and a Virtio console device with one raw output port. Rexy appends the approved workspace copy and command arguments to the guest boot input. The guest runs as an unprivileged user with a read-only project and bounded scratch. It reports bounded output through the console port. The host monitor owns the launcher and its lifetime pipe. If the monitor exits, EOF stops the launcher and the guest.
 
 The built guest contains a Debian toolchain. This backend runs Linux commands inside the VM. [Apple Virtualization](https://developer.apple.com/documentation/virtualization/running-linux-in-a-virtual-machine)
+
+## Windows command boundary
+
+Rexy creates a new Less Privileged AppContainer for each approved Windows command. The launcher grants access to the staged project and a private scratch directory for that profile. It constructs the child's environment from the Windows system directory and scratch paths. It checks the child's token and Job Object membership before it resumes the initial thread. [Launch an AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)
+
+The Job Object limits memory, process count, and CPU time. The Win32 launcher limits elapsed time and output. It owns the job handle and watches the broker's stdin pipe. Cancellation or EOF ends the job. The launcher removes the AppContainer profile after the job has no active processes. The Windows backend relies on AppContainer for file and network access. [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)

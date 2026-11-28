@@ -1,4 +1,5 @@
-use super::process::{capture, RunOutput, Termination};
+use super::output::{RunOutput, Termination};
+use super::process::capture;
 use crate::workspace::{self, Snapshot};
 use std::{
     fs, io,
