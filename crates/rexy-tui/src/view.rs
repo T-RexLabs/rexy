@@ -1518,12 +1518,12 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
                 .map_or(info.model.as_str(), |(model, _)| model)
         })
     });
-    let action = if focused && app.slash.is_none() && width >= 42 {
-        match app.phase {
-            Phase::Ready => "Enter send",
-            Phase::Queued | Phase::Running | Phase::Pausing => "Enter queue",
-            _ => "",
-        }
+    let action = if focused
+        && app.slash.is_none()
+        && width >= 42
+        && matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing)
+    {
+        "Enter queue"
     } else {
         ""
     };
@@ -1804,7 +1804,6 @@ mod tests {
             6,
             "{display}"
         );
-        assert!(!display.contains("Enter send"), "{display}");
         Ok(())
     }
 
@@ -2071,8 +2070,11 @@ mod tests {
             .lines()
             .find(|line| line.contains("fixture-model"))
             .ok_or_else(|| io::Error::other("missing composer model"))?;
+        assert!(!display.contains("Enter send"), "{display}");
         assert!(
-            context.trim_start().starts_with("▏ Enter send"),
+            context
+                .find("fixture-model")
+                .is_some_and(|column| column > 40),
             "{display}"
         );
         assert!(context.trim_end().ends_with("fixture-model"), "{display}");
@@ -2087,10 +2089,10 @@ mod tests {
             context.trim_start().starts_with("▏ fixture-model"),
             "{display}"
         );
-        assert!(context.trim_end().ends_with("Enter send"), "{display}");
-
         app.ui.model_alignment = ModelAlignment::Right;
         app.phase = Phase::Running;
+        let display = screen(&app, 65, 22)?;
+        assert!(display.contains("Working  Enter queue"), "{display}");
         let display = screen(&app, 25, 14)?;
         let context = display
             .lines()
