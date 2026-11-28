@@ -52,6 +52,8 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Enter | Send the message. |
 | Alt+Enter | Insert a line break. |
 | Page Up or Page Down | Scroll the transcript. |
+| Ctrl+P | Open the command palette. |
+| Tab | Complete a slash command. |
 | Ctrl+S | Open the session picker. |
 | F1 | Show the workspace, model, and sandbox status. |
 | F2 | Open command requests and their results. |
@@ -61,6 +63,40 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+Q | Quit. |
 
 The server keeps a separate database for each canonical workspace path. The default state directory is `$XDG_STATE_HOME/rexy` when that variable names an absolute path on Unix. Otherwise, it is `~/Library/Application Support/Rexy` on macOS, `~/.local/state/rexy` on Linux, and `%LOCALAPPDATA%\Rexy` on Windows. Use `--state-dir PATH` to select a different location.
+
+## Customize the terminal client
+
+Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use `--ui-config PATH` to select an explicit file. In offline mode, Rexy loads the UI file only when you pass this option.
+
+```lua
+return {
+  commands = {
+    notes = {
+      description = "Find workspace notes",
+      takes_arguments = true,
+      run = function(query, state)
+        return { action = "memory", arguments = query }
+      end,
+    },
+  },
+  keymaps = { F4 = "workspace", ["Alt+m"] = "memory" },
+  on_change = function(state, previous)
+    -- Update values used by the panel when the view state changes.
+  end,
+  panel = function(state)
+    if state.session == nil then return nil end
+    return {
+      placement = "right",
+      title = "Session",
+      lines = { state.session, state.phase, tostring(state.transcript_lines) .. " lines" },
+    }
+  end,
+}
+```
+
+Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback selects a built-in action. Review decisions still require the keys on the review screen.
+
+View state includes `workspace`, `session`, `model`, `phase`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to use the default transcript view. The client restores the default view and shows an error if a view callback fails.
 
 ## Keep the server running
 

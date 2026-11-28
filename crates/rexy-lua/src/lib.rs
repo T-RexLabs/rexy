@@ -4,6 +4,8 @@ use mlua::{HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, Value, VmState};
 use serde::de::DeserializeOwned;
 use std::{cell::Cell, path::Path, rc::Rc};
 
+pub use mlua;
+
 const MEMORY_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_SOURCE: usize = 256 * 1024;
 const INSTRUCTIONS_PER_HOOK: u32 = 1_000;
@@ -60,19 +62,25 @@ impl Engine {
     /// # Errors
     /// Returns an error when the source fails or the result has the wrong shape.
     pub fn evaluate<T: DeserializeOwned>(&self, source: &[u8], name: &Path) -> mlua::Result<T> {
+        let value = self.evaluate_value(source, name)?;
+        self.lua.from_value(value)
+    }
+
+    /// Evaluates bounded Lua source that can return callbacks.
+    /// # Errors
+    /// Returns an error if the source exceeds the limit or cannot run.
+    pub fn evaluate_value(&self, source: &[u8], name: &Path) -> mlua::Result<Value> {
         if source.len() > MAX_SOURCE {
             return Err(mlua::Error::RuntimeError(
                 "Lua source exceeds its size limit".into(),
             ));
         }
         self.reset_budget();
-        let value: Value = self
-            .lua
+        self.lua
             .load(source)
             .set_name(name.to_string_lossy())
             .set_mode(mlua::ChunkMode::Text)
-            .eval()?;
-        self.lua.from_value(value)
+            .eval()
     }
 }
 

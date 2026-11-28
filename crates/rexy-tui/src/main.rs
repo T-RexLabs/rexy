@@ -1,11 +1,13 @@
 //! Rexy terminal client.
 
+mod actions;
 mod app;
 mod command_view;
 mod commands;
 mod composer;
 mod connection;
 mod edits;
+mod ui;
 mod view;
 
 use app::{App, Input};
@@ -42,6 +44,9 @@ struct Args {
     /// Load user settings from a Lua file.
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Load client commands, mappings, and panels from a Lua file.
+    #[arg(long)]
+    ui_config: Option<PathBuf>,
     /// Allow this workspace's .rexy/config.lua to override user settings.
     #[arg(long)]
     workspace_config: bool,
@@ -106,7 +111,8 @@ fn run(args: Args) -> io::Result<()> {
     } else {
         Connection::start(args.command()?)?
     };
-    let mut app = App::new(args.session);
+    let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
+    let mut app = App::new(args.session, ui);
     if args.attach.is_some() {
         app.mode = app::ConnectionMode::Attached;
     }
@@ -157,7 +163,11 @@ fn interact(
             app.refresh(connection)?;
             next_refresh = Instant::now() + Duration::from_millis(200);
         }
-        terminal.draw(|frame| view::draw(frame, app))?;
+        terminal.draw(|frame| {
+            let area = frame.area();
+            app.update_ui(area.width, area.height);
+            view::draw(frame, app);
+        })?;
         if event::poll(Duration::from_millis(40))? {
             let input = match event::read()? {
                 Event::Key(key)

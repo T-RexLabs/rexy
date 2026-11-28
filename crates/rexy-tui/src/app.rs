@@ -1,8 +1,10 @@
 use crate::{
+    actions::{self, Action, Palette},
     commands::{Action as CommandAction, CommandPanel},
     composer::Composer,
     connection::{Connection, Notice},
     edits::{Action as EditAction, Edits},
+    ui::{State, Ui},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rexy_protocol::{Call, EventItem, EventPage, ServerInfo, ToolOutcome, VERSION};
@@ -25,6 +27,8 @@ pub(crate) struct App {
     pub(crate) error: Option<String>,
     pub(crate) scroll: usize,
     pub(crate) picker: Option<Picker>,
+    pub(crate) palette: Option<Palette>,
+    pub(crate) ui: Ui,
     pub(crate) show_workspace: bool,
     pub(crate) commands: CommandPanel,
     pub(crate) edits: Edits,
@@ -95,7 +99,7 @@ impl Phase {
 }
 
 impl App {
-    pub(crate) fn new(requested_session: Option<String>) -> Self {
+    pub(crate) fn new(requested_session: Option<String>, ui: Ui) -> Self {
         Self {
             info: None,
             session: None,
@@ -107,6 +111,8 @@ impl App {
             error: None,
             scroll: 0,
             picker: None,
+            palette: None,
+            ui,
             show_workspace: false,
             commands: CommandPanel::default(),
             edits: Edits::default(),
@@ -140,6 +146,7 @@ impl App {
         self.edits.visible = false;
         self.show_workspace = false;
         self.picker = None;
+        self.palette = None;
     }
 
     pub(crate) fn refresh(&mut self, connection: &Connection) -> io::Result<()> {
@@ -441,6 +448,7 @@ impl App {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
             Input::Paste(text)
                 if self.picker.is_none()
+                    && self.palette.is_none()
                     && !self.show_workspace
                     && !self.commands.visible
                     && !self.edits.visible
@@ -488,8 +496,17 @@ impl App {
             }
         } else if self.picker.is_some() {
             self.picker_key(key.code, connection)?;
+        } else if self.palette.is_some() {
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                self.palette_key(key.code, connection)?;
+            }
         } else if key.modifiers.contains(KeyModifiers::CONTROL) {
             self.control_key(key.code, connection)?;
+        } else if let Some(command) = self.ui.key(key).map(str::to_owned) {
+            self.run_local(&command, "", connection)?;
         } else {
             self.editor_key(key, connection)?;
         }
@@ -552,17 +569,125 @@ impl App {
             return Ok(());
         }
         match key {
-            KeyCode::Char('s')
-                if !self.unanswered.contains(&Unanswered::List)
-                    && !self.unanswered.contains(&Unanswered::Send) =>
-            {
-                self.unanswered.insert(Unanswered::List);
-                connection.send(Call::List)?;
+            KeyCode::Char('p') => self.palette = Some(Palette::default()),
+            KeyCode::Char('s') => {
+                self.run_builtin("sessions", "", connection)?;
             }
-            KeyCode::Char('c' | 'r') => {
-                if let Some(session) = &self.session {
-                    let session = session.clone();
-                    let call = if key == KeyCode::Char('c') {
+            KeyCode::Char('c') => {
+                self.run_builtin("pause", "", connection)?;
+            }
+            KeyCode::Char('r') => {
+                self.run_builtin("resume", "", connection)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn palette_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
+        let entries = self.ui.entries();
+        let Some(palette) = &mut self.palette else {
+            return Ok(());
+        };
+        match key {
+            KeyCode::Esc => self.palette = None,
+            KeyCode::Enter => {
+                let Some(entry) = palette.matches(&entries).nth(palette.position) else {
+                    return Ok(());
+                };
+                self.palette = None;
+                if entry.takes_arguments {
+                    self.complete_command(&entry.name);
+                } else {
+                    self.run_local(&entry.name, "", connection)?;
+                }
+            }
+            _ => palette.key(key, &entries),
+        }
+        Ok(())
+    }
+
+    fn complete_command(&mut self, name: &str) {
+        self.composer = Composer::default();
+        self.insert(&format!("/{name} "));
+    }
+
+    fn complete_slash(&mut self) {
+        let Some(prefix) = self.composer.text.strip_prefix('/') else {
+            return;
+        };
+        if prefix.contains(char::is_whitespace) || self.composer.cursor != self.composer.text.len()
+        {
+            return;
+        }
+        let entries = self.ui.entries();
+        if entries.iter().any(|entry| entry.name == prefix) {
+            self.complete_command(prefix.to_owned().as_str());
+            return;
+        }
+        let mut matches = entries
+            .iter()
+            .filter(|entry| entry.name.starts_with(prefix));
+        if let Some(first) = matches.next() {
+            if matches.next().is_none() {
+                self.complete_command(&first.name);
+            } else {
+                self.palette = Some(Palette {
+                    query: prefix.into(),
+                    position: 0,
+                });
+            }
+        }
+    }
+
+    fn run_local(
+        &mut self,
+        name: &str,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        if let Some(result) = self.ui.run(name, arguments) {
+            return match result {
+                Ok(request) => {
+                    self.run_builtin(&request.action, request.arguments.trim(), connection)
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    Ok(false)
+                }
+            };
+        }
+        self.run_builtin(name, arguments, connection)
+    }
+
+    fn run_builtin(
+        &mut self,
+        name: &str,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let Some(command) = actions::find(name) else {
+            self.error = Some(format!(
+                "Unknown command /{name}. Press Ctrl+P for commands."
+            ));
+            return Ok(false);
+        };
+        self.error = None;
+        match command.action {
+            Action::Sessions => {
+                if !self.unanswered.contains(&Unanswered::List)
+                    && !self.unanswered.contains(&Unanswered::Send)
+                {
+                    self.unanswered.insert(Unanswered::List);
+                    connection.send(Call::List)?;
+                }
+            }
+            Action::Workspace => self.show_workspace = self.info.is_some(),
+            Action::Commands => self.commands.open(),
+            Action::Edits => self.edits.open(),
+            Action::Pause | Action::Resume => {
+                if let Some(session) = self.session.clone() {
+                    let call = if matches!(command.action, Action::Pause) {
                         Call::Interrupt { session }
                     } else {
                         Call::Resume { session }
@@ -570,9 +695,34 @@ impl App {
                     connection.send(call)?;
                 }
             }
-            _ => {}
+            Action::Memory
+            | Action::Remember
+            | Action::Forget
+            | Action::ShareMemory
+            | Action::UnshareMemory => {
+                let call = match command.memory_call(arguments) {
+                    Ok(call) => call,
+                    Err(usage) => {
+                        self.error = Some(usage);
+                        return Ok(false);
+                    }
+                };
+                connection.send(call)?;
+            }
         }
-        Ok(())
+        Ok(true)
+    }
+
+    pub(crate) fn update_ui(&mut self, columns: u16, rows: u16) {
+        self.ui.update(State {
+            workspace: self.info.as_ref().map(|info| info.workspace.clone()),
+            session: self.session.clone(),
+            model: self.info.as_ref().map(|info| info.model.clone()),
+            phase: self.phase.label().into(),
+            transcript_lines: self.transcript.len(),
+            columns,
+            rows,
+        });
     }
 
     fn picker_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
@@ -615,6 +765,7 @@ impl App {
                 self.insert("\n");
             }
             KeyCode::Enter => self.send(connection)?,
+            KeyCode::Tab => self.complete_slash(),
             KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.insert(character.encode_utf8(&mut [0; 4]));
             }
@@ -643,14 +794,13 @@ impl App {
         {
             return Ok(());
         }
-        if let Some(parsed) = memory_command(self.composer.text.trim()) {
-            match parsed {
-                Ok(call) => {
-                    self.error = None;
-                    connection.send(call)?;
-                    self.composer = Composer::default();
-                }
-                Err(usage) => self.error = Some(usage.to_owned()),
+        if let Some(command) = self.composer.text.trim().strip_prefix('/') {
+            let input = command.to_owned();
+            let (command, arguments) = input
+                .split_once(char::is_whitespace)
+                .unwrap_or((&input, ""));
+            if self.run_local(command, arguments.trim(), connection)? {
+                self.composer = Composer::default();
             }
             return Ok(());
         }
@@ -679,41 +829,6 @@ impl App {
         });
         self.scroll = 0;
     }
-}
-
-fn memory_command(text: &str) -> Option<Result<Call, &'static str>> {
-    let (command, arguments) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    let arguments = arguments.trim();
-    let result = match command {
-        "/memory" => Ok(Call::MemorySearch {
-            query: arguments.to_owned(),
-        }),
-        "/remember" => arguments
-            .split_once(char::is_whitespace)
-            .filter(|(_, text)| !text.trim().is_empty())
-            .map(|(key, text)| Call::MemorySave {
-                key: key.to_owned(),
-                text: text.trim().to_owned(),
-            })
-            .ok_or("Use /remember KEY TEXT"),
-        "/forget" if !arguments.is_empty() && !arguments.contains(char::is_whitespace) => {
-            Ok(Call::MemoryForget {
-                key: arguments.to_owned(),
-            })
-        }
-        "/forget" => Err("Use /forget KEY"),
-        "/share-memory" | "/unshare-memory" => arguments
-            .split_once(char::is_whitespace)
-            .filter(|(_, path)| !path.trim().is_empty())
-            .map(|(key, path)| Call::MemoryShare {
-                key: key.to_owned(),
-                workspace: path.trim().to_owned(),
-                enabled: command == "/share-memory",
-            })
-            .ok_or("Enter a memory key and an absolute workspace directory"),
-        _ => return None,
-    };
-    Some(result)
 }
 
 pub(crate) fn clean(text: &str) -> String {

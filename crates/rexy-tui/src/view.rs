@@ -1,6 +1,8 @@
 use crate::{
+    actions::Palette,
     app::{clean, App, ConnectionMode, LineKind, Phase, Picker},
     composer::Composer,
+    ui::{Panel, Placement},
 };
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -32,7 +34,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     );
     let editor = Editor::new(&app.composer, area.width.saturating_sub(3));
     let editor_rows = editor.height(area.height);
-    let status_rows = if app.error.is_some() || matches!(app.phase, Phase::Stopped(_)) {
+    let status_rows = if app.error.is_some()
+        || app.ui.error.is_some()
+        || matches!(app.phase, Phase::Stopped(_))
+    {
         2
     } else {
         1
@@ -66,16 +71,111 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
             };
             workspace_view(frame, info, panel);
         }
+    } else if let Some(palette) = &app.palette {
+        palette_view(frame, app, palette, body);
     } else if let Some(picker) = &app.picker {
         picker_view(frame, picker, app.session.as_deref(), body);
     } else {
-        transcript_view(frame, app, body);
+        match &app.ui.panel {
+            Some(panel) => panel_view(frame, app, panel, body),
+            None => transcript_view(frame, app, body),
+        }
     }
     if !app.show_workspace && !app.commands.visible && !app.edits.visible {
-        let composer_focused = app.picker.is_none() && app.phase != Phase::Disconnected;
+        let composer_focused =
+            app.picker.is_none() && app.palette.is_none() && app.phase != Phase::Disconnected;
         editor.draw(frame, composer, editor_rows, composer_focused);
     }
     footer(frame, app, status);
+}
+
+fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
+    let block = Block::bordered().title(" Commands ").border_style(muted());
+    let body = block.inner(area);
+    frame.render_widget(block, area);
+    let entries = app.ui.entries();
+    let description = |index, entry: &crate::actions::Entry| {
+        let style = if index == palette.position {
+            accent()
+        } else {
+            muted()
+        };
+        Line::styled(format!("/{}  {}", entry.name, entry.description), style)
+    };
+    let height = usize::from(body.height.saturating_sub(1));
+    let offset = (palette.position + 1).saturating_sub(height);
+    let mut visible = vec![Line::styled(format!("Filter: {}", palette.query), accent())];
+    visible.extend(
+        palette
+            .matches(&entries)
+            .enumerate()
+            .skip(offset)
+            .take(height)
+            .map(|(index, entry)| description(index, entry)),
+    );
+    if visible.len() == 1 && height > 0 {
+        visible.push(Line::styled("No matching commands", muted()));
+    }
+    frame.render_widget(Paragraph::new(visible), body);
+}
+
+fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
+    let panel_area = match panel.placement {
+        Placement::Replace => area,
+        Placement::Top | Placement::Bottom if area.height >= 8 => {
+            let height = u16::try_from(panel.lines.len() + 2)
+                .unwrap_or_default()
+                .clamp(3, area.height / 2);
+            let bottom = matches!(panel.placement, Placement::Bottom);
+            let rect = Rect {
+                height: area.height - height,
+                y: area.y + if bottom { 0 } else { height },
+                ..area
+            };
+            transcript_view(frame, app, rect);
+            Rect {
+                height,
+                y: if bottom { rect.bottom() } else { area.y },
+                ..area
+            }
+        }
+        Placement::Left | Placement::Right if area.width >= 36 => {
+            let width = area.width / 3;
+            let right = matches!(panel.placement, Placement::Right);
+            let rect = Rect {
+                width: area.width - width,
+                x: area.x + if right { 0 } else { width },
+                ..area
+            };
+            transcript_view(frame, app, rect);
+            Rect {
+                width,
+                x: if right { rect.right() } else { area.x },
+                ..area
+            }
+        }
+        _ => {
+            transcript_view(frame, app, area);
+            return;
+        }
+    };
+    let title = single_line(&panel.title);
+    let lines: Vec<_> = panel
+        .lines
+        .iter()
+        .map(|line| Line::raw(single_line(line)))
+        .collect();
+    let block = Block::bordered().title(title).border_style(muted());
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        panel_area,
+    );
+}
+
+fn single_line(text: &str) -> String {
+    clean(text).replace('\n', " ")
 }
 
 fn header_view(frame: &mut Frame, app: &App, area: Rect) {
@@ -299,10 +399,14 @@ fn picker_view(frame: &mut Frame, picker: &Picker, current: Option<&str>, area: 
 
 fn footer(frame: &mut Frame, app: &App, area: Rect) {
     let mut row = area.y;
-    let failure = app.error.as_deref().or(match &app.phase {
-        Phase::Stopped(reason) => Some(reason.as_str()),
-        _ => None,
-    });
+    let failure = app
+        .error
+        .as_deref()
+        .or(match &app.phase {
+            Phase::Stopped(reason) => Some(reason.as_str()),
+            _ => None,
+        })
+        .or(app.ui.error.as_deref());
     if let Some(error) = failure {
         let first = error.lines().next().unwrap_or_default();
         frame.render_widget(
@@ -318,6 +422,8 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         command_shortcuts(app, area.width)
     } else if app.show_workspace {
         "Esc Back   Ctrl+Q Quit"
+    } else if app.palette.is_some() {
+        "Enter Select  Esc Back"
     } else if app.picker.is_some() {
         "↑↓ Move   Enter Open   Esc Back"
     } else if app.phase == Phase::Disconnected {
@@ -346,11 +452,11 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             _ => "Enter Send   Ctrl+C Pause   Ctrl+S Sessions   Ctrl+Q Quit",
         }
     } else if area.width < 42 {
-        "F2 Cmd  F3 Edit  Ctrl+Q Quit"
+        "Ctrl+P Menu  Ctrl+Q Quit"
     } else if short {
-        "F1 Info  F2 Commands  F3 Edits Ctrl+Q Quit"
+        "Ctrl+P Commands  Ctrl+Q Quit"
     } else {
-        "Enter Send   F1 Info   F2 Commands   F3 Edits   Ctrl+S Sessions   Ctrl+Q Quit"
+        "Enter Send   Ctrl+P Commands   Ctrl+S Sessions   Ctrl+Q Quit"
     };
     if row < area.bottom() {
         frame.render_widget(
@@ -511,7 +617,7 @@ mod tests {
 
     #[test]
     fn renders_latest_reply_and_controls_on_small_terminal() -> io::Result<()> {
-        let mut app = App::new(None);
+        let mut app = App::new(None, crate::ui::Ui::default());
         app.session = Some("main".into());
         app.phase = Phase::Ready;
         for _ in 0..20 {
@@ -533,7 +639,7 @@ mod tests {
 
     #[test]
     fn renders_the_draft_and_pause_control_on_a_narrow_terminal() -> io::Result<()> {
-        let mut app = App::new(None);
+        let mut app = App::new(None, crate::ui::Ui::default());
         app.phase = Phase::Running;
         app.draft = Some("Draft arrives now.".into());
         let display = screen(&app, 24, 8)?;
@@ -545,7 +651,7 @@ mod tests {
 
     #[test]
     fn picker_shows_selected_session_and_quit_restores_composer() -> io::Result<()> {
-        let mut app = App::new(None);
+        let mut app = App::new(None, crate::ui::Ui::default());
         app.session = Some("main".into());
         app.picker = Some(Picker {
             sessions: vec!["main".into()],
@@ -560,7 +666,7 @@ mod tests {
 
     #[test]
     fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
-        let mut app = App::new(None);
+        let mut app = App::new(None, crate::ui::Ui::default());
         app.edits.update(vec![rexy_protocol::EditSummary {
             id: 5,
             path: "sample.txt".into(),
@@ -585,7 +691,7 @@ mod tests {
 
     #[test]
     fn command_review_shows_separate_arguments_and_decision_controls() -> io::Result<()> {
-        let mut app = App::new(None);
+        let mut app = App::new(None, crate::ui::Ui::default());
         app.commands.open();
         app.commands.update(vec![rexy_protocol::CommandSummary {
             id: 17,
@@ -607,7 +713,7 @@ mod tests {
     #[test]
     fn workspace_view_wraps_sandbox_reason_on_a_narrow_terminal() -> io::Result<()> {
         let reason = "Bubblewrap cannot create an isolated user namespace.".to_owned();
-        let mut app = App::new(None);
+        let mut app = App::new(None, crate::ui::Ui::default());
         app.show_workspace = true;
         app.info = Some(rexy_protocol::ServerInfo {
             version: rexy_protocol::VERSION,
