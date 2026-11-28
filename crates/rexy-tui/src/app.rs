@@ -1,5 +1,5 @@
 use crate::{
-    actions::{self, Action, Palette},
+    actions::{self, Action, Palette, Priority},
     commands::{Action as CommandAction, CommandPanel},
     composer::Composer,
     connection::{Connection, Notice},
@@ -124,7 +124,7 @@ impl Picker {
             draft.insert(&input);
         } else {
             actions::filter_text(&mut self.query, text, 160);
-            self.position = 1;
+            self.position = 0;
         }
     }
 }
@@ -441,7 +441,9 @@ impl App {
                 item.title = title.map(str::to_owned);
             }
             picker.rename = None;
-            picker.position = picker.position.min(picker.matches().len().max(1));
+            picker.position = picker
+                .position
+                .min(picker.matches().len().saturating_sub(1));
         }
         self.error = None;
     }
@@ -609,7 +611,7 @@ impl App {
         let position = sessions
             .iter()
             .position(|item| Some(&item.session) == self.session.as_ref())
-            .map_or(0, |position| position + 1);
+            .unwrap_or_default();
         self.picker = Some(Picker {
             sessions,
             position,
@@ -914,6 +916,7 @@ impl App {
         } else if self.palette.is_some() {
             if key.code == KeyCode::Char('p') && key.modifiers.contains(KeyModifiers::CONTROL) {
                 self.palette = None;
+                self.refresh_slash();
             } else if !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -1039,8 +1042,13 @@ impl App {
         match key {
             KeyCode::Char('p') => {
                 self.slash = None;
-                self.palette = Some(Palette::default());
+                self.palette = Some(Palette {
+                    priority: self.palette_priority(),
+                    ..Palette::default()
+                });
             }
+            KeyCode::Char('l') => self.show_models(connection)?,
+            KeyCode::Char('n') => self.new_session(connection)?,
             KeyCode::Char('s') => {
                 self.run_builtin("sessions", "", connection)?;
             }
@@ -1086,15 +1094,42 @@ impl App {
         Ok(())
     }
 
+    fn palette_priority(&self) -> Priority {
+        if self.commands.pending() != 0 {
+            Priority::Commands
+        } else if self.edits.pending() {
+            Priority::Edits
+        } else if matches!(self.phase, Phase::Paused | Phase::Stopped(_)) {
+            Priority::Resume
+        } else if matches!(self.phase, Phase::Queued | Phase::Running) {
+            Priority::Pause
+        } else {
+            Priority::Regular
+        }
+    }
+
+    pub(crate) fn command_entries(&self, priority: Priority) -> Vec<actions::Entry> {
+        let mut entries = self.ui.entries();
+        priority.order(&mut entries);
+        entries
+    }
+
     fn palette_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
-        let entries = self.ui.entries();
+        let Some(priority) = self.palette.as_ref().map(|palette| palette.priority) else {
+            return Ok(());
+        };
+        let entries = self.command_entries(priority);
         let Some(palette) = &mut self.palette else {
             return Ok(());
         };
         match key {
-            KeyCode::Esc => self.palette = None,
+            KeyCode::Esc => {
+                self.palette = None;
+                self.refresh_slash();
+            }
             KeyCode::Enter => {
-                let Some(entry) = palette.matches(&entries).nth(palette.position) else {
+                let choices = palette.matches(&entries);
+                let Some(entry) = choices.get(palette.position).copied() else {
                     return Ok(());
                 };
                 let palette = self.palette.take();
@@ -1141,7 +1176,7 @@ impl App {
         else {
             return Ok(false);
         };
-        let entries = self.ui.entries();
+        let entries = self.command_entries(Priority::Regular);
         let matches = actions::slash_matches(prefix, &entries);
         let handled = match key {
             KeyCode::Esc => {
@@ -1391,6 +1426,17 @@ impl App {
         });
     }
 
+    fn new_session(&mut self, connection: &Connection) -> io::Result<()> {
+        if self.unanswered.contains(&Unanswered::Send)
+            || self.unanswered.contains(&Unanswered::Open)
+        {
+            return Ok(());
+        }
+        self.picker = None;
+        self.return_palette = None;
+        self.open(format!("session-{}", identifier(5)?), connection)
+    }
+
     fn picker_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         let Some(picker) = &mut self.picker else {
             return Ok(());
@@ -1428,45 +1474,44 @@ impl App {
             }
             return Ok(());
         }
-        let selected = picker
-            .position
-            .checked_sub(1)
-            .and_then(|index| picker.matches().get(index).copied());
+        let selected = picker.matches().get(picker.position).copied();
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if key.code == KeyCode::Char('e') {
-                if let Some(item) = selected {
-                    let text = item.title.clone().unwrap_or_default();
-                    picker.rename = Some((
-                        item.session.clone(),
-                        Composer {
-                            cursor: text.len(),
-                            text,
-                        },
-                    ));
+            match key.code {
+                KeyCode::Char('n') => self.new_session(connection)?,
+                KeyCode::Char('e') => {
+                    if let Some(item) = selected {
+                        let text = item.title.clone().unwrap_or_default();
+                        picker.rename = Some((
+                            item.session.clone(),
+                            Composer {
+                                cursor: text.len(),
+                                text,
+                            },
+                        ));
+                    }
                 }
+                _ => {}
             }
             return Ok(());
         }
         match key.code {
             KeyCode::Up => picker.position = picker.position.saturating_sub(1),
             KeyCode::Down => {
-                picker.position = (picker.position + 1).min(picker.matches().len().max(1));
+                picker.position =
+                    (picker.position + 1).min(picker.matches().len().saturating_sub(1));
             }
             KeyCode::Esc => self.picker = None,
             KeyCode::Backspace => {
                 picker.query.pop();
-                picker.position =
-                    usize::from(!picker.query.is_empty() || !picker.matches().is_empty());
+                picker.position = 0;
             }
             KeyCode::Enter => {
-                let session = if picker.position == 0 {
-                    format!("session-{}", identifier(5)?)
-                } else if let Some(item) = selected {
-                    item.session.clone()
-                } else {
+                let Some(item) = selected else {
                     return Ok(());
                 };
+                let session = item.session.clone();
                 self.picker = None;
+                self.return_palette = None;
                 if self.session.as_ref() != Some(&session) {
                     self.open(session, connection)?;
                 }

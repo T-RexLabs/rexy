@@ -37,11 +37,21 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         || app.models.is_some()
         || app.picker.is_some()
         || app.references.is_some();
-    let status_rows = 2 + u16::from(!dialog && feedback(app).is_some());
+    let compact_dialog =
+        area.width < 60 && (app.palette.is_some() || app.models.is_some() || app.picker.is_some());
+    let status_rows = if compact_dialog {
+        0
+    } else {
+        2 + u16::from(!dialog && feedback(app).is_some())
+    };
     let [header, body, composer, status] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
-        Constraint::Length(if auxiliary { 0 } else { editor_rows + 1 }),
+        Constraint::Length(if auxiliary || compact_dialog {
+            0
+        } else {
+            editor_rows + 1
+        }),
         Constraint::Length(status_rows),
     ])
     .areas(area);
@@ -65,12 +75,22 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else if let Some(result) = &app.result {
         result_view(frame, result, body);
     } else {
-        match &app.ui.panel {
-            Some(panel) => panel_view(frame, app, panel, body),
-            None => transcript_view(frame, app, body),
-        }
         let focused = !dialog && app.phase != Phase::Disconnected;
-        editor.draw(frame, composer, editor_rows, focused);
+        if !compact_dialog {
+            match &app.ui.panel {
+                Some(panel) => panel_view(frame, app, panel, body),
+                None => transcript_view(frame, app, body),
+            }
+            editor.draw(frame, composer, editor_rows, focused);
+            if dialog && app.references.is_none() {
+                frame
+                    .buffer_mut()
+                    .set_style(body, Style::new().add_modifier(Modifier::DIM));
+                frame
+                    .buffer_mut()
+                    .set_style(composer, Style::new().add_modifier(Modifier::DIM));
+            }
+        }
         if let Some(palette) = &app.palette {
             palette_view(frame, app, palette, body);
         } else if let Some(picker) = &app.models {
@@ -117,24 +137,29 @@ pub(crate) fn section(frame: &mut Frame, area: Rect, title: &str) -> Rect {
 }
 
 fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, body: Rect) {
-    let entries = app.ui.entries();
-    let matches: Vec<_> = palette.matches(&entries).collect();
-    let area = menu_area(body, matches.len().clamp(3, 8) + 4, 72, false);
-    let rows = usize::from(area.height.saturating_sub(4));
+    let entries = app.command_entries(palette.priority);
+    let matches = palette.matches(&entries);
+    let area = menu_area(body, matches.len().clamp(3, 8) + 5, 72, false);
+    let rows = usize::from(area.height.saturating_sub(5));
     let mut lines = menu_entries(
         matches.iter().map(|entry| {
-            let key = entry.shortcut.as_deref().unwrap_or(&entry.name);
-            (entry.title.clone(), format!("{} · {key}", entry.group))
+            let shortcut = entry
+                .shortcut
+                .clone()
+                .unwrap_or_else(|| format!("/{}", entry.name));
+            (entry.title.clone(), shortcut)
         }),
         palette.position,
         rows,
         usize::from(area.width.saturating_sub(2)),
     );
-    if lines.is_empty() {
+    let selected = matches.get(palette.position).copied();
+    if let Some(entry) = selected {
+        lines.push(Line::styled(single_line(&entry.description), muted()));
+    } else {
         lines.push(Line::styled("No matching commands", muted()));
     }
-    let action = action_hint(matches.get(palette.position).copied());
-    let hint = list_hint(matches.len(), palette.position, rows, action);
+    let hint = list_hint(matches.len(), palette.position, rows, action_hint(selected));
     search_menu(
         frame,
         area,
@@ -150,7 +175,7 @@ fn slash_view(frame: &mut Frame, app: &App, body: Rect) {
     else {
         return;
     };
-    let entries = app.ui.entries();
+    let entries = app.command_entries(actions::Priority::Regular);
     let matches = actions::slash_matches(prefix, &entries);
     let area = menu_area(body, matches.len().clamp(1, 5) + 1, 74, true);
     let rows = usize::from(area.height.saturating_sub(1));
@@ -531,10 +556,16 @@ fn header_view(frame: &mut Frame, app: &App, area: Rect) {
             })
         })
         .unwrap_or("Untitled session");
-    let project = project.map_or_else(String::new, |name| format!("  ·  {}", clean(name)));
-    let label = trim_menu_text(
-        &format!("{}{}", clean(title), project),
-        usize::from(area.width.saturating_sub(6)),
+    let columns = usize::from(area.width.saturating_sub(6));
+    let project = project.map_or_else(String::new, |name| {
+        format!(
+            "  ·  {}",
+            trim_menu_text(&single_line(name), (columns / 3).min(24))
+        )
+    });
+    let label = format!(
+        "{}{project}",
+        trim_menu_text(&single_line(title), columns.saturating_sub(project.width()))
     );
     let line = Line::from(vec![Span::styled("Rexy  ", accent()), Span::raw(label)]);
     frame.render_widget(Paragraph::new(line), area);
@@ -733,7 +764,7 @@ fn workspace_label(path: &str) -> Cow<'_, str> {
 
 fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, body: Rect) {
     let matches = picker.matches();
-    let area = menu_area(body, matches.len().clamp(2, 8) + 5, 76, false);
+    let area = menu_area(body, matches.len().clamp(2, 6) * 2 + 5, 76, false);
     if let Some((_, draft)) = &picker.rename {
         let lines = app
             .error
@@ -759,57 +790,31 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, body: Rect) {
         return;
     }
     let width = usize::from(area.width.saturating_sub(2));
-    let rows = usize::from(area.height.saturating_sub(5));
-    let selected = picker.position.saturating_sub(1);
-    let mut lines = menu_entries(
-        std::iter::once(("+ New session".into(), String::new())),
-        if picker.position == 0 { 0 } else { usize::MAX },
-        1,
-        width,
-    );
-    lines.extend(menu_entries(
-        matches.iter().map(|item| {
-            let title = item
-                .title
-                .as_deref()
-                .or(item.preview.as_deref())
-                .unwrap_or("Untitled session");
-            let mut detail = if app.session.as_ref() == Some(&item.session) {
-                "Open".into()
-            } else if let Some(at) = item.activity_ms {
-                relative_activity(at)
-            } else {
-                String::new()
-            };
-            for tag in &item.tags {
-                detail.push_str(" #");
-                detail.push_str(tag);
-            }
-            if let Some(preview) = item.preview.as_ref().filter(|_| item.title.is_some()) {
-                if !detail.is_empty() {
-                    detail.push_str(" · ");
-                }
-                detail.push_str(preview);
-            }
-            (title.to_owned(), detail.trim().to_owned())
-        }),
-        if picker.position == 0 {
-            usize::MAX
-        } else {
-            selected
-        },
-        rows,
-        width,
-    ));
-    if matches.is_empty() {
-        lines.push(Line::styled("  No matching sessions", muted()));
+    let rows = usize::from(area.height.saturating_sub(5)) / 2;
+    let offset = (picker.position + 1).saturating_sub(rows);
+    let mut lines = vec![Line::styled("Ctrl+N  New session", accent())];
+    for (index, item) in matches.iter().enumerate().skip(offset).take(rows) {
+        lines.extend(session_row(
+            item,
+            app.session.as_deref(),
+            width,
+            index == picker.position,
+        ));
     }
-    let action = if picker.position == 0 {
-        "Enter New"
+    if matches.is_empty() {
+        let message = if picker.query.is_empty() {
+            "No saved sessions"
+        } else {
+            "No matching sessions"
+        };
+        lines.push(Line::styled(message, muted()));
+    }
+    let action = if matches.is_empty() {
+        ""
     } else {
         "Enter Open  Ctrl+E Rename"
     };
-    let hint = list_hint(matches.len(), selected, rows, action);
+    let hint = list_hint(matches.len(), picker.position, rows, action);
     search_menu(
         frame,
         area,
@@ -818,6 +823,57 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, body: Rect) {
         lines,
         &hint,
     );
+}
+
+fn session_row(
+    item: &rexy_protocol::SessionSummary,
+    current: Option<&str>,
+    width: usize,
+    focused: bool,
+) -> [Line<'static>; 2] {
+    let title = item
+        .title
+        .as_deref()
+        .or(item.preview.as_deref())
+        .unwrap_or("Untitled session");
+    let active = current == Some(&item.session);
+    let mut context = if active {
+        vec!["Open".to_owned()]
+    } else {
+        Vec::new()
+    };
+    if let Some(time) = item.activity_ms {
+        context.push(relative_activity(time));
+    }
+    context.extend(item.tags.iter().map(|tag| format!("#{tag}")));
+    if let Some(preview) = item.preview.as_ref().filter(|_| item.title.is_some()) {
+        context.push(single_line(preview));
+    }
+    let detail = if context.is_empty() {
+        "Empty session".into()
+    } else {
+        context.join(" · ")
+    };
+    let title = trim_menu_text(&single_line(title), width.saturating_sub(2));
+    let detail = trim_menu_text(&detail, width.saturating_sub(2));
+    let marker = if focused { "› " } else { "  " };
+    let row = |marker, text: String, style| {
+        let padding = " ".repeat(width.saturating_sub(text.width() + 2));
+        let line = Line::from(vec![
+            Span::styled(marker, accent()),
+            Span::styled(text, style),
+            Span::raw(padding),
+        ]);
+        if focused {
+            line.style(Style::new().bg(SELECTION_BG))
+        } else {
+            line
+        }
+    };
+    [
+        row(marker, title, Style::new().add_modifier(Modifier::BOLD)),
+        row("  ", detail, muted()),
+    ]
 }
 
 fn relative_activity(at_ms: i64) -> String {
@@ -950,9 +1006,9 @@ fn footer(frame: &mut Frame, app: &App, area: Rect, dialog: bool) {
     } else if matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing) {
         "Ctrl+C Pause  Ctrl+P Commands"
     } else if area.width < 58 {
-        "Ctrl+P Commands  Ctrl+S Sessions"
+        "Ctrl+P Menu  Ctrl+S Sessions  Ctrl+L Model"
     } else {
-        "Ctrl+P Commands  Ctrl+S Sessions  Ctrl+Q Quit"
+        "Enter Send  Ctrl+L Model  Ctrl+S Sessions  Ctrl+P Commands"
     };
     frame.render_widget(Paragraph::new(shortcuts).style(muted()), hints);
     if let Some((text, style)) = feedback(app) {
@@ -1116,7 +1172,7 @@ mod tests {
         let display = screen(&app, 44, 13)?;
         assert!(display.contains("This is the latest reply."), "{display}");
         assert!(display.contains("Message"));
-        assert!(display.contains("Ctrl+P Commands"));
+        assert!(display.contains("Ctrl+P Menu"));
         Ok(())
     }
 
@@ -1141,9 +1197,9 @@ mod tests {
         app.slash = None;
         app.palette = Some(Palette {
             query: "memory".into(),
-            position: 0,
+            ..Palette::default()
         });
-        let palette = screen(&app, 48, 22)?;
+        let palette = screen(&app, 100, 22)?;
         assert!(palette.contains("Search memory"), "{palette}");
         assert!(
             palette.contains("Reply still visible") && palette.contains("›  /mod"),
@@ -1188,6 +1244,34 @@ mod tests {
             );
             assert_eq!(display.matches("Pending question").count(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_session_picker_shows_a_full_title_without_mixing_transcript() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.session = Some("active".into());
+        app.composer.insert("Private unsent draft");
+        app.picker = Some(Picker {
+            sessions: vec![rexy_protocol::SessionSummary {
+                session: "active".into(),
+                title: Some("Review release notes with the team".into()),
+                preview: Some("First prompt preview".into()),
+                activity_ms: None,
+                tags: Vec::new(),
+            }],
+            ..Picker::default()
+        });
+        let narrow = screen(&app, 48, 20)?;
+        assert!(
+            narrow.contains("Review release notes with the team"),
+            "{narrow}"
+        );
+        assert!(narrow.contains("Open · First prompt preview"), "{narrow}");
+        assert!(narrow.contains("Ctrl+N  New session"));
+        assert!(!narrow.contains("Private unsent draft"));
+        app.picker = None;
+        assert!(screen(&app, 48, 20)?.contains("Private unsent draft"));
         Ok(())
     }
 
@@ -1247,7 +1331,7 @@ mod tests {
                 preview: None,
                 activity_ms: None,
             }],
-            position: 1,
+            position: 0,
             ..Picker::default()
         });
         let display = screen(&app, 64, 16)?;

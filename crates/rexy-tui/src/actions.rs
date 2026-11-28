@@ -183,7 +183,7 @@ pub(crate) struct Entry {
 impl From<&Builtin> for Entry {
     fn from(builtin: &Builtin) -> Self {
         let (title, group, shortcut) = match builtin.action {
-            Action::Models => ("Switch model", "Session", None),
+            Action::Models => ("Switch model", "Session", Some("Ctrl+L")),
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
             Pause => ("Pause response", "Session", Some("Ctrl+C")),
             Resume => ("Resume response", "Session", Some("Ctrl+R")),
@@ -216,8 +216,38 @@ impl From<&Builtin> for Entry {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Priority {
+    #[default]
+    Regular,
+    Pause,
+    Resume,
+    Commands,
+    Edits,
+}
+
+impl Priority {
+    pub(crate) fn order(self, entries: &mut [Entry]) {
+        let suggested = match self {
+            Self::Regular => "",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Commands => "commands",
+            Self::Edits => "edits",
+        };
+        entries.sort_by_key(|entry| match entry.name.as_str() {
+            name if name == suggested => 0,
+            "models" | "sessions" => 1,
+            "workspace" | "extensions" | "memory" => 2,
+            "pause" | "resume" => 4,
+            _ => 3,
+        });
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Palette {
+    pub(crate) priority: Priority,
     pub(crate) query: String,
     pub(crate) position: usize,
 }
@@ -250,25 +280,50 @@ pub(crate) fn filter_text(target: &mut String, text: &str, limit: usize) {
 }
 
 impl Palette {
-    pub(crate) fn matches<'a>(&self, entries: &'a [Entry]) -> impl Iterator<Item = &'a Entry> {
-        let query = self
-            .query
-            .trim()
-            .trim_start_matches('/')
-            .to_ascii_lowercase();
-        entries.iter().filter(move |entry| {
-            entry.name.contains(&query)
-                || entry.title.to_ascii_lowercase().contains(&query)
-                || entry.description.to_ascii_lowercase().contains(&query)
-                || entry.group.to_ascii_lowercase().contains(&query)
-        })
+    pub(crate) fn matches<'a>(&self, entries: &'a [Entry]) -> Vec<&'a Entry> {
+        let query = self.query.trim().trim_start_matches('/').to_lowercase();
+        if query.is_empty() {
+            return entries.iter().collect();
+        }
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let mut matches: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| {
+                let title = entry.title.to_lowercase();
+                let rank = if entry.name == query || title == query {
+                    0
+                } else if entry.name.starts_with(&query) || title.starts_with(&query) {
+                    1
+                } else if terms
+                    .iter()
+                    .all(|term| title.contains(term) || entry.name.contains(term))
+                {
+                    2
+                } else {
+                    let description = entry.description.to_lowercase();
+                    let group = entry.group.to_lowercase();
+                    if !terms.iter().all(|term| {
+                        title.contains(term)
+                            || entry.name.contains(term)
+                            || description.contains(term)
+                            || group.contains(term)
+                    }) {
+                        return None;
+                    }
+                    3
+                };
+                Some((rank, entry))
+            })
+            .collect();
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, entry)| entry).collect()
     }
 
     pub(crate) fn key(&mut self, key: KeyCode, entries: &[Entry]) {
         match key {
             KeyCode::Up => self.position = self.position.saturating_sub(1),
             KeyCode::Down => {
-                let last = self.matches(entries).count().saturating_sub(1);
+                let last = self.matches(entries).len().saturating_sub(1);
                 self.position = (self.position + 1).min(last);
             }
             KeyCode::Backspace => {
@@ -317,5 +372,36 @@ impl Builtin {
             }
             _ => Err(usage()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_prioritizes_the_current_task_and_exact_search_matches() {
+        let mut entries: Vec<_> = BUILTINS.iter().map(Entry::from).collect();
+        Priority::Regular.order(&mut entries);
+        assert_eq!(
+            entries.first().map(|entry| entry.name.as_str()),
+            Some("models")
+        );
+        Priority::Resume.order(&mut entries);
+        assert_eq!(
+            entries.first().map(|entry| entry.name.as_str()),
+            Some("resume")
+        );
+        let palette = Palette {
+            query: "switch model".into(),
+            ..Palette::default()
+        };
+        assert_eq!(
+            palette
+                .matches(&entries)
+                .first()
+                .map(|entry| entry.name.as_str()),
+            Some("models")
+        );
     }
 }

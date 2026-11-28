@@ -87,6 +87,8 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Page Up or Page Down | Scroll the transcript. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
 | Ctrl+P | Open or close the searchable command palette. |
+| Ctrl+L | Open the model picker. |
+| Ctrl+N | Start a new session. Use it from the composer or session picker. |
 | Tab | Fill in the selected slash command. |
 | Ctrl+S | Search and open sessions in the current workspace. Use Ctrl+E in the picker to rename the highlighted session. |
 | F1 | Show the workspace, model, and sandbox status. |
