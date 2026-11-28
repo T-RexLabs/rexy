@@ -10,6 +10,22 @@ Run `make tui`. When Rexy needs a model, it opens a setup screen.
 
 Rexy saves the provider choice in `provider.json` next to the user `init.lua`. A conversation defined in Lua takes precedence. If an existing configuration needs repair, follow the message on the setup screen and press Ctrl+R after saving the correction.
 
+## Install and uninstall
+
+Run these commands from the repository root.
+
+```sh
+make install
+rexy --offline
+make uninstall
+```
+
+The default install directory is `~/.local/bin`. Include it in your `PATH` to run `rexy` by name. The client locates `rexy-server` beside its own executable.
+
+Set `PREFIX` to change the installation prefix, or set `BINDIR` to choose the executable directory directly. Use the same values for install and uninstall. For a staged installation, set `DESTDIR` to the staging root.
+
+The install and uninstall targets manage the two executables. Follow the [native sandbox setup](#native-sandbox) and [file verification setup](#verify-workspace-files) to enable those features. For an installed server on macOS or Windows, set the platform's sandbox directory variable to the absolute path of the built runner.
+
 ## Try Rexy locally
 
 Run `make tui-smoke` from the repository root on macOS or Linux. It builds Rexy and opens a fresh offline session with `sample.txt` in a temporary workspace. Press Ctrl+Q to quit and remove the test files and session history.
