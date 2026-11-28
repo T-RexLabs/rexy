@@ -67,6 +67,8 @@ Use `anthropic` with `ANTHROPIC_API_KEY`, or `openai` with `OPENAI_API_KEY`. Set
 
 Pass `--workspace-config` to explicitly load the project's `.rexy/config.lua`. A project can replace `conversation` or `instructions` from the user configuration. Rexy records the adapter, model, endpoint, and instruction identity with each request. Keep the previous settings available if a saved request must resume. The settings interpreter has no filesystem, network, or environment access.
 
+Rexy allows 48 tool calls per run by default. Add `worker = { tool_calls = 24 }` to your Lua settings to set a different positive limit. The separate model-call, token, and time limits also apply. If a run reaches its tool-call limit, press Ctrl+R to continue the saved work with a new allowance.
+
 Add `triage = { provider = "openai", model = "your-decision-model", mode = "decisions" }` as a separate field to classify user messages with the Decisions API. Use `mode = "structured"` to select a conversation model on either provider for that role. Rexy saves the classifier selection and result and uses the classification as advice for the conversation model.
 
 ### Use your ChatGPT plan

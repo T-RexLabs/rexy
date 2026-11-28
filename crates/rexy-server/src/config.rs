@@ -63,6 +63,7 @@ pub(crate) struct Config {
     pub(crate) workspace: Workspace,
     pub(crate) info: ServerInfo,
     pub(crate) run_budget_ms: Option<u32>,
+    pub(crate) tool_calls: u32,
     pub(crate) provider: Box<dyn Provider + Send>,
     pub(crate) model_profile: Option<ModelProfile>,
     pub(crate) triage: Option<Classifier>,
@@ -98,6 +99,7 @@ impl Args {
             .memory()
             .map_err(|error| Issue::repair(error.as_ref()))?;
         let extension_settings = settings.extensions();
+        let tool_calls = settings.tool_calls();
         let (provider, triage, model_profile): (Box<dyn Provider + Send>, _, _) = if self.offline {
             (
                 Box::new(Offline(Duration::from_millis(
@@ -165,6 +167,7 @@ impl Args {
             workspace: Workspace::open(&workspace)?,
             info,
             run_budget_ms: self.offline_run_budget_ms,
+            tool_calls,
             provider,
             model_profile,
             triage,

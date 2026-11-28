@@ -108,7 +108,7 @@ fn serve_workspace(
     let shares = shares::Shares::open(&config.shares_path)?;
     let memory_scope = config.memory_scope;
     let worker_scope = memory_scope.clone();
-    let worker = worker_for(config.run_budget_ms)?;
+    let worker = worker_for(config.run_budget_ms, config.tool_calls)?;
     let models = models::State::new(config.provider.selection(), config.model_profile);
     let mut providers = models::Pool::new(models.clone(), config.provider);
     let mut triage = config.triage;
@@ -292,8 +292,9 @@ fn stop_workers(
     Ok(())
 }
 
-fn worker_for(run_budget_ms: Option<u32>) -> Result<Worker, Failure> {
+fn worker_for(run_budget_ms: Option<u32>, tool_calls: u32) -> Result<Worker, Failure> {
     let mut limits = Limits {
+        tool_calls,
         context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
         ..Limits::default()
     };

@@ -436,20 +436,9 @@ fn write_provider_reply(
     if provider == "openai" {
         assert!(headers.starts_with("post /v1/chat/completions "));
         assert!(headers.contains("authorization: bearer fixture-key"));
-        let common =
-            |choices, usage| json!({"id":"fixture","model":model,"choices":choices,"usage":usage});
-        for event in [
-            common(json!([{"index":0,"delta":{"content":text}}]), Value::Null),
-            common(
-                json!([{"index":0,"delta":{},"finish_reason":"stop"}]),
-                Value::Null,
-            ),
-            common(json!([]), json!({"prompt_tokens":1,"completion_tokens":1})),
-        ] {
-            writeln!(events, "data: {event}\n")?;
-        }
-        events.push_str("data: [DONE]\n\n");
-    } else {
+        return write_openai_stream(connection, model, &text);
+    }
+    {
         assert!(headers.starts_with("post /v1/messages "));
         assert!(headers.contains("x-api-key: fixture-key"));
         assert!(headers.contains("anthropic-version: 2023-06-01"));
@@ -474,6 +463,25 @@ fn write_provider_reply(
             writeln!(events, "data: {event}\n")?;
         }
     }
+    write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}", events.len())?;
+    Ok(())
+}
+
+fn write_openai_stream(mut connection: TcpStream, model: &str, text: &str) -> Result<(), Failure> {
+    let mut events = String::new();
+    let common =
+        |choices, usage| json!({"id":"fixture","model":model,"choices":choices,"usage":usage});
+    for event in [
+        common(json!([{"index":0,"delta":{"content":text}}]), Value::Null),
+        common(
+            json!([{"index":0,"delta":{},"finish_reason":"stop"}]),
+            Value::Null,
+        ),
+        common(json!([]), json!({"prompt_tokens":1,"completion_tokens":1})),
+    ] {
+        writeln!(events, "data: {event}\n")?;
+    }
+    events.push_str("data: [DONE]\n\n");
     write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}", events.len())?;
     Ok(())
 }
@@ -817,5 +825,89 @@ fn wait_for_trial_slot(call: &mut Call, start: &Value) -> Result<Value, Failure>
             }
             result => return result,
         }
+    }
+}
+
+#[test]
+fn tool_budget_handles_large_batches_and_resumes_from_an_explicit_limit() -> Result<(), Failure> {
+    exercise_tool_budget(None, 13)?;
+    exercise_tool_budget(Some(2), 3)
+}
+
+fn exercise_tool_budget(limit: Option<usize>, requested: usize) -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("note.txt"), "fixture")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    let mut lua = settings("openai", "chat/completions", listener.local_addr()?.port());
+    if let Some(limit) = limit {
+        assert_eq!(lua.pop(), Some('}'));
+        write!(lua, ", worker = {{ tool_calls = {limit} }} }}")?;
+    }
+    fs::write(&config, lua)?;
+    let server = thread::spawn(move || -> Result<(), Failure> {
+        let (connection, _, _) = read_provider_request(&listener)?;
+        let proposals =
+            vec![json!({"name": "workspace.read", "arguments": {"path": "note.txt"}}); requested];
+        let content = json!({"finish":"turn_tools","calls":proposals});
+        write_openai_stream(connection, "openai-fixture", &content.to_string())?;
+        reply(&listener, "openai")
+    });
+    let (_rexy, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"Read the fixture."}),
+    )?;
+    let mut cursor = 0;
+    if let Some(limit) = limit {
+        let reads = wait_for_tool_batch(&mut call, &mut cursor, "suspended")?;
+        assert_eq!(reads, limit);
+        assert_eq!(
+            call("session.resume", json!({"session":"shared"}))?["accepted"],
+            true
+        );
+    }
+    let reads = wait_for_tool_batch(&mut call, &mut cursor, "assistant")?;
+    assert_eq!(reads, requested - limit.unwrap_or_default());
+    server
+        .join()
+        .map_err(|_| "Tool budget fixture worker failed")??;
+    Ok(())
+}
+
+fn wait_for_tool_batch(
+    call: &mut Call,
+    cursor: &mut i64,
+    terminal_event: &str,
+) -> Result<usize, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut reads = 0;
+    loop {
+        let page = call(
+            "session.events",
+            json!({"session":"shared","after":*cursor}),
+        )?;
+        *cursor = page["through"].as_i64().ok_or("Missing history cursor")?;
+        for event in page["events"].as_array().ok_or("Missing events")? {
+            if event["kind"] == "tool" && event["outcome"] == "succeeded" {
+                reads += 1;
+            }
+            if event["kind"] == terminal_event {
+                if terminal_event == "suspended" {
+                    assert_eq!(event["reason"], "tool_call_limit");
+                }
+                return Ok(reads);
+            }
+            if event["kind"] == "suspended" {
+                return Err(format!("Unexpected worker stop: {event}").into());
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Missing {terminal_event} event").into());
+        }
+        thread::sleep(Duration::from_millis(20));
     }
 }

@@ -5,6 +5,7 @@ use std::{
     env,
     fs::File,
     io::{self, Read},
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
@@ -18,6 +19,13 @@ pub(super) struct Settings {
     triage: Option<TriageSettings>,
     memory: Option<MemoryPolicy>,
     extensions: Option<crate::extensions::Settings>,
+    worker: Option<WorkerSettings>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerSettings {
+    tool_calls: NonZeroU32,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -105,6 +113,9 @@ impl Settings {
             if project.memory.is_some() {
                 settings.memory = project.memory;
             }
+            if project.worker.is_some() {
+                settings.worker = project.worker;
+            }
             if project.extensions.is_some() {
                 settings.extensions = project.extensions;
             }
@@ -117,6 +128,12 @@ impl Settings {
             }
         }
         Ok(settings)
+    }
+
+    pub(super) fn tool_calls(&self) -> u32 {
+        self.worker
+            .as_ref()
+            .map_or(48, |worker| worker.tool_calls.get())
     }
 
     pub(super) fn has_conversation(&self) -> bool {
