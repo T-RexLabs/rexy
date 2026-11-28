@@ -189,7 +189,34 @@ impl Worker {
         finalizer: Option<&'run mut dyn Finalizer>,
         stopping: &'run dyn Fn() -> bool,
     ) -> Result<Outcome, Error> {
-        if stopping() {
+        self.run_next_observed(
+            store,
+            provider,
+            gateway,
+            clock,
+            RunOptions {
+                finalizer,
+                stopping,
+                on_draft: None,
+            },
+        )
+    }
+
+    /// Runs a session and reports draft replies from providers that stream.
+    ///
+    /// The draft callback receives the session, input sequence, and latest text.
+    /// An absent value clears the draft when the model call settles.
+    /// # Errors
+    /// Returns an error if execution or suspension could not be recorded.
+    pub fn run_next_observed<'run>(
+        &self,
+        store: &'run mut Store,
+        provider: &'run mut dyn Provider,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        options: RunOptions<'run>,
+    ) -> Result<Outcome, Error> {
+        if (options.stopping)() {
             return Ok(Outcome::Idle);
         }
         let now = clock();
@@ -200,7 +227,7 @@ impl Worker {
         let Some(lease) = store.claim_next(now, duration + 5_000)? else {
             return Ok(Outcome::Idle);
         };
-        if !stopping() && !store.worker_pause_requested(lease.session())? {
+        if !(options.stopping)() && !store.worker_pause_requested(lease.session())? {
             gateway.recover_before(store, &lease, clock, Some(deadline))?;
             gateway.recover_turn_tools(store, &lease, clock, deadline)?;
         }
@@ -209,9 +236,10 @@ impl Worker {
             lease,
             provider,
             gateway,
-            finalizer,
+            finalizer: options.finalizer,
             clock,
-            stopping,
+            stopping: options.stopping,
+            on_draft: options.on_draft,
             deadline,
             limits: self.limits,
             turns_left: self.limits.model_calls,
@@ -222,6 +250,19 @@ impl Worker {
     }
 }
 
+/// Optional host controls for one worker activation.
+pub struct RunOptions<'run> {
+    /// A trusted host finalizer for settled goals.
+    pub finalizer: Option<&'run mut dyn Finalizer>,
+    /// Signals broker shutdown at model and tool boundaries.
+    pub stopping: &'run dyn Fn() -> bool,
+    /// Receives temporary model output keyed by session and model input.
+    pub on_draft: Option<&'run mut DraftObserver<'run>>,
+}
+
+/// Reports or clears the current draft for one model call.
+pub type DraftObserver<'run> = dyn FnMut(&str, i64, Option<&str>) + 'run;
+
 struct Run<'a, 'tool> {
     store: &'a mut Store,
     lease: Lease,
@@ -230,6 +271,7 @@ struct Run<'a, 'tool> {
     finalizer: Option<&'a mut dyn Finalizer>,
     clock: &'a dyn Fn() -> i64,
     stopping: &'a dyn Fn() -> bool,
+    on_draft: Option<&'a mut DraftObserver<'a>>,
     deadline: i64,
     limits: Limits,
     turns_left: u32,
@@ -462,16 +504,31 @@ impl Run<'_, '_> {
     }
 
     fn call_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
+        let result = self.complete_model(input, request);
+        if let Some(observer) = &mut self.on_draft {
+            observer(self.lease.session(), input, None);
+        }
+        result
+    }
+
+    fn complete_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
         let remaining = self.deadline.saturating_sub((self.clock)());
         let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
         if millis == 0 {
             return Ok(Step::Stop("time_limit"));
         }
         self.turns_left -= 1;
-        let response = match self
-            .provider
-            .complete(request, Duration::from_millis(millis))
-        {
+        let timeout = Duration::from_millis(millis);
+        let response = if let Some(observer) = &mut self.on_draft {
+            let session = self.lease.session();
+            self.provider
+                .complete_with_progress(request, timeout, &mut |text| {
+                    observer(session, input, Some(text));
+                })
+        } else {
+            self.provider.complete(request, timeout)
+        };
+        let response = match response {
             Ok(response) => response,
             Err(error) => return Ok(Step::Stop(error.code)),
         };

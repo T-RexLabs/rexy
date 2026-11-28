@@ -18,6 +18,7 @@ pub(crate) struct App {
     pub(crate) info: Option<ServerInfo>,
     pub(crate) session: Option<String>,
     pub(crate) transcript: Vec<Line>,
+    pub(crate) draft: Option<String>,
     pub(crate) composer: Composer,
     pub(crate) phase: Phase,
     pub(crate) error: Option<String>,
@@ -52,6 +53,7 @@ pub(crate) struct Line {
     pub(crate) text: String,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum LineKind {
     User,
     Assistant,
@@ -91,6 +93,7 @@ impl App {
             info: None,
             session: None,
             transcript: Vec::new(),
+            draft: None,
             composer: Composer::default(),
             phase: Phase::Connecting,
             error: None,
@@ -136,6 +139,7 @@ impl App {
                     Call::Events { .. } => {
                         self.unanswered.remove(&Unanswered::History);
                         self.phase = Phase::Disconnected;
+                        self.draft = None;
                     }
                     Call::Open { .. } => {
                         self.unanswered.remove(&Unanswered::Open);
@@ -159,6 +163,7 @@ impl App {
             Notice::Closed(reason) => {
                 self.unanswered.remove(&Unanswered::Send);
                 self.phase = Phase::Disconnected;
+                self.draft = None;
                 self.error = Some(reason);
                 Ok(())
             }
@@ -199,6 +204,7 @@ impl App {
                 self.session = Some(session);
                 self.cursor = 0;
                 self.transcript.clear();
+                self.draft = None;
                 self.commands = CommandPanel::default();
                 self.edits = Edits::default();
                 self.scroll = 0;
@@ -328,6 +334,7 @@ impl App {
         self.cursor = page.through;
         self.paused = page.paused;
         self.replaying = page.more;
+        self.draft = page.draft;
         if page.more {
             self.refresh(connection)?;
         } else if self.paused {

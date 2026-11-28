@@ -133,6 +133,26 @@ impl Provider for Offline {
         request: &model::Request,
         timeout: Duration,
     ) -> Result<model::Response, model::Error> {
+        self.respond(request, timeout, None)
+    }
+
+    fn complete_with_progress(
+        &mut self,
+        request: &model::Request,
+        timeout: Duration,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<model::Response, model::Error> {
+        self.respond(request, timeout, Some(on_draft))
+    }
+}
+
+impl Offline {
+    fn respond(
+        &self,
+        request: &model::Request,
+        timeout: Duration,
+        on_draft: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<model::Response, model::Error> {
         let Some(message) = request
             .messages
             .iter()
@@ -143,7 +163,21 @@ impl Provider for Offline {
                 code: "offline_message_missing",
             });
         };
-        std::thread::sleep(self.0.min(timeout));
+        let content = offline_content(request, message);
+        let until = self.0.min(timeout);
+        let halfway = until / 2;
+        std::thread::sleep(halfway);
+        if let (Some(on_draft), model::Content::Reply { text }) = (on_draft, &content) {
+            if !halfway.is_zero() {
+                let midpoint = text
+                    .char_indices()
+                    .find(|(index, _)| *index >= text.len() / 2);
+                if let Some((index, _)) = midpoint {
+                    on_draft(&text[..index]);
+                }
+            }
+        }
+        std::thread::sleep(until - halfway);
         if self.0 >= timeout {
             return Err(model::Error {
                 code: "offline_timeout",
@@ -159,7 +193,7 @@ impl Provider for Offline {
                     .map_or(message.sequence, |entry| entry.sequence)
             ),
             model: self.selection().model,
-            content: offline_content(request, message),
+            content,
             usage: model::Usage {
                 input_tokens: 0,
                 output_tokens: 0,

@@ -189,6 +189,22 @@ pub trait Provider {
     ///
     /// Returns a credential-free diagnostic on transport or protocol failure.
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error>;
+
+    /// Returns a finalized response and reports available draft reply text.
+    ///
+    /// Each update replaces the previous draft. Providers can complete without
+    /// updates. The caller must use the finalized response for durable work.
+    ///
+    /// # Errors
+    /// Returns a credential-free diagnostic on transport or protocol failure.
+    fn complete_with_progress(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+        _on_draft: &mut dyn FnMut(&str),
+    ) -> Result<Response, Error> {
+        self.complete(request, timeout)
+    }
 }
 
 /// A deterministic provider for offline runs and regression fixtures.

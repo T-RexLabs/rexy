@@ -8,6 +8,8 @@ Build both local executables with `make build`. Start Rexy in the directory you 
 
 Offline mode uses a deterministic provider and separate session storage. To use OpenAI, export `OPENAI_API_KEY` and pass your model with `--model MODEL`. When `REXY_OPENAI_MODEL` is set, `make tui` starts Rexy with that model. Rexy reads its credentials from the server environment.
 
+Rexy shows draft reply text as it arrives. The session history records the final reply after the model call completes.
+
 Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. The TUI starts the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.
 
 | Key | Action |

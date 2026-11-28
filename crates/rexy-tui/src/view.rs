@@ -127,7 +127,7 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
     if body.is_empty() {
         return;
     }
-    if app.transcript.is_empty() {
+    if app.transcript.is_empty() && app.draft.is_none() {
         let (title, detail) = match app.phase {
             Phase::Connecting => ("Opening workspace", ""),
             Phase::Disconnected => ("Server connection closed", "Press Ctrl+Q to exit."),
@@ -154,12 +154,18 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
     let views: Vec<_> = app
         .transcript
         .iter()
-        .map(|entry| {
-            let text = clean(&entry.text);
-            let mut lines = match entry.kind {
+        .map(|entry| (entry.kind, entry.text.as_str()))
+        .chain(
+            app.draft
+                .as_deref()
+                .map(|draft| (LineKind::Assistant, draft)),
+        )
+        .map(|(kind, text)| {
+            let text = clean(text);
+            let mut lines = match kind {
                 LineKind::Tool => vec![Line::styled(text, muted())],
                 LineKind::User | LineKind::Assistant => {
-                    let heading = match entry.kind {
+                    let heading = match kind {
                         LineKind::User => Line::styled("You", accent()),
                         _ => Line::styled("Rexy", Style::new().add_modifier(Modifier::BOLD)),
                     };
@@ -311,12 +317,17 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         } else {
             "Enter Queue message   Ctrl+R Resume   Ctrl+S Sessions   Ctrl+Q Quit"
         }
+    } else if matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing) {
+        match area.width {
+            0..=24 => "Ctrl+C Pause",
+            25..=41 => "Ctrl+C Pause  Ctrl+Q Quit",
+            42..=66 => "Ctrl+C Pause  Ctrl+S Sessions  Ctrl+Q Quit",
+            _ => "Enter Send   Ctrl+C Pause   Ctrl+S Sessions   Ctrl+Q Quit",
+        }
     } else if area.width < 42 {
         "F2 Cmd  F3 Edit  Ctrl+Q Quit"
     } else if short {
         "F1 Info  F2 Commands  F3 Edits Ctrl+Q Quit"
-    } else if matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing) {
-        "Enter Send   Ctrl+C Pause   Ctrl+S Sessions   Ctrl+Q Quit"
     } else {
         "Enter Send   F1 Info   F2 Commands   F3 Edits   Ctrl+S Sessions   Ctrl+Q Quit"
     };
@@ -496,6 +507,18 @@ mod tests {
         assert!(display.contains("This is the latest reply."), "{display}");
         assert!(display.contains("Message"));
         assert!(display.contains("Ctrl+Q Quit"));
+        Ok(())
+    }
+
+    #[test]
+    fn renders_the_draft_and_pause_control_on_a_narrow_terminal() -> io::Result<()> {
+        let mut app = App::new(None);
+        app.phase = Phase::Running;
+        app.draft = Some("Draft arrives now.".into());
+        let display = screen(&app, 24, 8)?;
+        assert!(display.contains("Draft arrives now."), "{display}");
+        assert!(display.contains("Working"), "{display}");
+        assert!(display.contains("Ctrl+C Pause"), "{display}");
         Ok(())
     }
 

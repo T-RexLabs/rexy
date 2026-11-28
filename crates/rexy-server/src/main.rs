@@ -11,7 +11,7 @@ mod workspace_tools;
 use clap::Parser;
 use harness_runtime::{
     gateway::Gateway,
-    worker::{Limits, Outcome, Worker},
+    worker::{Limits, Outcome, RunOptions, Worker},
 };
 use harness_store::Store;
 use std::{
@@ -80,6 +80,8 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let stop = Arc::new(AtomicBool::new(false));
     let command_worker = commands.worker(workspace.clone(), stop.clone())?;
     let worker_stop = stop.clone();
+    let drafts = Arc::new(app::Drafts::default());
+    let worker_drafts = drafts.clone();
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
         .spawn(move || {
@@ -91,13 +93,18 @@ fn run(args: config::Args) -> Result<(), Failure> {
             workspace_tools::register(&mut gateway, &workspace)
                 .map_err(|error| error.to_string())?;
             while !worker_stop.load(Ordering::Relaxed) {
-                match worker.run_next_until(
+                match worker.run_next_observed(
                     &mut worker_store,
                     &mut *provider,
                     &mut gateway,
                     &now_ms,
-                    None,
-                    &|| worker_stop.load(Ordering::Relaxed),
+                    RunOptions {
+                        finalizer: None,
+                        stopping: &|| worker_stop.load(Ordering::Relaxed),
+                        on_draft: Some(&mut |session, input, text| {
+                            worker_drafts.set(session, input, text);
+                        }),
+                    },
                 ) {
                     Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
                     Ok(_) => {}
@@ -109,7 +116,14 @@ fn run(args: config::Args) -> Result<(), Failure> {
             }
             Ok::<(), String>(())
         })?;
-    let mut server = app::Server::new(store, commands, edits, config.info, handle.thread().clone());
+    let mut server = app::Server::new(
+        store,
+        commands,
+        edits,
+        config.info,
+        handle.thread().clone(),
+        drafts,
+    );
     let result = server.serve(
         &mut BufReader::new(io::stdin().lock()),
         &mut BufWriter::new(io::stdout().lock()),

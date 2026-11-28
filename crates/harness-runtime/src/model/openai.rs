@@ -3,6 +3,8 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{io::Read, time::Duration};
 
+mod stream;
+
 const ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 const PROVIDER: &str = "openai-chat-v3";
 const MAX_RESPONSE_BYTES: u64 = 1_048_576;
@@ -80,6 +82,40 @@ impl OpenAi {
         request: &Request,
         timeout: Duration,
     ) -> Result<Response, Error> {
+        let mut bytes = Vec::new();
+        self.send(endpoint, request, timeout, false)?
+            .into_reader()
+            .take(MAX_RESPONSE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error {
+                code: "provider_transport",
+            })?;
+        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err(Error {
+                code: "provider_response_size",
+            });
+        }
+        parse_response(&bytes)
+    }
+
+    fn complete_stream_at(
+        &self,
+        endpoint: &str,
+        request: &Request,
+        timeout: Duration,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<Response, Error> {
+        let response = self.send(endpoint, request, timeout, true)?;
+        stream::read(response.into_reader(), on_draft)
+    }
+
+    fn send(
+        &self,
+        endpoint: &str,
+        request: &Request,
+        timeout: Duration,
+        streaming: bool,
+    ) -> Result<ureq::Response, Error> {
         if request.schema != SCHEMA || request.selection != self.selection() {
             return Err(Error {
                 code: "provider_request_mismatch",
@@ -93,7 +129,7 @@ impl OpenAi {
         } else {
             std::borrow::Cow::Owned(format!("{}\n{}", self.system_prompt, TURN_SYSTEM))
         };
-        let body = json!({
+        let mut body = json!({
             "model": self.model,
             "store": false,
             "messages": [
@@ -103,6 +139,10 @@ impl OpenAi {
             "response_format": {"type": "json_object"},
             "max_completion_tokens": request.max_output_tokens,
         });
+        if streaming {
+            body["stream"] = json!(true);
+            body["stream_options"] = json!({"include_usage": true});
+        }
         let payload = serde_json::to_vec(&body).map_err(|_| Error {
             code: "provider_request_encoding",
         })?;
@@ -133,20 +173,7 @@ impl OpenAi {
                 code: "provider_http_status",
             });
         }
-        let mut bytes = Vec::new();
-        response
-            .into_reader()
-            .take(MAX_RESPONSE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Error {
-                code: "provider_transport",
-            })?;
-        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err(Error {
-                code: "provider_response_size",
-            });
-        }
-        parse_response(&bytes)
+        Ok(response)
     }
 }
 
@@ -160,6 +187,15 @@ impl Provider for OpenAi {
 
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
         self.complete_at(ENDPOINT, request, timeout)
+    }
+
+    fn complete_with_progress(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<Response, Error> {
+        self.complete_stream_at(ENDPOINT, request, timeout, on_draft)
     }
 }
 
@@ -193,6 +229,10 @@ fn parse_response(bytes: &[u8]) -> Result<Response, Error> {
     let record: Completion = serde_json::from_slice(bytes).map_err(|_| Error {
         code: "provider_response_shape",
     })?;
+    finalize(record)
+}
+
+fn finalize(record: Completion) -> Result<Response, Error> {
     let [choice] = record.choices;
     let content = match choice.finish_reason.as_str() {
         "length" => Content::Limit,
@@ -242,34 +282,118 @@ mod tests {
     use std::{
         io::{BufRead, BufReader, Write},
         net::{TcpListener, TcpStream},
+        sync::mpsc,
         thread,
     };
 
-    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    fn accept(listener: &TcpListener) -> TestResult<TcpStream> {
+        listener.set_nonblocking(true)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return Ok(stream),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
 
     #[test]
     fn sends_a_bounded_authenticated_request_to_an_http_fixture() -> TestResult {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
-        let server = thread::spawn(move || -> TestResult {
-            let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            loop {
-                match listener.accept() {
-                    Ok((stream, _)) => return answer_fixture(stream),
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && std::time::Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        });
+        let server = thread::spawn(move || answer_fixture(accept(&listener)?));
 
         let provider = OpenAi::new("configured-model", "fixture-key")?;
-        let request = Request {
+        let request = fixture_request(&provider);
+        let response = provider.complete_at(
+            &format!("http://{address}/v1/chat/completions"),
+            &request,
+            Duration::from_secs(2),
+        );
+        server.join().map_err(|_| "HTTP fixture failed")??;
+        assert_response(&response?);
+        Ok(())
+    }
+
+    #[test]
+    fn reports_text_before_the_http_fixture_finishes() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let (seen, notice) = mpsc::channel();
+        let server = thread::spawn(move || -> TestResult {
+            let mut socket = accept(&listener)?;
+            let request = read_fixture_request(&socket)?;
+            assert_eq!(request["stream"], true);
+            assert_eq!(request["stream_options"]["include_usage"], true);
+            socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )?;
+            let chunk = |choices, usage| {
+                json!({
+                    "id": "chatcmpl-test", "model": "returned-model-revision", "choices": choices, "usage": usage,
+                })
+            };
+            write!(
+                socket,
+                "data: {}\n\n",
+                chunk(
+                    json!([{
+                        "index": 0, "delta": {"content": "{\"finish\":\"reply\",\"text\":\"rea"}
+                    }]),
+                    json!(null)
+                )
+            )?;
+            socket.flush()?;
+            assert_eq!(notice.recv_timeout(Duration::from_secs(2))?, "rea");
+            write!(
+                socket,
+                "data: {}\n\n",
+                chunk(
+                    json!([{
+                        "index": 0, "delta": {"content": "dy\"}"}, "finish_reason": "stop"
+                    }]),
+                    json!(null)
+                )
+            )?;
+            write!(
+                socket,
+                "data: {}\n\ndata: [DONE]\n\n",
+                chunk(
+                    json!([]),
+                    json!({
+                        "prompt_tokens": 15, "completion_tokens": 5,
+                    })
+                )
+            )?;
+            socket.flush()?;
+            Ok(())
+        });
+        let provider = OpenAi::new("configured-model", "fixture-key")?;
+        let response = provider.complete_stream_at(
+            &format!("http://{address}/v1/chat/completions"),
+            &fixture_request(&provider),
+            Duration::from_secs(3),
+            &mut |draft| {
+                let _ = seen.send(draft.to_owned());
+            },
+        );
+        server
+            .join()
+            .map_err(|_| "streaming HTTP fixture failed")??;
+        assert_response(&response?);
+        Ok(())
+    }
+
+    fn fixture_request(provider: &OpenAi) -> Request {
+        Request {
             schema: SCHEMA,
             session: "local".to_owned(),
             selection: provider.selection(),
@@ -277,14 +401,10 @@ mod tests {
             tools: Vec::new(),
             turn_tools: Vec::new(),
             max_output_tokens: 17,
-        };
-        let response = provider.complete_at(
-            &format!("http://{address}/v1/chat/completions"),
-            &request,
-            Duration::from_secs(2),
-        );
-        server.join().map_err(|_| "HTTP fixture failed")??;
-        let response = response?;
+        }
+    }
+
+    fn assert_response(response: &Response) {
         assert_eq!(response.request_id, "chatcmpl-test");
         assert_eq!(response.model, "returned-model-revision");
         assert_eq!(
@@ -294,12 +414,11 @@ mod tests {
             }
         );
         assert_eq!(response.usage.output_tokens, 5);
-        Ok(())
     }
 
-    fn answer_fixture(mut stream: TcpStream) -> TestResult {
+    fn read_fixture_request(stream: &TcpStream) -> TestResult<serde_json::Value> {
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-        let mut reader = BufReader::new(&stream);
+        let mut reader = BufReader::new(stream);
         let mut headers = String::new();
         loop {
             let mut line = String::new();
@@ -322,6 +441,12 @@ mod tests {
         assert_eq!(request["max_completion_tokens"], 17);
         assert_eq!(request["store"], false);
         assert!(!request.to_string().contains("fixture-key"));
+        Ok(request)
+    }
+
+    fn answer_fixture(mut stream: TcpStream) -> TestResult {
+        let request = read_fixture_request(&stream)?;
+        assert!(request.get("stream").is_none());
         let content = json!({"finish": "reply", "text": "ready"}).to_string();
         let response = json!({
             "id": "chatcmpl-test", "model": "returned-model-revision",

@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, Write},
+    sync::{Arc, Mutex, PoisonError},
     thread::Thread,
 };
 
@@ -16,12 +17,41 @@ pub(crate) const ACTOR: &str = "rexy-user";
 const PAGE_SIZE: u32 = 16;
 const DISPLAY_BYTES: usize = 24 * 1024;
 
+#[derive(Default)]
+pub(crate) struct Drafts(Mutex<Option<Draft>>);
+
+struct Draft {
+    session: String,
+    input: i64,
+    text: String,
+}
+
+impl Drafts {
+    pub(crate) fn set(&self, session: &str, input: i64, text: Option<&str>) {
+        let mut draft = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *draft = text.filter(|text| !text.is_empty()).map(|text| Draft {
+            session: session.into(),
+            input,
+            text: display_text(text),
+        });
+    }
+
+    fn get(&self, session: &str) -> Option<(i64, String)> {
+        let draft = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        draft
+            .as_ref()
+            .filter(|draft| draft.session == session)
+            .map(|draft| (draft.input, draft.text.clone()))
+    }
+}
+
 pub(crate) struct Server {
     store: Store,
     commands: Commands,
     edits: Edits,
     info: ServerInfo,
     worker: Thread,
+    drafts: Arc<Drafts>,
     initialized: bool,
 }
 
@@ -32,6 +62,7 @@ impl Server {
         edits: Edits,
         info: ServerInfo,
         worker: Thread,
+        drafts: Arc<Drafts>,
     ) -> Self {
         Self {
             store,
@@ -39,6 +70,7 @@ impl Server {
             edits,
             info,
             worker,
+            drafts,
             initialized: false,
         }
     }
@@ -245,6 +277,7 @@ impl Server {
         if after < 0 {
             return Err(rpc_error(-32602, "Event cursor must be nonnegative"));
         }
+        let draft = self.drafts.get(session);
         let page = self
             .store
             .events_page(session, after, PAGE_SIZE)
@@ -255,6 +288,17 @@ impl Server {
             .store
             .worker_pause_requested(session)
             .map_err(|error| store_error(&error))?;
+        let draft = if let Some((input, text)) =
+            draft.filter(|(input, _)| !paused && !more && *input <= through)
+        {
+            self.store
+                .latest_model_turn(session)
+                .map_err(|error| store_error(&error))?
+                .filter(|turn| turn.input_sequence == input && turn.output_sequence.is_none())
+                .map(|_| text)
+        } else {
+            None
+        };
         let mut events = Vec::new();
         for event in page {
             if let Some(item) = self.project(&event)? {
@@ -273,6 +317,7 @@ impl Server {
             more,
             paused,
             events,
+            draft,
             commands,
             edits: self
                 .edits

@@ -196,6 +196,9 @@ pub struct EventPage {
     pub paused: bool,
     /// Displayable events in durable order.
     pub events: Vec<Event>,
+    /// Current draft reply when the latest model call is still in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     /// Recent command requests for this session, including pending approvals.
     pub commands: Vec<CommandSummary>,
     /// Recent edit requests for this session, including all pending edits.

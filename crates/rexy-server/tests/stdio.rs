@@ -180,6 +180,35 @@ fn restart_replays_history_and_send_retry_cannot_duplicate_it() -> Result<()> {
 }
 
 #[test]
+fn drafts_are_visible_only_during_their_own_model_call() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 1_200)?;
+    server.open("stream")?;
+    server.open("other")?;
+    let message = "first segment, second segment";
+    let full = format!("Received: {message}");
+    server.send("stream", "preview", message)?;
+    let (cursor, events) = server.until("stream", 0, |page, _| {
+        page.draft
+            .as_deref()
+            .is_some_and(|draft| draft != full && full.starts_with(draft))
+    })?;
+    assert_eq!(messages(&events), [message]);
+    assert!(server.history("other", 0)?.draft.is_none());
+    let (_, events) = server.until("stream", cursor, |page, events| {
+        page.draft.is_none() && ended(events)
+    })?;
+    assert_eq!(messages(&events), [&full]);
+    drop(server);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let history = server.history("stream", 0)?;
+    assert!(history.draft.is_none());
+    assert_eq!(messages(&history.events), [message, &full]);
+    Ok(())
+}
+
+#[test]
 fn pause_survives_restart_and_does_not_stop_a_different_session() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::start(root.path(), 500)?;
