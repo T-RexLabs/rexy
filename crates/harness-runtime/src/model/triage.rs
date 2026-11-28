@@ -166,6 +166,7 @@ impl Classifier {
                     messages: vec![input.message.clone()],
                     tools: Vec::new(),
                     turn_tools: Vec::new(),
+                    memory: Vec::new(),
                     max_output_tokens: input.max_output_tokens,
                 };
                 let result = provider.complete(&request, timeout)?;

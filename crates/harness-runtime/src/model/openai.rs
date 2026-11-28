@@ -367,6 +367,7 @@ mod tests {
             messages: Vec::new(),
             tools: Vec::new(),
             turn_tools: Vec::new(),
+            memory: Vec::new(),
             max_output_tokens: 17,
         }
     }

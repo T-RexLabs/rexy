@@ -4,6 +4,7 @@ use crate::workspace::Workspace;
 use clap::Parser;
 use harness_runtime::model::{self, triage::Classifier, Provider};
 use rexy_protocol::{ServerInfo, VERSION};
+pub(crate) use settings::MemoryPolicy;
 use sha2::{Digest, Sha256};
 use std::{env, fs, io, path::PathBuf, time::Duration};
 
@@ -26,10 +27,10 @@ pub(crate) struct Args {
     #[arg(long, conflicts_with = "offline")]
     model: Option<String>,
     /// Load user settings from a Lua file.
-    #[arg(long, conflicts_with = "offline")]
+    #[arg(long)]
     config: Option<PathBuf>,
     /// Allow this workspace's .rexy/config.lua to override user settings.
-    #[arg(long, conflicts_with = "offline")]
+    #[arg(long)]
     workspace_config: bool,
     /// Use a deterministic local provider.
     #[arg(long)]
@@ -49,6 +50,9 @@ pub(crate) struct Config {
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) provider: Box<dyn Provider + Send>,
     pub(crate) triage: Option<Classifier>,
+    pub(crate) memory_path: PathBuf,
+    pub(crate) memory_scope: String,
+    pub(crate) memory_policy: MemoryPolicy,
     pub(crate) listen: Option<PathBuf>,
 }
 
@@ -58,6 +62,12 @@ impl Args {
         if !workspace.is_dir() {
             return Err("workspace must be a directory".into());
         }
+        let settings = if self.offline && self.config.is_none() && !self.workspace_config {
+            settings::Settings::default()
+        } else {
+            settings::Settings::load(self.config.as_deref(), &workspace, self.workspace_config)?
+        };
+        let memory_policy = settings.memory()?;
         let (provider, triage): (Box<dyn Provider + Send>, _) = if self.offline {
             (
                 Box::new(Offline(Duration::from_millis(
@@ -66,15 +76,17 @@ impl Args {
                 None,
             )
         } else {
-            settings::Settings::load(self.config.as_deref(), &workspace, self.workspace_config)?
-                .provider(self.model)?
+            settings.provider(self.model)?
         };
         let model = provider.selection().model;
         let state_dir = self.state_dir.map_or_else(default_state_dir, Ok)?;
         create_state_dir(&state_dir)?;
-        let digest = Sha256::digest(workspace.as_os_str().as_encoded_bytes());
+        let memory_scope = workspace_identity(&workspace);
         let mode = if self.offline { "offline" } else { "workspace" };
-        let database = state_dir.join(format!("{mode}-{digest:x}.sqlite3"));
+        let database = state_dir.join(format!("{mode}-{memory_scope}.sqlite3"));
+        let memory_directory = state_dir.join("memory");
+        create_state_dir(&memory_directory)?;
+        let memory_path = memory_directory.join(format!("{mode}.sqlite3"));
         let sandbox = crate::sandbox::status();
         let commands_unavailable = sandbox.unavailable.clone();
         let info = ServerInfo {
@@ -91,9 +103,16 @@ impl Args {
             run_budget_ms: self.offline_run_budget_ms,
             provider,
             triage,
+            memory_path,
+            memory_scope,
+            memory_policy,
             listen: self.listen,
         })
     }
+}
+
+pub(crate) fn workspace_identity(path: &std::path::Path) -> String {
+    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
 fn default_state_dir() -> Result<PathBuf, super::Failure> {

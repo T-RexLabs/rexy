@@ -92,6 +92,9 @@ pub struct Request {
     /// Tools the host allows this turn to use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turn_tools: Vec<TurnToolDefinition>,
+    /// Exact retrieved memory items and their source revisions for replay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory: Vec<harness_store::MemoryItem>,
     /// Provider output token limit for this call.
     pub max_output_tokens: u32,
 }

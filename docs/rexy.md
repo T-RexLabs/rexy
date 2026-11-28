@@ -94,6 +94,14 @@ Use the spelling returned by the file listing. Rexy excludes private paths such 
 
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
 
+## Workspace memory
+
+Use `/remember KEY TEXT` to save memory for the current workspace. `/memory` lists recent visible items. `/memory QUERY` searches their keys and contents. `/forget KEY` removes an item you own and its sharing grants.
+
+Use `/share-memory KEY /absolute/workspace/path` to grant another workspace under the same state directory access to one item. Use `/unshare-memory` with the same arguments to revoke it. Offline sessions use a separate memory database.
+
+The worker retrieves up to four matching memories by default and records the exact items it supplied to the model. Configure this with `memory = { retrieve = 4, capture = false }` in Lua. Set `retrieve = 0` to turn off retrieval. Set `capture = true` to save user messages that start with `Remember:`. Removing a memory prevents future retrieval. Saved model requests retain the context they already used.
+
 ## Native sandbox
 
 Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`.

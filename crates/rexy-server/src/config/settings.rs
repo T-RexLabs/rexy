@@ -14,6 +14,23 @@ pub(super) struct Settings {
     conversation: Option<ModelSettings>,
     instructions: Option<String>,
     triage: Option<TriageSettings>,
+    memory: Option<MemoryPolicy>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct MemoryPolicy {
+    pub(crate) retrieve: u32,
+    pub(crate) capture: bool,
+}
+
+impl Default for MemoryPolicy {
+    fn default() -> Self {
+        Self {
+            retrieve: 4,
+            capture: false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -80,8 +97,19 @@ impl Settings {
             if project.triage.is_some() {
                 settings.triage = project.triage;
             }
+            if project.memory.is_some() {
+                settings.memory = project.memory;
+            }
         }
         Ok(settings)
+    }
+
+    pub(super) fn memory(&self) -> Result<MemoryPolicy, Failure> {
+        let policy = self.memory.unwrap_or_default();
+        if policy.retrieve > 8 {
+            return Err("Set memory.retrieve to a value between 0 and 8.".into());
+        }
+        Ok(policy)
     }
 
     pub(super) fn provider(

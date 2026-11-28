@@ -34,3 +34,7 @@ cargo test --locked -p harness-runtime --test host_workload
 Use `Store::inspect_goal` for status and attempts, `Store::events` for history, and `Store::pending_notifications` for durable outcome delivery. A passing certificate identifies the exact evidence and contract used to complete a checkable goal.
 
 Only the host chooses the trusted registry, configures capabilities, and authenticates requests. A model output can propose a goal or a tool action. The host applies authority checks before those proposals affect durable state. [Authority boundaries](security.md)
+
+## Add workspace memory
+
+Open `harness_store::MemoryStore` with a host-controlled database path. Use an authenticated `MemoryScope` to save, search, share, or remove memory. Pass a `harness_runtime::memory::MemoryContext` in `ContextOptions` when you call `Worker::run_next_with_context`. The worker uses the session owner and the workspace identity supplied by the host. Saved requests include the exact memory and source revisions used for replay.

@@ -231,6 +231,31 @@ impl Worker {
         options: RunOptions<'run>,
         triage: Option<&'run mut model::triage::Classifier>,
     ) -> Result<Outcome, Error> {
+        self.run_next_with_context(
+            store,
+            provider,
+            gateway,
+            clock,
+            options,
+            ContextOptions {
+                triage,
+                memory: None,
+            },
+        )
+    }
+
+    /// Runs a session with optional memory and triage selected by the host.
+    /// # Errors
+    /// Returns an error if the worker cannot save or retrieve authorized state.
+    pub fn run_next_with_context<'run>(
+        &self,
+        store: &'run mut Store,
+        provider: &'run mut dyn Provider,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        options: RunOptions<'run>,
+        context: ContextOptions<'run>,
+    ) -> Result<Outcome, Error> {
         if (options.stopping)() {
             return Ok(Outcome::Idle);
         }
@@ -255,7 +280,8 @@ impl Worker {
             clock,
             stopping: options.stopping,
             on_draft: options.on_draft,
-            triage,
+            triage: context.triage,
+            memory: context.memory,
             deadline,
             limits: self.limits,
             turns_left: self.limits.model_calls,
@@ -276,6 +302,15 @@ pub struct RunOptions<'run> {
     pub on_draft: Option<&'run mut DraftObserver<'run>>,
 }
 
+/// Optional context features chosen and authorized by the embedding host.
+#[derive(Default)]
+pub struct ContextOptions<'run> {
+    /// Independently configured classifier for a delivered user message.
+    pub triage: Option<&'run mut model::triage::Classifier>,
+    /// Workspace memory enabled for this host worker.
+    pub memory: Option<crate::memory::MemoryContext<'run>>,
+}
+
 /// Reports or clears the current draft for one model call.
 pub type DraftObserver<'run> = dyn FnMut(&str, i64, Option<&str>) + 'run;
 
@@ -289,6 +324,7 @@ struct Run<'a, 'tool> {
     stopping: &'a dyn Fn() -> bool,
     on_draft: Option<&'a mut DraftObserver<'a>>,
     triage: Option<&'a mut model::triage::Classifier>,
+    memory: Option<crate::memory::MemoryContext<'a>>,
     deadline: i64,
     limits: Limits,
     turns_left: u32,
@@ -410,6 +446,7 @@ impl Run<'_, '_> {
             messages,
             tools,
             turn_tools,
+            memory: Vec::new(),
             max_output_tokens: self.tokens_left.min(4_096),
         };
         Ok(Some((next_through, request)))
@@ -468,6 +505,13 @@ impl Run<'_, '_> {
         }
         if let Err(reason) = self.classify_message(through, &mut request)? {
             return Ok(Step::Stop(reason));
+        }
+        if let Some(memory) = &mut self.memory {
+            let actor = self
+                .store
+                .session_owner(self.lease.session())?
+                .ok_or(Error::Protocol)?;
+            memory.apply(&actor, through, &mut request, (self.clock)())?;
         }
         request.max_output_tokens = request.max_output_tokens.min(self.tokens_left);
         if let Some(reason) = self.model_limit()? {

@@ -1,6 +1,6 @@
 use crate::{commands::Commands, edits::Edits};
 use harness_runtime::model;
-use harness_store::{ActionState, Error, EventKind, Message, Store};
+use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
     read_frame, write_frame, Call, Event, EventItem, EventPage, RemoteError, Reply, ReplyBody,
     Request, ServerInfo, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, Write},
+    path::Path,
     sync::{Arc, Mutex, PoisonError},
     thread::Thread,
 };
@@ -52,6 +53,12 @@ pub(crate) struct Server {
     info: ServerInfo,
     worker: Thread,
     drafts: Arc<Drafts>,
+    memory: WorkspaceMemory,
+}
+
+pub(crate) struct WorkspaceMemory {
+    pub(crate) store: MemoryStore,
+    pub(crate) identity: String,
 }
 
 impl Server {
@@ -62,6 +69,7 @@ impl Server {
         info: ServerInfo,
         worker: Thread,
         drafts: Arc<Drafts>,
+        memory: WorkspaceMemory,
     ) -> Self {
         Self {
             store,
@@ -70,6 +78,7 @@ impl Server {
             info,
             worker,
             drafts,
+            memory,
         }
     }
 
@@ -139,20 +148,8 @@ impl Server {
 
     fn dispatch(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
-            Call::List => encode(
-                self.store
-                    .owned_sessions(ACTOR)
-                    .map_err(|error| store_error(&error))?,
-            ),
-            Call::Open { session } => {
-                require_id(&session)?;
-                let created = self
-                    .store
-                    .open_session(&session, ACTOR)
-                    .map_err(|error| store_error(&error))?;
-                crate::pin_tools(&mut self.store, &session).map_err(|error| store_error(&error))?;
-                Ok(json!({ "session": session, "created": created }))
-            }
+            Call::List => self.list(),
+            Call::Open { session } => self.open(&session),
             Call::Send {
                 session,
                 message_id,
@@ -232,8 +229,102 @@ impl Server {
                     ))
                 }
             }
+            Call::MemorySearch { query } => self.memory_search(&query),
+            Call::MemorySave { key, text } => self.memory_save(&key, &text),
+            Call::MemoryForget { key } => self.memory_forget(&key),
+            Call::MemoryShare {
+                key,
+                workspace,
+                enabled,
+            } => self.memory_share(&key, &workspace, enabled),
             Call::Initialize { .. } => Err(rpc_error(-32600, "Invalid session method")),
         }
+    }
+
+    fn list(&self) -> Result<Value, RemoteError> {
+        encode(
+            self.store
+                .owned_sessions(ACTOR)
+                .map_err(|error| store_error(&error))?,
+        )
+    }
+
+    fn open(&mut self, session: &str) -> Result<Value, RemoteError> {
+        require_id(session)?;
+        let created = self
+            .store
+            .open_session(session, ACTOR)
+            .map_err(|error| store_error(&error))?;
+        crate::pin_tools(&mut self.store, session).map_err(|error| store_error(&error))?;
+        Ok(json!({ "session": session, "created": created }))
+    }
+
+    fn memory_search(&self, query: &str) -> Result<Value, RemoteError> {
+        let scope = MemoryScope {
+            actor: ACTOR,
+            workspace: &self.memory.identity,
+        };
+        encode(
+            self.memory
+                .store
+                .search(scope, query, 32)
+                .map_err(|error| store_error(&error))?,
+        )
+    }
+
+    fn memory_save(&mut self, key: &str, text: &str) -> Result<Value, RemoteError> {
+        let scope = MemoryScope {
+            actor: ACTOR,
+            workspace: &self.memory.identity,
+        };
+        encode(
+            self.memory
+                .store
+                .save(scope, key, text, "user", super::now_ms())
+                .map_err(|error| store_error(&error))?,
+        )
+    }
+
+    fn memory_forget(&mut self, key: &str) -> Result<Value, RemoteError> {
+        let scope = MemoryScope {
+            actor: ACTOR,
+            workspace: &self.memory.identity,
+        };
+        let removed = self
+            .memory
+            .store
+            .forget(scope, key)
+            .map_err(|error| store_error(&error))?;
+        Ok(json!({"removed": removed}))
+    }
+
+    fn memory_share(
+        &mut self,
+        key: &str,
+        workspace: &str,
+        enabled: bool,
+    ) -> Result<Value, RemoteError> {
+        let requested = Path::new(workspace);
+        if !requested.is_absolute() {
+            return Err(rpc_error(-32602, "Enter an absolute workspace directory"));
+        }
+        let recipient = requested
+            .canonicalize()
+            .ok()
+            .filter(|path| path.is_dir())
+            .ok_or_else(|| rpc_error(-32602, "The workspace directory is unavailable"))?;
+        let scope = MemoryScope {
+            actor: ACTOR,
+            workspace: &self.memory.identity,
+        };
+        let recipient = crate::config::workspace_identity(&recipient);
+        let change = if enabled {
+            self.memory.store.share(scope, key, &recipient)
+        } else {
+            self.memory.store.unshare(scope, key, &recipient)
+        }
+        .map_err(|error| store_error(&error))?;
+        Ok(json!({"changed": change}))
     }
 
     fn require_owner(&self, session: &str) -> Result<(), RemoteError> {

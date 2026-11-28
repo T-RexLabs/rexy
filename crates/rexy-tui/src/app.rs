@@ -284,6 +284,51 @@ impl App {
                     self.refresh(connection)?;
                 }
             }
+            call @ (Call::MemorySearch { .. }
+            | Call::MemorySave { .. }
+            | Call::MemoryForget { .. }
+            | Call::MemoryShare { .. }) => self.memory_reply(call, result)?,
+        }
+        Ok(())
+    }
+
+    fn memory_reply(&mut self, call: Call, result: Value) -> io::Result<()> {
+        match call {
+            Call::MemorySearch { .. } => {
+                let items: Vec<rexy_protocol::MemoryItem> = serde_json::from_value(result)?;
+                let summary = if items.is_empty() {
+                    "No matching memories.".into()
+                } else {
+                    items
+                        .into_iter()
+                        .map(|item| {
+                            format!("{} (revision {})\n{}", item.key, item.revision, item.text)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                };
+                self.local_notice(summary);
+            }
+            Call::MemorySave { key, .. } => self.local_notice(format!("Saved memory {key}.")),
+            Call::MemoryForget { key } => {
+                let action = if result["removed"] == true {
+                    "Removed"
+                } else {
+                    "Could not find"
+                };
+                self.local_notice(format!("{action} memory {key}."));
+            }
+            Call::MemoryShare { key, enabled, .. } => {
+                let action = if result["changed"] != true {
+                    "No change for"
+                } else if enabled {
+                    "Shared"
+                } else {
+                    "Revoked access to"
+                };
+                self.local_notice(format!("{action} memory {key}."));
+            }
+            _ => return Err(io::Error::other("Invalid memory reply")),
         }
         Ok(())
     }
@@ -598,6 +643,17 @@ impl App {
         {
             return Ok(());
         }
+        if let Some(parsed) = memory_command(self.composer.text.trim()) {
+            match parsed {
+                Ok(call) => {
+                    self.error = None;
+                    connection.send(call)?;
+                    self.composer = Composer::default();
+                }
+                Err(usage) => self.error = Some(usage.to_owned()),
+            }
+            return Ok(());
+        }
         if let Some(session) = &self.session {
             let text = self.composer.text.clone();
             let id = match &self.pending_send {
@@ -615,6 +671,49 @@ impl App {
         }
         Ok(())
     }
+
+    fn local_notice(&mut self, text: String) {
+        self.transcript.push(Line {
+            kind: LineKind::Tool,
+            text,
+        });
+        self.scroll = 0;
+    }
+}
+
+fn memory_command(text: &str) -> Option<Result<Call, &'static str>> {
+    let (command, arguments) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let arguments = arguments.trim();
+    let result = match command {
+        "/memory" => Ok(Call::MemorySearch {
+            query: arguments.to_owned(),
+        }),
+        "/remember" => arguments
+            .split_once(char::is_whitespace)
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(key, text)| Call::MemorySave {
+                key: key.to_owned(),
+                text: text.trim().to_owned(),
+            })
+            .ok_or("Use /remember KEY TEXT"),
+        "/forget" if !arguments.is_empty() && !arguments.contains(char::is_whitespace) => {
+            Ok(Call::MemoryForget {
+                key: arguments.to_owned(),
+            })
+        }
+        "/forget" => Err("Use /forget KEY"),
+        "/share-memory" | "/unshare-memory" => arguments
+            .split_once(char::is_whitespace)
+            .filter(|(_, path)| !path.trim().is_empty())
+            .map(|(key, path)| Call::MemoryShare {
+                key: key.to_owned(),
+                workspace: path.trim().to_owned(),
+                enabled: command == "/share-memory",
+            })
+            .ok_or("Enter a memory key and an absolute workspace directory"),
+        _ => return None,
+    };
+    Some(result)
 }
 
 pub(crate) fn clean(text: &str) -> String {

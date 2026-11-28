@@ -40,10 +40,10 @@ struct Args {
     #[arg(long, conflicts_with = "offline")]
     model: Option<String>,
     /// Load user settings from a Lua file.
-    #[arg(long, conflicts_with = "offline")]
+    #[arg(long)]
     config: Option<PathBuf>,
     /// Allow this workspace's .rexy/config.lua to override user settings.
-    #[arg(long, conflicts_with = "offline")]
+    #[arg(long)]
     workspace_config: bool,
     /// Use a deterministic local provider.
     #[arg(long)]

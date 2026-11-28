@@ -12,9 +12,10 @@ mod workspace_tools;
 use clap::Parser;
 use harness_runtime::{
     gateway::Gateway,
-    worker::{Limits, Outcome, RunOptions, Worker},
+    memory::MemoryContext,
+    worker::{ContextOptions, Limits, Outcome, RunOptions, Worker},
 };
-use harness_store::Store;
+use harness_store::{MemoryStore, Store};
 use std::{
     process::ExitCode,
     sync::{
@@ -66,6 +67,10 @@ fn run(args: config::Args) -> Result<(), Failure> {
         pin_tools(&mut store, &session)?;
     }
     let mut worker_store = Store::open(&config.database)?;
+    let mut worker_memory = MemoryStore::open(&config.memory_path)?;
+    let memory = MemoryStore::open(&config.memory_path)?;
+    let memory_scope = config.memory_scope;
+    let worker_scope = memory_scope.clone();
     let mut limits = Limits {
         context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
         ..Limits::default()
@@ -96,7 +101,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
             workspace_tools::register(&mut gateway, &workspace)
                 .map_err(|error| error.to_string())?;
             while !worker_stop.load(Ordering::Relaxed) {
-                match worker.run_next_configured(
+                match worker.run_next_with_context(
                     &mut worker_store,
                     &mut *provider,
                     &mut gateway,
@@ -108,7 +113,15 @@ fn run(args: config::Args) -> Result<(), Failure> {
                             worker_drafts.set(session, input, text);
                         }),
                     },
-                    triage.as_mut(),
+                    ContextOptions {
+                        triage: triage.as_mut(),
+                        memory: Some(MemoryContext {
+                            store: &mut worker_memory,
+                            workspace: &worker_scope,
+                            retrieve: config.memory_policy.retrieve,
+                            capture: config.memory_policy.capture,
+                        }),
+                    },
                 ) {
                     Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
                     Ok(_) => {}
@@ -127,6 +140,10 @@ fn run(args: config::Args) -> Result<(), Failure> {
         config.info,
         handle.thread().clone(),
         drafts,
+        app::WorkspaceMemory {
+            store: memory,
+            identity: memory_scope,
+        },
     )));
     let result = transport.serve(&server, &stop);
     stop.store(true, Ordering::Relaxed);

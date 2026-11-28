@@ -126,6 +126,53 @@ pub enum Call {
         /// Session to wake.
         session: String,
     },
+    /// Searches memory visible to this workspace.
+    #[serde(rename = "memory.search")]
+    MemorySearch {
+        /// Empty lists recent items.
+        query: String,
+    },
+    /// Saves a memory item owned by this workspace.
+    #[serde(rename = "memory.save")]
+    MemorySave {
+        /// Stable item key.
+        key: String,
+        /// Text to retain for later retrieval.
+        text: String,
+    },
+    /// Removes an item owned by this workspace.
+    #[serde(rename = "memory.forget")]
+    MemoryForget {
+        /// Stable item key.
+        key: String,
+    },
+    /// Changes whether another local workspace can read an owned item.
+    #[serde(rename = "memory.share")]
+    MemoryShare {
+        /// Stable item key.
+        key: String,
+        /// Existing workspace directory to receive or lose read access.
+        workspace: String,
+        /// Whether to create the grant.
+        enabled: bool,
+    },
+}
+
+/// A memory item exposed by the server to the owning or authorized workspace.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MemoryItem {
+    /// Stable workspace identity of the owner.
+    pub workspace: String,
+    /// Stable item key within its workspace.
+    pub key: String,
+    /// Current saved revision.
+    pub revision: i64,
+    /// Text the framework can retrieve.
+    pub text: String,
+    /// Saved provenance.
+    pub origin: String,
+    /// Time of the last change in Unix milliseconds.
+    pub updated_at_ms: i64,
 }
 
 /// A correlated JSON-RPC response.
