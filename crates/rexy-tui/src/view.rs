@@ -972,11 +972,14 @@ fn message_details(metadata: MessageMetadata, today: NaiveDate) -> Option<Line<'
     let mut parts = Vec::new();
     parts.extend(message_time(metadata, today));
     if let Some(generation) = metadata.generation {
-        parts.push(format!("{} tok", generation.output_tokens));
-        if let Some(duration) = generation.duration_ms.filter(|ms| *ms > 0) {
+        parts.push(format!("{} output tokens", generation.output_tokens));
+        let speed = if let Some(duration) = generation.duration_ms.filter(|ms| *ms > 0) {
             let rate = f64::from(generation.output_tokens) * 1000.0 / f64::from(duration);
-            parts.push(format!("{rate:.1} tok/s"));
-        }
+            format!("{rate:.1}\u{a0}tok/s")
+        } else {
+            "Speed unavailable".into()
+        };
+        parts.push(speed);
     }
     (!parts.is_empty()).then(|| Line::styled(parts.join("  ·  "), Style::new().fg(MESSAGE_DETAILS)))
 }
@@ -2228,8 +2231,8 @@ mod tests {
             "• Verify the build",
             "    run();",
             "2024-04-05 16:07",
-            "75 tok",
-            "30.0 tok/s",
+            "75 output tokens",
+            "30.0\u{a0}tok/s",
         ] {
             assert!(display.contains(expected), "{display}");
         }
@@ -2240,13 +2243,36 @@ mod tests {
         let rows: Vec<_> = display.lines().collect();
         let details = rows
             .iter()
-            .position(|row| row.contains("75 tok"))
+            .position(|row| row.contains("75 output tokens"))
             .ok_or_else(|| io::Error::other("missing reply details"))?;
         assert!(rows[details - 1].trim().is_empty(), "{display}");
         assert!(rows[details - 2].contains("run();"), "{display}");
         let today = message_details(metadata, stamp.date_naive())
             .ok_or_else(|| io::Error::other("missing metadata"))?;
         assert!(today.to_string().starts_with("16:07  ·"));
+        Ok(())
+    }
+
+    #[test]
+    fn reply_token_count_stays_visible_when_speed_is_unavailable() -> io::Result<()> {
+        let today = Local::now().date_naive();
+        for duration_ms in [None, Some(0)] {
+            let details = message_details(
+                MessageMetadata {
+                    at_ms: None,
+                    generation: Some(rexy_protocol::Generation {
+                        output_tokens: 150,
+                        duration_ms,
+                    }),
+                },
+                today,
+            )
+            .ok_or_else(|| io::Error::other("missing reply details"))?;
+            assert_eq!(
+                details.to_string(),
+                "150 output tokens  ·  Speed unavailable"
+            );
+        }
         Ok(())
     }
 

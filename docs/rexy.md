@@ -78,7 +78,7 @@ Run `make tui`. F1 shows the selected model and account label. Use `rexy account
 
 Rexy renders Markdown in replies as they arrive. Headings, emphasis, links, lists, quotes, code blocks, and tables have terminal styles. Wide tables stack by field in narrow windows. The session history records the final reply after the model call completes.
 
-Prompt and reply timestamps use local 24-hour time. A prompt shows its send time even if it waited in the queue. Older messages include the date as `YYYY-MM-DD HH:MM`. A completed reply can show the output token count and average tokens per second. The rate covers the successful provider call, including its initial wait. Rexy omits the rate when the provider supplies no token count or the history has no measured duration.
+Prompt and reply timestamps use local 24-hour time. A prompt shows its send time even if it waited in the queue. Older messages include the date as `YYYY-MM-DD HH:MM`. When the provider reports an output count, Rexy labels it as `output tokens` and shows the average speed in `tok/s`. The rate covers the successful provider call, including its initial wait. Rexy shows `Speed unavailable` if the count is known but there is no usable timing.
 
 Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. The TUI starts the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.
 
