@@ -29,7 +29,9 @@ const USER_BG: Color = Color::Rgb(32, 40, 49);
 const SURFACE_TEXT: Color = Color::Rgb(227, 232, 240);
 const SURFACE_MUTED: Color = Color::Rgb(168, 177, 190);
 const INLINE_INSET: u16 = 2;
-const COLUMN_WIDTH: u16 = 104;
+const COLUMN_WIDTH: u16 = 176;
+const REPLY_WIDTH: u16 = 132;
+const PICKER_WIDTH: u16 = 92;
 const MENU_PADDING: u16 = 2;
 const MENU_CHROME: usize = 2;
 
@@ -59,9 +61,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else {
         editor_rows + 1 + 2 * u16::from(area.height >= 18)
     };
+    let composer_gap = u16::from(composer_rows > 0 && area.height >= 18);
     let spare = area
         .height
-        .saturating_sub(header_rows + composer_rows + status_rows);
+        .saturating_sub(header_rows + composer_rows + composer_gap + status_rows);
     let overlay_rows = if compact {
         spare
     } else {
@@ -69,10 +72,11 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
             .unwrap_or(u16::MAX)
             .min(spare.saturating_sub(3))
     };
-    let [header, body, overlay, composer, status] = Layout::vertical([
+    let [header, body, overlay, _, composer, status] = Layout::vertical([
         Constraint::Length(header_rows),
         Constraint::Min(0),
         Constraint::Length(overlay_rows),
+        Constraint::Length(composer_gap),
         Constraint::Length(composer_rows),
         Constraint::Length(status_rows),
     ])
@@ -141,6 +145,10 @@ fn modal_rows(app: &App) -> usize {
 }
 
 fn draw_overlay(frame: &mut Frame, app: &App, body: Rect, focused: bool) {
+    let body = Rect {
+        width: body.width.min(PICKER_WIDTH),
+        ..body
+    };
     if let Some(palette) = &app.palette {
         palette_view(frame, app, palette, body);
     } else if let Some(picker) = &app.models {
@@ -802,6 +810,7 @@ fn inset_row(area: Rect) -> Rect {
 struct TranscriptBlock {
     paragraph: Paragraph<'static>,
     rows: usize,
+    width: u16,
     padding: usize,
     user: Option<UserAlignment>,
 }
@@ -829,10 +838,12 @@ impl TranscriptBlock {
             .style(style)
             .alignment(text_alignment)
             .wrap(Wrap { trim: false });
-        let rows = paragraph.line_count(inset_row(area).width);
+        let width = transcript_width(kind, area);
+        let rows = paragraph.line_count(width);
         Self {
             paragraph,
             rows,
+            width,
             padding,
             user,
         }
@@ -852,6 +863,7 @@ impl TranscriptBlock {
             .min(area.height);
         let offset = skip.saturating_sub(self.padding);
         let mut text = inset_row(area);
+        text.width = self.width;
         text.y += blank;
         text.height = (area.height - blank)
             .min(u16::try_from(self.rows.saturating_sub(offset)).unwrap_or(u16::MAX));
@@ -862,6 +874,15 @@ impl TranscriptBlock {
                 text,
             );
         }
+    }
+}
+
+fn transcript_width(kind: LineKind, area: Rect) -> u16 {
+    let width = inset_row(area).width;
+    if matches!(kind, LineKind::Assistant) {
+        width.min(REPLY_WIDTH)
+    } else {
+        width
     }
 }
 
@@ -905,7 +926,7 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
     } else {
         app.scroll_through
     };
-    let width = usize::from(inset_row(area).width);
+    let width = usize::from(transcript_width(LineKind::Assistant, area));
     let alignment = app.ui.user_alignment;
     let today = Local::now().date_naive();
     let mut messages: Vec<_> = app
@@ -1377,7 +1398,10 @@ impl Editor {
             } else {
                 "Write a follow-up"
             };
-            vec![Line::styled(placeholder, Style::new().fg(SURFACE_MUTED))]
+            vec![Line::styled(
+                format!(" {placeholder}"),
+                Style::new().fg(SURFACE_MUTED),
+            )]
         } else {
             self.rows
                 .iter()
@@ -1706,7 +1730,7 @@ mod tests {
                 MessageMetadata::default(),
             ),
         ];
-        for width in [48, 88, 160] {
+        for width in [48, 88, 160, 212] {
             let display = screen(&app, width, 23)?;
             let column = |text: &str| {
                 display
@@ -1731,6 +1755,37 @@ mod tests {
         assert!(display
             .lines()
             .any(|line| line.trim_start().starts_with("▏ My draft")));
+        Ok(())
+    }
+
+    #[test]
+    fn wide_transcript_leaves_room_for_the_composer_gap() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        app.transcript.push(TranscriptLine::message(
+            1,
+            1,
+            LineKind::Assistant,
+            "Reply text\n".repeat(35),
+            MessageMetadata::default(),
+        ));
+        let terminal_width = 212;
+        let display = screen(&app, terminal_width, 28)?;
+        let rows: Vec<_> = display.lines().collect();
+        let composer = rows
+            .iter()
+            .position(|row| row.contains('▏'))
+            .ok_or_else(|| io::Error::other("composer rail missing"))?;
+        let gutter = rows[composer]
+            .find('▏')
+            .ok_or_else(|| io::Error::other("composer gutter missing"))?;
+        assert!(gutter < usize::from(terminal_width / 10), "{display}");
+        assert!(rows[composer - 1].trim().is_empty(), "{display}");
+        assert!(rows[composer - 2].contains("Reply text"), "{display}");
+        assert!(
+            rows[composer + 1].contains("▏  Write a follow-up"),
+            "{display}"
+        );
         Ok(())
     }
 

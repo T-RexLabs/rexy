@@ -4,6 +4,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -19,10 +20,17 @@ const HEADING: Style = Style::new()
 pub(crate) struct Document(Vec<Block>);
 
 enum Block {
-    Text(Line<'static>),
+    Text(TextRow),
     Code(String),
     Table(Vec<Vec<Line<'static>>>),
     Rule,
+}
+
+#[derive(Default)]
+struct TextRow {
+    text: Line<'static>,
+    prefix: String,
+    continuation: String,
 }
 
 impl Document {
@@ -34,7 +42,7 @@ impl Document {
             renderer.event(event);
         }
         renderer.finish_line();
-        while matches!(renderer.document.0.last(), Some(Block::Text(line)) if line.spans.is_empty())
+        while matches!(renderer.document.0.last(), Some(Block::Text(row)) if row.text.spans.is_empty())
         {
             renderer.document.0.pop();
         }
@@ -45,7 +53,7 @@ impl Document {
         let mut lines = Vec::new();
         for block in &self.0 {
             match block {
-                Block::Text(line) => lines.push(line.clone()),
+                Block::Text(row) => lines.extend(row.wrap(width)),
                 Block::Code(text) => lines.extend(code_lines(text, width)),
                 Block::Table(rows) => lines.extend(table_lines(rows, width)),
                 Block::Rule => lines.push(Line::styled("─".repeat(width.min(36)), MUTED)),
@@ -60,12 +68,31 @@ struct ParserState {
     document: Document,
     line: Vec<Span<'static>>,
     styles: Vec<Style>,
-    lists: Vec<Option<u64>>,
+    lists: Vec<List>,
     quotes: usize,
     code: Option<String>,
     table: Option<Table>,
     links: Vec<(String, usize)>,
     item_prefix: Option<String>,
+}
+
+struct List {
+    next: Option<u64>,
+    marker_width: usize,
+}
+
+impl List {
+    fn begin_item(&mut self) -> String {
+        let marker = if let Some(number) = &mut self.next {
+            let marker = format!("{number}. ");
+            *number = number.saturating_add(1);
+            marker
+        } else {
+            "• ".into()
+        };
+        self.marker_width = marker.width();
+        marker
+    }
 }
 
 #[derive(Default)]
@@ -94,7 +121,13 @@ impl ParserState {
                 self.blank();
             }
             Event::TaskListMarker(done) => {
-                self.push(if done { "[x] " } else { "[ ] " }, MUTED);
+                let marker = if done { "[x] " } else { "[ ] " };
+                if let (Some(item), Some(list)) = (&mut self.item_prefix, self.lists.last_mut()) {
+                    item.push_str(marker);
+                    list.marker_width += marker.width();
+                } else {
+                    self.push(marker, MUTED);
+                }
             }
             Event::Html(value) | Event::InlineHtml(value) => {
                 for (index, line) in value.lines().enumerate() {
@@ -135,19 +168,14 @@ impl ParserState {
                 if self.lists.is_empty() {
                     self.blank();
                 }
-                self.lists.push(first);
+                self.lists.push(List {
+                    next: first,
+                    marker_width: 2,
+                });
             }
             Tag::Item => {
                 self.finish_line();
-                let marker = match self.lists.last_mut() {
-                    Some(Some(number)) => {
-                        let marker = format!("{number}. ");
-                        *number = number.saturating_add(1);
-                        marker
-                    }
-                    _ => "• ".into(),
-                };
-                self.item_prefix = Some(marker);
+                self.item_prefix = self.lists.last_mut().map(List::begin_item);
             }
             Tag::BlockQuote(_) => {
                 self.blank();
@@ -250,18 +278,6 @@ impl ParserState {
         if value.is_empty() {
             return;
         }
-        if self.line.is_empty() && self.table.is_none() {
-            if self.quotes > 0 {
-                self.line
-                    .push(Span::styled("│ ".repeat(self.quotes), MUTED));
-            }
-            if !self.lists.is_empty() {
-                let indent = "  ".repeat(self.lists.len().saturating_sub(1));
-                let marker = self.item_prefix.take().unwrap_or_else(|| "  ".into());
-                self.line
-                    .push(Span::styled(format!("{indent}{marker}"), MUTED));
-            }
-        }
         let style = self
             .styles
             .iter()
@@ -273,9 +289,24 @@ impl ParserState {
 
     fn finish_line(&mut self) {
         if !self.line.is_empty() {
-            self.document
-                .0
-                .push(Block::Text(Line::from(std::mem::take(&mut self.line))));
+            let mut indent = "│ ".repeat(self.quotes);
+            let mut prefix = indent.clone();
+            if let Some((current, parents)) = self.lists.split_last() {
+                let depth = parents.iter().map(|list| list.marker_width).sum();
+                indent.push_str(&" ".repeat(depth));
+                prefix.clone_from(&indent);
+                indent.push_str(&" ".repeat(current.marker_width));
+                if let Some(marker) = &self.item_prefix.take() {
+                    prefix.push_str(marker);
+                } else {
+                    prefix.clone_from(&indent);
+                }
+            }
+            self.document.0.push(Block::Text(TextRow {
+                text: Line::from(std::mem::take(&mut self.line)),
+                prefix,
+                continuation: indent,
+            }));
         }
     }
 
@@ -285,11 +316,96 @@ impl ParserState {
             .document
             .0
             .last()
-            .is_some_and(|block| !matches!(block, Block::Text(line) if line.spans.is_empty()))
+            .is_some_and(|block| !matches!(block, Block::Text(row) if row.text.spans.is_empty()))
         {
-            self.document.0.push(Block::Text(Line::default()));
+            self.document.0.push(Block::Text(TextRow::default()));
         }
     }
+}
+
+impl TextRow {
+    fn wrap(&self, width: usize) -> Vec<Line<'static>> {
+        if self.prefix.is_empty() {
+            // The conversation widget wraps ordinary paragraphs.
+            return vec![self.text.clone()];
+        }
+        if self.prefix.width() + self.text.width() <= width {
+            let mut spans = vec![Span::styled(self.prefix.clone(), MUTED)];
+            spans.extend(self.text.spans.iter().cloned());
+            return vec![Line::from(spans)];
+        }
+        let text: String = self
+            .text
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        let mut rows = Vec::new();
+        let mut start = 0;
+        let mut leader = self.prefix.as_str();
+        while start < text.len() {
+            let prefix = trim_prefix(leader, width.saturating_sub(2));
+            let room = width.saturating_sub(prefix.width()).max(2);
+            let (end, next) = wrap_break(&text[start..], room);
+            let mut spans = vec![Span::styled(prefix.to_owned(), MUTED)];
+            spans.extend(self.styled_range(start..start + end));
+            rows.push(Line::from(spans));
+            start += next;
+            leader = &self.continuation;
+        }
+        rows
+    }
+
+    fn styled_range(&self, range: Range<usize>) -> impl Iterator<Item = Span<'static>> + '_ {
+        self.text
+            .spans
+            .iter()
+            .scan(0, move |offset, span| {
+                if *offset >= range.end {
+                    return None;
+                }
+                let start = range.start.saturating_sub(*offset);
+                let end = range.end.saturating_sub(*offset).min(span.content.len());
+                *offset += span.content.len();
+                Some(
+                    (start < end)
+                        .then(|| Span::styled(span.content[start..end].to_owned(), span.style)),
+                )
+            })
+            .flatten()
+    }
+}
+
+fn trim_prefix(prefix: &str, limit: usize) -> &str {
+    let mut remaining = prefix.width();
+    for (index, grapheme) in prefix.grapheme_indices(true) {
+        if remaining <= limit {
+            return &prefix[index..];
+        }
+        remaining = remaining.saturating_sub(grapheme.width());
+    }
+    ""
+}
+
+fn wrap_break(text: &str, width: usize) -> (usize, usize) {
+    let mut columns = 0;
+    let mut whitespace = None;
+    for (index, grapheme) in text.grapheme_indices(true) {
+        let is_space = grapheme.chars().all(char::is_whitespace);
+        if is_space && index > 0 {
+            whitespace = Some(index);
+        }
+        columns += grapheme.width();
+        if columns > width {
+            if let Some(end) = whitespace {
+                let next = text.len() - text[end..].trim_start().len();
+                return (end, next);
+            }
+            let end = if index == 0 { grapheme.len() } else { index };
+            return (end, end);
+        }
+    }
+    (text.len(), text.len())
 }
 
 fn code_lines(text: &str, width: usize) -> Vec<Line<'static>> {
@@ -388,6 +504,35 @@ fn stacked_table(header: &[Line<'static>], rows: &[Vec<Line<'static>>]) -> Vec<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_lists_and_quotes_keep_their_prefix() {
+        let document = Document::parse(
+            "9. **Run the checked** build\n   - Verify the fixture output\n10. Continue the build\n\n> Evaluate the rendered report",
+        );
+        let rendered: Vec<_> = document.lines(20).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            rendered,
+            [
+                "9. Run the checked",
+                "   build",
+                "   • Verify the",
+                "     fixture output",
+                "10. Continue the",
+                "    build",
+                "",
+                "│ Evaluate the",
+                "│ rendered report"
+            ]
+        );
+
+        let styled = Document::parse("- **Run the checked** build").lines(12);
+        assert!(styled[1]
+            .spans
+            .iter()
+            .any(|span| span.content == "checked"
+                && span.style.add_modifier.contains(Modifier::BOLD)));
+    }
 
     #[test]
     fn tables_stack_when_columns_do_not_fit() {
