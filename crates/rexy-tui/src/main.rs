@@ -36,9 +36,15 @@ struct Args {
     /// Directory for Rexy's databases.
     #[arg(long)]
     state_dir: Option<PathBuf>,
-    /// `OpenAI` model name. Can also be supplied as `REXY_OPENAI_MODEL`.
+    /// Override the configured conversation model.
     #[arg(long, conflicts_with = "offline")]
     model: Option<String>,
+    /// Load user settings from a Lua file.
+    #[arg(long, conflicts_with = "offline")]
+    config: Option<PathBuf>,
+    /// Allow this workspace's .rexy/config.lua to override user settings.
+    #[arg(long, conflicts_with = "offline")]
+    workspace_config: bool,
     /// Use a deterministic local provider.
     #[arg(long)]
     offline: bool,
@@ -46,7 +52,7 @@ struct Args {
     #[arg(long)]
     server: Option<PathBuf>,
     /// Attach to a running server at this local socket or Windows named pipe.
-    #[arg(long, conflicts_with_all = ["workspace", "state_dir", "model", "offline", "server"])]
+    #[arg(long, conflicts_with_all = ["workspace", "state_dir", "model", "offline", "server", "config", "workspace_config"])]
     attach: Option<PathBuf>,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
@@ -62,6 +68,12 @@ impl Args {
         }
         if let Some(model) = &self.model {
             command.arg("--model").arg(model);
+        }
+        if let Some(config) = &self.config {
+            command.arg("--config").arg(config);
+        }
+        if self.workspace_config {
+            command.arg("--workspace-config");
         }
         if self.offline {
             command.arg("--offline");

@@ -15,6 +15,7 @@ mod migrations;
 mod notifications;
 mod scheduler;
 mod timers;
+mod triage;
 mod turn_actions;
 mod turns;
 pub mod verification;
@@ -33,6 +34,7 @@ pub use history::{Event, EventKind, ModelEventKind};
 pub use notifications::GoalNotification;
 pub use scheduler::{Lease, RunOutcome, RunTiming};
 pub use timers::{GoalTimer, Timer};
+pub use triage::TriageRecord;
 pub use turn_actions::{TurnAction, TurnActionIntent, TurnActionStart};
 pub use turns::{ContextRecord, ModelTurn};
 

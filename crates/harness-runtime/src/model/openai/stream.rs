@@ -1,8 +1,7 @@
+use super::wire::{reply_prefix, Events};
 use super::{finalize, Choice, Completion, Error, Reply, Response, TokenUsage, MAX_RESPONSE_BYTES};
 use serde::Deserialize;
-use std::io::{BufRead, BufReader, Read};
-
-const MAX_STREAM_BYTES: u64 = 8 * 1024 * 1024;
+use std::io::Read;
 
 #[derive(Deserialize)]
 struct Chunk {
@@ -36,41 +35,15 @@ struct Stream {
 }
 
 pub(super) fn read(reader: impl Read, on_draft: &mut dyn FnMut(&str)) -> Result<Response, Error> {
-    let mut reader = BufReader::new(reader.take(MAX_STREAM_BYTES + 1));
+    let mut events = Events::new(reader);
     let mut stream = Stream::default();
-    let mut line = Vec::new();
-    let mut data = Vec::new();
-    let mut total = 0;
     loop {
-        line.clear();
-        let used = reader.read_until(b'\n', &mut line).map_err(|_| Error {
-            code: "provider_transport",
-        })?;
-        if used == 0 {
-            return Err(Error {
-                code: "provider_stream_incomplete",
-            });
+        let data = events.next()?;
+        if data == b"[DONE]" {
+            return stream.finish();
         }
-        total += used as u64;
-        if total > MAX_STREAM_BYTES {
-            return Err(Error {
-                code: "provider_response_size",
-            });
-        }
-        let field = line.strip_suffix(b"\n").unwrap_or(&line);
-        let field = field.strip_suffix(b"\r").unwrap_or(field);
-        if field.is_empty() && !data.is_empty() {
-            data.pop();
-            if data == b"[DONE]" {
-                return stream.finish();
-            }
-            let chunk = serde_json::from_slice(&data).map_err(|_| invalid_stream())?;
-            stream.update(chunk, on_draft)?;
-            data.clear();
-        } else if let Some(value) = field.strip_prefix(b"data:") {
-            data.extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
-            data.push(b'\n');
-        }
+        let chunk = serde_json::from_slice(data).map_err(|_| invalid_stream())?;
+        stream.update(chunk, on_draft)?;
     }
 }
 
@@ -144,43 +117,6 @@ fn invalid_stream() -> Error {
     Error {
         code: "provider_stream_shape",
     }
-}
-
-fn reply_prefix(source: &str) -> Option<String> {
-    let object = source.trim_start().strip_prefix('{')?;
-    // The prompt puts the discriminator first. The finalized parser still
-    // accepts equivalent JSON with a different field order.
-    let reply = value_after(object, "\"finish\"")?.strip_prefix("\"reply\"")?;
-    let text = value_after(reply.trim_start().strip_prefix(',')?, "\"text\"")?.strip_prefix('"')?;
-    let mut escaped = false;
-    for (position, byte) in text.bytes().enumerate() {
-        match (escaped, byte) {
-            (false, b'"') => return decode_string(&text[..position]),
-            (false, b'\\') => escaped = true,
-            _ => escaped = false,
-        }
-    }
-    // One escaped Unicode scalar can occupy two six-byte surrogate escapes.
-    // Withhold a partial escape until its last bytes arrive.
-    (text.len().saturating_sub(11)..=text.len())
-        .rev()
-        .filter_map(|end| text.get(..end))
-        .find_map(decode_string)
-}
-
-fn value_after<'a>(source: &'a str, key: &str) -> Option<&'a str> {
-    Some(
-        source
-            .trim_start()
-            .strip_prefix(key)?
-            .trim_start()
-            .strip_prefix(':')?
-            .trim_start(),
-    )
-}
-
-fn decode_string(source: &str) -> Option<String> {
-    serde_json::from_str(&format!("\"{source}\"")).ok()
 }
 
 #[cfg(test)]

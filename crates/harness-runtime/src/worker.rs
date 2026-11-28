@@ -216,6 +216,21 @@ impl Worker {
         clock: &'run dyn Fn() -> i64,
         options: RunOptions<'run>,
     ) -> Result<Outcome, Error> {
+        self.run_next_configured(store, provider, gateway, clock, options, None)
+    }
+
+    /// Runs a session with an optional, independently selected classifier.
+    /// # Errors
+    /// Returns an error if execution or suspension could not be recorded.
+    pub fn run_next_configured<'run>(
+        &self,
+        store: &'run mut Store,
+        provider: &'run mut dyn Provider,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        options: RunOptions<'run>,
+        triage: Option<&'run mut model::triage::Classifier>,
+    ) -> Result<Outcome, Error> {
         if (options.stopping)() {
             return Ok(Outcome::Idle);
         }
@@ -240,6 +255,7 @@ impl Worker {
             clock,
             stopping: options.stopping,
             on_draft: options.on_draft,
+            triage,
             deadline,
             limits: self.limits,
             turns_left: self.limits.model_calls,
@@ -272,11 +288,18 @@ struct Run<'a, 'tool> {
     clock: &'a dyn Fn() -> i64,
     stopping: &'a dyn Fn() -> bool,
     on_draft: Option<&'a mut DraftObserver<'a>>,
+    triage: Option<&'a mut model::triage::Classifier>,
     deadline: i64,
     limits: Limits,
     turns_left: u32,
     tokens_left: u32,
     tools_left: u32,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct StoredClassification {
+    output: model::triage::Output,
+    within_budget: bool,
 }
 
 enum Step {
@@ -313,7 +336,7 @@ impl Run<'_, '_> {
                 else {
                     return self.finish();
                 };
-                self.start_turn(next_through, &request)?
+                self.start_turn(next_through, request)?
             };
             if let Step::Stop(reason) = step {
                 return self.suspend(reason);
@@ -439,17 +462,133 @@ impl Run<'_, '_> {
         Ok(Some(definitions))
     }
 
-    fn start_turn(&mut self, through: i64, request: &Request) -> Result<Step, Error> {
+    fn start_turn(&mut self, through: i64, mut request: Request) -> Result<Step, Error> {
         if let Some(reason) = self.model_limit()? {
             return Ok(Step::Stop(reason));
         }
-        let Some(payload) = encode(request)? else {
+        if let Err(reason) = self.classify_message(through, &mut request)? {
+            return Ok(Step::Stop(reason));
+        }
+        request.max_output_tokens = request.max_output_tokens.min(self.tokens_left);
+        if let Some(reason) = self.model_limit()? {
+            return Ok(Step::Stop(reason));
+        }
+        let Some(payload) = encode(&request)? else {
             return Ok(Step::Stop("projection_size_limit"));
         };
         let sequence =
             self.store
                 .begin_model_turn(&self.lease, through, &payload, (self.clock)())?;
-        self.call_model(sequence, request)
+        self.call_model(sequence, &request)
+    }
+
+    fn classify_message(
+        &mut self,
+        source: i64,
+        request: &mut Request,
+    ) -> Result<Result<(), &'static str>, Error> {
+        let classification = match self.classification(source, request)? {
+            Ok(Some(classification)) => classification,
+            Ok(None) => return Ok(Ok(())),
+            Err(reason) => return Ok(Err(reason)),
+        };
+        request.messages.push(Message {
+            sequence: source,
+            kind: "model_triage".to_owned(),
+            goal_id: None,
+            text: classification.route.name().to_owned(),
+            truncated: false,
+            action_id: None,
+            action_state: None,
+        });
+        Ok(Ok(()))
+    }
+
+    fn classification(
+        &mut self,
+        source: i64,
+        request: &Request,
+    ) -> Result<Result<Option<model::triage::Output>, &'static str>, Error> {
+        let input = if let Some(record) = self.store.triage_record(self.lease.session(), source)? {
+            if let Some(digest) = record.response_digest {
+                let saved: StoredClassification =
+                    serde_json::from_slice(&self.store.payload(&digest)?)?;
+                return Ok(if saved.within_budget {
+                    Ok(Some(saved.output))
+                } else {
+                    Err("triage_budget")
+                });
+            }
+            serde_json::from_slice(&self.store.payload(&record.request_digest)?)?
+        } else {
+            let Some(classifier) = &self.triage else {
+                return Ok(Ok(None));
+            };
+            let Some(message) = request
+                .messages
+                .iter()
+                .find(|message| message.kind == "message" && message.sequence == source)
+            else {
+                return Ok(Ok(None));
+            };
+            if self.turns_left < 2 || self.tokens_left < 2 {
+                return Ok(Err("triage_budget"));
+            }
+            let input = model::triage::Input {
+                selection: classifier.selection().clone(),
+                message: message.clone(),
+                max_output_tokens: self.tokens_left.saturating_sub(1).min(128),
+            };
+            let payload = serde_json::to_vec(&input)?;
+            self.store
+                .begin_triage(&self.lease, source, &payload, (self.clock)())?;
+            input
+        };
+        self.call_classifier(source, &input)
+            .map(|result| result.map(Some))
+    }
+
+    fn call_classifier(
+        &mut self,
+        source: i64,
+        input: &model::triage::Input,
+    ) -> Result<Result<model::triage::Output, &'static str>, Error> {
+        let Some(classifier) = &mut self.triage else {
+            return Ok(Err("triage_selection_changed"));
+        };
+        if self.turns_left < 2
+            || self.tokens_left <= input.max_output_tokens
+            || (self.clock)() >= self.deadline
+        {
+            return Ok(Err("triage_budget"));
+        }
+        self.turns_left -= 1;
+        let remaining = self.deadline.saturating_sub((self.clock)());
+        let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
+        let result = match classifier.classify(input, Duration::from_millis(millis)) {
+            Ok(output) => output,
+            Err(error) => return Ok(Err(error.code)),
+        };
+        let used = result
+            .usage
+            .input_tokens
+            .saturating_add(result.usage.output_tokens);
+        let saved = StoredClassification {
+            within_budget: used < self.tokens_left
+                && result.usage.output_tokens <= input.max_output_tokens,
+            output: result,
+        };
+        self.store.finish_triage(
+            &self.lease,
+            source,
+            &serde_json::to_vec(&saved)?,
+            (self.clock)(),
+        )?;
+        if !saved.within_budget {
+            return Ok(Err("triage_budget"));
+        }
+        self.tokens_left -= used;
+        Ok(Ok(saved.output))
     }
 
     fn resume_turn(&mut self, turn: &ModelTurn) -> Result<Step, Error> {

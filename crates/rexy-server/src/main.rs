@@ -75,6 +75,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
     }
     let worker = Worker::new(limits)?;
     let mut provider = config.provider;
+    let mut triage = config.triage;
     let workspace = Arc::new(config.workspace);
     let enabled = config.info.commands_unavailable.is_none();
     let commands = commands::Commands::open(&config.database, enabled)?;
@@ -95,7 +96,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
             workspace_tools::register(&mut gateway, &workspace)
                 .map_err(|error| error.to_string())?;
             while !worker_stop.load(Ordering::Relaxed) {
-                match worker.run_next_observed(
+                match worker.run_next_configured(
                     &mut worker_store,
                     &mut *provider,
                     &mut gateway,
@@ -107,6 +108,7 @@ fn run(args: config::Args) -> Result<(), Failure> {
                             worker_drafts.set(session, input, text);
                         }),
                     },
+                    triage.as_mut(),
                 ) {
                     Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
                     Ok(_) => {}

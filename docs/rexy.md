@@ -23,6 +23,26 @@ Build both local executables with `make build`. Start Rexy in the directory you 
 
 Offline mode uses a deterministic provider and separate session storage. To use OpenAI, export `OPENAI_API_KEY` and pass your model with `--model MODEL`. When `REXY_OPENAI_MODEL` is set, `make tui` starts Rexy with that model. Rexy reads its credentials from the server environment.
 
+### Model settings
+
+Rexy reads `rexy/init.lua` from `$XDG_CONFIG_HOME` on Unix, `~/.config` when that variable is unset, or `%APPDATA%` on Windows. Pass `--config PATH` to the TUI or server to select another file. The file returns a Lua table.
+
+```lua
+return {
+  conversation = {
+    provider = "anthropic",
+    model = "your-anthropic-model",
+  },
+  instructions = "Use this workspace's coding conventions.",
+}
+```
+
+Use `anthropic` with `ANTHROPIC_API_KEY`, or `openai` with `OPENAI_API_KEY`. Set `endpoint` to the full Messages or Chat Completions URL to use a compatible service. A custom endpoint requires a `credential_env` field with the name of the environment variable for that service. HTTP endpoints are supported on loopback. `--model` overrides the selected model name.
+
+Pass `--workspace-config` to explicitly load the project's `.rexy/config.lua`. A project can replace `conversation` or `instructions` from the user configuration. Rexy records the adapter, model, endpoint, and instruction identity with each request. Keep the previous settings available if a saved request must resume. The settings interpreter has no filesystem, network, or environment access.
+
+Add `triage = { provider = "openai", model = "your-decision-model", mode = "decisions" }` as a separate field to classify user messages with the Decisions API. Use `mode = "structured"` to select a conversation model on either provider for that role. Rexy saves the classifier selection and result and uses the classification as advice for the conversation model.
+
 Rexy shows draft reply text as it arrives. The session history records the final reply after the model call completes.
 
 Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. The TUI starts the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.

@@ -1,6 +1,8 @@
+mod settings;
+
 use crate::workspace::Workspace;
 use clap::Parser;
-use harness_runtime::model::{self, OpenAi, Provider};
+use harness_runtime::model::{self, triage::Classifier, Provider};
 use rexy_protocol::{ServerInfo, VERSION};
 use sha2::{Digest, Sha256};
 use std::{env, fs, io, path::PathBuf, time::Duration};
@@ -20,9 +22,15 @@ pub(crate) struct Args {
     /// Directory for Rexy's databases.
     #[arg(long)]
     state_dir: Option<PathBuf>,
-    /// `OpenAI` model name. Can also be supplied as `REXY_OPENAI_MODEL`.
+    /// Override the configured conversation model.
     #[arg(long, conflicts_with = "offline")]
     model: Option<String>,
+    /// Load user settings from a Lua file.
+    #[arg(long, conflicts_with = "offline")]
+    config: Option<PathBuf>,
+    /// Allow this workspace's .rexy/config.lua to override user settings.
+    #[arg(long, conflicts_with = "offline")]
+    workspace_config: bool,
     /// Use a deterministic local provider.
     #[arg(long)]
     offline: bool,
@@ -40,6 +48,7 @@ pub(crate) struct Config {
     pub(crate) info: ServerInfo,
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) provider: Box<dyn Provider + Send>,
+    pub(crate) triage: Option<Classifier>,
     pub(crate) listen: Option<PathBuf>,
 }
 
@@ -49,19 +58,16 @@ impl Args {
         if !workspace.is_dir() {
             return Err("workspace must be a directory".into());
         }
-        let provider: Box<dyn Provider + Send> = if self.offline {
-            Box::new(Offline(Duration::from_millis(
-                self.offline_delay_ms.unwrap_or_default(),
-            )))
+        let (provider, triage): (Box<dyn Provider + Send>, _) = if self.offline {
+            (
+                Box::new(Offline(Duration::from_millis(
+                    self.offline_delay_ms.unwrap_or_default(),
+                ))),
+                None,
+            )
         } else {
-            let model = self
-                .model
-                .or_else(|| env::var("REXY_OPENAI_MODEL").ok())
-                .ok_or("choose an OpenAI model with --model or set REXY_OPENAI_MODEL")?;
-            let key = env::var("OPENAI_API_KEY")
-                .or_else(|_| env::var("HARNESS_OPENAI_API_KEY"))
-                .map_err(|_| "set OPENAI_API_KEY in the server environment")?;
-            Box::new(OpenAi::new(model, key)?)
+            settings::Settings::load(self.config.as_deref(), &workspace, self.workspace_config)?
+                .provider(self.model)?
         };
         let model = provider.selection().model;
         let state_dir = self.state_dir.map_or_else(default_state_dir, Ok)?;
@@ -84,6 +90,7 @@ impl Args {
             info,
             run_budget_ms: self.offline_run_budget_ms,
             provider,
+            triage,
             listen: self.listen,
         })
     }

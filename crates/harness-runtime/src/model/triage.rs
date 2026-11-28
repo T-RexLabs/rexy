@@ -1,0 +1,222 @@
+//! Independent, bounded classification of a new user message.
+
+use super::{wire, Content, Error, Message, Provider, Request, Selection, Usage, SCHEMA};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::time::Duration;
+
+const POLICY: &str = "Classify the user's request as answer (a direct response), inspect (read relevant information), act (request a change or execution), or clarify (ask for missing details).";
+const DECISIONS: &str = "https://api.openai.com/v1/decisions";
+
+/// Classification supplied to the conversation model as context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    /// A direct response is likely sufficient.
+    Answer,
+    /// The request likely needs information gathered first.
+    Inspect,
+    /// The request likely asks for an action.
+    Act,
+    /// More information is likely needed.
+    Clarify,
+}
+
+impl Route {
+    /// Stable name stored in the turn context.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Answer => "answer",
+            Self::Inspect => "inspect",
+            Self::Act => "act",
+            Self::Clarify => "clarify",
+        }
+    }
+}
+
+/// Saved classifier input and provider selection.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    /// Exact adapter and model selected by the host.
+    pub selection: Selection,
+    /// Delivered user message to classify.
+    pub message: Message,
+    /// Output token cap available to the classifier.
+    pub max_output_tokens: u32,
+}
+
+/// Saved classifier result and usage.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Output {
+    /// Advisory classification.
+    pub route: Route,
+    /// Provider-reported token usage.
+    pub usage: Usage,
+}
+
+/// A classifier uses a dedicated decision API or a conversation model.
+pub struct Classifier {
+    transport: Transport,
+    selection: Selection,
+}
+
+enum Transport {
+    Decisions {
+        agent: ureq::Agent,
+        endpoint: String,
+        credential: String,
+    },
+    Structured(Box<dyn Provider + Send>),
+}
+
+impl Classifier {
+    /// Configures the `OpenAI` Decisions transport.
+    /// # Errors
+    /// Rejects invalid model configuration or an unsafe endpoint URL.
+    pub fn decisions(
+        model: String,
+        credential: String,
+        endpoint: Option<&str>,
+    ) -> Result<Self, Error> {
+        if !wire::valid_credential(&credential) || model.trim().is_empty() {
+            return Err(wire::invalid_configuration());
+        }
+        let endpoint = wire::endpoint(endpoint.unwrap_or(DECISIONS))?;
+        Ok(Self {
+            selection: Selection {
+                provider: wire::revision("openai-decisions-v1", &endpoint, POLICY),
+                model,
+            },
+            transport: Transport::Decisions {
+                agent: ureq::AgentBuilder::new().redirects(0).build(),
+                endpoint,
+                credential,
+            },
+        })
+    }
+
+    /// Uses a provider configured with the structured classifier instructions.
+    #[must_use]
+    pub fn structured(provider: Box<dyn Provider + Send>) -> Self {
+        let source = provider.selection();
+        Self {
+            selection: Selection {
+                provider: format!("triage-structured-v1:{}", source.provider),
+                model: source.model,
+            },
+            transport: Transport::Structured(provider),
+        }
+    }
+
+    /// Instruction suffix to apply when configuring a structured classifier.
+    #[must_use]
+    pub fn structured_instructions() -> String {
+        format!("{POLICY} Return a reply with only the selected label as its text. Do not propose actions.")
+    }
+
+    /// Returns the provider selection to pin before classification.
+    #[must_use]
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Classifies a saved input within the supplied deadline.
+    /// # Errors
+    /// Rejects changed selections, transport errors, and invalid classifier output.
+    pub fn classify(&mut self, input: &Input, timeout: Duration) -> Result<Output, Error> {
+        if input.selection != self.selection {
+            return Err(Error {
+                code: "triage_selection_changed",
+            });
+        }
+        match &mut self.transport {
+            Transport::Decisions {
+                agent,
+                endpoint,
+                credential,
+            } => {
+                let choices =
+                    ["answer", "inspect", "act", "clarify"].map(|value| json!({"value": value}));
+                let fields = json!({"model": self.selection.model, "input": input.message.text,
+                    "questions": [{"type": "choice", "name": "route", "instructions": POLICY,
+                        "choices": choices}]});
+                let bytes = serde_json::to_vec(&fields).map_err(|_| invalid())?;
+                let response = agent
+                    .post(endpoint)
+                    .timeout(timeout)
+                    .set("authorization", &format!("Bearer {credential}"))
+                    .set("content-type", "application/json")
+                    .send_bytes(&bytes)
+                    .map_err(|error| wire::http_error(&error))?;
+                if response.status() != 200 {
+                    return Err(Error {
+                        code: "provider_http_status",
+                    });
+                }
+                decode(&wire::response_bytes(response.into_reader())?)
+            }
+            Transport::Structured(provider) => {
+                let request = Request {
+                    schema: SCHEMA,
+                    session: "classifier".to_owned(),
+                    selection: provider.selection(),
+                    messages: vec![input.message.clone()],
+                    tools: Vec::new(),
+                    turn_tools: Vec::new(),
+                    max_output_tokens: input.max_output_tokens,
+                };
+                let result = provider.complete(&request, timeout)?;
+                let Content::Reply { text } = result.content else {
+                    return Err(invalid());
+                };
+                let route = serde_json::from_value(json!(text.trim())).map_err(|_| invalid())?;
+                Ok(Output {
+                    route,
+                    usage: result.usage,
+                })
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    answers: [Answer; 1],
+    usage: DecisionUsage,
+}
+
+#[derive(Deserialize)]
+struct DecisionUsage {
+    input_tokens: u32,
+    output_tokens: u32,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    name: String,
+    choice: Route,
+}
+
+fn decode(bytes: &[u8]) -> Result<Output, Error> {
+    let decision: Decision = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let [answer] = decision.answers;
+    if answer.name != "route" {
+        return Err(invalid());
+    }
+    Ok(Output {
+        route: answer.choice,
+        usage: Usage {
+            input_tokens: decision.usage.input_tokens,
+            output_tokens: decision.usage.output_tokens,
+        },
+    })
+}
+
+fn invalid() -> Error {
+    Error {
+        code: "triage_response_shape",
+    }
+}
