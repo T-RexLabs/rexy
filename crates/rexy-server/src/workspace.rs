@@ -322,7 +322,9 @@ fn allowed_name(name: &str) -> bool {
         || private_extension
         || rexy_state
         || lower.starts_with("rexy-stage-")
-        || lower.starts_with("rexy-edit-"))
+        || lower.starts_with("rexy-edit-")
+        || lower.starts_with("rexy-vm-")
+        || lower == "rexy-macos-sandbox")
 }
 
 fn split_file(path: &str) -> Result<(&str, &str), Error> {

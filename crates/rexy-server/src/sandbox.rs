@@ -2,11 +2,22 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod process;
 
 use crate::workspace::Workspace;
 use rexy_protocol::SandboxInfo;
 use serde::Serialize;
 use std::{fs, io};
+
+#[cfg(target_os = "linux")]
+pub(crate) const POLICY: &str = "Bubblewrap v1 · read-only workspace · network off";
+#[cfg(target_os = "macos")]
+pub(crate) const POLICY: &str = "Apple Virtualization v1 · read-only workspace · network off";
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) const POLICY: &str = "Native sandbox unavailable";
 
 pub(crate) fn status() -> SandboxInfo {
     #[cfg(target_os = "linux")]
@@ -16,10 +27,16 @@ pub(crate) fn status() -> SandboxInfo {
             unavailable: linux::readiness().err(),
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        SandboxInfo {
+            backend: "Apple Virtualization".into(),
+            unavailable: macos::readiness().err(),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let backend = match std::env::consts::OS {
-            "macos" => "macOS",
             "windows" => "Windows",
             platform => platform,
         };
@@ -75,7 +92,11 @@ fn qualify(sandbox: &SandboxInfo, checks: &mut Vec<&'static str>) -> io::Result<
     {
         linux::qualify(&snapshot, &outside, checks)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::qualify(&snapshot, &outside, checks)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         Err(io::Error::other("Native sandbox unavailable"))
     }
@@ -86,11 +107,13 @@ pub(crate) fn run_approved(
     command: &rexy_protocol::CommandSummary,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        use process::Termination;
         use rexy_protocol::{CommandOutput, CommandState};
         use std::time::Duration;
         let argv: Vec<_> = command.argv.iter().map(String::as_str).collect();
+        #[cfg(target_os = "linux")]
         let output = linux::execute(
             snapshot,
             &command.directory,
@@ -99,16 +122,22 @@ pub(crate) fn run_approved(
             false,
             stopping,
         )?;
+        #[cfg(target_os = "macos")]
+        let output = macos::execute(
+            snapshot,
+            &command.directory,
+            &argv,
+            Duration::from_secs(120),
+            stopping,
+        )?;
         let (state, detail) = match output.termination {
-            linux::Termination::Exited if output.is_success() => {
+            Termination::Exited if output.is_success() => {
                 (CommandState::Succeeded, "Command completed.")
             }
-            linux::Termination::Exited => (CommandState::Failed, "Command exited with an error."),
-            linux::Termination::Cancelled => (CommandState::Cancelled, "Command cancelled."),
-            linux::Termination::TimedOut => {
-                (CommandState::Failed, "Command exceeded its time limit.")
-            }
-            linux::Termination::OutputLimit => {
+            Termination::Exited => (CommandState::Failed, "Command exited with an error."),
+            Termination::Cancelled => (CommandState::Cancelled, "Command cancelled."),
+            Termination::TimedOut => (CommandState::Failed, "Command exceeded its time limit."),
+            Termination::OutputLimit => {
                 (CommandState::Failed, "Command exceeded its output limit.")
             }
         };
@@ -122,7 +151,7 @@ pub(crate) fn run_approved(
             },
         ))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (snapshot, command, stopping);
         Err(io::Error::new(

@@ -1,14 +1,11 @@
+use super::process::{capture, RunOutput, Termination};
 use crate::workspace::{self, Snapshot};
-use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
-use serde::Serialize;
 use std::{
-    fs,
-    io::{self, Read},
-    os::fd::AsFd,
+    fs, io,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::Command,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const BWRAP: &str = "/usr/bin/bwrap";
@@ -104,7 +101,7 @@ pub(super) fn execute(
         return Ok(RunOutput::empty(Termination::Cancelled));
     }
     let command = launcher(snapshot, &cwd, argv, writable);
-    Process::new(command)?.collect(timeout.min(MAX_RUNTIME), stopping)
+    Ok(capture(command, timeout.min(MAX_RUNTIME), MAX_OUTPUT, stopping)?.into_text())
 }
 
 fn working_directory(snapshot: &Snapshot, path: &str) -> io::Result<PathBuf> {
@@ -204,160 +201,6 @@ fn launcher(snapshot: &Snapshot, cwd: &Path, argv: &[&str], writable: bool) -> C
         ])
         .args(argv);
     command
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Termination {
-    Exited,
-    Cancelled,
-    TimedOut,
-    OutputLimit,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct RunOutput {
-    pub(super) termination: Termination,
-    pub(super) exit_code: Option<i32>,
-    pub(super) stdout: String,
-    pub(super) stderr: String,
-}
-
-impl RunOutput {
-    pub(super) fn is_success(&self) -> bool {
-        self.termination == Termination::Exited && self.exit_code == Some(0)
-    }
-
-    fn empty(termination: Termination) -> Self {
-        Self {
-            termination,
-            exit_code: None,
-            stdout: String::new(),
-            stderr: String::new(),
-        }
-    }
-}
-
-struct Process {
-    child: Child,
-    finished: bool,
-}
-
-impl Process {
-    fn new(mut command: Command) -> io::Result<Self> {
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        Ok(Self {
-            child,
-            finished: false,
-        })
-    }
-
-    fn collect(mut self, timeout: Duration, stopping: &impl Fn() -> bool) -> io::Result<RunOutput> {
-        let mut stdout = Pipe::new(
-            self.child
-                .stdout
-                .take()
-                .ok_or_else(|| io::Error::other("Missing sandbox stdout"))?,
-        )?;
-        let mut stderr = Pipe::new(
-            self.child
-                .stderr
-                .take()
-                .ok_or_else(|| io::Error::other("Missing sandbox stderr"))?,
-        )?;
-        let deadline = Instant::now() + timeout;
-        let (termination, status) = loop {
-            let output_limited = stdout.read_available()? | stderr.read_available()?;
-            if output_limited {
-                break (Termination::OutputLimit, None);
-            }
-            if let Some(status) = self.child.try_wait()? {
-                self.finished = true;
-                break (Termination::Exited, Some(status));
-            }
-            if stopping() {
-                break (Termination::Cancelled, None);
-            }
-            if Instant::now() >= deadline {
-                break (Termination::TimedOut, None);
-            }
-            thread::sleep(Duration::from_millis(12));
-        };
-        if !self.finished {
-            self.stop()?;
-        }
-        let overflow = stdout.read_available()? | stderr.read_available()?;
-        let termination = if overflow && termination == Termination::Exited {
-            Termination::OutputLimit
-        } else {
-            termination
-        };
-        Ok(RunOutput {
-            termination,
-            exit_code: status.and_then(|status| status.code()),
-            stdout: stdout.text(),
-            stderr: stderr.text(),
-        })
-    }
-
-    fn stop(&mut self) -> io::Result<ExitStatus> {
-        // Bubblewrap's parent-death signal tears down the nested PID namespace.
-        let _ = self.child.kill();
-        let status = self.child.wait()?;
-        self.finished = true;
-        Ok(status)
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        if !self.finished {
-            let _ = self.stop();
-        }
-    }
-}
-
-struct Pipe<R> {
-    reader: R,
-    bytes: Vec<u8>,
-}
-
-impl<R: Read + AsFd> Pipe<R> {
-    fn new(reader: R) -> io::Result<Self> {
-        let flags = fcntl_getfl(&reader)? | OFlags::NONBLOCK;
-        fcntl_setfl(&reader, flags)?;
-        Ok(Self {
-            reader,
-            bytes: Vec::new(),
-        })
-    }
-
-    fn read_available(&mut self) -> io::Result<bool> {
-        let mut chunk = [0; 4096];
-        loop {
-            match self.reader.read(&mut chunk) {
-                Ok(0) => return Ok(false),
-                Ok(size) => {
-                    let allowed = (MAX_OUTPUT - self.bytes.len()).min(size);
-                    self.bytes.extend_from_slice(&chunk[..allowed]);
-                    if size > allowed {
-                        return Ok(true);
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-
-    fn text(self) -> String {
-        String::from_utf8_lossy(&self.bytes).into_owned()
-    }
 }
 
 pub(super) fn qualify(

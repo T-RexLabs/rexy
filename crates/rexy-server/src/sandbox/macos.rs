@@ -1,0 +1,373 @@
+mod archive;
+
+use super::process::{capture, capture_parent_bound, RawOutput, RunOutput, Termination};
+use crate::workspace::{self, Snapshot};
+use std::{
+    cell::Cell,
+    env,
+    fmt::Write as _,
+    fs, io,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+const OUTPUT_BYTES: usize = 32 * 1024;
+const SERIAL_BYTES: usize = 96 * 1024;
+
+struct Artifacts {
+    launcher: PathBuf,
+    kernel: PathBuf,
+    initramfs: PathBuf,
+}
+
+impl Artifacts {
+    fn locate() -> io::Result<Self> {
+        let directory = if let Some(path) = env::var_os("REXY_MACOS_SANDBOX_DIR") {
+            PathBuf::from(path)
+        } else {
+            env::current_exe()?.with_file_name("rexy-macos-sandbox")
+        };
+        let directory = directory.canonicalize().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Build the macOS sandbox with make macos-sandbox.",
+            )
+        })?;
+        let artifacts = Self {
+            launcher: directory.join("launcher"),
+            kernel: directory.join("kernel"),
+            initramfs: directory.join("initramfs"),
+        };
+        for file in [&artifacts.launcher, &artifacts.kernel, &artifacts.initramfs] {
+            if !fs::symlink_metadata(file).is_ok_and(|metadata| metadata.is_file()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "The macOS sandbox bundle is incomplete.",
+                ));
+            }
+        }
+        Ok(artifacts)
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        let mut verify = Command::new("/usr/bin/codesign");
+        verify
+            .env_clear()
+            .args(["--verify", "--strict"])
+            .arg(&self.launcher);
+        let signed = capture(verify, Duration::from_secs(3), 8192, &|| false)?.into_text();
+        if !signed.is_success() {
+            return Err(io::Error::other(
+                "The native virtual machine launcher has an invalid signature.",
+            ));
+        }
+        let mut command = Command::new(&self.launcher);
+        command.env_clear().arg("--available");
+        let available = capture(command, Duration::from_secs(3), 8192, &|| false)?.into_text();
+        if !available.is_success() {
+            return Err(io::Error::other(
+                "Apple Virtualization is unavailable on this host.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn readiness() -> Result<(), String> {
+    let check = || {
+        let artifacts = Artifacts::locate()?;
+        artifacts.verify()?;
+        let temp = tempfile::tempdir()?;
+        let workspace = workspace::Workspace::open(temp.path())?;
+        let snapshot = workspace.stage(&|| false)?;
+        let (output, _) = invoke(
+            &artifacts,
+            &snapshot,
+            ".",
+            &["/usr/bin/true"],
+            Duration::from_secs(20),
+            false,
+            &|| false,
+        )?;
+        require_success(&output)
+    };
+    check().map_err(|error| format!("Apple Virtualization check failed: {error}"))
+}
+
+pub(super) fn execute(
+    snapshot: &Snapshot,
+    directory: &str,
+    argv: &[&str],
+    timeout: Duration,
+    stopping: &impl Fn() -> bool,
+) -> io::Result<RunOutput> {
+    let artifacts = Artifacts::locate()?;
+    artifacts.verify()?;
+    invoke(
+        &artifacts, snapshot, directory, argv, timeout, false, stopping,
+    )
+    .map(|(output, _)| output)
+}
+
+fn invoke(
+    artifacts: &Artifacts,
+    snapshot: &Snapshot,
+    directory: &str,
+    argv: &[&str],
+    timeout: Duration,
+    cancel_after_start: bool,
+    stopping: &impl Fn() -> bool,
+) -> io::Result<(RunOutput, bool)> {
+    if directory != "."
+        && !(workspace::valid_path(directory) && snapshot.path().join(directory).is_dir())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid command directory",
+        ));
+    }
+    if argv.is_empty() || argv[0].is_empty() || argv.iter().any(|arg| arg.contains('\0')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid command arguments",
+        ));
+    }
+    if stopping() {
+        return Ok((RunOutput::empty(Termination::Cancelled), false));
+    }
+    let temporary = tempfile::Builder::new().prefix("rexy-vm-").tempdir()?;
+    let disk = temporary.path().join("initramfs");
+    let nonce = nonce()?;
+    match archive::write_request(
+        &artifacts.initramfs,
+        &disk,
+        snapshot,
+        directory,
+        argv,
+        &nonce,
+        stopping,
+    ) {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted && stopping() => {
+            return Ok((RunOutput::empty(Termination::Cancelled), false));
+        }
+        result => result?,
+    }
+    let mut command = Command::new(&artifacts.launcher);
+    command.env_clear().arg(&artifacts.kernel).arg(&disk);
+    let marker = format!("\nREXY/1 START {nonce}\n");
+    let observed = Cell::new(None::<Instant>);
+    let observe = |bytes: &[u8]| {
+        if !cancel_after_start {
+            return false;
+        }
+        if let Some(launched) = observed.get() {
+            return launched.elapsed() >= Duration::from_millis(350);
+        }
+        if find_bytes(bytes, marker.as_bytes()).is_some() {
+            observed.set(Some(Instant::now()));
+        }
+        false
+    };
+    let result = capture_parent_bound(command, timeout, SERIAL_BYTES, stopping, &observe)?;
+    let started = find_bytes(&result.stdout, marker.as_bytes()).is_some();
+    let output = finish(&result, &nonce)?;
+    Ok((output, started))
+}
+
+fn nonce() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+    let mut result = String::with_capacity(32);
+    for byte in bytes {
+        write!(result, "{byte:02x}").map_err(io::Error::other)?;
+    }
+    Ok(result)
+}
+
+fn finish(result: &RawOutput, nonce: &str) -> io::Result<RunOutput> {
+    if result.termination != Termination::Exited {
+        return Ok(RunOutput::empty(result.termination));
+    }
+    let header = format!("\nREXY/1 {nonce} ");
+    let Some(start) = find_bytes(&result.stdout, header.as_bytes()) else {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        return Err(io::Error::other(format!(
+            "The guest returned no command result. {}",
+            stderr.trim()
+        )));
+    };
+    decode(&result.stdout[start + header.len()..])
+}
+
+fn decode(record: &[u8]) -> io::Result<RunOutput> {
+    let error = || io::Error::new(io::ErrorKind::InvalidData, "Invalid guest command result");
+    let end = record
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .ok_or_else(error)?;
+    let fields = std::str::from_utf8(&record[..end]).map_err(|_| error())?;
+    let mut fields = fields.split_ascii_whitespace();
+    let status: u8 = fields
+        .next()
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(error)?;
+    let stdout: usize = fields
+        .next()
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(error)?;
+    let stderr: usize = fields
+        .next()
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(error)?;
+    if fields.next().is_some() || stdout > OUTPUT_BYTES + 1 || stderr > OUTPUT_BYTES + 1 {
+        return Err(error());
+    }
+    let bytes = record
+        .get(end + 1..end + 1 + stdout + stderr)
+        .ok_or_else(error)?;
+    Ok(RunOutput {
+        termination: if stdout > OUTPUT_BYTES || stderr > OUTPUT_BYTES {
+            Termination::OutputLimit
+        } else {
+            Termination::Exited
+        },
+        exit_code: Some(i32::from(status)),
+        stdout: String::from_utf8_lossy(&bytes[..stdout.min(OUTPUT_BYTES)]).into_owned(),
+        stderr: String::from_utf8_lossy(&bytes[stdout..stdout + stderr.min(OUTPUT_BYTES)])
+            .into_owned(),
+    })
+}
+
+fn find_bytes(bytes: &[u8], pattern: &[u8]) -> Option<usize> {
+    bytes
+        .windows(pattern.len())
+        .position(|window| window == pattern)
+}
+
+fn require_success(output: &RunOutput) -> io::Result<()> {
+    if output.is_success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "Guest exited with {:?} ({:?}): {}",
+            output.exit_code, output.termination, output.stderr
+        )))
+    }
+}
+
+pub(super) fn qualify(
+    snapshot: &Snapshot,
+    outside: &Path,
+    checks: &mut Vec<&'static str>,
+) -> io::Result<()> {
+    let artifacts = Artifacts::locate()?;
+    let outside = outside
+        .to_str()
+        .ok_or_else(|| io::Error::other("Invalid synthetic path"))?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port().to_string();
+    let (output, _) = invoke(
+        &artifacts,
+        snapshot,
+        ".",
+        &[
+            "/bin/bash",
+            "-ec",
+            r#"test "$(cat readable)" = fixture
+test ! -e .env
+test ! -e "$1"
+test -z "${OPENAI_API_KEY+x}${SSH_AUTH_SOCK+x}"
+test "$(id -u)" = 65534
+if touch blocked 2>/dev/null; then exit 2; fi
+if awk 'NR > 2 && $1 != "lo:" { found=1 } END { exit !found }' /proc/net/dev; then exit 3; fi
+if ( : >/dev/tcp/127.0.0.1/"$2" ) 2>/dev/null; then exit 4; fi
+printf 'int main(void) { return 0; }\n' > /tmp/check.c
+cc /tmp/check.c -o /tmp/check
+/tmp/check
+printf 'guest stdout\n'
+printf 'guest stderr\n' >&2"#,
+            "check",
+            outside,
+            &port,
+        ],
+        Duration::from_secs(20),
+        false,
+        &|| false,
+    )?;
+    require_success(&output)?;
+    if output.stdout != "guest stdout\n" || output.stderr != "guest stderr\n" {
+        return Err(io::Error::other(format!(
+            "Unexpected guest fixture output: stdout={:?}, stderr={:?}",
+            output.stdout, output.stderr
+        )));
+    }
+    if !matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock) {
+        return Err(io::Error::other("The guest reached the host listener"));
+    }
+    checks.push(
+        "guest-only filesystem, credentials denied, read-only project, and no network interface",
+    );
+    checks.push("compiled and executed a C program in guest scratch");
+    let (output, started) = invoke(
+        &artifacts,
+        snapshot,
+        ".",
+        &["/bin/bash", "-c", "setsid /usr/bin/sleep 30 & wait"],
+        Duration::from_secs(20),
+        true,
+        &|| false,
+    )?;
+    if output.termination != Termination::Cancelled || !started {
+        return Err(io::Error::other(format!(
+            "Guest cancellation check failed (command started: {started}): {output:?}"
+        )));
+    }
+    checks.push("cancellation stops the running VM with detached work");
+    let (output, started) = invoke(
+        &artifacts,
+        snapshot,
+        ".",
+        &["/usr/bin/sleep", "30"],
+        Duration::from_secs(8),
+        false,
+        &|| false,
+    )?;
+    if output.termination != Termination::TimedOut || !started {
+        return Err(io::Error::other(format!(
+            "Guest deadline check failed (command started: {started}): {output:?}"
+        )));
+    }
+    checks.push("wall-clock deadline stops the running VM");
+    let (output, _) = invoke(
+        &artifacts,
+        snapshot,
+        ".",
+        &["/usr/bin/yes", "fixture"],
+        Duration::from_secs(20),
+        false,
+        &|| false,
+    )?;
+    if output.termination != Termination::OutputLimit || output.stdout.len() != OUTPUT_BYTES {
+        return Err(io::Error::other("The guest output limit check failed"));
+    }
+    checks.push("bounded guest output");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_result_preserves_binary_pipe_boundaries() -> io::Result<()> {
+        let output = decode(b"3 2 3\n\xffOerr")?;
+        assert_eq!(output.exit_code, Some(3));
+        assert_eq!(output.stdout, "�O");
+        assert_eq!(output.stderr, "err");
+        assert!(decode(b"0 4 0\nabc").is_err());
+        Ok(())
+    }
+}

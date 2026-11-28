@@ -20,8 +20,11 @@ similar = "=2.7.0"
 
 tempfile = "=3.22.0"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom = "=0.3.4"
 
 [lints]
 workspace = true

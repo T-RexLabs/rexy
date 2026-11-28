@@ -858,6 +858,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "clap",
+ "getrandom 0.3.4",
  "harness-runtime",
  "harness-store",
  "rexy-protocol",

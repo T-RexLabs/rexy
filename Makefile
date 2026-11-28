@@ -1,10 +1,11 @@
-.PHONY: help build tui doctor check
+.PHONY: help build tui doctor check macos-sandbox
 
 help:
 	@printf '%s\n' 'Harness commands' \
 		'  make build   Build Rexy and the harness CLI.' \
 		'  make tui     Start Rexy with your configured model.' \
 		'  make doctor  Check the local harness database.' \
+		'  make macos-sandbox  Build the native macOS command runner.' \
 		'  make check   Run formatting, lint, test, and documentation checks.'
 
 build:
@@ -18,3 +19,6 @@ doctor:
 
 check:
 	./scripts/quality.sh
+
+macos-sandbox:
+	sh ./scripts/build-macos-sandbox.sh

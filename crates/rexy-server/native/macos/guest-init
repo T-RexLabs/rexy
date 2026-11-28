@@ -1,0 +1,45 @@
+#!/bin/bash
+set -eu
+
+mount -t devtmpfs devtmpfs /dev
+mount -t proc -o nosuid,noexec,nodev proc /proc
+modprobe virtio_pci
+modprobe virtio_console
+for port in /dev/vport*; do
+    if [[ -c "$port" ]]; then
+        chmod 0600 "$port"
+        exec 3>"$port"
+        break
+    fi
+done
+[[ -e /proc/self/fd/3 ]]
+mount -t tmpfs -o size=128m,mode=1777,nosuid,nodev tmpfs /tmp
+mkdir -m 0700 /tmp/control
+mkdir -m 0700 /tmp/home
+chown 65534:65534 /tmp/home
+mkfifo -m 0600 /tmp/control/stdout.pipe /tmp/control/stderr.pipe
+
+mapfile -d '' -t argv </rexy/argv
+directory=$(</rexy/directory)
+nonce=$(</rexy/nonce)
+cd -- "$directory"
+
+head -c 32769 </tmp/control/stdout.pipe >/tmp/control/stdout &
+stdout=$!
+head -c 32769 </tmp/control/stderr.pipe >/tmp/control/stderr &
+stderr=$!
+
+setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs --bounding-set=-all \
+    env -i HOME=/tmp/home TMPDIR=/tmp LANG=C PATH=/usr/bin:/bin CARGO_TARGET_DIR=/tmp/cargo-target \
+    prlimit --fsize=67108864:67108864 --nofile=256:256 --nproc=128:128 --cpu=90:90 --core=0:0 -- \
+    "${argv[@]}" </dev/null >/tmp/control/stdout.pipe 2>/tmp/control/stderr.pipe 3>&- &
+child=$!
+printf '\nREXY/1 START %s\n' "$nonce" >&3
+status=0
+wait "$child" || status=$?
+wait "$stdout" "$stderr"
+printf '\nREXY/1 %s %d %s %s\n' "$nonce" "$status" \
+    "$(wc -c </tmp/control/stdout)" "$(wc -c </tmp/control/stderr)" >&3
+cat /tmp/control/stdout /tmp/control/stderr >&3
+# The host owns the VM and terminates it after the result or at its deadline.
+exec /bin/busybox poweroff -f

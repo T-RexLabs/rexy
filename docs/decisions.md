@@ -59,3 +59,11 @@ Rexy persists the exact starting file and proposed contents as one edit. The cli
 The file-operation lock covers approval, application, and recovery. On restart, Rexy restores a lifted original if its live name is free. If another process saved a file at that name, Rexy retains the original in the recovery directory and shows its path. It never replays an interrupted edit automatically.
 
 An approved test command can bind the edit digest to its staged workspace digest. The runner applies the saved edit to the private copy and then starts the command with the normal sandbox policy.
+
+## macOS command boundary
+
+A signed App Sandbox probe denied access to its host fixture. Direct Xcode Clang produced a sample binary which the helper could not execute. The probe also allowed a child to create a separate process session. Rexy uses Apple Virtualization for command execution on macOS.
+
+The signed VM launcher owns one short-lived guest. It configures entropy and a Virtio console device with one raw output port. Rexy appends the approved workspace copy and command arguments to the guest boot input. The guest runs as an unprivileged user with a read-only project and bounded scratch. It reports bounded output through the console port. The host monitor owns the launcher and its lifetime pipe. If the monitor exits, EOF stops the launcher and the guest.
+
+The built guest contains a Debian toolchain. This backend runs Linux commands inside the VM. [Apple Virtualization](https://developer.apple.com/documentation/virtualization/running-linux-in-a-virtual-machine)

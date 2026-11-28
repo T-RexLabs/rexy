@@ -20,7 +20,7 @@ use std::{
 };
 use store::Ledger;
 
-const POLICY: &str = "Bubblewrap v1 · read-only workspace · network off";
+use crate::sandbox::POLICY;
 const MAX_ARG_BYTES: usize = 1_600;
 
 pub(crate) const PINS: [Capability<'static>; 2] = [

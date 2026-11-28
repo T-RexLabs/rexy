@@ -407,7 +407,7 @@ fn an_unavailable_sandbox_does_not_offer_command_execution() -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_commands {
     use super::*;
     use rexy_protocol::{CommandDecision, CommandOutput, CommandState, CommandSummary};
@@ -476,7 +476,11 @@ mod native_commands {
         let interrupted = propose(&mut server, "crash", r#":run ["/usr/bin/sleep","30"]"#)?;
         decide(&mut server, &interrupted, CommandDecision::Approve)?;
         wait_state(&mut server, interrupted.id, CommandState::Running)?;
+        #[cfg(target_os = "macos")]
+        let launcher = wait_for_launcher(server.child.id())?;
         drop(server);
+        #[cfg(target_os = "macos")]
+        wait_for_launcher_exit(launcher)?;
         let mut server = Server::start(project.path(), 0)?;
         wait_state(&mut server, interrupted.id, CommandState::Interrupted)?;
         decide(&mut server, &interrupted, CommandDecision::Approve)?;
@@ -486,6 +490,46 @@ mod native_commands {
         );
         assert!(output(&mut server, interrupted.id)?.is_none());
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_for_launcher(owner: u32) -> Result<u32> {
+        let until = Instant::now() + Duration::from_secs(12);
+        loop {
+            let processes = Command::new("/bin/ps")
+                .args(["-axo", "pid=,ppid=,comm="])
+                .output()?;
+            let lines = String::from_utf8(processes.stdout)?;
+            for line in lines.lines() {
+                let mut columns = line.split_whitespace();
+                let pid = columns.next().and_then(|column| column.parse().ok());
+                let parent = columns.next().and_then(|column| column.parse().ok());
+                if parent == Some(owner) && line.trim_end().ends_with("/launcher") {
+                    return pid.ok_or_else(|| "missing launcher PID".into());
+                }
+            }
+            if Instant::now() >= until {
+                return Err("The authorized command never started a VM launcher".into());
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_for_launcher_exit(pid: u32) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let live = Command::new("/bin/ps")
+                .args(["-p", &pid.to_string(), "-o", "pid="])
+                .output()?;
+            if live.stdout.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err("The VM launcher survived a broker crash".into());
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
     }
 
     #[test]
@@ -524,7 +568,7 @@ mod native_commands {
             snapshot: command.snapshot,
             decision: CommandDecision::Approve,
         })?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let row = server
                 .history("edits", 0)?
@@ -593,7 +637,7 @@ mod native_commands {
     }
 
     fn wait_state(server: &mut Server, id: i64, state: CommandState) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let command = get(server, id)?;
             if command.state == state {

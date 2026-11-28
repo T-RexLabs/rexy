@@ -39,6 +39,8 @@ Rexy stages workspace files in a private copy and records a digest of the copied
 
 On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through the system package manager. The launcher gives the process a private network and process view, clears its environment, mounts system tools read-only, and bounds scratch space, process time, memory, and output. The Workspace panel shows the host's launch result. When the host rejects namespace setup, it shows Bubblewrap's diagnostic.
 
+On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder available. This creates a signed launcher and a Debian boot image under `target/debug/rexy-macos-sandbox`. Set `REXY_MACOS_SANDBOX_DIR` to use a different build location. Command execution uses Apple Virtualization. Each command runs with a Debian toolchain in a fresh guest with a read-only project copy and private scratch space. The VM has no shared folders, permanent disks, or network devices. The builder uses Docker during image assembly. This backend was verified on Apple Silicon.
+
 Run the sandbox checks without an API key.
 
 ```sh
@@ -49,11 +51,11 @@ The check uses a temporary project and a local test listener. It checks access t
 
 ## Command approvals
 
-On a Linux host with a ready sandbox, Rexy can request a command. Press F2, select the request, and press Enter. The review shows the exact arguments in order, the working directory, the sandbox policy, and the snapshot digest. Press A to approve or R to reject. Press X to cancel an approved or running command.
+When the native sandbox is ready, Rexy can request a command. Press F2, select the request, and press Enter. The review shows the exact arguments in order, the working directory, the sandbox policy, and the snapshot digest. Press A to approve or R to reject. Press X to cancel an approved or running command.
 
 Approval permits one execution against the reviewed snapshot. If workspace contents change before launch, the request reports **Workspace changed**. A request that was pending when the server stopped is available on restart. An interrupted execution needs a new request.
 
-Commands can write to private scratch space. They access the staged project through a read-only mount. Open a completed request to see its exit code and output. The agent can read the saved outcome when asked about the command.
+Commands can write to private scratch space and read the staged project. Open a completed request to see its exit code and output. The agent can read the saved outcome when asked about the command.
 
 To try the approval flow with the offline provider, enter this in the Rexy prompt.
 
@@ -65,7 +67,7 @@ To try the approval flow with the offline provider, enter this in the Rexy promp
 
 Each review covers one UTF-8 file in an existing directory. Rexy can propose a creation, replacement, or deletion. Press F3, select the request, and press Enter to see the diff. Press A to apply or R to reject. If someone changes the starting file before approval, the state becomes **File changed** and Rexy leaves that version in place.
 
-On a Linux host with a ready sandbox, a command request can include the edit ID. The command runs after its own approval and sees the proposed change in the private workspace copy. The edit view shows the linked command's status. Open the command in F2 to see its exit code and output.
+When the native sandbox is ready, a command request can include the edit ID. The command runs after its own approval and sees the proposed change in the private workspace copy. The edit view shows the linked command's status. Open the command in F2 to see its exit code and output.
 
 To try the flow with the offline provider, enter a proposal and then request a test with the displayed edit ID.
 
@@ -74,4 +76,4 @@ To try the flow with the offline provider, enter a proposal and then request a t
 :run-edit 1 ["/usr/bin/cat","sample.txt"]
 ```
 
-The macOS and Windows command sandbox backends remain pending.
+The Windows command sandbox backend remains pending.
