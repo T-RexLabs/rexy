@@ -3,10 +3,10 @@ use crate::{
     app::{clean, App, ConnectionMode, LineKind, Phase, Picker},
     composer::Composer,
     models::Picker as ModelPicker,
-    ui::{Panel, Placement},
+    ui::{Panel, Placement, UserAlignment},
 };
 use ratatui::{
-    layout::{Constraint, Layout, Position, Rect},
+    layout::{Alignment, Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
@@ -674,19 +674,27 @@ struct TranscriptBlock {
     paragraph: Paragraph<'static>,
     rows: usize,
     padding: usize,
-    user: bool,
+    user: Option<UserAlignment>,
 }
 
 impl TranscriptBlock {
-    fn new(text: String, kind: LineKind, area: Rect) -> Self {
-        let user = matches!(kind, LineKind::User);
-        let padding = usize::from(user && area.height >= 8);
+    fn new(text: String, kind: LineKind, area: Rect, alignment: UserAlignment) -> Self {
+        let user = matches!(kind, LineKind::User).then_some(alignment);
+        let padding = usize::from(user.is_some() && area.height >= 8);
         let style = match kind {
             LineKind::User => Style::new().fg(SURFACE_TEXT),
             LineKind::Assistant => Style::new(),
             LineKind::Tool => muted(),
         };
-        let paragraph = Paragraph::new(text).style(style).wrap(Wrap { trim: false });
+        let text_alignment = if user == Some(UserAlignment::Right) {
+            Alignment::Right
+        } else {
+            Alignment::Left
+        };
+        let paragraph = Paragraph::new(text)
+            .style(style)
+            .alignment(text_alignment)
+            .wrap(Wrap { trim: false });
         let rows = paragraph.line_count(inset_row(area).width.min(96));
         Self {
             paragraph,
@@ -701,8 +709,9 @@ impl TranscriptBlock {
     }
 
     fn draw(self, frame: &mut Frame, area: Rect, skip: usize) {
-        if self.user {
-            paint_surface(frame, area, USER_BG, Color::Rgb(102, 141, 150));
+        let right = self.user == Some(UserAlignment::Right);
+        if self.user.is_some() {
+            paint_surface(frame, area, USER_BG, Color::Rgb(102, 141, 150), right);
         }
         let blank = u16::try_from(self.padding.saturating_sub(skip))
             .unwrap_or_default()
@@ -710,7 +719,11 @@ impl TranscriptBlock {
         let offset = skip.saturating_sub(self.padding);
         let mut text = inset_row(area);
         text.y += blank;
-        text.width = text.width.min(96);
+        let width = text.width.min(96);
+        if right {
+            text.x = text.right() - width;
+        }
+        text.width = width;
         text.height = (area.height - blank)
             .min(u16::try_from(self.rows.saturating_sub(offset)).unwrap_or(u16::MAX));
         if !text.is_empty() {
@@ -744,7 +757,7 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
             } else {
                 text
             };
-            TranscriptBlock::new(text, entry.kind, area)
+            TranscriptBlock::new(text, entry.kind, area, app.ui.user_alignment)
         })
         .collect();
     if app.scroll == 0 {
@@ -753,6 +766,7 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
                 clean(draft),
                 LineKind::Assistant,
                 area,
+                app.ui.user_alignment,
             ));
         }
         if let Some(view) = app.conversation.as_ref().filter(|view| view.waiting > 0) {
@@ -761,18 +775,28 @@ fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
                 text.push('\n');
                 text.push_str(&single_line(preview));
             }
-            blocks.push(TranscriptBlock::new(text, LineKind::Tool, area));
+            blocks.push(TranscriptBlock::new(
+                text,
+                LineKind::Tool,
+                area,
+                app.ui.user_alignment,
+            ));
         }
     }
     blocks
 }
 
-fn paint_surface(frame: &mut Frame, area: Rect, background: Color, rail: Color) {
+fn paint_surface(frame: &mut Frame, area: Rect, background: Color, rail: Color, right: bool) {
     frame.render_widget(Block::new().style(Style::new().bg(background)), area);
     if !area.is_empty() {
-        let rail_area = Rect { width: 1, ..area };
+        let x = if right { area.right() - 1 } else { area.x };
+        let rail_area = Rect {
+            x,
+            width: 1,
+            ..area
+        };
         let lines = std::iter::repeat_n(
-            Line::styled("▏", Style::new().fg(rail)),
+            Line::styled(if right { "▕" } else { "▏" }, Style::new().fg(rail)),
             usize::from(area.height),
         )
         .collect::<Vec<_>>();
@@ -1146,6 +1170,7 @@ impl Editor {
             area,
             PROMPT_BG,
             if focused { ACCENT } else { SURFACE_MUTED },
+            false,
         );
         let padding = u16::from(area.height > height + 1);
         let inner = inset_row(area);
@@ -1359,8 +1384,7 @@ mod tests {
     }
 
     #[test]
-    fn conversation_and_composer_share_the_left_edge_and_keep_model_context_inside(
-    ) -> io::Result<()> {
+    fn user_messages_use_configured_alignment_without_moving_the_composer() -> io::Result<()> {
         let mut app = App::new(None, crate::ui::Ui::default());
         app.phase = Phase::Ready;
         app.current_model = Some("fixture-model".into());
@@ -1389,15 +1413,22 @@ mod tests {
             let display = screen(&app, width, 23)?;
             let prompt = display
                 .lines()
-                .find(|line| line.contains("My question") && line.contains('▏'))
-                .ok_or_else(|| io::Error::other("prompt was not rendered"))?;
+                .find(|line| line.contains("My question") && line.contains('▕'))
+                .ok_or_else(|| io::Error::other("right-aligned prompt was not rendered"))?;
             let draft = display
                 .lines()
                 .find(|line| line.contains("My draft"))
                 .ok_or_else(|| io::Error::other("draft was not rendered"))?;
-            let rail = prompt.chars().position(|ch| ch == '▏');
-            assert!(rail.is_some_and(|column| column < 3), "{display}");
-            assert_eq!(rail, draft.chars().position(|ch| ch == '▏'));
+            assert!(prompt.contains("My question ▕"), "{display}");
+            let rail = prompt.chars().position(|ch| ch == '▕');
+            assert!(
+                rail.is_some_and(|column| column >= usize::from(width) - 3),
+                "{display}"
+            );
+            assert!(draft
+                .chars()
+                .position(|ch| ch == '▏')
+                .is_some_and(|column| column < 3));
             assert!(
                 display.contains("└─  Read the checklist") && display.contains("My answer"),
                 "{display}"
@@ -1407,6 +1438,13 @@ mod tests {
                 .any(|line| line.contains('▏') && line.contains("fixture-model")));
             assert!(!display.contains("Ready  ·"));
         }
+        app.ui.user_alignment = UserAlignment::Left;
+        let display = screen(&app, 160, 23)?;
+        let prompt = display.lines().find(|line| line.contains("▏ My question"));
+        assert!(
+            prompt.is_some_and(|line| line.trim_start().starts_with("▏ My question")),
+            "{display}"
+        );
         Ok(())
     }
 

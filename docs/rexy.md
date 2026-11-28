@@ -116,6 +116,7 @@ Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use
 
 ```lua
 return {
+  transcript = { user_alignment = "left" },
   commands = {
     notes = {
       description = "Find workspace notes",
@@ -139,6 +140,8 @@ return {
   end,
 }
 ```
+
+User messages align to the right by default. Set `transcript.user_alignment` to `"left"` to place them on the left. The setting applies to sent messages in the transcript. Restart Rexy to load changes.
 
 Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback selects a built-in action. Review decisions still require the keys on the review screen.
 

@@ -19,10 +19,26 @@ pub(crate) struct Ui {
     script: Option<Script>,
     snapshot: Option<State>,
     pub(crate) panel: Option<Panel>,
+    pub(crate) user_alignment: UserAlignment,
     pub(crate) error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UserAlignment {
+    Left,
+    #[default]
+    Right,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TranscriptSettings {
+    user_alignment: UserAlignment,
+}
+
 struct Script {
+    user_alignment: UserAlignment,
     engine: Engine,
     commands: BTreeMap<String, Command>,
     mappings: BTreeMap<String, String>,
@@ -81,6 +97,7 @@ impl Ui {
         };
         match Script::load(path) {
             Ok(script) => Self {
+                user_alignment: script.user_alignment,
                 script: Some(script),
                 ..Self::default()
             },
@@ -168,6 +185,8 @@ impl Script {
     fn from_source(source: &[u8], path: &Path) -> mlua::Result<Self> {
         let engine = Engine::new()?;
         let config: Table = engine.lua().unpack(engine.evaluate_value(source, path)?)?;
+        let transcript: Option<TranscriptSettings> =
+            engine.lua().from_value(config.get("transcript")?)?;
         let mut commands = BTreeMap::new();
         if let Some(registered) = config.get::<Option<Table>>("commands")? {
             for item in registered.pairs::<String, Table>() {
@@ -213,6 +232,7 @@ impl Script {
             }
         }
         Ok(Self {
+            user_alignment: transcript.unwrap_or_default().user_alignment,
             engine,
             commands,
             mappings,
@@ -340,6 +360,33 @@ mod tests {
             script.update(&state, None)?.map(|panel| panel.lines),
             Some(vec!["1".into()])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn loads_transcript_alignment_with_a_right_default() -> mlua::Result<()> {
+        let path = Path::new("fixture.lua");
+        for (source, alignment) in [
+            ("return {}", UserAlignment::Right),
+            (
+                "return { transcript = { user_alignment = 'left' } }",
+                UserAlignment::Left,
+            ),
+            (
+                "return { transcript = { user_alignment = 'right' } }",
+                UserAlignment::Right,
+            ),
+        ] {
+            assert_eq!(
+                Script::from_source(source.as_bytes(), path)?.user_alignment,
+                alignment
+            );
+        }
+        assert!(Script::from_source(
+            b"return { transcript = { user_alignment = 'center' } }",
+            path
+        )
+        .is_err());
         Ok(())
     }
 
