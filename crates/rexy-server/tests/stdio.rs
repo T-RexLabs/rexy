@@ -513,6 +513,89 @@ fn session_catalog_and_references_respect_workspace_boundaries() -> Result<()> {
 }
 
 #[test]
+fn workspace_skill_discovery_requires_opt_in_and_prefers_explicit_skills() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    let discovered = workspace.join(".agents/skills");
+    for (path, name, text) in [
+        (
+            discovered.join("check"),
+            "check",
+            "Discovered review instructions.",
+        ),
+        (
+            discovered.join("prepare"),
+            "prepare",
+            "Preparation instructions.",
+        ),
+        (
+            workspace.join("manual/check"),
+            "check",
+            "Explicit review instructions.",
+        ),
+    ] {
+        std::fs::create_dir_all(&path)?;
+        std::fs::write(
+            path.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {text}\n---\n{text}\n"),
+        )?;
+    }
+    std::fs::create_dir(discovered.join("notes"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(workspace.join("manual/check"), discovered.join("linked"))?;
+    let config = root.path().join("user.lua");
+    std::fs::write(&config, "return {}")?;
+    let config = config.to_str().ok_or("invalid config path")?;
+    let mut default = Server::with_options(root.path(), 0, &["--config", config])?;
+    assert_eq!(default.call(&Call::ExtensionCatalog)?, json!([]));
+    drop(default);
+
+    let options = ["--config", config, "--workspace-config"];
+    let mut server = Server::with_options(root.path(), 0, &options)?;
+    assert_eq!(
+        server.call(&Call::ExtensionCatalog)?,
+        json!([
+            {"kind":"skill","name":"check","detail":"Discovered review instructions."},
+            {"kind":"skill","name":"prepare","detail":"Preparation instructions."}
+        ])
+    );
+    assert_eq!(
+        server.call(&Call::References {
+            prefix: "skill:ch".into()
+        })?,
+        json!([{"path":"skill:check","directory":false}])
+    );
+    drop(server);
+
+    let project = workspace.join(".rexy");
+    std::fs::create_dir(&project)?;
+    std::fs::write(
+        project.join("config.lua"),
+        "return { extensions = { skills = {'manual/check'} } }",
+    )?;
+    let mut server = Server::with_options(root.path(), 0, &options)?;
+    let catalog = server.call(&Call::ExtensionCatalog)?;
+    assert_eq!(
+        catalog,
+        json!([
+            {"kind":"skill","name":"check","detail":"Explicit review instructions."},
+            {"kind":"skill","name":"prepare","detail":"Preparation instructions."}
+        ])
+    );
+    server.open("main")?;
+    server.send("main", "check", "@skill:check")?;
+    let (_, events) = server.until("main", 0, |_, events| ended(events))?;
+    assert!(messages(&events)
+        .iter()
+        .any(|text| text.contains("Explicit review instructions.")));
+    assert!(events.iter().any(|event| matches!(&event.item, EventItem::Tool { name, outcome: rexy_protocol::ToolOutcome::Succeeded } if name.starts_with("skill.check."))));
+
+    let mut other = Server::in_workspace(root.path(), "other-project", 0, &options)?;
+    assert_eq!(other.call(&Call::ExtensionCatalog)?, json!([]));
+    Ok(())
+}
+
+#[test]
 fn authorized_plugin_tools_and_skills_pass_through_the_gateway() -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");

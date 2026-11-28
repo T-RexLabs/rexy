@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
@@ -20,6 +20,7 @@ use std::{
 
 const MAX_COMPONENT_BYTES: u64 = 256 * 1024;
 const MAX_EXTENSIONS: usize = 64;
+const MAX_DISCOVERY_ENTRIES: usize = 256;
 type Failure = super::Failure;
 
 #[derive(Default, Deserialize)]
@@ -29,11 +30,18 @@ pub(crate) struct Settings {
     plugins: Vec<PathBuf>,
     mcp: BTreeMap<String, mcp::Config>,
     allow: BTreeMap<String, Vec<String>>,
+    #[serde(skip)]
+    discover_workspace_skills: bool,
 }
 
 impl Settings {
+    pub(crate) fn discover_workspace_skills(&mut self) {
+        self.discover_workspace_skills = true;
+    }
+
     pub(crate) fn skip_workspace_skills(&mut self) {
         self.skills.clear();
+        self.discover_workspace_skills = false;
     }
 }
 
@@ -114,6 +122,9 @@ impl Registry {
                 .ok_or("Invalid skill directory.")?;
             registry.add_skill(None, name, &directory)?;
         }
+        if settings.discover_workspace_skills {
+            registry.add_workspace_skills(&root)?;
+        }
         let deadline = Instant::now() + Duration::from_secs(8);
         for path in settings.plugins {
             let directory = configured_dir(&root, &path)?;
@@ -133,6 +144,38 @@ impl Registry {
             )?;
         }
         Ok(registry)
+    }
+
+    fn add_workspace_skills(&mut self, workspace: &Dir) -> Result<(), Failure> {
+        let Some(agents) = discover_dir(workspace, ".agents")? else {
+            return Ok(());
+        };
+        let Some(skills) = discover_dir(&agents, "skills")? else {
+            return Ok(());
+        };
+        let mut names = BTreeSet::new();
+        for (index, entry) in skills.entries()?.enumerate() {
+            if index == MAX_DISCOVERY_ENTRIES {
+                return Err("Repository skill directory entry limit exceeded.".into());
+            }
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(name) = name.to_str().filter(|name| skill_name(name)) {
+                if !self.skills.contains_key(name) && entry.file_type()?.is_dir() {
+                    names.insert(name.to_owned());
+                }
+            }
+        }
+        for name in names {
+            let directory = skills.open_dir_nofollow(&name)?;
+            if let Some(source) = read_optional(&directory, Path::new("SKILL.md"))? {
+                self.add_skill_source(None, &name, &source)
+                    .map_err(|error| {
+                        format!("Cannot load .agents/skills/{name}/SKILL.md. {error}")
+                    })?;
+            }
+        }
+        Ok(())
     }
 
     fn add_plugin(
@@ -490,6 +533,15 @@ fn relative_dir(dir: &Dir, path: &Path) -> io::Result<Dir> {
 fn optional_dir(dir: &Dir, path: &Path) -> io::Result<Option<Dir>> {
     match relative_dir(dir, path) {
         Ok(result) => Ok(Some(result)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn discover_dir(parent: &Dir, name: &str) -> io::Result<Option<Dir>> {
+    match parent.symlink_metadata(name) {
+        Ok(metadata) if metadata.is_dir() => parent.open_dir_nofollow(name).map(Some),
+        Ok(_) => Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }

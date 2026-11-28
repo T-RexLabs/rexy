@@ -34,7 +34,7 @@ pub(crate) struct Args {
     /// Load user settings from a Lua file.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Allow this workspace's .rexy/config.lua to override user settings.
+    /// Load project configuration and discover repository skills.
     #[arg(long)]
     workspace_config: bool,
     /// Use a deterministic local provider.
@@ -98,7 +98,10 @@ impl Args {
         let memory_policy = settings
             .memory()
             .map_err(|error| Issue::repair(error.as_ref()))?;
-        let extension_settings = settings.extensions();
+        let mut extension_settings = settings.extensions();
+        if self.workspace_config {
+            extension_settings.discover_workspace_skills();
+        }
         let tool_calls = settings.tool_calls();
         let (provider, triage, model_profile): (Box<dyn Provider + Send>, _, _) = if self.offline {
             (

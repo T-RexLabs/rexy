@@ -65,7 +65,7 @@ return {
 
 Use `anthropic` with `ANTHROPIC_API_KEY`, or `openai` with `OPENAI_API_KEY`. Set `endpoint` to the full Messages or Chat Completions URL to use a compatible service. A custom endpoint requires a `credential_env` field with the name of the environment variable for that service. HTTP endpoints are supported on loopback. `--model` overrides the selected model name.
 
-Pass `--workspace-config` to explicitly load the project's `.rexy/config.lua`. A project can replace `conversation` or `instructions` from the user configuration. Rexy records the adapter, model, endpoint, and instruction identity with each request. Keep the previous settings available if a saved request must resume. The settings interpreter has no filesystem, network, or environment access.
+Pass `--workspace-config` to discover repository skills and load `.rexy/config.lua` if it exists. A project can replace `conversation` or `instructions` from the user configuration. Rexy records the adapter, model, endpoint, and instruction identity with each request. Keep the previous settings available if a saved request must resume. The settings interpreter has no filesystem, network, or environment access.
 
 Rexy allows 48 tool calls per run by default. Add `worker = { tool_calls = 24 }` to your Lua settings to set a different positive limit. The separate model-call, token, and time limits also apply. If a run reaches its tool-call limit, press Ctrl+R to continue the saved work with a new allowance.
 
@@ -133,7 +133,7 @@ Rexy saves unsent prompts locally under `drafts` in the state directory. Reopen 
 
 Press Ctrl+P and select **New session** to start a conversation in the same workspace. You can also use `/new-session`.
 
-Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy connects to the new server before releasing the old connection. The new server loads user settings. To allow a project's `.rexy/config.lua`, start Rexy for that directory with `--workspace-config`. In attached mode, use `/attach ENDPOINT` to connect to another running workspace server.
+Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy connects to the new server before releasing the old connection. The new server loads user settings. Start Rexy for a directory with `--workspace-config` to load its project settings and discover its repository skills. In attached mode, use `/attach ENDPOINT` to connect to another running workspace server.
 
 Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
 
@@ -246,7 +246,9 @@ The worker retrieves up to four matching memories by default and records the exa
 
 ## Skills, plugins, and MCP
 
-Add an `extensions` table to your server configuration. Paths can point to a directory in the current workspace or to an absolute directory you manage. Use a project configuration with `--workspace-config` to enable a different set for that project.
+Start Rexy with `--workspace-config` to discover `.agents/skills/<name>/SKILL.md` at the workspace root. The directory name must match the skill's `name` field. Run `/extensions` to see the catalog. Restart Rexy to load new or changed skill files. This repository ships `rexy-development` and `rexy-verification` in this layout.
+
+Use the `extensions` table to register skill paths, plugins, and MCP servers explicitly. Paths can point to a directory in the current workspace or to an absolute directory you manage. An explicit skill takes precedence over a discovered skill of the same name. Plugins and MCP servers use the explicit configuration path.
 
 ```lua
 return {
@@ -368,4 +370,4 @@ The suite defines a budget for each run and the initial and expected text of eac
 
 Rexy sends trial prompts and disposable fixture contents to the selected provider. The checker keeps the expected contents separate. Each run can read its fixture and edit its declared file targets. It runs with an empty memory context and its own database. Promotion requires every candidate check to pass and at least one baseline failure to become a pass.
 
-The first launch with improvements enabled records the initial workspace instructions and standalone skills. Promotion and rollback apply to new sessions. Existing sessions keep their pinned revision. Changes to provider settings, plugins, and tool permissions use their existing configuration paths.
+The first launch with improvements enabled records the initial workspace instructions and standalone skills, including any repository skills discovered at startup. Once this record exists, the workspace loads its skills from the approved revision. Use the improvement workflow to update that revision. Promotion and rollback apply to new sessions. Existing sessions keep their pinned revision. Changes to provider settings, plugins, and tool permissions use their existing configuration paths.

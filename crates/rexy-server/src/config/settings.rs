@@ -99,8 +99,12 @@ impl Settings {
                 .flatten()
                 .unwrap_or_default()
         };
-        if use_workspace {
-            let project = read(&workspace.join(".rexy").join("config.lua"))?;
+        let project = if use_workspace {
+            read_optional(&workspace.join(".rexy").join("config.lua"))?
+        } else {
+            None
+        };
+        if let Some(project) = project {
             if project.conversation.is_some() {
                 settings.conversation = project.conversation;
             }

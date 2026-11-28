@@ -59,7 +59,7 @@ struct Args {
     /// Load client commands, mappings, and panels from a Lua file.
     #[arg(long)]
     ui_config: Option<PathBuf>,
-    /// Allow this workspace's .rexy/config.lua to override user settings.
+    /// Load project configuration and discover repository skills.
     #[arg(long)]
     workspace_config: bool,
     /// Use a deterministic local provider.
