@@ -1,0 +1,363 @@
+use super::{wire, Error, Provider, Request, Response, Selection, Usage, SCHEMA};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    io::Read,
+    time::{Duration, Instant},
+};
+
+const ENDPOINT: &str = "https://api.openai.com/v1/responses";
+const PROVIDER: &str = "chatgpt-responses-v1";
+const MAX_TEXT_BYTES: usize = 262_144;
+
+type AccessToken = Box<dyn FnMut(Duration) -> Result<String, Error> + Send>;
+
+/// Streams Responses using a `ChatGPT` plan OAuth token supplied by the host.
+pub struct ChatGpt {
+    selection: Selection,
+    prompt: String,
+    access_token: AccessToken,
+    agent: ureq::Agent,
+}
+
+impl ChatGpt {
+    /// Configures a model, verified registration identity, and renewable token source.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an empty model or registration identity.
+    pub fn configured(
+        model: String,
+        registration: &str,
+        instructions: &str,
+        access_token: impl FnMut(Duration) -> Result<String, Error> + Send + 'static,
+    ) -> Result<Self, Error> {
+        if model.trim().is_empty() || registration.is_empty() {
+            return Err(wire::invalid_configuration());
+        }
+        let prompt = wire::prompt(instructions);
+        let provider = wire::revision(PROVIDER, ENDPOINT, &format!("{registration}\0{prompt}"));
+        Ok(Self {
+            selection: Selection { provider, model },
+            prompt,
+            access_token: Box::new(access_token),
+            agent: ureq::AgentBuilder::new().redirects(0).build(),
+        })
+    }
+
+    fn stream(
+        &mut self,
+        endpoint: &str,
+        request: &Request,
+        timeout: Duration,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<Response, Error> {
+        if request.schema != SCHEMA || request.selection != self.selection {
+            return Err(Error {
+                code: "provider_request_mismatch",
+            });
+        }
+        let started = Instant::now();
+        let token = (self.access_token)(timeout)?;
+        if !wire::valid_credential(&token) {
+            return Err(Error {
+                code: "provider_unauthorized",
+            });
+        }
+        let duration = timeout.saturating_sub(started.elapsed());
+        if duration.is_zero() {
+            return Err(Error {
+                code: "provider_deadline",
+            });
+        }
+        let context = serde_json::to_string(request).map_err(|_| Error {
+            code: "provider_request_encoding",
+        })?;
+        let body = json!({
+            "model": self.selection.model,
+            "instructions": wire::instructions(&self.prompt, request),
+            "input": [{"role":"user","content":context}],
+            "store": false,
+            "stream": true,
+            "text": {"format":{"type":"json_object"}},
+        });
+        let response = self
+            .agent
+            .post(endpoint)
+            .timeout(duration)
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("Content-Type", "application/json")
+            .set("Accept", "text/event-stream")
+            .send_string(&body.to_string())
+            .map_err(|error| wire::http_error(&error))?;
+        if response.status() != 200 || response.content_type() != "text/event-stream" {
+            return Err(Error {
+                code: "provider_http_status",
+            });
+        }
+        read_stream(response.into_reader(), on_draft)
+    }
+}
+
+impl Provider for ChatGpt {
+    fn selection(&self) -> Selection {
+        self.selection.clone()
+    }
+
+    fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
+        self.stream(ENDPOINT, request, timeout, &mut |_| {})
+    }
+
+    fn complete_with_progress(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<Response, Error> {
+        self.stream(ENDPOINT, request, timeout, on_draft)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum Event {
+    #[serde(rename = "response.output_text.delta")]
+    Delta { delta: String },
+    #[serde(rename = "response.completed")]
+    Completed { response: Completed },
+    #[serde(rename = "response.failed")]
+    Failed,
+    #[serde(rename = "response.incomplete")]
+    Incomplete,
+    #[serde(rename = "error")]
+    Error,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Completed {
+    id: String,
+    model: String,
+    output: Vec<Output>,
+    status: String,
+    usage: TokenUsage,
+}
+
+#[derive(Deserialize)]
+struct TokenUsage {
+    input_tokens: u32,
+    output_tokens: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum Output {
+    #[serde(rename = "message")]
+    Message {
+        role: String,
+        content: Vec<MessagePart>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum MessagePart {
+    #[serde(rename = "output_text")]
+    Text { text: String },
+    #[serde(other)]
+    Other,
+}
+
+fn read_stream(reader: impl Read, on_draft: &mut dyn FnMut(&str)) -> Result<Response, Error> {
+    let mut events = wire::Events::new(reader);
+    let mut text = String::new();
+    let mut shown = String::new();
+    loop {
+        match serde_json::from_slice(events.next()?).map_err(|_| shape())? {
+            Event::Delta { delta } => {
+                if text.len() + delta.len() > MAX_TEXT_BYTES {
+                    return Err(Error {
+                        code: "provider_response_size",
+                    });
+                }
+                text.push_str(&delta);
+                if let Some(draft) = wire::reply_prefix(&text) {
+                    if draft != shown {
+                        on_draft(&draft);
+                        shown = draft;
+                    }
+                }
+            }
+            Event::Completed { response } => return response.finish(&text),
+            Event::Failed | Event::Incomplete | Event::Error => {
+                return Err(Error {
+                    code: "provider_response_failed",
+                });
+            }
+            Event::Other => {}
+        }
+    }
+}
+
+impl Completed {
+    fn finish(self, streamed: &str) -> Result<Response, Error> {
+        let mut messages = self.output.into_iter().filter_map(|output| match output {
+            Output::Message { role, content } if role == "assistant" => Some(content),
+            _ => None,
+        });
+        let parts = messages.next().ok_or_else(shape)?;
+        let [MessagePart::Text { text }] = parts.as_slice() else {
+            return Err(shape());
+        };
+        if self.status != "completed"
+            || messages.next().is_some()
+            || text.len() > MAX_TEXT_BYTES
+            || !text.starts_with(streamed)
+        {
+            return Err(shape());
+        }
+        Ok(Response {
+            schema: SCHEMA,
+            request_id: self.id,
+            model: self.model,
+            content: wire::content(text)?,
+            usage: Usage {
+                input_tokens: self.usage.input_tokens,
+                output_tokens: self.usage.output_tokens,
+            },
+        })
+    }
+}
+
+fn shape() -> Error {
+    Error {
+        code: "provider_output_shape",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Content;
+
+    #[test]
+    fn sends_the_chatgpt_plan_request_shape_without_api_key_settings(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+        let worker = thread::spawn(move || -> std::io::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let mut connection = loop {
+                match listener.accept() {
+                    Ok((connection, _)) => break connection,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            connection.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut reader = BufReader::new(&connection);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line)? == 0 {
+                    return Err(std::io::Error::other("Incomplete HTTP request"));
+                }
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line.to_ascii_lowercase());
+            }
+            let size: usize = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .ok_or_else(|| std::io::Error::other("Missing request body"))?
+                .parse()
+                .map_err(std::io::Error::other)?;
+            let mut bytes = vec![0; size];
+            reader.read_exact(&mut bytes)?;
+            let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+            assert!(headers.starts_with("post /v1/responses "));
+            assert!(headers.contains("authorization: bearer synthetic-access"));
+            assert_eq!(body["model"], "fixture-model");
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+            assert_eq!(body["input"][0]["role"], "user");
+            assert!(body["instructions"].is_string());
+            assert!(body.get("max_output_tokens").is_none());
+            let output = json!({"finish": "reply", "text": "fixture"});
+            let event = json!({"type":"response.completed","response": {
+                "id":"fixture-id","model":"fixture-model","status":"completed",
+                "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":output.to_string()}]}],
+                "usage":{"input_tokens":4,"output_tokens":2}
+            }});
+            let body = format!("data: {event}\n\n");
+            write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        });
+        let mut provider = ChatGpt::configured("fixture-model".into(), "registration", "", |_| {
+            Ok("synthetic-access".into())
+        })?;
+        let request = Request {
+            schema: SCHEMA,
+            session: "fixture".into(),
+            selection: provider.selection(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            turn_tools: Vec::new(),
+            memory: Vec::new(),
+            max_output_tokens: 48,
+        };
+        let result = provider.stream(&endpoint, &request, Duration::from_secs(3), &mut |_| {})?;
+        worker.join().map_err(|_| "Response fixture panicked")??;
+        assert_eq!(
+            result.content,
+            Content::Reply {
+                text: "fixture".into()
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reports_drafts_and_rejects_incomplete_or_inconsistent_streams() -> Result<(), Error> {
+        let text = r#"{"finish":"reply","text":"done"}"#;
+        let delta = json!({"type":"response.output_text.delta","delta":text});
+        let event = |final_text| {
+            json!({"type":"response.completed","response": {
+                "id":"synthetic-id","model":"synthetic","status":"completed",
+                "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":final_text}]}],
+                "usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6,"output_tokens_details":{"reasoning_tokens":0}}
+            }})
+        };
+        let first = format!("data: {delta}\n\n");
+        let good = format!("{first}data: {}\n\n", event(text));
+        let mut seen = vec![];
+        let result = read_stream(good.as_bytes(), &mut |draft| seen.push(draft.to_owned()))?;
+        assert_eq!(seen, ["done"]);
+        assert_eq!(
+            result.content,
+            Content::Reply {
+                text: "done".into()
+            }
+        );
+        assert_eq!(result.usage.input_tokens, 4);
+        let bad = format!("{first}data: {}\n\n", event("other"));
+        assert!(read_stream(first.as_bytes(), &mut |_| {}).is_err());
+        assert!(read_stream(bad.as_bytes(), &mut |_| {}).is_err());
+        Ok(())
+    }
+}

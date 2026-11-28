@@ -43,6 +43,29 @@ Pass `--workspace-config` to explicitly load the project's `.rexy/config.lua`. A
 
 Add `triage = { provider = "openai", model = "your-decision-model", mode = "decisions" }` as a separate field to classify user messages with the Decisions API. Use `mode = "structured"` to select a conversation model on either provider for that role. Rexy saves the classifier selection and result and uses the classification as advice for the conversation model.
 
+### Use your ChatGPT plan
+
+After `make build`, sign in and list the models available to your account. The first command opens the system browser. [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
+
+```sh
+./target/debug/rexy login --account personal
+./target/debug/rexy models --account personal
+```
+
+Select a model slug from that list in `init.lua`.
+
+```lua
+return {
+  conversation = {
+    provider = "chatgpt",
+    account = "personal",
+    model = "MODEL_SLUG",
+  },
+}
+```
+
+Run `make tui`. F1 shows the selected model and account label. Use `rexy accounts` to list accounts and `rexy logout --account personal` to revoke one session. Rexy uses a protected local credential store and refreshes access when needed. Review plan limits and usage in [ChatGPT Settings](https://chatgpt.com/#settings/Usage). [Accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+
 Rexy shows draft reply text as it arrives. The session history records the final reply after the model call completes.
 
 Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. The TUI starts the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.

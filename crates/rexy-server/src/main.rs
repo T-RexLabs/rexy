@@ -1,6 +1,7 @@
 //! Local workspace server for Rexy.
 
 mod app;
+mod auth;
 mod broker;
 mod commands;
 mod config;
@@ -30,11 +31,16 @@ use std::{
 type Failure = Box<dyn std::error::Error>;
 
 fn main() -> ExitCode {
-    let args = config::Args::parse();
+    let mut args = config::Args::parse();
     if args.sandbox_check {
         return check_sandbox();
     }
-    match run(args) {
+    let result = if let Some(command) = args.account.take() {
+        auth::run(command)
+    } else {
+        run(args)
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Rexy server: {error}");

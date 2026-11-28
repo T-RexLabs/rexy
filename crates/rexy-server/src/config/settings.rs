@@ -41,6 +41,7 @@ struct ModelSettings {
     model: String,
     endpoint: Option<String>,
     credential_env: Option<String>,
+    account: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +52,7 @@ struct TriageSettings {
     model: String,
     endpoint: Option<String>,
     credential_env: Option<String>,
+    account: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +67,7 @@ enum TriageMode {
 enum Backend {
     Openai,
     Anthropic,
+    Chatgpt,
 }
 
 impl Settings {
@@ -120,6 +123,13 @@ impl Settings {
         Ok(policy)
     }
 
+    pub(super) fn chatgpt_label(&self) -> Option<String> {
+        self.conversation
+            .as_ref()
+            .filter(|model| matches!(model.provider, Backend::Chatgpt))
+            .map(|model| model.account.clone().unwrap_or_else(|| "default".into()))
+    }
+
     pub(super) fn provider(
         self,
         override_model: Option<String>,
@@ -138,6 +148,7 @@ impl Settings {
                 provider: Backend::Openai,
                 endpoint: None,
                 credential_env: None,
+                account: None,
             },
         };
         let triage = self.triage.map(TriageSettings::connect).transpose()?;
@@ -152,6 +163,7 @@ impl TriageSettings {
             model: self.model,
             endpoint: self.endpoint,
             credential_env: self.credential_env,
+            account: self.account,
         };
         match self.mode {
             TriageMode::Decisions => {
@@ -174,6 +186,15 @@ impl TriageSettings {
 
 impl ModelSettings {
     fn connect(self, instructions: &str) -> Result<Box<dyn Provider + Send>, Failure> {
+        if matches!(self.provider, Backend::Chatgpt) {
+            if self.endpoint.is_some() || self.credential_env.is_some() {
+                return Err("ChatGPT plan usage requires the official Responses endpoint and a signed-in account.".into());
+            }
+            return crate::auth::provider(self.model, self.account.as_deref(), instructions);
+        }
+        if self.account.is_some() {
+            return Err("Select a ChatGPT provider to set an account label.".into());
+        }
         let credential = self.credential()?;
         let provider: Box<dyn Provider + Send> = match self.provider {
             Backend::Openai => Box::new(OpenAi::configured(
@@ -182,6 +203,7 @@ impl ModelSettings {
                 self.endpoint.as_deref(),
                 instructions,
             )?),
+            Backend::Chatgpt => return Err("ChatGPT account configuration is unavailable.".into()),
             Backend::Anthropic => Box::new(Anthropic::configured(
                 self.model,
                 credential,
@@ -207,6 +229,7 @@ impl ModelSettings {
             );
         }
         match self.provider {
+            Backend::Chatgpt => Err("ChatGPT plan usage requires an account.".into()),
             Backend::Openai if self.endpoint.is_some() => {
                 Err("Set credential_env for a custom OpenAI endpoint.".into())
             }

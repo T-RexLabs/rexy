@@ -12,7 +12,7 @@ mod ui;
 mod view;
 
 use app::{App, ConnectionMode, Input, Switch};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use connection::{Connection, Notice};
 use crossterm::{
     event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
@@ -30,6 +30,8 @@ use std::{
 #[derive(Parser)]
 #[command(about = "Work with a local coding agent")]
 struct Args {
+    #[command(subcommand)]
+    account: Option<AccountCommand>,
     /// Directory to open. Defaults to the current directory.
     #[arg(long, default_value = ".")]
     workspace: PathBuf,
@@ -62,6 +64,50 @@ struct Args {
     attach: Option<PathBuf>,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
+}
+
+#[derive(Subcommand)]
+enum AccountCommand {
+    /// Sign in with `ChatGPT`.
+    Login {
+        /// Local label to use for this account.
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Sign out of a `ChatGPT` account.
+    Logout {
+        /// Local label for this account.
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// List `ChatGPT` accounts.
+    Accounts,
+    /// List models available to a `ChatGPT` account.
+    Models {
+        /// Local label for this account.
+        #[arg(long)]
+        account: Option<String>,
+    },
+}
+
+impl AccountCommand {
+    fn execute(&self, server: &Path) -> io::Result<()> {
+        let (verb, account) = match self {
+            Self::Login { account } => ("login", account.as_deref()),
+            Self::Logout { account } => ("logout", account.as_deref()),
+            Self::Accounts => ("accounts", None),
+            Self::Models { account } => ("models", account.as_deref()),
+        };
+        let mut command = Command::new(server);
+        command.arg(verb);
+        if let Some(account) = account {
+            command.arg("--account").arg(account);
+        }
+        if !command.status()?.success() {
+            return Err(io::Error::other("The account command failed"));
+        }
+        Ok(())
+    }
 }
 
 impl Args {
@@ -107,6 +153,10 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> io::Result<()> {
+    if let Some(account) = &args.account {
+        let server = args.server.clone().map_or_else(server_executable, Ok)?;
+        return account.execute(&server);
+    }
     let mut connection = if let Some(path) = &args.attach {
         Connection::attach(path)?
     } else {

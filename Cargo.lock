@@ -1094,6 +1094,7 @@ dependencies = [
 name = "rexy-server"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "cap-fs-ext",
  "cap-std",
  "clap",
@@ -1103,6 +1104,7 @@ dependencies = [
  "harness-store",
  "rexy-lua",
  "rexy-protocol",
+ "ring",
  "rusqlite",
  "rustix 1.1.6",
  "serde",

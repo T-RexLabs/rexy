@@ -6,11 +6,13 @@ use std::{collections::VecDeque, time::Duration};
 
 mod anthropic;
 mod openai;
+mod responses;
 pub mod triage;
 mod wire;
 
 pub use anthropic::Anthropic;
 pub use openai::OpenAi;
+pub use responses::ChatGpt;
 
 /// Version of the persisted worker request and response format.
 pub const SCHEMA: u32 = 1;

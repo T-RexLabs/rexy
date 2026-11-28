@@ -11,6 +11,8 @@ use std::{env, fs, io, path::PathBuf, time::Duration};
 #[derive(Parser)]
 #[command(about = "Serve a local Rexy workspace over standard input and output")]
 pub(crate) struct Args {
+    #[command(subcommand)]
+    pub(crate) account: Option<crate::auth::Command>,
     /// Run native sandbox checks without opening a session or contacting a provider.
     #[arg(long, exclusive = true)]
     pub(crate) sandbox_check: bool,
@@ -72,6 +74,7 @@ impl Args {
         };
         let memory_policy = settings.memory()?;
         let extension_settings = settings.extensions();
+        let account = (!self.offline).then(|| settings.chatgpt_label()).flatten();
         let (provider, triage): (Box<dyn Provider + Send>, _) = if self.offline {
             (
                 Box::new(Offline(Duration::from_millis(
@@ -82,7 +85,11 @@ impl Args {
         } else {
             settings.provider(self.model)?
         };
-        let model = provider.selection().model;
+        let mut model = provider.selection().model;
+        if let Some(account) = account {
+            use std::fmt::Write as _;
+            write!(model, " (ChatGPT: {account})")?;
+        }
         let state_dir = self.state_dir.map_or_else(default_state_dir, Ok)?;
         create_state_dir(&state_dir)?;
         let memory_scope = workspace_identity(&workspace);
@@ -122,7 +129,7 @@ pub(crate) fn workspace_identity(path: &std::path::Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
-fn default_state_dir() -> Result<PathBuf, super::Failure> {
+pub(crate) fn default_state_dir() -> Result<PathBuf, super::Failure> {
     if cfg!(windows) {
         return env::var_os("LOCALAPPDATA")
             .map(|path| PathBuf::from(path).join("Rexy"))
