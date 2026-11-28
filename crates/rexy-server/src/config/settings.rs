@@ -22,10 +22,12 @@ pub(super) struct Settings {
     worker: Option<WorkerSettings>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WorkerSettings {
-    tool_calls: NonZeroU32,
+pub(crate) struct WorkerSettings {
+    pub(crate) tool_calls: Option<NonZeroU32>,
+    pub(crate) tokens: Option<NonZeroU32>,
+    pub(crate) context_tokens: Option<NonZeroU32>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -134,10 +136,8 @@ impl Settings {
         Ok(settings)
     }
 
-    pub(super) fn tool_calls(&self) -> u32 {
-        self.worker
-            .as_ref()
-            .map_or(48, |worker| worker.tool_calls.get())
+    pub(super) fn worker(&self) -> WorkerSettings {
+        self.worker.unwrap_or_default()
     }
 
     pub(super) fn has_conversation(&self) -> bool {

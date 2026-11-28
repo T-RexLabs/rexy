@@ -82,7 +82,7 @@ impl Store {
         )?)
     }
 
-    /// Selects new records in order, retaining the start of unfinished work when there is room.
+    /// Selects new records in order and reserves room for unfinished deliveries.
     ///
     /// # Errors
     ///
@@ -107,13 +107,21 @@ impl Store {
                          'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
                          'tool_rejected', 'goal_proposal_rejected'
                       ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
-                             OR a.attempt_number = action_goal.current_attempt)";
+                             OR a.attempt_number = action_goal.current_attempt)
+                      AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
+                                      AND t.output_sequence = e.sequence AND t.suppressed = 1)";
+        let settled = if through > 0 {
+            self.settled_model_source(session)?
+        } else {
+            0
+        };
+        let new_limit = limit - u32::from(through > settled && limit > 1);
         let mut next_query = self.connection.prepare(&format!(
             "{select} AND e.sequence > ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
              ORDER BY e.sequence LIMIT ?4"
         ))?;
         let next_rows = next_query.query_map(
-            params![session, through, bytes_per_record, limit],
+            params![session, through, bytes_per_record, new_limit],
             map_context,
         )?;
         let next = next_rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -124,25 +132,28 @@ impl Store {
             return Ok(next);
         }
 
-        let anchor = if available > 1 && through > 0 {
-            self.unanswered_context_anchor(select, session, through, bytes_per_record)?
-        } else {
-            None
-        };
-        let recent = available - u32::from(anchor.is_some());
-        let mut prior_query = self.connection.prepare(&format!(
-            "{select} AND (e.sequence <= ?2 OR e.kind NOT IN ('request', 'message', 'timer', 'goal_retry', 'child_result'))
-             AND e.sequence IS NOT ?5
-             ORDER BY e.sequence DESC LIMIT ?4"
-        ))?;
-        let prior_rows = prior_query.query_map(
-            params![
+        let active = if through > settled {
+            // Keep at least one recent result when the projection has room for it.
+            self.unfinished_deliveries(
+                select,
                 session,
                 through,
                 bytes_per_record,
-                recent,
-                anchor.as_ref().map(|record| record.sequence)
-            ],
+                available.saturating_sub(1).max(1),
+                settled,
+            )?
+        } else {
+            Vec::new()
+        };
+        let active_count =
+            u32::try_from(active.len()).map_err(|_| Error::InvalidInput("context limit"))?;
+        let recent = available - active_count;
+        let mut prior_query = self.connection.prepare(&format!(
+            "{select} AND (e.sequence <= ?2 OR e.kind NOT IN ('request', 'message', 'timer', 'goal_retry', 'child_result'))
+             ORDER BY e.sequence DESC LIMIT ?4"
+        ))?;
+        let prior_rows = prior_query.query_map(
+            params![session, settled, bytes_per_record, recent],
             map_context,
         )?;
         let mut prior = prior_rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -151,28 +162,104 @@ impl Store {
         if unused > 0 {
             prior.extend(self.inherited_context(session, unused, bytes_per_record)?);
         }
-        prior.extend(anchor);
+        prior.extend(active);
         prior.extend(next);
         prior.sort_unstable_by_key(|record| record.sequence);
         Ok(prior)
     }
 
-    fn unanswered_context_anchor(
+    fn unfinished_deliveries(
         &self,
         select: &str,
         session: &str,
         through: i64,
         bytes_per_record: u32,
-    ) -> Result<Option<ContextRecord>, Error> {
-        Ok(self.connection.query_row(
-            &format!("{select} AND e.sequence <= ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
-             AND e.sequence > COALESCE((SELECT source_through FROM model_turns
-                 WHERE session_id = ?1 AND handled = 1 AND followup = 0
-                 ORDER BY input_sequence DESC LIMIT 1), 0)
-             ORDER BY e.sequence LIMIT 1"),
-            params![session, through, bytes_per_record],
+        limit: u32,
+        settled: i64,
+    ) -> Result<Vec<ContextRecord>, Error> {
+        // When there are too many active deliveries, keep the task's first
+        // instruction and the most recent steering messages.
+        let mut statement = self.connection.prepare(&format!(
+            "{select} AND e.sequence > ?5 AND e.sequence <= ?2
+             AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
+             ORDER BY e.sequence = (SELECT MIN(sequence) FROM events
+                 WHERE session_id = ?1 AND sequence > ?5 AND sequence <= ?2
+                  AND kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')) DESC,
+                 e.sequence DESC LIMIT ?4"
+        ))?;
+        let rows = statement.query_map(
+            params![session, through, bytes_per_record, limit, settled],
             map_context,
-        ).optional()?)
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Returns the last inbox position whose model work settled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the model turns.
+    pub fn settled_model_source(&self, session: &str) -> Result<i64, Error> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE((SELECT source_through FROM model_turns WHERE session_id = ?1
+             AND handled = 1 AND followup = 0 ORDER BY input_sequence DESC LIMIT 1),
+             (SELECT through_sequence FROM conversation_forks WHERE session_id = ?1), 0)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Reads bounded excerpts from the first and most recent tool outcomes
+    /// after the last settled turn. Source sequences refer to full saved results.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the outcomes.
+    pub fn unfinished_tool_progress(&self, session: &str) -> Result<Vec<ContextRecord>, Error> {
+        // Use the same settled boundary as the active request. Include rejected
+        // tools so the model can avoid repeating an action that already failed.
+        let select = "SELECT e.sequence, e.kind, e.goal_id,
+                      substr(p.bytes, 1, 240), length(p.bytes) > 240, 0, e.action_id, a.state
+                      FROM events e JOIN payloads p ON p.digest = e.payload_digest
+                      LEFT JOIN actions a ON a.id = e.action_id
+                      LEFT JOIN goals g ON g.id = a.goal_id
+                      WHERE e.session_id = ?1 AND e.sequence > COALESCE((
+                          SELECT output_sequence FROM model_turns WHERE session_id = ?1
+                          AND handled = 1 AND followup = 0 ORDER BY input_sequence DESC LIMIT 1
+                      ), 0) AND (e.kind IN ('tool_rejected', 'goal_proposal_rejected')
+                          OR (e.kind = 'tool_result' AND (a.turn_input_sequence IS NOT NULL
+                              OR a.attempt_number = g.current_attempt)))";
+        let mut first_query = self
+            .connection
+            .prepare(&format!("{select} ORDER BY e.sequence LIMIT 12"))?;
+        let mut latest_query = self
+            .connection
+            .prepare(&format!("{select} ORDER BY e.sequence DESC LIMIT 64"))?;
+        let mut results = first_query
+            .query_map([session], map_context)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for item in latest_query.query_map([session], map_context)? {
+            let item = item?;
+            if results.iter().all(|prior| prior.sequence != item.sequence) {
+                results.push(item);
+            }
+        }
+        results.sort_unstable_by_key(|item| item.sequence);
+        Ok(results)
+    }
+
+    /// Checks if a model response was kept for audit only.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the turn.
+    pub fn model_output_suppressed(&self, session: &str, output: i64) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM model_turns
+              WHERE session_id = ?1 AND output_sequence = ?2 AND suppressed = 1)",
+            params![session, output],
+            |row| row.get(0),
+        )?)
     }
 
     /// Records a model request before the provider receives it.
@@ -203,6 +290,7 @@ impl Store {
     ///
     /// Set `suppress_actions` when a response exceeded its budget. This saves the
     /// response for audit and closes its turn before any proposal can be dispatched.
+    /// The next run builds a fresh request for the unfinished work.
     ///
     /// # Errors
     ///
@@ -244,7 +332,8 @@ impl Store {
         require_lease(&transaction, lease, now_ms)?;
         let sequence = append_worker_record(&transaction, lease, "model_output", payload, now_ms)?;
         let changed = transaction.execute(
-            "UPDATE model_turns SET output_sequence = ?3, handled = ?4, response_duration_ms = ?5
+            "UPDATE model_turns SET output_sequence = ?3, handled = ?4, response_duration_ms = ?5,
+             followup = ?4, suppressed = ?4
              WHERE session_id = ?1 AND input_sequence = ?2 AND output_sequence IS NULL",
             params![
                 lease.session(),

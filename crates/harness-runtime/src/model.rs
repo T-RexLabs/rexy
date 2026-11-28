@@ -192,6 +192,24 @@ pub trait Provider {
     /// Returns the provider and model selection for this instance.
     fn selection(&self) -> Selection;
 
+    /// Estimates input tokens for this request, including provider instructions.
+    ///
+    /// Providers without an estimator may return `None`. Actual usage is still
+    /// checked after the call. This method must not make network requests.
+    fn estimate_input_tokens(&self, _request: &Request) -> Option<u32> {
+        None
+    }
+
+    /// Reports the selected model's total context window, when known.
+    fn context_window(&self) -> Option<u32> {
+        None
+    }
+
+    /// Whether the provider accepts the requested output limit as a hard cap.
+    fn enforces_output_limit(&self) -> bool {
+        true
+    }
+
     /// Returns a finalized response within the supplied timeout.
     ///
     /// # Errors

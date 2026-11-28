@@ -235,6 +235,18 @@ impl Provider for Metered {
         self.provider.selection()
     }
 
+    fn estimate_input_tokens(&self, request: &model::Request) -> Option<u32> {
+        self.provider.estimate_input_tokens(request)
+    }
+
+    fn context_window(&self) -> Option<u32> {
+        self.provider.context_window()
+    }
+
+    fn enforces_output_limit(&self) -> bool {
+        self.provider.enforces_output_limit()
+    }
+
     fn complete(
         &mut self,
         request: &model::Request,

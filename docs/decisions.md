@@ -38,6 +38,12 @@ Schema 21 records a receipt after automatic memory capture commits. The receipt 
 
 Schema 22 records the measured duration of the successful provider call with its response. The worker measures elapsed time with a monotonic clock outside the response write transaction. Earlier responses keep their original history and have no duration. Clients receive optional timing fields in the existing history protocol.
 
+## Model budgets and recovery
+
+The runtime uses the provider's local input estimate to check the run allowance and any known model context window before it stores and sends a request. It can replace old projected messages with excerpts from saved tool outcomes. These excerpts are session data; they do not grant authority or serve as completion evidence. The runtime records the exact projection for replay. It compacts without another provider call.
+
+Schema 25 marks a response that exceeded its budget as audit-only and records that its work needs a fresh model call. The response payload, the decision to suppress its actions, and the pending work marker commit in the same transaction. Earlier events and turn states keep their recorded meaning.
+
 ## Tool authority for ordinary turns
 
 Hosts can pin tool names and versions for an owned session. The worker advertises those tools in the exact saved model request. A tool proposal identifies a name. The worker derives the turn identity and owner from trusted state. The gateway commits the dispatch and releases its write transaction before calling the adapter.

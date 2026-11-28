@@ -1,5 +1,7 @@
 //! Connects durable session history to a provider and the tool gateway.
 
+mod projection;
+
 use crate::{
     gateway::{self, Call, Capability, Gateway, Grant, TurnGrant},
     model::{
@@ -8,9 +10,13 @@ use crate::{
     },
 };
 use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store};
+use projection::{add_progress, cap_history, Budget, MAX_OUTPUT_TOKENS, PROGRESS_BYTES};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::{
+    num::NonZeroU32,
+    time::{Duration, Instant},
+};
 
 const MAX_RECORD_BYTES: usize = 1_048_576;
 const MAX_TOOL_DEFINITIONS: usize = 64;
@@ -122,6 +128,7 @@ pub trait Finalizer {
 pub struct Worker {
     limits: Limits,
     history_bytes: usize,
+    context_tokens: Option<NonZeroU32>,
 }
 
 impl Worker {
@@ -144,6 +151,7 @@ impl Worker {
         Ok(Self {
             limits,
             history_bytes: usize::MAX,
+            context_tokens: None,
         })
     }
 
@@ -152,6 +160,14 @@ impl Worker {
     #[must_use]
     pub fn with_history_byte_limit(mut self, bytes: usize) -> Self {
         self.history_bytes = bytes;
+        self
+    }
+
+    /// Sets a host cap on the total context tokens for one request.
+    /// A smaller provider-reported context window takes precedence.
+    #[must_use]
+    pub fn with_context_token_limit(mut self, tokens: Option<NonZeroU32>) -> Self {
+        self.context_tokens = tokens;
         self
     }
 
@@ -356,6 +372,7 @@ impl Worker {
             deadline,
             limits: self.limits,
             history_bytes: self.history_bytes,
+            context_tokens: self.context_tokens.map(NonZeroU32::get),
             turns_left: self.limits.model_calls,
             tokens_left: self.limits.tokens,
             tools_left: self.limits.tool_calls,
@@ -400,6 +417,7 @@ struct Run<'a, 'tool> {
     deadline: i64,
     limits: Limits,
     history_bytes: usize,
+    context_tokens: Option<u32>,
     turns_left: u32,
     tokens_left: u32,
     tools_left: u32,
@@ -409,6 +427,13 @@ struct Run<'a, 'tool> {
 struct StoredClassification {
     output: model::triage::Output,
     within_budget: bool,
+}
+
+struct TurnRequest {
+    through: i64,
+    request: Request,
+    progress: Vec<harness_store::ContextRecord>,
+    progress_bytes: usize,
 }
 
 enum Step {
@@ -440,12 +465,11 @@ impl Run<'_, '_> {
                 let Some(turn_tools) = self.turn_tool_definitions()? else {
                     return self.suspend(PINNED_TOOL_UNAVAILABLE);
                 };
-                let Some((next_through, request)) =
-                    self.build_request(through, followup, tools, turn_tools)?
+                let Some(request) = self.build_request(through, followup, tools, turn_tools)?
                 else {
                     return self.finish();
                 };
-                self.start_turn(next_through, request)?
+                self.start_turn(request)?
             };
             if let Step::Stop(reason) = step {
                 return self.suspend(reason);
@@ -486,9 +510,10 @@ impl Run<'_, '_> {
         followup: bool,
         tools: Vec<ToolDefinition>,
         turn_tools: Vec<TurnToolDefinition>,
-    ) -> Result<Option<(i64, Request)>, Error> {
+    ) -> Result<Option<TurnRequest>, Error> {
+        let session = self.lease.session();
         let mut context = self.store.model_context(
-            self.lease.session(),
+            session,
             through,
             self.limits.context_records,
             self.limits.context_bytes_per_record,
@@ -500,20 +525,18 @@ impl Run<'_, '_> {
         if next_through == through && !followup {
             return Ok(None);
         }
-        context.reverse();
-        let mut remaining = self.history_bytes;
-        context.retain(|item| {
-            if item.delivery {
-                return true;
-            }
-            let Some(available) = remaining.checked_sub(item.bytes.len()) else {
-                return false;
-            };
-            remaining = available;
-            true
-        });
-        context.reverse();
-        let messages = context
+        let progress = if followup {
+            self.store.unfinished_tool_progress(session)?
+        } else {
+            Vec::new()
+        };
+        let progress_bytes = if progress.is_empty() {
+            0
+        } else {
+            PROGRESS_BYTES.min(self.history_bytes / 4)
+        };
+        cap_history(&mut context, self.history_bytes - progress_bytes);
+        let mut messages = context
             .into_iter()
             .map(|item| Message {
                 sequence: item.sequence,
@@ -524,7 +547,8 @@ impl Run<'_, '_> {
                 action_id: item.action_id,
                 action_state: item.action_state,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        add_progress(&mut messages, &progress, progress_bytes);
         let request = Request {
             schema: model::SCHEMA,
             session: self.lease.session().to_owned(),
@@ -533,9 +557,14 @@ impl Run<'_, '_> {
             tools,
             turn_tools,
             memory: Vec::new(),
-            max_output_tokens: self.tokens_left.min(4_096),
+            max_output_tokens: self.tokens_left.min(MAX_OUTPUT_TOKENS),
         };
-        Ok(Some((next_through, request)))
+        Ok(Some(TurnRequest {
+            through: next_through,
+            request,
+            progress,
+            progress_bytes,
+        }))
     }
 
     fn tool_definitions(&self) -> Result<Option<Vec<ToolDefinition>>, Error> {
@@ -585,7 +614,13 @@ impl Run<'_, '_> {
         Ok(Some(definitions))
     }
 
-    fn start_turn(&mut self, through: i64, mut request: Request) -> Result<Step, Error> {
+    fn start_turn(&mut self, input: TurnRequest) -> Result<Step, Error> {
+        let TurnRequest {
+            through,
+            mut request,
+            progress,
+            progress_bytes,
+        } = input;
         if let Some(reason) = self.model_limit()? {
             return Ok(Step::Stop(reason));
         }
@@ -602,8 +637,17 @@ impl Run<'_, '_> {
                     .record_memory_capture(&self.lease, through, (self.clock)())?;
             }
         }
-        request.max_output_tokens = request.max_output_tokens.min(self.tokens_left);
         if let Some(reason) = self.model_limit()? {
+            return Ok(Step::Stop(reason));
+        }
+        let settled = self.store.settled_model_source(self.lease.session())?;
+        if let Err(reason) = self.budget().fit(
+            self.provider,
+            &mut request,
+            settled,
+            &progress,
+            progress_bytes,
+        ) {
             return Ok(Step::Stop(reason));
         }
         let Some(payload) = encode(&request)? else {
@@ -646,11 +690,7 @@ impl Run<'_, '_> {
             if let Some(digest) = record.response_digest {
                 let saved: StoredClassification =
                     serde_json::from_slice(&self.store.payload(&digest)?)?;
-                return Ok(if saved.within_budget {
-                    Ok(Some(saved.output))
-                } else {
-                    Err("triage_budget")
-                });
+                return Ok(Ok(saved.within_budget.then_some(saved.output)));
             }
             serde_json::from_slice(&self.store.payload(&record.request_digest)?)?
         } else {
@@ -664,14 +704,23 @@ impl Run<'_, '_> {
             else {
                 return Ok(Ok(None));
             };
-            if self.turns_left < 2 || self.tokens_left < 2 {
-                return Ok(Err("triage_budget"));
+            if self.limits.model_calls < 2 {
+                return Ok(Ok(None));
+            }
+            if self.turns_left < 2 {
+                return Ok(Err("model_call_limit"));
             }
             let input = model::triage::Input {
                 selection: classifier.selection().clone(),
                 message: message.clone(),
-                max_output_tokens: self.tokens_left.saturating_sub(1).min(128),
+                max_output_tokens: self.limits.tokens.saturating_sub(1).min(128),
             };
+            let needed = classifier
+                .estimate_input_tokens(&input)
+                .saturating_add(input.max_output_tokens);
+            if needed >= self.limits.tokens {
+                return Ok(Ok(None));
+            }
             let payload = serde_json::to_vec(&input)?;
             self.store
                 .begin_triage(&self.lease, source, &payload, (self.clock)())?;
@@ -689,15 +738,24 @@ impl Run<'_, '_> {
         let Some(classifier) = &mut self.triage else {
             return Ok(Err("triage_selection_changed"));
         };
-        if self.turns_left < 2
-            || self.tokens_left <= input.max_output_tokens
-            || (self.clock)() >= self.deadline
-        {
-            return Ok(Err("triage_budget"));
+        let needed = classifier
+            .estimate_input_tokens(input)
+            .saturating_add(input.max_output_tokens);
+        if needed >= self.limits.tokens {
+            return Ok(Err("model_request_budget"));
         }
-        self.turns_left -= 1;
+        if self.turns_left < 2 {
+            return Ok(Err("model_call_limit"));
+        }
+        if self.tokens_left <= needed {
+            return Ok(Err("token_limit"));
+        }
         let remaining = self.deadline.saturating_sub((self.clock)());
         let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
+        if millis == 0 {
+            return Ok(Err("time_limit"));
+        }
+        self.turns_left -= 1;
         let result = match classifier.classify(input, Duration::from_millis(millis)) {
             Ok(output) => output,
             Err(error) => return Ok(Err(error.code)),
@@ -718,7 +776,7 @@ impl Run<'_, '_> {
             (self.clock)(),
         )?;
         if !saved.within_budget {
-            return Ok(Err("triage_budget"));
+            return Ok(Err("provider_token_overrun"));
         }
         self.tokens_left -= used;
         Ok(Ok(saved.output))
@@ -740,11 +798,11 @@ impl Run<'_, '_> {
             return Ok(Step::Stop(reason));
         }
         let selection = self.provider.selection();
-        if request.max_output_tokens > self.tokens_left {
-            return Ok(Step::Stop("token_limit"));
-        }
         if request.selection != selection {
             return self.retry_with_selected_model(turn.input_sequence, request, selection);
+        }
+        if let Err(reason) = self.budget().check_replay(self.provider, &request) {
+            return Ok(Step::Stop(reason));
         }
         self.store
             .record_model_retry(&self.lease, turn.input_sequence, (self.clock)())?;
@@ -761,6 +819,9 @@ impl Run<'_, '_> {
             return Ok(Step::Stop("provider_selection_changed"));
         }
         request.selection = selection;
+        if let Err(reason) = self.budget().check_replay(self.provider, &request) {
+            return Ok(Step::Stop(reason));
+        }
         let Some(payload) = encode(&request)? else {
             return Ok(Step::Stop("projection_size_limit"));
         };
@@ -801,6 +862,14 @@ impl Run<'_, '_> {
         } else {
             None
         })
+    }
+
+    fn budget(&self) -> Budget {
+        Budget {
+            run_tokens: self.limits.tokens,
+            remaining: self.tokens_left,
+            context_tokens: self.context_tokens,
+        }
     }
 
     fn call_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
@@ -844,8 +913,9 @@ impl Run<'_, '_> {
             return Ok(Step::Stop("response_size_limit"));
         };
         let used = u64::from(response.usage.input_tokens) + u64::from(response.usage.output_tokens);
-        let over_budget = used > u64::from(self.tokens_left)
-            || response.usage.output_tokens > request.max_output_tokens;
+        let exceeded_output = self.provider.enforces_output_limit()
+            && response.usage.output_tokens > request.max_output_tokens;
+        let over_budget = used > u64::from(self.tokens_left) || exceeded_output;
         self.store.record_model_response_with_duration(
             &self.lease,
             input,
@@ -855,7 +925,7 @@ impl Run<'_, '_> {
             duration_ms,
         )?;
         if over_budget {
-            return Ok(Step::Stop("token_limit"));
+            return Ok(Step::Stop("provider_token_overrun"));
         }
         self.tokens_left -= u32::try_from(used).map_err(|_| Error::Limits)?;
         Ok(Step::Continue)

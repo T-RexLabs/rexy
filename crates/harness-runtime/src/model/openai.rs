@@ -166,6 +166,10 @@ impl Provider for OpenAi {
         }
     }
 
+    fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
+        wire::estimate_input(&self.system_prompt, request)
+    }
+
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
         self.complete_at(&self.endpoint, request, timeout)
     }

@@ -122,6 +122,14 @@ impl Provider for ChatGpt {
         self.selection.clone()
     }
 
+    fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
+        wire::estimate_input(&self.prompt, request)
+    }
+
+    fn enforces_output_limit(&self) -> bool {
+        false
+    }
+
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
         self.stream(ENDPOINT, request, timeout, &mut |_| {})
     }

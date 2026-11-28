@@ -611,7 +611,7 @@ impl Server {
         let mut bytes = 0_usize;
         for _ in 0..64 {
             let page = self.conversation_events(session, after, 128)?;
-            for (_, event) in page
+            for (origin, event) in page
                 .iter()
                 .take_while(|(_, event)| event.sequence <= boundary)
             {
@@ -619,7 +619,8 @@ impl Server {
                 if !matches!(event.kind, EventKind::Message | EventKind::ModelOutput) {
                     continue;
                 }
-                let Some((message, _)) = self.stored_message(event)? else {
+                let source = origin.as_deref().unwrap_or(session);
+                let Some((message, _)) = self.stored_message(event, source)? else {
                     continue;
                 };
                 bytes = bytes.saturating_add(message.text.len());
@@ -644,6 +645,7 @@ impl Server {
     fn stored_message(
         &self,
         event: &harness_store::Event,
+        session: &str,
     ) -> Result<Option<(SharedMessage, Option<u32>)>, RemoteError> {
         let bytes = self
             .store
@@ -658,6 +660,13 @@ impl Server {
                 None,
             ))),
             EventKind::ModelOutput => {
+                if self
+                    .store
+                    .model_output_suppressed(session, event.sequence)
+                    .map_err(|error| store_error(&error))?
+                {
+                    return Ok(None);
+                }
                 let response: model::Response = serde_json::from_slice(&bytes)
                     .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
                 Ok(if let model::Content::Reply { text } = response.content {
@@ -1011,7 +1020,7 @@ impl Server {
         let mut generation = None;
         let item = match event.kind {
             EventKind::Message | EventKind::ModelOutput => {
-                let Some((message, output_tokens)) = self.stored_message(event)? else {
+                let Some((message, output_tokens)) = self.stored_message(event, session)? else {
                     return Ok(None);
                 };
                 let text = display_text(&message.text);

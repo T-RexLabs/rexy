@@ -123,6 +123,19 @@ impl Classifier {
         &self.selection
     }
 
+    pub(crate) fn estimate_input_tokens(&self, input: &Input) -> u32 {
+        match &self.transport {
+            Transport::Decisions { .. } => {
+                u32::try_from((input.message.text.len() + POLICY.len()).div_ceil(3))
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(128)
+            }
+            Transport::Structured(provider) => provider
+                .estimate_input_tokens(&structured_request(input, provider.as_ref()))
+                .unwrap_or(0),
+        }
+    }
+
     /// Classifies a saved input within the supplied deadline.
     /// # Errors
     /// Rejects changed selections, transport errors, and invalid classifier output.
@@ -159,16 +172,7 @@ impl Classifier {
                 decode(&wire::response_bytes(response.into_reader())?)
             }
             Transport::Structured(provider) => {
-                let request = Request {
-                    schema: SCHEMA,
-                    session: "classifier".to_owned(),
-                    selection: provider.selection(),
-                    messages: vec![input.message.clone()],
-                    tools: Vec::new(),
-                    turn_tools: Vec::new(),
-                    memory: Vec::new(),
-                    max_output_tokens: input.max_output_tokens,
-                };
+                let request = structured_request(input, provider.as_ref());
                 let result = provider.complete(&request, timeout)?;
                 let Content::Reply { text } = result.content else {
                     return Err(invalid());
@@ -180,6 +184,19 @@ impl Classifier {
                 })
             }
         }
+    }
+}
+
+fn structured_request(input: &Input, provider: &dyn Provider) -> Request {
+    Request {
+        schema: SCHEMA,
+        session: "classifier".to_owned(),
+        selection: provider.selection(),
+        messages: vec![input.message.clone()],
+        tools: Vec::new(),
+        turn_tools: Vec::new(),
+        memory: Vec::new(),
+        max_output_tokens: input.max_output_tokens,
     }
 }
 

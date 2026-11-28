@@ -94,6 +94,10 @@ impl Provider for Anthropic {
         self.selection.clone()
     }
 
+    fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
+        wire::estimate_input(&self.prompt, request)
+    }
+
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
         let response = self.send(request, timeout, false)?;
         let bytes = wire::response_bytes(response.into_reader())?;

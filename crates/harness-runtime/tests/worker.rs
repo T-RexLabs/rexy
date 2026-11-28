@@ -623,19 +623,146 @@ fn token_overrun_keeps_the_response_for_audit_without_dispatching_it_on_resume()
     })?;
     assert_eq!(
         worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
-        Outcome::Suspended("token_limit")
+        Outcome::Suspended("provider_token_overrun")
     );
     let turn = store.latest_model_turn(SESSION)?.ok_or("missing turn")?;
-    assert!(turn.handled && turn.output_sequence.is_some());
+    let output = turn.output_sequence.ok_or("missing audit response")?;
+    assert!(turn.handled && turn.followup);
+    assert!(store.model_output_suppressed(SESSION, output)?);
+    let saved: Response = serde_json::from_slice(&store.event_payload(SESSION, output)?)?;
+    assert_eq!(saved.request_id, "excess");
     drop(store);
 
     let mut reopened = Store::open(&path)?;
     assert!(reopened.resume_worker(SESSION, 3)?);
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        assert!(request
+            .messages
+            .iter()
+            .any(|message| message.text == "start"));
+        assert!(request
+            .messages
+            .iter()
+            .all(|message| message.sequence != output));
+        Ok(reply("finished on the new allowance"))
+    });
     assert_eq!(
         worker.run_next(&mut reopened, &mut provider, &mut gateway, &|| 3)?,
         Outcome::Finished
     );
+    assert_eq!(calls, 1);
     assert_eq!(count.get(), 0);
+    Ok(())
+}
+
+#[test]
+fn ongoing_tool_work_keeps_the_prompt_and_later_steering() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let mut client = Store::open(&path)?;
+    let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+    let proposal = Proposal {
+        goal_id: admitted.goal_id,
+        name: NOTIFY.name.to_owned(),
+        arguments: json!({"fixture": "record-104"}),
+    };
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        assert!(request.messages.iter().any(|item| item.text == "start"));
+        if calls == 1 {
+            assert!(enqueue(&mut client, "steer", b"Keep the original file name.").is_ok());
+        } else {
+            assert!(request
+                .messages
+                .iter()
+                .any(|item| item.text == "Keep the original file name."));
+        }
+        if calls == 3 {
+            return Ok(reply("finished"));
+        }
+        Ok(response(
+            Content::Tools {
+                calls: vec![proposal.clone(), proposal.clone()],
+            },
+            "tools",
+        ))
+    });
+    let count = Cell::new(0);
+    let mut gateway = Gateway::new();
+    gateway.register(Notify(&count))?;
+    let worker = Worker::new(Limits {
+        context_records: 3,
+        ..Limits::default()
+    })?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    assert_eq!(calls, 3);
+    assert_eq!(count.get(), 4);
+    Ok(())
+}
+
+#[test]
+fn an_oversized_request_does_not_consume_a_model_call() -> TestResult {
+    struct SizedProvider {
+        window: u32,
+        calls: usize,
+    }
+    impl Provider for SizedProvider {
+        fn selection(&self) -> Selection {
+            Selection {
+                provider: "fixture".to_owned(),
+                model: "fixture-model".to_owned(),
+            }
+        }
+
+        fn estimate_input_tokens(&self, _request: &Request) -> Option<u32> {
+            Some(475)
+        }
+
+        fn context_window(&self) -> Option<u32> {
+            Some(self.window)
+        }
+
+        fn complete(
+            &mut self,
+            request: &Request,
+            _timeout: Duration,
+        ) -> Result<Response, model::Error> {
+            self.calls += 1;
+            assert_eq!(request.max_output_tokens, self.window - 475);
+            assert!(request.messages.iter().any(|item| item.text == "start"));
+            Ok(reply("finished"))
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    store.submit(&submission(), 1)?;
+    let worker = Worker::new(Limits::default())?;
+    let mut provider = SizedProvider {
+        window: 500,
+        calls: 0,
+    };
+    let mut tools = Gateway::new();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut tools, &|| 2)?,
+        Outcome::Suspended("model_context_limit")
+    );
+    assert_eq!(provider.calls, 0);
+    assert!(store.latest_model_turn(SESSION)?.is_none());
+
+    assert!(store.resume_worker(SESSION, 3)?);
+    provider.window = 1_000;
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut tools, &|| 3)?,
+        Outcome::Finished
+    );
+    assert_eq!(provider.calls, 1);
     Ok(())
 }
 

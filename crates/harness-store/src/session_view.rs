@@ -111,9 +111,11 @@ impl Store {
             "SELECT t.output_sequence, t.source_through FROM conversation_prefix prefix
              JOIN model_turns t ON t.session_id = prefix.origin_session AND t.output_sequence = prefix.sequence
              WHERE prefix.session_id = ?1 AND prefix.sequence > ?2 AND prefix.sequence <= ?3
+                   AND t.suppressed = 0
              UNION ALL
              SELECT output_sequence, source_through FROM model_turns
-             WHERE session_id = ?1 AND output_sequence > ?2 AND output_sequence <= ?3",
+             WHERE session_id = ?1 AND output_sequence > ?2 AND output_sequence <= ?3
+                   AND suppressed = 0",
         )?;
         let replies = reply_query
             .query_map(params![session, after, through], |row| {

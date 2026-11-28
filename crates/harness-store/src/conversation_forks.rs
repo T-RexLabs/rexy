@@ -44,7 +44,7 @@ impl Store {
                 "SELECT t.source_through FROM model_turns t
              JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
              JOIN payloads p ON p.digest = e.payload_digest
-             WHERE t.output_sequence = ?2 AND t.session_id = COALESCE(
+             WHERE t.output_sequence = ?2 AND t.suppressed = 0 AND t.session_id = COALESCE(
                  (SELECT origin_session FROM conversation_prefix
                   WHERE session_id = ?1 AND sequence = ?2), ?1
              ) AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
@@ -80,6 +80,8 @@ impl Store {
                  CASE
                      WHEN e.kind = 'message' THEN e.sequence <= ?4
                      WHEN e.kind = 'model_output' AND json_valid(CAST(p.bytes AS TEXT))
+                          AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
+                                          AND t.output_sequence = e.sequence AND t.suppressed = 1)
                          THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'reply'
                      ELSE 0
                  END",

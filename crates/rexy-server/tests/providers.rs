@@ -356,7 +356,13 @@ fn wait_for_reply(
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let page = call("session.events", json!({"session": "shared", "after": 0}))?;
-        if page.to_string().contains(expected) {
+        let matched = page["events"].as_array().is_some_and(|events| {
+            events.iter().any(|event| {
+                (event["kind"] == "assistant" && event["text"] == expected)
+                    || (event["kind"] == "suspended" && event["reason"] == expected)
+            })
+        });
+        if matched {
             return Ok(page);
         }
         if Instant::now() >= deadline {
@@ -467,7 +473,16 @@ fn write_provider_reply(
     Ok(())
 }
 
-fn write_openai_stream(mut connection: TcpStream, model: &str, text: &str) -> Result<(), Failure> {
+fn write_openai_stream(connection: TcpStream, model: &str, text: &str) -> Result<(), Failure> {
+    write_openai_stream_with_usage(connection, model, text, 1)
+}
+
+fn write_openai_stream_with_usage(
+    mut connection: TcpStream,
+    model: &str,
+    text: &str,
+    input_tokens: u32,
+) -> Result<(), Failure> {
     let mut events = String::new();
     let common =
         |choices, usage| json!({"id":"fixture","model":model,"choices":choices,"usage":usage});
@@ -477,7 +492,10 @@ fn write_openai_stream(mut connection: TcpStream, model: &str, text: &str) -> Re
             json!([{"index":0,"delta":{},"finish_reason":"stop"}]),
             Value::Null,
         ),
-        common(json!([]), json!({"prompt_tokens":1,"completion_tokens":1})),
+        common(
+            json!([]),
+            json!({"prompt_tokens":input_tokens,"completion_tokens":1}),
+        ),
     ] {
         writeln!(events, "data: {event}\n")?;
     }
@@ -511,7 +529,7 @@ fn run_improvement_fixture(override_provider: bool) -> Result<(), Failure> {
     fs::write(
         &path,
         serde_json::to_vec(&json!({
-            "model_calls": 3, "tokens": 400, "duration_ms": 5000,
+            "model_calls": 3, "tokens": 12000, "duration_ms": 5000,
             "cases": [{"name":"record note", "prompt":"Set note.txt to the approved line.",
                 "files":{"note.txt":"before\n"}, "expected":{"note.txt":"approved fixture text\n"}}]
         }))?,
@@ -744,7 +762,7 @@ fn cancelled_and_interrupted_comparisons_cannot_promote() -> Result<(), Failure>
     fs::write(
         &path,
         serde_json::to_vec(&json!({
-            "model_calls":2,"tokens":100,"duration_ms":5000,
+            "model_calls":2,"tokens":12000,"duration_ms":5000,
             "cases":[{"name":"note","prompt":"Write it.","files":{},"expected":{"note.txt":"approved"}}]
         }))?,
     )?;
@@ -830,55 +848,63 @@ fn wait_for_trial_slot(call: &mut Call, start: &Value) -> Result<Value, Failure>
 
 #[test]
 fn tool_budget_handles_large_batches_and_resumes_from_an_explicit_limit() -> Result<(), Failure> {
-    exercise_tool_budget(None, 36)?;
-    exercise_tool_budget(Some(2), 3)
+    exercise_tool_budget(None, 3)?;
+    exercise_tool_budget(Some(BatchLimit::Tools(2)), 3)
 }
 
-fn exercise_tool_budget(limit: Option<usize>, requested: usize) -> Result<(), Failure> {
+#[test]
+fn long_tool_run_preserves_early_findings_and_resumes_on_a_fresh_token_allowance(
+) -> Result<(), Failure> {
+    exercise_tool_budget(Some(BatchLimit::Tokens), 36)
+}
+
+#[derive(Clone, Copy)]
+enum BatchLimit {
+    Tools(usize),
+    Tokens,
+}
+
+fn exercise_tool_budget(limit: Option<BatchLimit>, requested: usize) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let line = format!("{}\n", "fixture ".repeat(20));
     fs::write(root.path().join("note.txt"), line.repeat(20))?;
+    fs::write(
+        root.path().join("initial.txt"),
+        "Earlier finding is 969.\n".to_owned() + &line.repeat(20),
+    )?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let config = root.path().join("user.lua");
     let mut lua = settings("openai", "chat/completions", listener.local_addr()?.port());
     if let Some(limit) = limit {
         assert_eq!(lua.pop(), Some('}'));
-        write!(lua, ", worker = {{ tool_calls = {limit} }} }}")?;
+        match limit {
+            BatchLimit::Tools(limit) => write!(lua, ", worker = {{ tool_calls = {limit} }} }}")?,
+            BatchLimit::Tokens => write!(lua, ", worker = {{ tokens = 8192 }} }}")?,
+        }
     }
     fs::write(&config, lua)?;
     let server = thread::spawn(move || -> Result<(), Failure> {
         let (connection, _, _) = read_provider_request(&listener)?;
-        let proposals =
-            vec![json!({"name": "workspace.read", "arguments": {"path": "note.txt"}}); requested];
+        let proposals: Vec<_> = (0..requested)
+            .map(|index| {
+                let path = if index == 0 {
+                    "initial.txt"
+                } else {
+                    "note.txt"
+                };
+                json!({"name": "workspace.read", "arguments": {"path": path}})
+            })
+            .collect();
         let content = json!({"finish":"turn_tools","calls":proposals});
-        write_openai_stream(connection, "openai-fixture", &content.to_string())?;
-        let (connection, headers, body) = read_provider_request(&listener)?;
-        let projection: Value = serde_json::from_str(
-            body["messages"][1]["content"]
-                .as_str()
-                .ok_or("Missing projected request")?,
-        )?;
-        let messages = projection["messages"]
-            .as_array()
-            .ok_or("Missing projected messages")?;
-        assert_eq!(
-            messages
-                .iter()
-                .filter(|item| item["text"] == "Read the fixture.")
-                .count(),
+        let usage = if matches!(limit, Some(BatchLimit::Tokens)) {
+            7_800
+        } else {
             1
-        );
-        let history = messages.iter().filter(|item| item["kind"] != "message");
-        assert!(history.clone().any(|item| item["kind"] == "tool_result"));
-        let history_bytes: usize = history
-            .filter_map(|item| item["text"].as_str())
-            .map(str::len)
-            .sum();
-        assert!(
-            history_bytes <= 16 * 1024,
-            "Projected history was {history_bytes} bytes"
-        );
+        };
+        write_openai_stream_with_usage(connection, "openai-fixture", &content.to_string(), usage)?;
+        let (connection, headers, body) = read_provider_request(&listener)?;
+        check_tool_projection(&body, matches!(limit, Some(BatchLimit::Tokens)))?;
         write_provider_reply(connection, &headers, &body, "openai", "openai-fixture")
     });
     let (_rexy, mut call) = connect(root.path(), root.path(), &config, false)?;
@@ -889,27 +915,77 @@ fn exercise_tool_budget(limit: Option<usize>, requested: usize) -> Result<(), Fa
         json!({"session":"shared","message_id":"one","text":"Read the fixture."}),
     )?;
     let mut cursor = 0;
+    let mut completed = 0;
     if let Some(limit) = limit {
-        let reads = wait_for_tool_batch(&mut call, &mut cursor, "suspended")?;
-        assert_eq!(reads, limit);
+        let (expected, reason) = match limit {
+            BatchLimit::Tools(limit) => (limit, "tool_call_limit"),
+            BatchLimit::Tokens => (requested, "token_limit"),
+        };
+        completed = wait_for_tool_batch(&mut call, &mut cursor, Some(reason))?;
+        assert_eq!(completed, expected);
         assert_eq!(
             call("session.resume", json!({"session":"shared"}))?["accepted"],
             true
         );
     }
-    let reads = wait_for_tool_batch(&mut call, &mut cursor, "assistant")?;
-    assert_eq!(reads, requested - limit.unwrap_or_default());
+    let reads = wait_for_tool_batch(&mut call, &mut cursor, None)?;
+    assert_eq!(reads + completed, requested);
     server
         .join()
         .map_err(|_| "Tool budget fixture worker failed")??;
     Ok(())
 }
 
+fn check_tool_projection(body: &Value, compacted: bool) -> Result<(), Failure> {
+    let projection: Value = serde_json::from_str(
+        body["messages"][1]["content"]
+            .as_str()
+            .ok_or("Missing projected request")?,
+    )?;
+    let messages = projection["messages"]
+        .as_array()
+        .ok_or("Missing projected messages")?;
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|item| item["text"] == "Read the fixture.")
+            .count(),
+        1
+    );
+    let history = messages.iter().filter(|item| item["kind"] != "message");
+    assert!(history.clone().any(|item| item["kind"] == "tool_result"));
+    if compacted {
+        assert!(messages.iter().any(|item| {
+            item["kind"] == "tool_progress"
+                && item["text"].as_str().is_some_and(|text| {
+                    text.contains("initial.txt") && text.contains("Earlier finding is 969.")
+                })
+        }));
+        assert!(body["max_completion_tokens"]
+            .as_u64()
+            .is_some_and(|tokens| tokens < 4_096));
+    }
+    let history_bytes: usize = history
+        .filter_map(|item| item["text"].as_str())
+        .map(str::len)
+        .sum();
+    assert!(
+        history_bytes <= 16 * 1024,
+        "Projected history was {history_bytes} bytes"
+    );
+    Ok(())
+}
+
 fn wait_for_tool_batch(
     call: &mut Call,
     cursor: &mut i64,
-    terminal_event: &str,
+    suspended: Option<&str>,
 ) -> Result<usize, Failure> {
+    let terminal_event = if suspended.is_some() {
+        "suspended"
+    } else {
+        "assistant"
+    };
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut reads = 0;
     loop {
@@ -923,8 +999,8 @@ fn wait_for_tool_batch(
                 reads += 1;
             }
             if event["kind"] == terminal_event {
-                if terminal_event == "suspended" {
-                    assert_eq!(event["reason"], "tool_call_limit");
+                if let Some(reason) = suspended {
+                    assert_eq!(event["reason"], reason);
                 }
                 return Ok(reads);
             }

@@ -108,7 +108,7 @@ fn serve_workspace(
     let shares = shares::Shares::open(&config.shares_path)?;
     let memory_scope = config.memory_scope;
     let worker_scope = memory_scope.clone();
-    let worker = worker_for(config.run_budget_ms, config.tool_calls)?;
+    let worker = worker_for(config.run_budget_ms, config.worker)?;
     let models = models::State::new(config.provider.selection(), config.model_profile);
     let mut providers = models::Pool::new(models.clone(), config.provider);
     let mut triage = config.triage;
@@ -293,16 +293,24 @@ fn stop_workers(
     Ok(())
 }
 
-fn worker_for(run_budget_ms: Option<u32>, tool_calls: u32) -> Result<Worker, Failure> {
+fn worker_for(
+    run_budget_ms: Option<u32>,
+    settings: config::WorkerSettings,
+) -> Result<Worker, Failure> {
     let mut limits = Limits {
-        tool_calls,
+        tool_calls: settings.tool_calls.map_or(48, std::num::NonZeroU32::get),
         context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
         ..Limits::default()
     };
     if let Some(budget) = run_budget_ms {
         limits.duration_ms = budget;
     }
-    Ok(Worker::new(limits)?.with_history_byte_limit(16 * 1024))
+    if let Some(tokens) = settings.tokens {
+        limits.tokens = tokens.get();
+    }
+    Ok(Worker::new(limits)?
+        .with_history_byte_limit(16 * 1024)
+        .with_context_token_limit(settings.context_tokens))
 }
 
 fn pin_tools(

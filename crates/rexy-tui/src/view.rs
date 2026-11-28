@@ -1397,6 +1397,13 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
             "tool_call_limit" => "Run reached its tool-call limit. Press Ctrl+R to continue.",
             "model_call_limit" => "Run reached its model-call limit. Press Ctrl+R to continue.",
             "token_limit" => "Run reached its token limit. Press Ctrl+R to continue.",
+            "provider_token_overrun" => {
+                "Provider exceeded the token allowance. Ctrl+R starts a fresh model call."
+            }
+            "model_context_limit" => {
+                "Request exceeds the context limit. Check the model and worker.context_tokens."
+            }
+            "model_request_budget" => "Request exceeds the run budget. Check worker.tokens.",
             "time_limit" => "Run reached its time limit. Press Ctrl+R to continue.",
             "provider_selection_changed" => {
                 "The saved request uses a different model configuration."
