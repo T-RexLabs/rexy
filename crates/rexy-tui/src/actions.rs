@@ -13,6 +13,9 @@ pub(crate) enum Action {
     Untag,
     Commands,
     Edits,
+    Activity,
+    ToolActivity,
+    ExtraActivity,
     Pause,
     Resume,
     Memory,
@@ -124,6 +127,24 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         arguments: None,
     },
     Builtin {
+        action: Action::Activity,
+        name: "activity",
+        description: "Inspect activity by turn",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::ToolActivity,
+        name: "tool-activity",
+        description: "Cycle summary, expanded, and hidden",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::ExtraActivity,
+        name: "extra-activity",
+        description: "Toggle memory and edit notices",
+        arguments: None,
+    },
+    Builtin {
         action: Pause,
         name: "pause",
         description: "Pause the current run",
@@ -191,6 +212,9 @@ impl From<&Builtin> for Entry {
             Untag => ("Remove session tag", "Session", None),
             Commands => ("Review commands", "Review", Some("F2")),
             Edits => ("Review edits", "Review", Some("F3")),
+            Action::Activity => ("View activity", "Session", Some("Ctrl+T")),
+            Action::ToolActivity => ("Cycle tool visibility", "Session", None),
+            Action::ExtraActivity => ("Toggle activity notices", "Session", None),
             Workspace => ("Workspace details", "Workspace", Some("F1")),
             SwitchWorkspace => ("Switch workspace", "Workspace", None),
             Attach => ("Attach to server", "Workspace", None),
@@ -238,7 +262,7 @@ impl Priority {
         entries.sort_by_key(|entry| match entry.name.as_str() {
             name if name == suggested => 0,
             "models" | "sessions" => 1,
-            "workspace" | "extensions" | "memory" => 2,
+            "workspace" | "extensions" | "memory" | "activity" => 2,
             "pause" | "resume" => 4,
             _ => 3,
         });

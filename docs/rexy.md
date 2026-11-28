@@ -88,6 +88,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
 | Ctrl+P | Open or close the searchable command palette. |
 | Ctrl+L | Open the model picker. |
+| Ctrl+T | Open activity for the current session. |
 | Ctrl+N | Start a new session. Use it from the composer or session picker. |
 | Tab | Fill in the selected slash command. |
 | Ctrl+S | Search and open sessions in the current workspace. Use Ctrl+E in the picker to rename the highlighted session. |
@@ -106,6 +107,10 @@ Use `/models` or select **Switch model** in the command palette. Pick a model fr
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
+The composer reports current work, such as waiting for the model, writing a reply, or reading the workspace. Tool results appear as a summary per turn. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain tool outcomes stay visible. Review requests remain available with F2 or F3.
+
+Press Ctrl+T or run `/activity` to inspect turns in the current session. Select a turn and press Enter to expand or collapse its tool activity. The Activity view is available in Hidden mode. Use `/extra-activity` or **Toggle activity notices** to show or hide notices in the conversation. These notices distinguish saved memory, memory added to model context, and applied file changes.
+
 Use `/tag NAME` and `/untag NAME` to label the current session. Ctrl+S shows its tags in the session picker. Each workspace stores its own tags.
 
 Use `/share-session ABSOLUTE_DIRECTORY` to send a read-only snapshot of the current conversation to another workspace under the same state directory. The recipient runs `/shared` to get the snapshot ID, then `/read-shared ID` to read it. New messages stay in the source session. Use `/unshare-session ABSOLUTE_DIRECTORY` in the source session to revoke access. The recipient cannot resume the source session or act on its command and edit requests.
@@ -116,7 +121,11 @@ Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use
 
 ```lua
 return {
-  transcript = { user_alignment = "left" },
+  transcript = {
+    user_alignment = "left",
+    tools = "summary",
+    activity_notices = true,
+  },
   commands = {
     notes = {
       description = "Find workspace notes",
@@ -141,7 +150,7 @@ return {
 }
 ```
 
-User messages align to the right by default. Set `transcript.user_alignment` to `"left"` to place them on the left. The setting applies to sent messages in the transcript. Restart Rexy to load changes.
+User messages align to the right by default. Set `transcript.user_alignment` to `"left"` to place them on the left. The setting applies to sent messages in the transcript. Set `transcript.tools` to `"summary"`, `"expanded"`, or `"hidden"` for the startup tool view. Set `transcript.activity_notices` to `false` to start with routine notices hidden. Palette changes apply until Rexy exits. Restart Rexy to load Lua changes.
 
 Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback selects a built-in action. Review decisions still require the keys on the review screen.
 
@@ -173,7 +182,7 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 
 ## Workspace tools
 
-Ask Rexy to list files, search for text, or read a file in the selected workspace. Reads and matches report the relative path and line number. The TUI shows each saved tool outcome in the transcript.
+Ask Rexy to list files, search for text, or read a file in the selected workspace. Reads and matches report the relative path and line number. The TUI groups recorded outcomes by turn.
 
 Use the spelling returned by the file listing. Rexy excludes private paths such as `.env`, `.git`, credential stores, key files, its state database, and file or directory links. Reads accept regular UTF-8 files up to 1 MiB. The tools report when a result reaches its output or search limit.
 

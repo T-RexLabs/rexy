@@ -403,6 +403,9 @@ pub struct SandboxInfo {
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Optional activity projection for clients that show detailed progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ActivityPage>,
     /// Explicit session title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -427,6 +430,64 @@ pub struct EventPage {
     pub commands: Vec<CommandSummary>,
     /// Recent edit requests for this session, including all pending edits.
     pub edits: Vec<EditSummary>,
+}
+
+/// Activity reported with a page of conversation events.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ActivityPage {
+    /// Current observable work, if any.
+    pub work: Option<WorkStep>,
+    /// Completed activity in the page's sequence range.
+    pub records: Vec<ActivityRecord>,
+}
+
+/// Observable work by an active session.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum WorkStep {
+    /// The worker is preparing or handling a turn.
+    Preparing,
+    /// A model call has yet to produce any reply text.
+    WaitingForModel,
+    /// Reply text has started streaming.
+    WritingReply,
+    /// A tool has been dispatched.
+    Tool {
+        /// Tool's registered name.
+        name: String,
+    },
+}
+
+/// One activity bound to a conversation turn.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ActivityRecord {
+    /// Event sequence.
+    pub sequence: i64,
+    /// Delivery boundary of the turn, or a standalone event sequence.
+    pub turn: i64,
+    /// Activity type and display metadata.
+    #[serde(flatten)]
+    pub item: ActivityItem,
+}
+
+/// Activity categories the client can show separately.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActivityItem {
+    /// A tool call reported an outcome.
+    Tool {
+        /// Tool's registered name.
+        name: String,
+        /// Durable execution outcome.
+        outcome: ToolOutcome,
+    },
+    /// An automatic memory save committed.
+    MemorySaved,
+    /// A model request includes retrieved memory.
+    MemoryContext {
+        /// Number of memory items in the saved request.
+        count: usize,
+    },
 }
 
 /// Turn metadata for an event page.
@@ -487,7 +548,7 @@ pub enum EventItem {
 }
 
 /// Outcome of a durable tool dispatch.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOutcome {
     /// The tool returned a result.

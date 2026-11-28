@@ -34,6 +34,8 @@ Rexy is a host application in the same Rust workspace. The TUI starts a local ch
 
 Schema 14 adds a session pause record. The scheduler filters paused sessions and the active worker checks the record at model and tool boundaries. Resuming clears the pause and queues work in one transaction. Existing sessions start with no pause record. Model requests run outside database write transactions.
 
+Schema 21 records a receipt after automatic memory capture commits. The receipt contains the source message sequence. Retries use the same memory identity and emit at most one receipt per source message in a session. The server derives tool outcomes and memory context counts from existing history and sends all activity in an optional field on each history page. Clients can use the same replay cursor with or without activity.
+
 ## Tool authority for ordinary turns
 
 Hosts can pin tool names and versions for an owned session. The worker advertises those tools in the exact saved model request. A tool proposal identifies a name. The worker derives the turn identity and owner from trusted state. The gateway commits the dispatch and releases its write transaction before calling the adapter.

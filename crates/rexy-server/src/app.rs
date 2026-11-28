@@ -650,8 +650,15 @@ impl Server {
             None
         };
         let mut events = Vec::new();
+        let mut records = Vec::new();
         for event in page {
-            if let Some(item) = self.project(&event)? {
+            let item = self.project(&event)?;
+            if let Some(record) =
+                crate::activity::project(&self.store, session, &event, item.as_ref())?
+            {
+                records.push(record);
+            }
+            if let Some(item) = item {
                 events.push(Event {
                     sequence: event.sequence,
                     item,
@@ -667,6 +674,14 @@ impl Server {
             .conversation_view(session, after, through)
             .map_err(|error| store_error(&error))?;
         encode(EventPage {
+            activity: Some(rexy_protocol::ActivityPage {
+                work: if paused || more {
+                    None
+                } else {
+                    crate::activity::current(&self.store, session, draft.is_some())?
+                },
+                records,
+            }),
             title: self
                 .store
                 .session_title(session)
@@ -719,23 +734,26 @@ impl Server {
                 let Some(id) = &event.action_id else {
                     return Ok(None);
                 };
-                let Some(action) = self
-                    .store
-                    .turn_action(id)
-                    .map_err(|error| store_error(&error))?
-                else {
+                let action = if event.goal_id.is_some() {
+                    self.store
+                        .action(id)
+                        .map(|action| action.map(|action| (action.tool, action.state)))
+                } else {
+                    self.store
+                        .turn_action(id)
+                        .map(|action| action.map(|action| (action.tool, action.state)))
+                }
+                .map_err(|error| store_error(&error))?;
+                let Some((name, state)) = action else {
                     return Ok(None);
                 };
-                let outcome = match action.state {
+                let outcome = match state {
                     ActionState::Succeeded => ToolOutcome::Succeeded,
                     ActionState::Failed => ToolOutcome::Failed,
                     ActionState::Unknown => ToolOutcome::Unknown,
                     ActionState::Dispatched => return Ok(None),
                 };
-                EventItem::Tool {
-                    name: action.tool,
-                    outcome,
-                }
+                EventItem::Tool { name, outcome }
             }
             EventKind::RunStarted => EventItem::Started,
             EventKind::RunEnded => EventItem::Ended,

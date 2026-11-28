@@ -1,7 +1,8 @@
 //! Verifies durable session behavior through the real server process.
 
 use rexy_protocol::{
-    read_frame, write_frame, Call, Event, EventItem, EventPage, Reply, ReplyBody, JSON_RPC, VERSION,
+    read_frame, write_frame, ActivityItem, Call, Event, EventItem, EventPage, Reply, ReplyBody,
+    ToolOutcome, WorkStep, JSON_RPC, VERSION,
 };
 use serde_json::{json, Value};
 use std::{
@@ -182,6 +183,89 @@ fn catalog_names_and_conversation_boundaries_survive_reopen() -> Result<()> {
         view.replies.iter().map(|reply| reply.1).collect::<Vec<_>>(),
         prompts
     );
+    Ok(())
+}
+
+#[test]
+fn history_reports_current_work_and_replays_activity_by_turn() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("init.lua");
+    std::fs::write(&config, "return { memory = { capture = true } }")?;
+    let options = [
+        "--config",
+        config.to_str().ok_or("invalid configuration path")?,
+    ];
+    let mut server = Server::with_options(root.path(), 1000, &options)?;
+    server.open("main")?;
+    std::fs::write(root.path().join("project/sample.txt"), "fixture")?;
+    server.send("main", "memory", "Remember: Aurora is the migration marker")?;
+    server.until("main", 0, |page, _| {
+        matches!(
+            page.activity
+                .as_ref()
+                .and_then(|activity| activity.work.as_ref()),
+            Some(WorkStep::WaitingForModel)
+        )
+    })?;
+    server.until("main", 0, |page, _| {
+        page.draft.is_some()
+            && matches!(
+                page.activity
+                    .as_ref()
+                    .and_then(|activity| activity.work.as_ref()),
+                Some(WorkStep::WritingReply)
+            )
+    })?;
+    let (first_turn, _) = server.until("main", 0, |_, events| ended(events))?;
+
+    server.send("main", "read", ":read sample.txt")?;
+    let (last, _) = server.until("main", first_turn, |_, events| ended(events))?;
+    assert!(server
+        .history("main", last)?
+        .activity
+        .ok_or("missing activity")?
+        .work
+        .is_none());
+    drop(server);
+
+    let mut server = Server::with_options(root.path(), 0, &options)?;
+    server.open("main")?;
+    let saved = server.history("main", 0)?;
+    let records = saved.activity.ok_or("missing memory activity")?.records;
+    let prompt = saved
+        .events
+        .iter()
+        .find(|event| matches!(event.item, EventItem::User { .. }))
+        .ok_or("missing memory prompt")?;
+    let memory: Vec<_> = records
+        .iter()
+        .filter(|record| record.turn == prompt.sequence)
+        .collect();
+    assert_eq!(memory.len(), 2);
+    assert!(matches!(memory[0].item, ActivityItem::MemorySaved));
+    assert!(matches!(
+        memory[1].item,
+        ActivityItem::MemoryContext { count: 1 }
+    ));
+    assert!(!serde_json::to_string(&memory)?.contains("Aurora"));
+
+    let read = server.history("main", first_turn)?;
+    let prompt = read
+        .events
+        .iter()
+        .find(|event| matches!(event.item, EventItem::User { .. }))
+        .ok_or("missing read prompt")?;
+    let records = read.activity.ok_or("missing tool activity")?.records;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].turn, prompt.sequence);
+    assert!(matches!(&records[0].item,
+        ActivityItem::Tool { name, outcome: ToolOutcome::Succeeded } if name == "workspace.read"
+    ));
+    assert!(read
+        .events
+        .iter()
+        .any(|event| event.sequence == records[0].sequence
+            && matches!(event.item, EventItem::Tool { .. })));
     Ok(())
 }
 

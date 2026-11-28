@@ -1,5 +1,6 @@
 use crate::{
     actions::{self, Action, Palette, Priority},
+    activity::Activity,
     commands::{Action as CommandAction, CommandPanel},
     composer::Composer,
     connection::{Connection, Notice},
@@ -10,8 +11,7 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rexy_protocol::{
-    Call, EventItem, EventPage, ModelChoices, Reference, ServerInfo, SessionSummary, ToolOutcome,
-    VERSION,
+    Call, EventItem, EventPage, ModelChoices, Reference, ServerInfo, SessionSummary, VERSION,
 };
 use serde_json::Value;
 use std::{
@@ -57,6 +57,7 @@ pub(crate) struct App {
     pub(crate) show_workspace: bool,
     pub(crate) commands: CommandPanel,
     pub(crate) edits: Edits,
+    pub(crate) activity: Activity,
     requested_session: Option<String>,
     cursor: i64,
     replaying: bool,
@@ -204,6 +205,7 @@ impl App {
             references: None,
             switch: None,
             reference_target: None,
+            activity: Activity::new(ui.tools, ui.activity_notices),
             ui,
             show_workspace: false,
             commands: CommandPanel::default(),
@@ -241,6 +243,7 @@ impl App {
         self.draft = None;
         self.commands.visible = false;
         self.edits.visible = false;
+        self.activity.position = None;
         self.show_workspace = false;
         self.picker = None;
         self.palette = None;
@@ -585,6 +588,7 @@ impl App {
         self.draft = None;
         self.commands = CommandPanel::default();
         self.edits = Edits::default();
+        self.activity.reset();
         self.scroll = 0;
         self.paused = false;
         self.replaying = true;
@@ -631,6 +635,7 @@ impl App {
             || self.show_workspace
             || self.commands.visible
             || self.edits.visible
+            || self.activity.position.is_some()
         {
             return;
         }
@@ -730,6 +735,9 @@ impl App {
     fn events(&mut self, page: EventPage, connection: &Connection) -> io::Result<()> {
         self.current_model = page.model;
         self.title = page.title;
+        if !page.more {
+            self.activity.observe_edits(&page.edits);
+        }
         self.edits.update(page.edits);
         let action = self.commands.update(page.commands);
         self.command_action(action, connection)?;
@@ -737,6 +745,10 @@ impl App {
             return Err(io::Error::other(
                 "Server returned an invalid history cursor",
             ));
+        }
+        let detailed = page.activity.is_some();
+        if let Some(activity) = page.activity {
+            self.activity.ingest(activity, self.cursor, page.through);
         }
         for event in page.events {
             if event.sequence <= self.cursor || event.sequence > page.through {
@@ -769,26 +781,9 @@ impl App {
                     anchor,
                 }),
                 EventItem::Tool { name, outcome } => {
-                    let tool = match name.as_str() {
-                        "workspace.list" => "Listed workspace files",
-                        "workspace.read" => "Read workspace file",
-                        "workspace.search" => "Searched workspace files",
-                        "workspace.command" => "Requested command approval",
-                        "workspace.edit" => "Proposed workspace edit",
-                        "workspace.command_result" => "Read command outcome",
-                        _ => &name,
-                    };
-                    let text = match outcome {
-                        ToolOutcome::Succeeded => tool.into(),
-                        ToolOutcome::Failed => format!("{tool} (failed)"),
-                        ToolOutcome::Unknown => format!("{tool} (outcome unknown)"),
-                    };
-                    self.transcript.push(Line {
-                        kind: LineKind::Tool,
-                        text,
-                        sequence,
-                        anchor,
-                    });
+                    if !detailed {
+                        self.activity.legacy_tool(sequence, name, outcome);
+                    }
                 }
                 EventItem::Started => self.phase = Phase::Running,
                 EventItem::Ended if matches!(self.phase, Phase::Running | Phase::Pausing) => {
@@ -851,6 +846,7 @@ impl App {
             Input::Paste(text)
                 if self.picker.is_none()
                     && self.result.is_none()
+                    && self.activity.position.is_none()
                     && self.references.is_none()
                     && !self.show_workspace
                     && !self.commands.visible
@@ -869,6 +865,10 @@ impl App {
             return Ok(true);
         }
         if self.phase == Phase::Disconnected {
+            return Ok(false);
+        }
+        if self.activity.position.is_some() {
+            self.activity_key(key);
             return Ok(false);
         }
         if self.edits.visible && key.code == KeyCode::F(2) {
@@ -973,6 +973,60 @@ impl App {
         Ok(())
     }
 
+    fn activity_key(&mut self, key: KeyEvent) {
+        let Some(position) = self.activity.position else {
+            return;
+        };
+        let code = if key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL {
+            KeyCode::Esc
+        } else {
+            key.code
+        };
+        match code {
+            KeyCode::Up => {
+                self.activity.position = Some(position.saturating_sub(1));
+                self.activity.detail_offset = 0;
+            }
+            KeyCode::Down => {
+                let last = self.activity.turns(i64::MAX).len().saturating_sub(1);
+                self.activity.position = Some((position + 1).min(last));
+                self.activity.detail_offset = 0;
+            }
+            KeyCode::PageUp => {
+                self.activity.detail_offset = self.activity.detail_offset.saturating_sub(1);
+            }
+            KeyCode::PageDown => {
+                let turns = self.activity.turns(i64::MAX);
+                if let Some(turn) = turns
+                    .get(position)
+                    .filter(|turn| self.activity.is_expanded(turn.id))
+                {
+                    let last = turn.details().len().saturating_sub(1);
+                    self.activity.detail_offset = (self.activity.detail_offset + 1).min(last);
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(id) = self
+                    .activity
+                    .turns(i64::MAX)
+                    .get(position)
+                    .map(|turn| turn.id)
+                {
+                    self.activity.toggle_turn(id);
+                    self.activity.detail_offset = 0;
+                }
+            }
+            KeyCode::Esc => {
+                self.activity.position = None;
+                self.palette = self.return_palette.take();
+                if self.palette.is_none() {
+                    self.refresh_slash();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn has_surface(&self) -> bool {
         self.picker.is_some()
             || self.result.is_some()
@@ -1051,6 +1105,9 @@ impl App {
             KeyCode::Char('n') => self.new_session(connection)?,
             KeyCode::Char('s') => {
                 self.run_builtin("sessions", "", connection)?;
+            }
+            KeyCode::Char('t') => {
+                self.run_builtin("activity", "", connection)?;
             }
             KeyCode::Char('c') => {
                 self.run_builtin("pause", "", connection)?;
@@ -1329,6 +1386,23 @@ impl App {
                 })?;
             }
 
+            Action::Activity => {
+                self.activity.detail_offset = 0;
+                self.activity.position =
+                    Some(self.activity.turns(i64::MAX).len().saturating_sub(1));
+            }
+            Action::ToolActivity => {
+                self.activity.tools = self.activity.tools.cycle();
+                self.local_notice(format!(
+                    "Tool activity set to {}.",
+                    self.activity.tools.label()
+                ));
+            }
+            Action::ExtraActivity => {
+                self.activity.notices = !self.activity.notices;
+                let setting = if self.activity.notices { "on" } else { "off" };
+                self.local_notice(format!("Activity notices {setting}."));
+            }
             Action::Commands => self.commands.open(),
             Action::Edits => self.edits.open(),
             Action::Pause | Action::Resume => {
@@ -1420,7 +1494,7 @@ impl App {
                 .clone()
                 .or_else(|| self.info.as_ref().map(|info| info.model.clone())),
             phase: self.phase.label().into(),
-            transcript_lines: self.transcript.len(),
+            transcript_lines: self.transcript.len() + self.activity.tool_events,
             columns,
             rows,
         });
@@ -1618,6 +1692,7 @@ impl App {
             self.pending_send = Some((id.clone(), text.clone()));
             self.error = None;
             self.status = None;
+            self.activity.edit_notice = None;
             connection.send(Call::Send {
                 session: session.clone(),
                 message_id: id,

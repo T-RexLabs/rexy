@@ -48,12 +48,12 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     };
     let editor = Editor::new(&app.composer, area.width.saturating_sub(INLINE_INSET * 2));
     let editor_rows = editor.height(area.height);
-    let dialog = app.palette.is_some()
+    let modal = app.palette.is_some()
         || app.models.is_some()
         || app.picker.is_some()
-        || app.references.is_some();
-    let compact_dialog =
-        area.width < 60 && (app.palette.is_some() || app.models.is_some() || app.picker.is_some());
+        || app.activity.position.is_some();
+    let dialog = modal || app.references.is_some();
+    let compact_dialog = area.width < 60 && modal;
     let status_rows = if compact_dialog {
         0
     } else {
@@ -106,19 +106,25 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
                     .set_style(composer, Style::new().add_modifier(Modifier::DIM));
             }
         }
-        if let Some(palette) = &app.palette {
-            palette_view(frame, app, palette, body);
-        } else if let Some(picker) = &app.models {
-            model_view(frame, app, picker, body);
-        } else if let Some(picker) = &app.picker {
-            picker_view(frame, picker, app, body);
-        } else if let Some(picker) = &app.references {
-            reference_view(frame, picker, body);
-        } else if focused {
-            slash_view(frame, app, body);
-        }
+        draw_overlay(frame, app, body, focused);
     }
     footer(frame, app, status, dialog);
+}
+
+fn draw_overlay(frame: &mut Frame, app: &App, body: Rect, focused: bool) {
+    if let Some(palette) = &app.palette {
+        palette_view(frame, app, palette, body);
+    } else if let Some(picker) = &app.models {
+        model_view(frame, app, picker, body);
+    } else if let Some(picker) = &app.picker {
+        picker_view(frame, picker, app, body);
+    } else if let Some(position) = app.activity.position {
+        activity_view(frame, app, position, body);
+    } else if let Some(picker) = &app.references {
+        reference_view(frame, picker, body);
+    } else if focused {
+        slash_view(frame, app, body);
+    }
 }
 
 pub(crate) fn centered(area: Rect, limit: u16) -> Rect {
@@ -473,6 +479,70 @@ fn paint_menu(frame: &mut Frame, area: Rect, lines: Vec<Line<'_>>, hint: &str) {
     );
 }
 
+fn activity_view(frame: &mut Frame, app: &App, position: usize, body: Rect) {
+    let turns = app.activity.turns(i64::MAX);
+    let expanded = turns
+        .get(position)
+        .filter(|turn| app.activity.is_expanded(turn.id));
+    let details = expanded.map_or_else(Vec::new, crate::activity::Turn::details);
+    let rows = turns.len().clamp(1, 6);
+    let area = menu_area(body, rows + details.len().min(6) + 3, 76, false);
+    let width = usize::from(area.width.saturating_sub(2));
+    let available = usize::from(area.height.saturating_sub(3));
+    let rows = rows.min(
+        available
+            .saturating_sub(2 * usize::from(!details.is_empty()))
+            .max(1),
+    );
+    let mut lines = vec![
+        Line::styled("Activity", accent()),
+        Line::styled(
+            format!("Transcript tools  {}", app.activity.tools.label()),
+            muted(),
+        ),
+    ];
+    if turns.is_empty() {
+        lines.push(Line::styled("No activity yet", muted()));
+    } else {
+        lines.extend(menu_entries(
+            turns.iter().map(|turn| (turn.title(), String::new())),
+            position,
+            rows,
+            width,
+        ));
+        let detail_rows = available.saturating_sub(rows);
+        let remaining = details.len().saturating_sub(app.activity.detail_offset);
+        let show_range =
+            detail_rows > 1 && (remaining > detail_rows || app.activity.detail_offset > 0);
+        let shown = (detail_rows - usize::from(show_range)).min(remaining);
+        lines.extend(
+            details
+                .iter()
+                .skip(app.activity.detail_offset)
+                .take(shown)
+                .map(|detail| Line::styled(format!("  {}", single_line(detail)), muted())),
+        );
+        if show_range {
+            let hint = format!(
+                "Details {}–{} of {}   PgUp/PgDn",
+                app.activity.detail_offset + 1,
+                app.activity.detail_offset + shown,
+                details.len(),
+            );
+            lines.push(Line::styled(hint, muted()));
+        }
+    }
+    let action = if turns.is_empty() {
+        ""
+    } else if expanded.is_some() {
+        "Enter Collapse"
+    } else {
+        "Enter Expand"
+    };
+    let hint = list_hint(turns.len(), position, rows, action);
+    paint_menu(frame, area, lines, &hint);
+}
+
 fn reference_view(frame: &mut Frame, picker: &crate::references::Picker, body: Rect) {
     let area = menu_area(body, picker.entries.len().clamp(1, 6) + 2, 74, true);
     let height = usize::from(area.height.saturating_sub(2));
@@ -738,26 +808,45 @@ impl TranscriptBlock {
 
 fn transcript_blocks(app: &App, area: Rect) -> Vec<TranscriptBlock> {
     let boundary = app.conversation.as_ref().map(|view| view.source_through);
+    let through = if app.scroll == 0 {
+        i64::MAX
+    } else {
+        app.scroll_through
+    };
     let mut messages: Vec<_> = app
         .transcript
         .iter()
         .filter(|entry| {
-            (app.scroll == 0 || entry.sequence <= app.scroll_through)
+            entry.sequence <= through
                 && (!matches!(entry.kind, LineKind::User)
                     || boundary.is_none_or(|limit| entry.sequence <= limit))
         })
+        .map(|entry| {
+            (
+                entry.anchor,
+                entry.sequence,
+                entry.kind,
+                Cow::Borrowed(entry.text.as_str()),
+            )
+        })
         .collect();
-    messages.sort_by_key(|entry| (entry.anchor, entry.sequence));
+    messages.extend(
+        app.activity
+            .transcript(through)
+            .into_iter()
+            .map(|(anchor, sequence, text)| (anchor, sequence, LineKind::Tool, Cow::Owned(text))),
+    );
+    messages.sort_by_key(|&(anchor, sequence, _, _)| (anchor, sequence));
     let mut blocks: Vec<_> = messages
         .into_iter()
-        .map(|entry| {
-            let text = clean(&entry.text);
-            let text = if matches!(entry.kind, LineKind::Tool) {
-                format!("└─  {text}")
+        .map(|(_, _, kind, text)| {
+            let text = clean(&text);
+            let text = if matches!(kind, LineKind::Tool) {
+                format!("└─  {}", text.replace('\n', "\n    "))
             } else {
                 text
             };
-            TranscriptBlock::new(text, entry.kind, area, app.ui.user_alignment)
+            TranscriptBlock::new(text, kind, area, app.ui.user_alignment)
         })
         .collect();
     if app.scroll == 0 {
@@ -1028,9 +1117,6 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
     if let Some(error) = error {
         return Some((error, Style::new().fg(Color::LightRed)));
     }
-    if let Some(status) = &app.status {
-        return Some((status, muted()));
-    }
     if let Phase::Stopped(reason) = &app.phase {
         let description = match reason.as_str() {
             "provider_unauthorized" | "chatgpt_account_needs_attention" => {
@@ -1047,7 +1133,15 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
         };
         return Some((description, Style::new().fg(Color::LightRed)));
     }
-    None
+    let edit_notice = if app.activity.notices {
+        app.activity.edit_notice.as_deref()
+    } else {
+        None
+    };
+    app.status
+        .as_deref()
+        .or(edit_notice)
+        .map(|status| (status, muted()))
 }
 
 fn footer(frame: &mut Frame, app: &App, area: Rect, dialog: bool) {
@@ -1239,8 +1333,24 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
         area.width
             .saturating_sub(action_width + u16::from(action_width > 0) * 2),
     );
-    let phase = app.phase.label();
-    let status = if app.phase == Phase::Ready { "" } else { phase };
+    let work = (app.phase == Phase::Running)
+        .then(|| app.activity.work_label())
+        .flatten()
+        .map(|label| single_line(&label));
+    let status = match app.phase {
+        Phase::Ready if app.edits.applying() => "Applying edit",
+        Phase::Ready
+            if app
+                .commands
+                .items
+                .iter()
+                .any(|command| command.state == CommandState::Running) =>
+        {
+            "Running approved command"
+        }
+        Phase::Ready => "",
+        _ => work.as_deref().unwrap_or_else(|| app.phase.label()),
+    };
     let separator = if status.is_empty() { "" } else { "  ·  " };
     let model_width = available.saturating_sub(status.width() + separator.width());
     let model = model
@@ -1380,6 +1490,94 @@ mod tests {
             "{palette}"
         );
         assert!(!palette.contains("/models"), "{palette}");
+        Ok(())
+    }
+
+    #[test]
+    fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<()> {
+        use crate::activity::ToolVisibility;
+        use rexy_protocol::{
+            ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, ToolOutcome,
+            WorkStep,
+        };
+
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Running;
+        app.edits.update(vec![EditSummary {
+            id: 1,
+            path: "sample.txt".into(),
+            digest: "fixture".into(),
+            state: EditState::Pending,
+            detail: None,
+        }]);
+        let tools = [
+            ("workspace.read", ToolOutcome::Succeeded),
+            ("workspace.read", ToolOutcome::Succeeded),
+            ("workspace.search", ToolOutcome::Failed),
+        ];
+        let records = tools
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, outcome))| ActivityRecord {
+                sequence: i64::try_from(index).unwrap_or_default() + 2,
+                turn: 1,
+                item: ActivityItem::Tool {
+                    name: name.into(),
+                    outcome,
+                },
+            })
+            .chain([ActivityRecord {
+                sequence: 5,
+                turn: 1,
+                item: ActivityItem::MemorySaved,
+            }])
+            .collect();
+        app.activity.ingest(
+            ActivityPage {
+                work: Some(WorkStep::WaitingForModel),
+                records,
+            },
+            0,
+            5,
+        );
+        let display = screen(&app, 88, 22)?;
+        assert!(display.contains("Waiting for model"), "{display}");
+        assert!(display.contains("2 file reads"), "{display}");
+        assert!(display.contains("Saved 1 workspace memory"), "{display}");
+        assert!(display.contains("F3 Review edit"), "{display}");
+
+        app.activity.toggle_turn(1);
+        let display = screen(&app, 88, 22)?;
+        assert_eq!(
+            display.matches("Read workspace file").count(),
+            2,
+            "{display}"
+        );
+        app.activity.tools = ToolVisibility::Hidden;
+        app.activity.notices = false;
+        let display = screen(&app, 88, 22)?;
+        assert!(!display.contains("Read workspace file"), "{display}");
+        assert!(!display.contains("Saved 1 workspace memory"), "{display}");
+        assert!(
+            display.contains("Searched workspace files (failed)"),
+            "{display}"
+        );
+        assert!(display.contains("F3 Review edit"), "{display}");
+
+        app.activity.position = Some(0);
+        let display = screen(&app, 88, 24)?;
+        assert!(display.contains("Transcript tools  Hidden"), "{display}");
+        assert!(display.contains("2 file reads"), "{display}");
+        assert_eq!(
+            display.matches("Read workspace file").count(),
+            2,
+            "{display}"
+        );
+        app.activity.position = None;
+        app.phase = Phase::Stopped("provider_transport".into());
+        app.status = Some("Activity notices off.".into());
+        let display = screen(&app, 88, 24)?;
+        assert!(display.contains("Provider request failed"), "{display}");
         Ok(())
     }
 

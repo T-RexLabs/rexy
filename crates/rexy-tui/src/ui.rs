@@ -1,4 +1,7 @@
-use crate::actions::{self, Entry};
+use crate::{
+    actions::{self, Entry},
+    activity::ToolVisibility,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rexy_lua::{
     mlua::{self, Function, LuaSerdeExt, Table},
@@ -14,12 +17,13 @@ use std::{
 
 const MAX_SOURCE: u64 = 256 * 1024;
 
-#[derive(Default)]
 pub(crate) struct Ui {
     script: Option<Script>,
     snapshot: Option<State>,
     pub(crate) panel: Option<Panel>,
     pub(crate) user_alignment: UserAlignment,
+    pub(crate) tools: ToolVisibility,
+    pub(crate) activity_notices: bool,
     pub(crate) error: Option<String>,
 }
 
@@ -35,10 +39,26 @@ pub(crate) enum UserAlignment {
 #[serde(default, deny_unknown_fields)]
 struct TranscriptSettings {
     user_alignment: UserAlignment,
+    tools: ToolVisibility,
+    activity_notices: Option<bool>,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            script: None,
+            snapshot: None,
+            panel: None,
+            user_alignment: UserAlignment::default(),
+            tools: ToolVisibility::default(),
+            activity_notices: true,
+            error: None,
+        }
+    }
 }
 
 struct Script {
-    user_alignment: UserAlignment,
+    transcript: TranscriptSettings,
     engine: Engine,
     commands: BTreeMap<String, Command>,
     mappings: BTreeMap<String, String>,
@@ -97,7 +117,9 @@ impl Ui {
         };
         match Script::load(path) {
             Ok(script) => Self {
-                user_alignment: script.user_alignment,
+                user_alignment: script.transcript.user_alignment,
+                tools: script.transcript.tools,
+                activity_notices: script.transcript.activity_notices.unwrap_or(true),
                 script: Some(script),
                 ..Self::default()
             },
@@ -232,7 +254,7 @@ impl Script {
             }
         }
         Ok(Self {
-            user_alignment: transcript.unwrap_or_default().user_alignment,
+            transcript: transcript.unwrap_or_default(),
             engine,
             commands,
             mappings,
@@ -378,7 +400,9 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                Script::from_source(source.as_bytes(), path)?.user_alignment,
+                Script::from_source(source.as_bytes(), path)?
+                    .transcript
+                    .user_alignment,
                 alignment
             );
         }
@@ -387,6 +411,22 @@ mod tests {
             path
         )
         .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn loads_activity_defaults_and_lua_overrides() -> mlua::Result<()> {
+        let path = Path::new("fixture.lua");
+        let defaults = Ui::default();
+        assert_eq!(defaults.tools, ToolVisibility::Summary);
+        assert!(defaults.activity_notices);
+        let script = Script::from_source(
+            b"return { transcript = { tools = 'hidden', activity_notices = false } }",
+            path,
+        )?;
+        assert_eq!(script.transcript.tools, ToolVisibility::Hidden);
+        assert_eq!(script.transcript.activity_notices, Some(false));
+        assert!(Script::from_source(b"return { transcript = { tools = 'all' } }", path).is_err());
         Ok(())
     }
 

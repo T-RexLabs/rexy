@@ -539,7 +539,10 @@ impl Run<'_, '_> {
                 .store
                 .session_owner(self.lease.session())?
                 .ok_or(Error::Protocol)?;
-            memory.apply(&actor, through, &mut request, (self.clock)())?;
+            if memory.apply(&actor, through, &mut request, (self.clock)())? {
+                self.store
+                    .record_memory_capture(&self.lease, through, (self.clock)())?;
+            }
         }
         request.max_output_tokens = request.max_output_tokens.min(self.tokens_left);
         if let Some(reason) = self.model_limit()? {

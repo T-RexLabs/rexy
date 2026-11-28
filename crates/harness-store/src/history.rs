@@ -46,6 +46,8 @@ pub enum EventKind {
     ModelRetry,
     /// An explicit model choice superseded an unanswered model request.
     ModelReplaced,
+    /// Automatic workspace memory was saved for this source message.
+    MemoryCaptured,
     /// An action committed for dispatch.
     ToolIntent,
     /// A tool outcome or recovery observation.
@@ -82,6 +84,7 @@ impl EventKind {
             "model_output" => Ok(Self::ModelOutput),
             "model_retry" => Ok(Self::ModelRetry),
             "model_replaced" => Ok(Self::ModelReplaced),
+            "memory_captured" => Ok(Self::MemoryCaptured),
             "tool_intent" => Ok(Self::ToolIntent),
             "tool_result" => Ok(Self::ToolResult),
             "tool_rejected" => Ok(Self::ToolRejected),

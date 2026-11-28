@@ -1,6 +1,7 @@
 //! Rexy terminal client.
 
 mod actions;
+mod activity;
 mod app;
 mod command_view;
 mod commands;

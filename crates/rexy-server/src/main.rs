@@ -1,5 +1,6 @@
 //! Local workspace server for Rexy.
 
+mod activity;
 mod app;
 mod auth;
 mod broker;

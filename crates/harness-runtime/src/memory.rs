@@ -24,7 +24,7 @@ impl MemoryContext<'_> {
         source: i64,
         request: &mut Request,
         now_ms: i64,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let scope = MemoryScope {
             actor,
             workspace: self.workspace,
@@ -34,14 +34,12 @@ impl MemoryContext<'_> {
             .iter()
             .find(|message| message.kind == "message" && message.sequence == source)
         else {
-            return Ok(());
+            return Ok(false);
         };
-        if self.capture {
-            capture(self.store, scope, &request.session, message, now_ms)?;
-        }
+        let saved = self.capture && capture(self.store, scope, &request.session, message, now_ms)?;
         let limit = self.retrieve.min(8);
         if limit == 0 {
-            return Ok(());
+            return Ok(saved);
         }
         let mut seen = BTreeSet::new();
         for token in message
@@ -60,12 +58,12 @@ impl MemoryContext<'_> {
                 {
                     request.memory.push(item);
                     if request.memory.len() == limit as usize {
-                        return Ok(());
+                        return Ok(saved);
                     }
                 }
             }
         }
-        Ok(())
+        Ok(saved)
     }
 }
 
@@ -75,17 +73,17 @@ fn capture(
     session: &str,
     message: &Message,
     now_ms: i64,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let Some(text) = message
         .text
         .strip_prefix("Remember:")
         .map(str::trim)
         .filter(|text| !text.is_empty())
     else {
-        return Ok(());
+        return Ok(false);
     };
     if message.truncated {
-        return Ok(());
+        return Ok(false);
     }
     let mut hash = Sha256::new();
     hash.update(session.as_bytes());
@@ -93,5 +91,5 @@ fn capture(
     hash.update(message.sequence.to_be_bytes());
     let origin = format!("message-{:x}", hash.finalize());
     store.save(scope, &origin, text, &origin, now_ms)?;
-    Ok(())
+    Ok(true)
 }

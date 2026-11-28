@@ -46,6 +46,12 @@ impl Edits {
             .any(|edit| edit.state == EditState::Pending)
     }
 
+    pub(crate) fn applying(&self) -> bool {
+        self.items
+            .iter()
+            .any(|edit| edit.state == EditState::Applying)
+    }
+
     pub(crate) fn update(&mut self, items: Vec<EditSummary>) {
         let selected = self.items.get(self.selected).map(|row| row.id);
         self.items = items;
