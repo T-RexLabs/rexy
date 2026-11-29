@@ -287,6 +287,166 @@ impl Store {
         )?)
     }
 
+    /// Reads a bounded chronological page of model-visible conversation events.
+    ///
+    /// # Errors
+    /// Returns an error if storage cannot read the events.
+    pub fn conversation_records(
+        &self,
+        session: &str,
+        after: i64,
+        through: i64,
+        limit: u32,
+        bytes: u32,
+    ) -> Result<Vec<ContextRecord>, Error> {
+        let mut inherited_query = self.connection.prepare(
+            "SELECT e.sequence, e.kind, NULL, substr(p.bytes, 1, ?3), length(p.bytes) > ?3,
+                    0, NULL, NULL
+             FROM conversation_prefix prefix
+             JOIN events e ON e.session_id = prefix.origin_session AND e.sequence = prefix.sequence
+             JOIN payloads p ON p.digest = e.payload_digest
+             WHERE prefix.session_id = ?1 AND prefix.sequence > ?2
+             ORDER BY prefix.sequence LIMIT ?4",
+        )?;
+        let mut records = inherited_query
+            .query_map(params![session, after, bytes, limit], map_context)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let remaining = limit.saturating_sub(u32::try_from(records.len()).unwrap_or(limit));
+        if remaining == 0 {
+            return Ok(records);
+        }
+        let mut query = self.connection.prepare(
+            "SELECT e.sequence, e.kind, COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
+                       SELECT admitted.id FROM goals admitted WHERE admitted.request_id = CAST(e.message_id AS INTEGER)
+                    ) END),
+                    CASE WHEN e.kind = 'tool_intent' THEN CAST(json_object(
+                        'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT)
+                    ) AS BLOB) ELSE substr(p.bytes, 1, ?3) END,
+                    length(p.bytes) > ?3,
+                    e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result'),
+                    e.action_id, CASE WHEN e.kind = 'tool_result' THEN a.state END
+             FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             LEFT JOIN actions a ON a.id = e.action_id
+             LEFT JOIN goals g ON g.id = a.goal_id
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND (
+                 (e.kind IN ('request','message','timer','goal_retry','child_result') AND e.sequence <= ?5)
+                 OR e.kind IN ('tool_rejected','goal_proposal_rejected')
+                 OR (e.kind IN ('tool_intent','tool_result') AND
+                     (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt))
+                 OR (e.kind = 'model_output' AND EXISTS (
+                     SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
+                       AND t.output_sequence = e.sequence AND t.suppressed = 0)
+                     AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                         THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'reply'
+                         ELSE 0 END)
+             ) ORDER BY e.sequence LIMIT ?4",
+        )?;
+        let rows = query.query_map(
+            params![session, after, bytes, remaining, through],
+            map_context,
+        )?;
+        for record in rows {
+            records.push(record?);
+        }
+        Ok(records)
+    }
+
+    /// Checks for unprojected inbox events below a prospective checkpoint.
+    /// # Errors
+    /// Returns an error if storage cannot read the event history.
+    pub fn has_undelivered_context(
+        &self,
+        session: &str,
+        delivered: i64,
+        checkpoint: i64,
+    ) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1
+             AND sequence > ?2 AND sequence <= ?3
+             AND kind IN ('request','message','timer','goal_retry','child_result'))",
+            params![session, delivered, checkpoint],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Loads the latest durable model-context checkpoint.
+    ///
+    /// # Errors
+    /// Returns an error if storage cannot read the checkpoint.
+    pub fn context_checkpoint(&self, session: &str) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT p.bytes FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.kind = 'context_compacted'
+             ORDER BY e.sequence DESC LIMIT 1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Saves a derived context under the current fenced lease.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease or a database write failure.
+    pub fn save_context_checkpoint(
+        &mut self,
+        lease: &Lease,
+        payload: &[u8],
+        now: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now)?;
+        append_worker_record(&transaction, lease, "context_compacted", payload, now)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Releases an unanswered model input so context recovery can issue a replacement.
+    ///
+    /// # Errors
+    /// Returns an error if the lease or model input is stale.
+    pub fn retry_model_context(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        now: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now)?;
+        let failure = append_worker_record(
+            &transaction,
+            lease,
+            "context_overflow",
+            input.to_string().as_bytes(),
+            now,
+        )?;
+        let changed = transaction.execute(
+            "UPDATE model_turns SET handled = 1, followup = 1, suppressed = 1, output_sequence = ?3
+             WHERE session_id = ?1 AND input_sequence = ?2 AND handled = 0 AND output_sequence IS NULL",
+            params![lease.session(), input, failure],
+        )?;
+        if changed != 1 {
+            return Err(Error::TurnState);
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Checks whether the unanswered model input was retired for context recovery.
+    /// # Errors
+    /// Returns an error if storage cannot read the retry event.
+    pub fn model_context_retry_pending(&self, session: &str, input: i64) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM model_turns t JOIN events e
+                 ON e.session_id = t.session_id AND e.sequence = t.output_sequence
+                 WHERE t.session_id = ?1 AND t.input_sequence = ?2 AND e.kind = 'context_overflow')",
+            params![session, input],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Reads bounded excerpts from the first and most recent tool outcomes
     /// after the last settled turn. Source sequences refer to full saved results.
     ///

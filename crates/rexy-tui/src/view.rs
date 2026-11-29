@@ -1401,10 +1401,11 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
                 "Provider exceeded the token allowance. Ctrl+R starts a fresh model call."
             }
             "model_context_limit" => {
-                "Request exceeds the context limit. Check the model and worker.context_tokens."
+                "Remaining context is too large. Use a shorter prompt or a model with a larger context window."
             }
+            "provider_context_overflow" => "The provider rejected the reduced context. Switch models or start a new session.",
             "model_request_budget" => "Request exceeds the run budget. Check worker.tokens.",
-            "time_limit" => "Run reached its time limit. Press Ctrl+R to continue.",
+            "time_limit" => "An operation reached its time limit. Press Ctrl+R to continue.",
             "provider_selection_changed" => {
                 "The saved request uses a different model configuration."
             }
@@ -1871,11 +1872,18 @@ mod tests {
                 memory: 1,
                 output_limit: 4096,
                 input_tokens: Some(103),
-                records: vec![rexy_protocol::ContextRecord {
-                    sequence: 2,
-                    kind: "message".into(),
-                    truncated: true,
-                }],
+                records: vec![
+                    rexy_protocol::ContextRecord {
+                        sequence: 1,
+                        kind: "context_summary".into(),
+                        truncated: false,
+                    },
+                    rexy_protocol::ContextRecord {
+                        sequence: 2,
+                        kind: "message".into(),
+                        truncated: true,
+                    },
+                ],
             }),
             position: 0,
         });
@@ -1885,6 +1893,8 @@ mod tests {
             "Model context",
             "Review the change",
             "Clipped",
+            "Earlier context compacted",
+            "Earlier context summary",
             "Enter Jump",
         ] {
             assert!(display.contains(label), "{display}");

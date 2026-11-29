@@ -464,7 +464,13 @@ impl Server {
         let request: model::Request = serde_json::from_slice(&saved)
             .map_err(|_| rpc_error(-32603, "Invalid stored model request"))?;
 
-        let input_tokens = if let Some(output) = turn.output_sequence {
+        let input_tokens = if self
+            .store
+            .model_context_retry_pending(session, turn.input_sequence)
+            .map_err(|error| store_error(&error))?
+        {
+            None
+        } else if let Some(output) = turn.output_sequence {
             let saved = self
                 .store
                 .event_payload(session, output)

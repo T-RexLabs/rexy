@@ -79,7 +79,7 @@ impl Anthropic {
             .set("anthropic-version", API_VERSION)
             .set("content-type", "application/json")
             .send_bytes(&bytes)
-            .map_err(|error| wire::http_error(&error))?;
+            .map_err(wire::http_error)?;
         if response.status() != 200 {
             return Err(Error {
                 code: "provider_http_status",
@@ -197,7 +197,12 @@ fn finalize(
     text: &str,
 ) -> Result<Response, Error> {
     let content = match reason {
-        "max_tokens" | "model_context_window_exceeded" => Content::Limit,
+        "max_tokens" => Content::Limit,
+        "model_context_window_exceeded" => {
+            return Err(Error {
+                code: "provider_context_overflow",
+            })
+        }
         "refusal" => Content::Blocked,
         "end_turn" | "stop_sequence" => wire::content(text)?,
         _ => {

@@ -163,7 +163,7 @@ impl Classifier {
                     .set("authorization", &format!("Bearer {credential}"))
                     .set("content-type", "application/json")
                     .send_bytes(&bytes)
-                    .map_err(|error| wire::http_error(&error))?;
+                    .map_err(wire::http_error)?;
                 if response.status() != 200 {
                     return Err(Error {
                         code: "provider_http_status",

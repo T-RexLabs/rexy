@@ -95,7 +95,7 @@ impl ChatGpt {
             .set("Content-Type", "application/json")
             .set("Accept", "text/event-stream")
             .send_string(&body.to_string())
-            .map_err(|error| wire::http_error(&error))?;
+            .map_err(wire::http_error)?;
         if response.status() != 200 {
             return Err(Error {
                 code: "provider_http_status",
@@ -152,13 +152,25 @@ enum Event {
     #[serde(rename = "response.completed")]
     Completed { response: Completed },
     #[serde(rename = "response.failed")]
-    Failed,
+    Failed { response: Option<FailureDetails> },
     #[serde(rename = "response.incomplete")]
-    Incomplete,
+    Incomplete { response: Option<FailureDetails> },
     #[serde(rename = "error")]
-    Error,
+    Error { code: Option<String> },
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+struct FailureDetails {
+    error: Option<FailureCode>,
+    incomplete_details: Option<FailureCode>,
+}
+
+#[derive(Deserialize)]
+struct FailureCode {
+    code: Option<String>,
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -218,13 +230,26 @@ fn read_stream(reader: impl Read, on_draft: &mut dyn FnMut(&str)) -> Result<Resp
                 }
             }
             Event::Completed { response } => return response.finish(&text),
-            Event::Failed | Event::Incomplete | Event::Error => {
-                return Err(Error {
-                    code: "provider_response_failed",
-                });
+            Event::Failed { response } | Event::Incomplete { response } => {
+                let details =
+                    response.and_then(|details| details.error.or(details.incomplete_details));
+                return Err(stream_failure(details.as_ref().and_then(|details| {
+                    details.code.as_deref().or(details.reason.as_deref())
+                })));
             }
+            Event::Error { code } => return Err(stream_failure(code.as_deref())),
             Event::Other => {}
         }
+    }
+}
+
+fn stream_failure(code: Option<&str>) -> Error {
+    Error {
+        code: if wire::is_context_overflow(code) {
+            "provider_context_overflow"
+        } else {
+            "provider_response_failed"
+        },
     }
 }
 

@@ -299,19 +299,21 @@ fn worker_for(
     settings: config::WorkerSettings,
 ) -> Result<Worker, Failure> {
     let mut limits = Limits {
-        tool_calls: settings.tool_calls.map_or(48, std::num::NonZeroU32::get),
         context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
         ..Limits::default()
     };
     if let Some(budget) = run_budget_ms {
         limits.duration_ms = budget;
     }
-    if let Some(tokens) = settings.tokens {
-        limits.tokens = tokens.get();
+    if settings.tokens.is_some() || settings.tool_calls.is_some() {
+        eprintln!("Rexy ignores the legacy worker.tokens and worker.tool_calls settings in interactive sessions");
     }
-    Ok(Worker::new(limits)?
-        .with_history_byte_limit(16 * 1024)
-        .with_context_token_limit(settings.context_tokens))
+    let worker = Worker::new(limits)?.with_context_token_limit(settings.context_tokens);
+    Ok(if run_budget_ms.is_some() {
+        worker.with_history_byte_limit(16 * 1024)
+    } else {
+        worker.with_continuous_context()
+    })
 }
 
 fn pin_tools(

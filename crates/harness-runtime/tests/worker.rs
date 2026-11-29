@@ -158,6 +158,33 @@ fn imports_a_message_arriving_during_the_next_model_boundary() -> TestResult {
 }
 
 #[test]
+fn continuous_worker_renews_its_lease_and_operation_timeout_between_calls() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(), 1)?;
+    let mut client = Store::open(&path)?;
+    let now = Cell::new(2);
+    let mut calls = 0;
+    let mut model = Probe(|_: &Request| {
+        now.set(now.get() + 40_000);
+        calls += 1;
+        if calls < 3 {
+            assert!(enqueue(&mut client, &format!("followup-{calls}"), b"continue").is_ok());
+        }
+        Ok(reply("Reply"))
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut model, &mut Gateway::new(), &|| now.get())?,
+        Outcome::Finished
+    );
+    assert_eq!(calls, 3);
+    assert_eq!(now.get(), 120_002);
+    Ok(())
+}
+
+#[test]
 fn a_new_worker_replays_the_interrupted_call_with_its_exact_context() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("harness.db");

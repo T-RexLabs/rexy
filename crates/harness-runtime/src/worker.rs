@@ -1,5 +1,6 @@
 //! Connects durable session history to a provider and the tool gateway.
 
+mod conversation;
 mod projection;
 
 use crate::{
@@ -132,6 +133,7 @@ pub struct Worker {
     limits: Limits,
     history_bytes: usize,
     context_tokens: Option<NonZeroU32>,
+    continuous: bool,
 }
 
 impl Worker {
@@ -155,6 +157,7 @@ impl Worker {
             limits,
             history_bytes: usize::MAX,
             context_tokens: None,
+            continuous: false,
         })
     }
 
@@ -171,6 +174,14 @@ impl Worker {
     #[must_use]
     pub fn with_context_token_limit(mut self, tokens: Option<NonZeroU32>) -> Self {
         self.context_tokens = tokens;
+        self
+    }
+
+    /// Continues across model and tool calls with renewable operation deadlines.
+    /// The host's configured token window protects each request.
+    #[must_use]
+    pub fn with_continuous_context(mut self) -> Self {
+        self.continuous = true;
         self
     }
 
@@ -376,6 +387,7 @@ impl Worker {
             limits: self.limits,
             history_bytes: self.history_bytes,
             context_tokens: self.context_tokens.map(NonZeroU32::get),
+            continuous: self.continuous,
             turns_left: self.limits.model_calls,
             tokens_left: self.limits.tokens,
             tools_left: self.limits.tool_calls,
@@ -421,6 +433,7 @@ struct Run<'a, 'tool> {
     limits: Limits,
     history_bytes: usize,
     context_tokens: Option<u32>,
+    continuous: bool,
     turns_left: u32,
     tokens_left: u32,
     tools_left: u32,
@@ -454,6 +467,7 @@ impl Run<'_, '_> {
             if let Some(reason) = self.stop_requested()? {
                 return self.suspend(reason);
             }
+            self.renew_operation()?;
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
             self.store.import_inbox(&self.lease, (self.clock)())?;
@@ -469,9 +483,22 @@ impl Run<'_, '_> {
                 let Some(turn_tools) = self.turn_tool_definitions()? else {
                     return self.suspend(PINNED_TOOL_UNAVAILABLE);
                 };
-                let Some(request) = self.build_request(through, followup, tools, turn_tools)?
-                else {
-                    return self.finish();
+                let request = if self.continuous {
+                    let retry_input = if let Some(turn) = latest.as_ref().filter(|_| followup) {
+                        self.store
+                            .model_context_retry_pending(self.lease.session(), turn.input_sequence)?
+                            .then_some(turn.input_sequence)
+                    } else {
+                        None
+                    };
+                    self.continuous_request(through, followup, retry_input, tools, turn_tools)?
+                } else {
+                    Ok(self.build_request(through, followup, tools, turn_tools)?)
+                };
+                let request = match request {
+                    Ok(Some(request)) => request,
+                    Ok(None) => return self.finish(),
+                    Err(reason) => return self.suspend(reason),
                 };
                 self.start_turn(request)?
             };
@@ -479,6 +506,16 @@ impl Run<'_, '_> {
                 return self.suspend(reason);
             }
         }
+    }
+
+    fn renew_operation(&mut self) -> Result<(), Error> {
+        if self.continuous {
+            let now = (self.clock)();
+            let duration = i64::from(self.limits.duration_ms);
+            self.deadline = now.checked_add(duration).ok_or(Error::Limits)?;
+            self.store.renew(&self.lease, now, duration + 5_000)?;
+        }
+        Ok(())
     }
 
     fn suspend(&mut self, reason: &'static str) -> Result<Outcome, Error> {
@@ -671,16 +708,24 @@ impl Run<'_, '_> {
         if let Some(reason) = self.model_limit()? {
             return Ok(Step::Stop(reason));
         }
-        let settled = self.store.settled_model_source(self.lease.session())?;
-        if let Err(reason) = self.budget().fit(
-            self.provider,
-            &mut request,
-            settled,
-            &conversation,
-            &progress,
-            progress_bytes,
-        ) {
-            return Ok(Step::Stop(reason));
+        if self.continuous {
+            while !conversation::fits_window(self.provider, &request, self.context_window()) {
+                if request.memory.pop().is_none() {
+                    return Ok(Step::Stop("model_context_limit"));
+                }
+            }
+        } else {
+            let settled = self.store.settled_model_source(self.lease.session())?;
+            if let Err(reason) = self.budget().fit(
+                self.provider,
+                &mut request,
+                settled,
+                &conversation,
+                &progress,
+                progress_bytes,
+            ) {
+                return Ok(Step::Stop(reason));
+            }
         }
         let Some(payload) = encode(&request)? else {
             return Ok(Step::Stop("projection_size_limit"));
@@ -736,10 +781,10 @@ impl Run<'_, '_> {
             else {
                 return Ok(Ok(None));
             };
-            if self.limits.model_calls < 2 {
+            if !self.continuous && self.limits.model_calls < 2 {
                 return Ok(Ok(None));
             }
-            if self.turns_left < 2 {
+            if !self.continuous && self.turns_left < 2 {
                 return Ok(Err("model_call_limit"));
             }
             let input = model::triage::Input {
@@ -750,7 +795,7 @@ impl Run<'_, '_> {
             let needed = classifier
                 .estimate_input_tokens(&input)
                 .saturating_add(input.max_output_tokens);
-            if needed >= self.limits.tokens {
+            if !self.continuous && needed >= self.limits.tokens {
                 return Ok(Ok(None));
             }
             let payload = serde_json::to_vec(&input)?;
@@ -773,13 +818,13 @@ impl Run<'_, '_> {
         let needed = classifier
             .estimate_input_tokens(input)
             .saturating_add(input.max_output_tokens);
-        if needed >= self.limits.tokens {
+        if !self.continuous && needed >= self.limits.tokens {
             return Ok(Err("model_request_budget"));
         }
-        if self.turns_left < 2 {
+        if !self.continuous && self.turns_left < 2 {
             return Ok(Err("model_call_limit"));
         }
-        if self.tokens_left <= needed {
+        if !self.continuous && self.tokens_left <= needed {
             return Ok(Err("token_limit"));
         }
         let remaining = self.deadline.saturating_sub((self.clock)());
@@ -787,7 +832,9 @@ impl Run<'_, '_> {
         if millis == 0 {
             return Ok(Err("time_limit"));
         }
-        self.turns_left -= 1;
+        if !self.continuous {
+            self.turns_left -= 1;
+        }
         let result = match classifier.classify(input, Duration::from_millis(millis)) {
             Ok(output) => output,
             Err(error) => return Ok(Err(error.code)),
@@ -797,8 +844,9 @@ impl Run<'_, '_> {
             .input_tokens
             .saturating_add(result.usage.output_tokens);
         let saved = StoredClassification {
-            within_budget: used < self.tokens_left
-                && result.usage.output_tokens <= input.max_output_tokens,
+            within_budget: self.continuous
+                || (used < self.tokens_left
+                    && result.usage.output_tokens <= input.max_output_tokens),
             output: result,
         };
         self.store.finish_triage(
@@ -810,7 +858,9 @@ impl Run<'_, '_> {
         if !saved.within_budget {
             return Ok(Err("provider_token_overrun"));
         }
-        self.tokens_left -= used;
+        if !self.continuous {
+            self.tokens_left -= used;
+        }
         Ok(Ok(saved.output))
     }
 
@@ -833,8 +883,10 @@ impl Run<'_, '_> {
         if request.selection != selection {
             return self.retry_with_selected_model(turn.input_sequence, request, selection);
         }
-        if let Err(reason) = self.budget().check_replay(self.provider, &request) {
-            return Ok(Step::Stop(reason));
+        if !self.continuous {
+            if let Err(reason) = self.budget().check_replay(self.provider, &request) {
+                return Ok(Step::Stop(reason));
+            }
         }
         self.store
             .record_model_retry(&self.lease, turn.input_sequence, (self.clock)())?;
@@ -851,8 +903,10 @@ impl Run<'_, '_> {
             return Ok(Step::Stop("provider_selection_changed"));
         }
         request.selection = selection;
-        if let Err(reason) = self.budget().check_replay(self.provider, &request) {
-            return Ok(Step::Stop(reason));
+        if !self.continuous {
+            if let Err(reason) = self.budget().check_replay(self.provider, &request) {
+                return Ok(Step::Stop(reason));
+            }
         }
         let Some(payload) = encode(&request)? else {
             return Ok(Step::Stop("projection_size_limit"));
@@ -887,9 +941,9 @@ impl Run<'_, '_> {
         }
         Ok(if (self.clock)() >= self.deadline {
             Some("time_limit")
-        } else if self.turns_left == 0 {
+        } else if !self.continuous && self.turns_left == 0 {
             Some("model_call_limit")
-        } else if self.tokens_left == 0 {
+        } else if !self.continuous && self.tokens_left == 0 {
             Some("token_limit")
         } else {
             None
@@ -913,12 +967,15 @@ impl Run<'_, '_> {
     }
 
     fn complete_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
+        self.renew_operation()?;
         let remaining = self.deadline.saturating_sub((self.clock)());
         let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
         if millis == 0 {
             return Ok(Step::Stop("time_limit"));
         }
-        self.turns_left -= 1;
+        if !self.continuous {
+            self.turns_left -= 1;
+        }
         let timeout = Duration::from_millis(millis);
         let started = Instant::now();
         let response = if let Some(observer) = &mut self.on_draft {
@@ -933,6 +990,18 @@ impl Run<'_, '_> {
         let duration_ms = u32::try_from(started.elapsed().as_millis()).ok();
         let response = match response {
             Ok(response) => response,
+            Err(error)
+                if self.continuous
+                    && error.code == "provider_context_overflow"
+                    && !request
+                        .messages
+                        .iter()
+                        .any(|message| message.kind == conversation::OVERFLOW_RETRY) =>
+            {
+                self.store
+                    .retry_model_context(&self.lease, input, (self.clock)())?;
+                return Ok(Step::Continue);
+            }
             Err(error) => return Ok(Step::Stop(error.code)),
         };
         if response.schema != model::SCHEMA
@@ -947,7 +1016,8 @@ impl Run<'_, '_> {
         let used = u64::from(response.usage.input_tokens) + u64::from(response.usage.output_tokens);
         let exceeded_output = self.provider.enforces_output_limit()
             && response.usage.output_tokens > request.max_output_tokens;
-        let over_budget = used > u64::from(self.tokens_left) || exceeded_output;
+        let over_budget =
+            !self.continuous && (used > u64::from(self.tokens_left) || exceeded_output);
         self.store.record_model_response_with_duration(
             &self.lease,
             input,
@@ -959,7 +1029,9 @@ impl Run<'_, '_> {
         if over_budget {
             return Ok(Step::Stop("provider_token_overrun"));
         }
-        self.tokens_left -= u32::try_from(used).map_err(|_| Error::Limits)?;
+        if !self.continuous {
+            self.tokens_left -= u32::try_from(used).map_err(|_| Error::Limits)?;
+        }
         Ok(Step::Continue)
     }
 
@@ -1072,13 +1144,16 @@ impl Run<'_, '_> {
             if self.store.tool_rejected(self.lease.session(), &id)? {
                 continue;
             }
+            self.renew_operation()?;
             if (self.clock)() >= self.deadline {
                 return Ok(Some("time_limit"));
             }
-            if self.tools_left == 0 {
-                return Ok(Some("tool_call_limit"));
+            if !self.continuous {
+                if self.tools_left == 0 {
+                    return Ok(Some("tool_call_limit"));
+                }
+                self.tools_left -= 1;
             }
-            self.tools_left -= 1;
             if dispatch(self, &id, proposal)? {
                 return Ok(Some("unknown_action"));
             }

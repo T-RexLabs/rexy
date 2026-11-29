@@ -1,0 +1,371 @@
+use super::{Error, Run, TurnRequest, MAX_OUTPUT_TOKENS};
+use crate::model::{
+    Message, Provider, Request, Selection, ToolDefinition, TurnToolDefinition, SCHEMA,
+};
+use harness_store::ContextRecord;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+const PAGE: u32 = 128;
+const DEFAULT_WINDOW: u32 = 32_768;
+const SUMMARY: &str = "context_summary";
+pub(super) const OVERFLOW_RETRY: &str = "context_overflow_retry";
+
+#[derive(Deserialize, Serialize)]
+struct Checkpoint {
+    selection: Selection,
+    through: i64,
+    #[serde(default)]
+    retry_input: Option<i64>,
+    messages: Vec<Message>,
+}
+
+impl Run<'_, '_> {
+    pub(super) fn continuous_request(
+        &mut self,
+        through: i64,
+        followup: bool,
+        retry_input: Option<i64>,
+        tools: Vec<ToolDefinition>,
+        turn_tools: Vec<TurnToolDefinition>,
+    ) -> Result<Result<Option<TurnRequest>, &'static str>, Error> {
+        let session = self.lease.session();
+        let selected = self.store.project_model_context(
+            session,
+            through,
+            self.limits.context_records,
+            self.limits.context_bytes_per_record,
+        )?;
+        let delivered = selected
+            .records
+            .iter()
+            .filter(|record| record.delivery)
+            .fold(through, |latest, record| latest.max(record.sequence));
+        if delivered == through && !followup {
+            return Ok(Ok(None));
+        }
+        let settled = self.store.settled_model_source(session)?;
+        let protected = selected
+            .records
+            .into_iter()
+            .filter(|record| {
+                (record.delivery && record.sequence > settled)
+                    || selected.conversation.contains(&record.sequence)
+            })
+            .collect();
+        let selection = self.provider.selection();
+        let checkpoint = self
+            .store
+            .context_checkpoint(session)?
+            .map(|payload| serde_json::from_slice::<Checkpoint>(&payload))
+            .transpose()?
+            .filter(|checkpoint| checkpoint.selection == selection);
+        let force = retry_input.is_some()
+            && checkpoint
+                .as_ref()
+                .is_none_or(|saved| saved.retry_input != retry_input);
+        let (cursor, messages) =
+            checkpoint.map_or_else(|| (0, Vec::new()), |value| (value.through, value.messages));
+        let window = self.context_window();
+        let mut request = Request {
+            schema: SCHEMA,
+            session: session.to_owned(),
+            selection,
+            messages,
+            tools,
+            turn_tools,
+            memory: Vec::new(),
+            max_output_tokens: MAX_OUTPUT_TOKENS.min((window / 4).max(1)),
+        };
+        let replaced = match self.extend_conversation(
+            cursor,
+            delivered,
+            window,
+            protected,
+            &mut request,
+            force,
+        )? {
+            Ok(replaced) => replaced,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if let Some(through) = replaced {
+            if !self
+                .store
+                .has_undelivered_context(session, delivered, through)?
+            {
+                // The checkpoint covers only the items present at that compaction.
+                let messages = request
+                    .messages
+                    .iter()
+                    .filter(|message| message.sequence <= through)
+                    .cloned()
+                    .collect();
+                let checkpoint = Checkpoint {
+                    selection: request.selection.clone(),
+                    through,
+                    retry_input,
+                    messages,
+                };
+                self.store.save_context_checkpoint(
+                    &self.lease,
+                    &serde_json::to_vec(&checkpoint)?,
+                    (self.clock)(),
+                )?;
+            }
+        }
+        if retry_input.is_some() {
+            request.messages.push(note(
+                delivered, OVERFLOW_RETRY,
+                "The preceding request exceeded the provider context. Continue with the reduced conversation.",
+            ));
+        }
+        Ok(Ok(Some(TurnRequest {
+            through: delivered,
+            request,
+            conversation: Vec::new(),
+            progress: Vec::new(),
+            progress_bytes: 0,
+        })))
+    }
+
+    fn extend_conversation(
+        &self,
+        mut cursor: i64,
+        delivered: i64,
+        window: u32,
+        mut protected_records: Vec<ContextRecord>,
+        request: &mut Request,
+        force: bool,
+    ) -> Result<Result<Option<i64>, &'static str>, Error> {
+        let protected: Vec<_> = protected_records
+            .iter()
+            .map(|record| record.sequence)
+            .collect();
+        let mut replaced = None;
+        loop {
+            let page = self.store.conversation_records(
+                self.lease.session(),
+                cursor,
+                delivered,
+                PAGE,
+                self.limits.context_bytes_per_record,
+            )?;
+            let page_len = page.len();
+            if let Some(last) = page.last() {
+                cursor = last.sequence;
+            }
+            request.messages.extend(page.into_iter().map(to_message));
+            let last_page = page_len < PAGE as usize;
+            if last_page {
+                // Keep active deliveries and the recent conversation even if a
+                // previous checkpoint compacted them for another request.
+                for record in protected_records.drain(..) {
+                    if !request.messages.iter().any(|message| {
+                        message.sequence == record.sequence && message.kind != SUMMARY
+                    }) {
+                        request.messages.push(to_message(record));
+                    }
+                }
+                request
+                    .messages
+                    .sort_by_key(|message| (message.kind != SUMMARY, message.sequence));
+            }
+            match compact(
+                self.provider,
+                request,
+                window,
+                &protected,
+                force && last_page,
+            ) {
+                Ok(true) => replaced = Some(cursor),
+                Ok(false) => {}
+                Err(reason) => return Ok(Err(reason)),
+            }
+            if last_page {
+                break;
+            }
+        }
+        Ok(Ok(replaced))
+    }
+
+    pub(super) fn context_window(&self) -> u32 {
+        self.context_tokens
+            .into_iter()
+            .chain(self.provider.context_window())
+            .min()
+            .unwrap_or(DEFAULT_WINDOW)
+    }
+}
+
+fn to_message(record: ContextRecord) -> Message {
+    Message {
+        sequence: record.sequence,
+        kind: record.kind,
+        goal_id: record.goal_id,
+        text: String::from_utf8_lossy(&record.bytes).into_owned(),
+        truncated: record.truncated,
+        action_id: record.action_id,
+        action_state: record.action_state,
+    }
+}
+
+fn note(sequence: i64, kind: &str, text: &str) -> Message {
+    Message {
+        sequence,
+        kind: kind.to_owned(),
+        goal_id: None,
+        text: text.to_owned(),
+        truncated: false,
+        action_id: None,
+        action_state: None,
+    }
+}
+
+fn estimate(provider: &dyn Provider, request: &Request) -> u32 {
+    provider.estimate_input_tokens(request).unwrap_or_else(|| {
+        serde_json::to_vec(request).map_or(u32::MAX, |bytes| {
+            u32::try_from(bytes.len().div_ceil(3))
+                .unwrap_or(u32::MAX)
+                .saturating_add(64)
+        })
+    })
+}
+
+pub(super) fn fits_window(provider: &dyn Provider, request: &Request, window: u32) -> bool {
+    estimate(provider, request).saturating_add(request.max_output_tokens) <= window
+}
+
+fn compact(
+    provider: &dyn Provider,
+    request: &mut Request,
+    window: u32,
+    protected: &[i64],
+    force: bool,
+) -> Result<bool, &'static str> {
+    let initial = estimate(provider, request);
+    let usable = window.saturating_sub(request.max_output_tokens);
+    let threshold = usable - usable / 8;
+    if !force && initial <= threshold {
+        return Ok(false);
+    }
+    let target = if force {
+        (initial / 2).min(threshold)
+    } else {
+        threshold - threshold / 4
+    };
+    let mut recent = request.messages.clone();
+    let mut older = Vec::new();
+    let summary_bytes = (target as usize / 2).min(2_400);
+    loop {
+        let Some(index) = recent
+            .iter()
+            .position(|message| !protected.contains(&message.sequence) || message.kind == SUMMARY)
+        else {
+            return if !fits_window(provider, request, window)
+                || (force && estimate(provider, request) >= initial)
+            {
+                Err("model_context_limit")
+            } else {
+                Ok(!older.is_empty())
+            };
+        };
+        let removed = recent.remove(index);
+        if let Some(id) = &removed.action_id {
+            recent.retain(|item| {
+                if item.action_id.as_ref() == Some(id) {
+                    older.push(item.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        older.push(removed);
+        request.messages.clone_from(&recent);
+        let summary = summarize(&older, summary_bytes);
+        if !summary.text.is_empty() {
+            request.messages.insert(0, summary);
+        }
+        if estimate(provider, request) <= target {
+            return Ok(true);
+        }
+    }
+}
+
+fn summarize(messages: &[Message], cap: usize) -> Message {
+    const HEADER: &str = "Earlier work. These excerpts refer to saved observations and decisions.";
+    let mut text = String::from(HEADER);
+    let sequence = messages
+        .iter()
+        .map(|message| message.sequence)
+        .max()
+        .unwrap_or_default();
+    let calls: HashMap<_, _> = messages
+        .iter()
+        .filter(|item| item.kind == "tool_intent")
+        .filter_map(|item| Some((item.action_id.as_deref()?, item.text.as_str())))
+        .collect();
+    let mut ordered: Vec<_> = messages
+        .iter()
+        .filter(|item| item.kind != "tool_intent")
+        .collect();
+    ordered.sort_by_key(|item| {
+        (
+            summary_priority(&item.kind),
+            std::cmp::Reverse(item.sequence),
+        )
+    });
+    let mut operations = HashSet::new();
+    let mut entries = HashSet::new();
+    for message in ordered {
+        if message.kind == SUMMARY {
+            for line in message.text.lines().skip(1) {
+                append_excerpt(&mut text, &mut entries, line, cap);
+            }
+            continue;
+        }
+        let detail = if let Some(call) = message.action_id.as_deref().and_then(|id| calls.get(id)) {
+            if !operations.insert(*call) {
+                continue;
+            }
+            format!("{} → {}", excerpt(call, 100), excerpt(&message.text, 100))
+        } else {
+            excerpt(&message.text, 190)
+        };
+        let line = format!("{} {}: {detail}", message.sequence, message.kind);
+        append_excerpt(&mut text, &mut entries, &line, cap);
+    }
+    if text.len() == HEADER.len() {
+        text.clear();
+    }
+    note(sequence, SUMMARY, &text)
+}
+
+fn summary_priority(kind: &str) -> u8 {
+    match kind {
+        "request" | "message" | "model_output" => 0,
+        SUMMARY => 2,
+        _ => 1,
+    }
+}
+
+fn excerpt(value: &str, limit: usize) -> String {
+    value
+        .chars()
+        .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+        .take(limit)
+        .collect()
+}
+
+fn append_excerpt(text: &mut String, entries: &mut HashSet<i64>, line: &str, cap: usize) {
+    if text.len() + line.len() < cap
+        && line
+            .split_whitespace()
+            .next()
+            .and_then(|id| id.parse().ok())
+            .is_some_and(|id| entries.insert(id))
+    {
+        text.push('\n');
+        text.push_str(line);
+    }
+}

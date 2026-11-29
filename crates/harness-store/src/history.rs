@@ -46,6 +46,10 @@ pub enum EventKind {
     ModelRetry,
     /// An explicit model choice superseded an unanswered model request.
     ModelReplaced,
+    /// The runtime replaced the older model context with a checkpoint.
+    ContextCompacted,
+    /// A provider rejected an unanswered input because its context was too large.
+    ContextOverflow,
     /// Automatic workspace memory was saved for this source message.
     MemoryCaptured,
     /// An action committed for dispatch.
@@ -84,6 +88,8 @@ impl EventKind {
             "model_output" => Ok(Self::ModelOutput),
             "model_retry" => Ok(Self::ModelRetry),
             "model_replaced" => Ok(Self::ModelReplaced),
+            "context_compacted" => Ok(Self::ContextCompacted),
+            "context_overflow" => Ok(Self::ContextOverflow),
             "memory_captured" => Ok(Self::MemoryCaptured),
             "tool_intent" => Ok(Self::ToolIntent),
             "tool_result" => Ok(Self::ToolResult),

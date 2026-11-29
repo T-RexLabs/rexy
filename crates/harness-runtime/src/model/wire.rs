@@ -16,7 +16,8 @@ To propose a goal that a saved message explicitly authorizes, use {"finish":"goa
 Use only the tool definitions listed for each goal. The host validates and executes tool calls.
 Report an external outcome only when it is present in the supplied evidence."#;
 
-const TURN_SYSTEM: &str = r#"When the saved request advertises turn_tools, propose them using {"finish":"turn_tools","calls":[{"name":"registered.name","arguments":{}}]}. Use only the tools listed in turn_tools. Keep file references relative to the workspace and cite the reported path and line number."#;
+const TURN_SYSTEM: &str = r#"When the saved request advertises turn_tools, propose them using {"finish":"turn_tools","calls":[{"name":"registered.name","arguments":{}}]}. Use only the tools listed in turn_tools. Keep file references relative to the workspace and cite the reported path and line number.
+Match tool_intent and tool_result records by action_id. Continue from saved results. When session.tool_result is available, use the result's sequence to look up a saved result."#;
 
 pub(super) fn instructions<'a>(prompt: &'a str, request: &Request) -> Cow<'a, str> {
     if request.turn_tools.is_empty() {
@@ -88,15 +89,45 @@ pub(super) fn invalid_configuration() -> Error {
     }
 }
 
-pub(super) fn http_error(error: &ureq::Error) -> Error {
+pub(super) fn http_error(error: ureq::Error) -> Error {
     Error {
         code: match error {
             ureq::Error::Status(401 | 403, _) => "provider_unauthorized",
             ureq::Error::Status(429, _) => "provider_rate_limit",
+            ureq::Error::Status(400 | 413, response) => {
+                let mut body = Vec::new();
+                let read = response
+                    .into_reader()
+                    .take(16 * 1024)
+                    .read_to_end(&mut body);
+                let parsed = read
+                    .ok()
+                    .and_then(|_| serde_json::from_slice::<serde_json::Value>(&body).ok());
+                if parsed.as_ref().is_some_and(|value| {
+                    is_context_overflow(value["error"]["code"].as_str())
+                        || (value["error"]["type"] == "invalid_request_error"
+                            && value["error"]["message"]
+                                .as_str()
+                                .is_some_and(|message| message.starts_with("prompt is too long:")))
+                }) {
+                    "provider_context_overflow"
+                } else {
+                    "provider_http_status"
+                }
+            }
             ureq::Error::Status(_, _) => "provider_http_status",
             ureq::Error::Transport(_) => "provider_transport",
         },
     }
+}
+
+pub(super) fn is_context_overflow(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "context_length_exceeded" | "context_window_exceeded" | "model_context_window_exceeded"
+        )
+    )
 }
 
 pub(super) fn response_bytes(reader: impl Read) -> Result<Vec<u8>, Error> {

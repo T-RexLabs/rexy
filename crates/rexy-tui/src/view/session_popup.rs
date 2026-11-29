@@ -497,6 +497,13 @@ fn context_report(frame: &mut Frame, app: &App, context: &Context, scene: Rect) 
     if let Some(tokens) = report.input_tokens {
         stats.insert(0, format!("{tokens} input tokens"));
     }
+    if report
+        .records
+        .iter()
+        .any(|record| record.kind == "context_summary")
+    {
+        stats.push("Earlier context compacted".into());
+    }
     let stats = context_stats(&stats, usize::from(body.width));
     let stats_rows = u16::try_from(stats.len())
         .unwrap_or_default()
@@ -558,7 +565,11 @@ fn context_stats(values: &[String], width: usize) -> Vec<Line<'static>> {
 }
 
 fn context_record(app: &App, record: &ContextRecord, width: u16, focused: bool) -> Line<'static> {
-    let (label, text) = if let Some(message) = app.context_message(record) {
+    let (label, text) = if record.kind == "context_summary" {
+        ("", "Earlier context summary".into())
+    } else if record.kind == "context_overflow_retry" {
+        ("", "Retried with reduced context".into())
+    } else if let Some(message) = app.context_message(record) {
         (message_role(message), first_line(&message.text))
     } else {
         ("", record.kind.replace('_', " "))

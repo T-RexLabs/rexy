@@ -148,7 +148,7 @@ impl OpenAi {
             .set("Content-Type", "application/json")
             .set("Authorization", &authorization)
             .send_bytes(&payload)
-            .map_err(|error| wire::http_error(&error))?;
+            .map_err(wire::http_error)?;
         if response.status() != 200 {
             return Err(Error {
                 code: "provider_http_status",
