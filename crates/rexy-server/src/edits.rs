@@ -84,7 +84,7 @@ impl Edits {
         &self,
         session: &str,
         action: &str,
-    ) -> rusqlite::Result<Option<String>> {
+    ) -> rusqlite::Result<Option<(i64, String)>> {
         let Some(id) = self.ledger.find_action(action)? else {
             return Ok(None);
         };
@@ -92,7 +92,7 @@ impl Edits {
             .ledger
             .get(session, id)?
             .filter(|edit| edit.state == EditState::Applied)
-            .map(|edit| diff(&edit.patch)))
+            .map(|edit| (id, diff(&edit.patch))))
     }
 
     pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {

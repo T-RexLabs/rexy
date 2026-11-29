@@ -126,6 +126,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+L | Open the model picker. |
 | Ctrl+T | Open activity for the current session. |
 | Alt+T | Expand or collapse the last visible tool group in the transcript. |
+| Alt+D | Open the full diff for the last visible diff link. You can also click any diff link to open that edit. |
 | Ctrl+F | Search messages in the current conversation. |
 | Ctrl+G | Open queued prompts from the composer. |
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
@@ -238,6 +239,8 @@ return {
 
 Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_language`, `quote`, `marker` (list and quote markers), `table_header`, and `muted` (separators and link destinations). Activity also accepts `working`, `summary`, and `notice`. Rexy uses the activity colors in the transcript, Activity details, and work status. Restart Rexy after editing the file. If the file has an invalid color or an unknown theme key, Rexy shows a configuration error and starts with the default UI settings.
 
+Set `theme.markdown.diff` to customize `added`, `removed`, `added_background`, and `removed_background` in both the transcript and edit review.
+
 Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback selects a built-in action. Review decisions still require the keys on the review screen.
 
 View state includes `workspace`, `session`, `model`, `phase`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to use the default transcript view. The client restores the default view and shows an error if a view callback fails.
@@ -338,6 +341,8 @@ On installed Windows, run `powershell -NoProfile -File ./scripts/check-windows-s
 ## Workspace modes
 
 New sessions start in **Work**. Rexy applies ordinary workspace edits and displays the diff in the conversation. Type `/mode` or select **Switch mode** in the command palette to switch between Work and **Plan**. Plan allows inspection and read-only sandboxed commands. Switch back to Work to make changes.
+
+Long diffs show a partial preview. Click **Open full diff** in the transcript to inspect the whole patch, or press Alt+D for the last visible diff link. Press Esc to return to the transcript.
 
 Ask for a preview to stage a diff. Press F3 to review staged edits. An edit that was pending before an upgrade still needs approval.
 

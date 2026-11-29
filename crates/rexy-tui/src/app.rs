@@ -4,6 +4,7 @@ use crate::{
     commands::{Action as CommandAction, CommandPanel},
     composer::{self, Composer},
     connection::{Connection, Notice},
+    diff::Preview,
     drafts,
     edits::{Action as EditAction, Edits},
     history::{Context, Jump, Search},
@@ -144,6 +145,7 @@ pub(crate) struct Line {
     pub(crate) sequence: i64,
     pub(crate) anchor: i64,
     pub(crate) metadata: MessageMetadata,
+    pub(crate) edit: Option<Preview>,
     markdown: OnceCell<crate::markdown::Document>,
 }
 
@@ -180,6 +182,7 @@ impl Line {
             sequence,
             anchor,
             metadata,
+            edit: None,
             markdown: OnceCell::new(),
         }
     }
@@ -197,6 +200,7 @@ pub(crate) enum LineKind {
     User,
     Assistant,
     Tool,
+    AppliedEdit,
 }
 
 #[derive(Eq, PartialEq)]
@@ -417,6 +421,9 @@ impl App {
                     }
                     Call::CommandDecide { .. } => self.commands.deciding = false,
                     Call::EditDecide { .. } => self.edits.deciding = false,
+                    Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {
+                        self.edits.save_diff(id, None);
+                    }
                     Call::Send { .. } => self.submission = Submission::Idle,
                     Call::ModelCatalog { .. } => {
                         self.unanswered.remove(&Unanswered::ModelCatalog);
@@ -1136,16 +1143,19 @@ impl App {
         }
     }
 
-    fn add_edit_diff(&mut self, diff: Option<String>, sequence: i64, anchor: i64) {
+    fn add_edit_diff(&mut self, diff: Option<String>, id: Option<i64>, sequence: i64, anchor: i64) {
         if let Some(diff) = diff {
             let anchor = self.activity.tool_turn(sequence).unwrap_or(anchor);
-            self.transcript.push(Line::message(
+            let preview = Preview::parse(&diff, id);
+            let mut line = Line::message(
                 sequence,
                 anchor,
-                LineKind::Assistant,
-                format!("**Applied edit**\n\n```diff\n{diff}\n```"),
+                LineKind::AppliedEdit,
+                diff,
                 MessageMetadata::default(),
-            ));
+            );
+            line.edit = Some(preview);
+            self.transcript.push(line);
         }
     }
 
@@ -1234,7 +1244,7 @@ impl App {
             generation: event.generation,
             turn_elapsed_ms: event.turn_elapsed_ms,
         };
-        self.add_edit_diff(event.edit_diff, sequence, anchor);
+        self.add_edit_diff(event.edit_diff, event.edit_diff_id, sequence, anchor);
         match event.item {
             EventItem::Task { update } => {
                 let source = update.source_sequence;
@@ -1966,13 +1976,35 @@ impl App {
         }
     }
 
-    pub(crate) fn click_activity(&mut self, column: u16, row: u16) {
+    pub(crate) fn click_transcript(
+        &mut self,
+        column: u16,
+        row: u16,
+        connection: &Connection,
+    ) -> io::Result<()> {
         if self.has_surface() || self.access_review.is_some() {
-            return;
+            return Ok(());
         }
-        if let Some(turn) = self.viewport.activity_at(column, row) {
+        if let Some(id) = self.viewport.edit_at(column, row) {
+            self.open_applied_edit(id, connection)?;
+        } else if let Some(turn) = self.viewport.activity_at(column, row) {
             self.activity.toggle_turn(turn);
         }
+        Ok(())
+    }
+
+    fn open_applied_edit(&mut self, id: i64, connection: &Connection) -> io::Result<()> {
+        let preview = self
+            .transcript
+            .iter()
+            .filter_map(|line| line.edit.as_ref())
+            .find(|preview| preview.id == Some(id));
+        if let Some(preview) = preview {
+            let path = preview.patch.path().map(str::to_owned);
+            let action = self.edits.open_applied(id, path);
+            self.edit_action(action, connection)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn scroll_wheel(&mut self, down: bool) {
@@ -2834,6 +2866,13 @@ impl App {
                     self.activity.toggle_turn(turn);
                 }
             }
+            KeyCode::Char('d')
+                if key.modifiers == KeyModifiers::ALT && self.viewport.last_edit().is_some() =>
+            {
+                if let Some(id) = self.viewport.last_edit() {
+                    self.open_applied_edit(id, connection)?;
+                }
+            }
             KeyCode::PageUp => self.scroll_transcript(false, 8),
             KeyCode::PageDown => self.scroll_transcript(true, 8),
             KeyCode::Esc if self.command_draft.is_some() => self.restore_command_draft(),
@@ -3006,6 +3045,126 @@ mod tests {
     use super::*;
 
     #[test]
+    fn applied_patch_colors_changed_rows_across_the_diff_area() -> io::Result<()> {
+        use ratatui::{backend::TestBackend, buffer::Cell, Terminal};
+
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        let patch = "--- a/docs/rexy.md\n+++ b/docs/rexy.md\n@@ -1 +1,2 @@\n | Key | Action |\n+| F8 | Turn off mouse controls so you can drag to select visible text and use the terminal copy shortcut. |\n";
+        app.add_edit_diff(Some(patch.into()), None, 1, 1);
+
+        for columns in [52, 96] {
+            let mut terminal = Terminal::new(TestBackend::new(columns, 24))?;
+            terminal.draw(|frame| {
+                crate::view::draw(frame, &app);
+            })?;
+            let buffer = terminal.backend().buffer();
+            let row = |text| {
+                buffer
+                    .content
+                    .chunks(usize::from(columns))
+                    .find(|cells| {
+                        cells
+                            .iter()
+                            .map(Cell::symbol)
+                            .collect::<String>()
+                            .contains(text)
+                    })
+                    .ok_or_else(|| io::Error::other(format!("Missing row containing {text}")))
+            };
+            let width = crate::view::composer_width(columns, app.ui.max_width);
+            let edge = usize::from(u16::midpoint(columns, width) - 1);
+            let colors = app.ui.theme.markdown;
+            let added = row("+ | F8 |")?;
+            let continuation = row("↪ ")?;
+            assert_eq!(row("| Key | Action |")?[edge].bg, colors.code_background);
+            assert_eq!(added[edge].bg, colors.diff.added_background);
+            assert_eq!(continuation[edge].bg, colors.diff.added_background);
+            assert_eq!(
+                added.iter().position(|cell| cell.symbol() == "+"),
+                continuation.iter().position(|cell| cell.symbol() == "↪"),
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
+        use ratatui::{backend::TestBackend, buffer::Cell, Terminal};
+        use serde_json::json;
+
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("active".into());
+        let first = "--- /dev/null\n+++ b/first.txt\n@@ -0,0 +1 @@\n+first\n";
+        let second = "--- /dev/null\n+++ b/second.txt\n@@ -0,0 +1 @@\n+second\n";
+        let history = json!({
+            "through": 5, "more": false, "paused": false, "edits": [], "commands": [],
+            "events": [
+                {"sequence": 1, "kind": "user", "message_id": "edit", "text": "Update both files"},
+                {"sequence": 2, "kind": "tool", "name": "workspace.edit", "outcome": "succeeded",
+                 "edit_diff": first, "edit_diff_id": 12},
+                {"sequence": 3, "kind": "tool", "name": "workspace.edit", "outcome": "succeeded",
+                 "edit_diff": second, "edit_diff_id": 15},
+                {"sequence": 4, "kind": "assistant", "text": "Both files updated"},
+                {"sequence": 5, "kind": "ended"}
+            ],
+            "conversation": {"source_through": 1, "replies": [[4, 1]], "waiting": 0, "previews": []},
+            "activity": {"work": null, "records": [
+                {"sequence": 2, "turn": 1, "kind": "tool", "name": "workspace.edit",
+                 "outcome": "succeeded"},
+                {"sequence": 3, "turn": 1, "kind": "tool", "name": "workspace.edit",
+                 "outcome": "succeeded"}
+            ]}
+        });
+        app.events(serde_json::from_value(history)?, &connection)?;
+        let mut terminal = Terminal::new(TestBackend::new(80, 30))?;
+        let mut viewport = Viewport::default();
+        terminal.draw(|frame| viewport = crate::view::draw(frame, &app))?;
+        app.viewport = viewport;
+
+        let first_link = (0..30)
+            .flat_map(|row| (0..80).map(move |column| (column, row)))
+            .find(|&(column, row)| app.viewport.edit_at(column, row) == Some(12))
+            .ok_or_else(|| io::Error::other("Missing first diff link"))?;
+
+        app.click_transcript(first_link.0, first_link.1, &connection)?;
+        let fetch = calls.try_recv().map_err(io::Error::other)?;
+        assert!(matches!(fetch, Call::EditDiff { id: 12, .. }));
+        app.notice(Notice::Reply(fetch, json!(first)), &connection)?;
+        terminal.draw(|frame| {
+            crate::view::draw(frame, &app);
+        })?;
+        let display: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(display.contains("first.txt") && display.contains("+ first"));
+        assert!(!display.contains("A Apply") && !display.contains("+ second"));
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert!(calls.try_recv().is_err());
+
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert!(!app.edits.visible);
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),
+            &connection,
+        )?;
+        let fetch = calls.try_recv().map_err(io::Error::other)?;
+        assert!(matches!(fetch, Call::EditDiff { id: 15, .. }));
+        Ok(())
+    }
+
+    #[test]
     fn latest_transcript_shows_reply_after_applied_edit() -> io::Result<()> {
         use ratatui::{backend::TestBackend, Terminal};
 
@@ -3050,12 +3209,14 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect();
-        let diff = display.find("Last changed line");
+        let diff = display.find("Changed line");
         let reply = display.find("Notes are ready");
         assert!(
             matches!(diff.zip(reply), Some((diff, reply)) if diff < reply),
             "{display}"
         );
+        assert!(display.contains("Partial diff"));
+        assert!(!display.contains("Last changed line"));
         Ok(())
     }
 

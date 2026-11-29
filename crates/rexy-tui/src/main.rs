@@ -7,6 +7,7 @@ mod command_view;
 mod commands;
 mod composer;
 mod connection;
+mod diff;
 mod drafts;
 mod edits;
 mod history;
@@ -508,7 +509,7 @@ fn terminal_input(
                 MouseEventKind::Drag(event::MouseButton::Left) => selection.drag(point),
                 MouseEventKind::Up(event::MouseButton::Left) => {
                     if selection.up(point) {
-                        app.click_activity(mouse.column, mouse.row);
+                        app.click_transcript(mouse.column, mouse.row, connection)?;
                     }
                 }
                 _ => {}

@@ -1,0 +1,319 @@
+use std::ops::Range;
+
+use ratatui::{
+    style::{Modifier, Style},
+    text::Line,
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use crate::theme::MarkdownColors;
+
+pub(crate) const PREVIEW_LIMIT: usize = 8;
+const NUMBERED_WIDTH: usize = 56;
+const TRUNCATED: &str = "\n… Open F3 for the full diff.";
+
+pub(crate) struct Preview {
+    pub(crate) patch: Diff,
+    pub(crate) id: Option<i64>,
+    pub(crate) partial: bool,
+}
+
+impl Preview {
+    pub(crate) fn parse(text: &str, id: Option<i64>) -> Self {
+        let patch = text.strip_suffix(TRUNCATED);
+        Self {
+            patch: Diff::parse(patch.unwrap_or(text)),
+            id,
+            partial: patch.is_some(),
+        }
+    }
+}
+
+pub(crate) struct Diff {
+    rows: Vec<Row>,
+    path: Option<String>,
+    digits: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    File,
+    Hunk,
+    Context,
+    Added,
+    Removed,
+    Note,
+}
+
+struct Row {
+    kind: Kind,
+    text: String,
+    old: Option<usize>,
+    new: Option<usize>,
+}
+
+#[derive(Default)]
+struct Hunk {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+impl Hunk {
+    fn parse(header: &str) -> Option<Self> {
+        let mut parts = header.strip_prefix("@@ -")?.split(' ');
+        let old = range(parts.next()?)?;
+        let new = range(parts.next()?.strip_prefix('+')?)?;
+        (parts.next()? == "@@").then_some(Self { old, new })
+    }
+
+    fn has_rows(&self) -> bool {
+        !self.old.is_empty() || !self.new.is_empty()
+    }
+
+    fn take_row(&mut self, kind: Kind, text: &str) -> Row {
+        let old = matches!(kind, Kind::Removed | Kind::Context)
+            .then(|| self.old.next())
+            .flatten();
+        let new = matches!(kind, Kind::Added | Kind::Context)
+            .then(|| self.new.next())
+            .flatten();
+        Row {
+            kind,
+            text: display(text),
+            old,
+            new,
+        }
+    }
+}
+
+fn range(text: &str) -> Option<Range<usize>> {
+    let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+    let start: usize = start.parse().ok()?;
+    let end = start.checked_add(count.parse().ok()?)?;
+    Some(start..end)
+}
+
+impl Diff {
+    pub(crate) fn parse(text: &str) -> Self {
+        let mut hunk = Hunk::default();
+        let mut path = None;
+        let mut max_line = 0;
+        let rows = text
+            .split_terminator('\n')
+            .map(|line| {
+                let (kind, content) = classify(line, &mut hunk);
+                if matches!(kind, Kind::File) {
+                    if let Some(name) = file_path(line) {
+                        if path.is_none() || line.starts_with("+++ ") {
+                            path = Some(display(name));
+                        }
+                    }
+                }
+                let row = hunk.take_row(kind, content);
+                max_line = max_line.max(row.old.max(row.new).unwrap_or_default());
+                row
+            })
+            .collect();
+        let digits = max_line.to_string().len();
+        Self { rows, path, digits }
+    }
+
+    pub(crate) fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// When the parent view names the file, omit the unified patch's file headers.
+    pub(crate) fn lines(
+        &self,
+        width: usize,
+        colors: MarkdownColors,
+        show_file_headers: bool,
+    ) -> Vec<Line<'static>> {
+        if width == 0 {
+            return Vec::new();
+        }
+        let digits = if width >= NUMBERED_WIDTH && self.digits * 2 + 4 < width {
+            self.digits
+        } else {
+            0
+        };
+        self.rows
+            .iter()
+            .filter(|row| show_file_headers || !matches!(row.kind, Kind::File))
+            .flat_map(|row| row.lines(width, digits, colors))
+            .collect()
+    }
+}
+
+fn classify<'a>(line: &'a str, hunk: &mut Hunk) -> (Kind, &'a str) {
+    if line.starts_with("@@ ") {
+        *hunk = Hunk::parse(line).unwrap_or_default();
+        return (Kind::Hunk, line);
+    }
+    if !hunk.has_rows() && (line.starts_with("--- ") || line.starts_with("+++ ")) {
+        return (Kind::File, line);
+    }
+    match line.as_bytes().first() {
+        Some(b'+') => (Kind::Added, &line[1..]),
+        Some(b'-') => (Kind::Removed, &line[1..]),
+        Some(b' ') => (Kind::Context, &line[1..]),
+        _ => (Kind::Note, line),
+    }
+}
+
+fn file_path(line: &str) -> Option<&str> {
+    let path = line.get(4..)?;
+    (path != "/dev/null").then(|| {
+        path.strip_prefix("a/")
+            .or_else(|| path.strip_prefix("b/"))
+            .unwrap_or(path)
+    })
+}
+
+impl Row {
+    fn lines(&self, width: usize, digits: usize, colors: MarkdownColors) -> Vec<Line<'static>> {
+        let (marker, foreground, background) = match self.kind {
+            Kind::Added => ('+', colors.diff.added, colors.diff.added_background),
+            Kind::Removed => ('-', colors.diff.removed, colors.diff.removed_background),
+            Kind::Context => ('│', colors.code, colors.code_background),
+            Kind::File | Kind::Hunk | Kind::Note => (' ', colors.muted, colors.code_background),
+        };
+        let mut style = Style::new().fg(foreground).bg(background);
+        if matches!(self.kind, Kind::Hunk) {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+
+        let mut prefix = if digits == 0 {
+            String::new()
+        } else {
+            let old = self.old.map_or_else(String::new, |line| line.to_string());
+            let new = self.new.map_or_else(String::new, |line| line.to_string());
+            format!("{old:>digits$} {new:>digits$} ")
+        };
+        if width > 2 {
+            prefix.push(marker);
+            prefix.push(' ');
+        }
+        let prefix_width = prefix.width();
+        let room = width - prefix_width;
+        let lines = wrap(&self.text, room);
+        let continuation = if prefix_width >= 2 {
+            format!("{}↪ ", " ".repeat(prefix_width - 2))
+        } else {
+            String::new()
+        };
+
+        lines
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let prefix = if index == 0 { &prefix } else { &continuation };
+                let padding = " ".repeat(room.saturating_sub(text.width()));
+                Line::styled(format!("{prefix}{text}{padding}"), style)
+            })
+            .collect()
+    }
+}
+
+fn wrap(text: &str, width: usize) -> Vec<&str> {
+    let mut rows = Vec::new();
+    let mut remaining = text;
+    loop {
+        let mut columns = 0;
+        let mut space = None;
+        let mut end = 0;
+        for (index, grapheme) in remaining.grapheme_indices(true) {
+            columns += grapheme.width();
+            if columns > width && end != 0 {
+                break;
+            }
+            end = index + grapheme.len();
+            if grapheme == " " && columns > width / 2 && columns <= width {
+                space = Some(end);
+            }
+        }
+        if end == remaining.len() {
+            rows.push(remaining);
+            break;
+        }
+        let (row, rest) = remaining.split_at(space.unwrap_or(end));
+        rows.push(row);
+        remaining = rest;
+    }
+    rows
+}
+
+fn display(text: &str) -> String {
+    let mut output = String::new();
+    for ch in text.chars() {
+        if ch.is_control()
+            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            output.extend(ch.escape_default());
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_follow_each_hunk_and_header_like_changes_keep_their_kind() {
+        let colors = MarkdownColors::default();
+        let patch = Diff::parse(
+            "--- a/sample\n+++ b/sample\n@@ -98,2 +100,3 @@\n--- old\n+++ new\n \tkeep\n+\n@@ -200 +203 @@\n-old\n+new\n",
+        );
+        assert_eq!(patch.path(), Some("sample"));
+        let rows = patch.lines(64, colors, false);
+        let text: Vec<_> = rows
+            .iter()
+            .map(|row| row.spans[0].content.trim_end())
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "          @@ -98,2 +100,3 @@",
+                " 98     - -- old",
+                "    100 + ++ new",
+                " 99 101 │ \\tkeep",
+                "    102 +",
+                "          @@ -200 +203 @@",
+                "200     - old",
+                "    203 + new",
+            ]
+        );
+        assert_eq!(rows[1].style.bg, Some(colors.diff.removed_background));
+        assert_eq!(rows[2].style.bg, Some(colors.diff.added_background));
+    }
+
+    #[test]
+    fn creation_deletion_and_truncation_keep_the_path_and_visible_text() {
+        let colors = MarkdownColors::default();
+        let create = "--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+旧い表 e\u{301}\n\\ No newline at end of file\n";
+        let patch = Diff::parse(create);
+        assert_eq!(patch.path(), Some("new"));
+        let rows = patch.lines(12, colors, false);
+        assert!(rows.iter().all(|row| row.width() == 12));
+        let text: String = rows.iter().map(ToString::to_string).collect();
+        assert!(text.contains("+ 旧い表 e\u{301}"));
+        assert!(text.contains("\\ No") && text.contains("↪ "));
+
+        let delete = "--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\x1b\r";
+        let preview = Preview::parse(&format!("{delete}{TRUNCATED}"), Some(7));
+        assert!(preview.partial);
+        assert_eq!(preview.patch.path(), Some("old"));
+        let text: String = preview
+            .patch
+            .lines(40, colors, false)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(text.contains("- old\\u{1b}\\r"));
+        assert!(!text.contains("Open F3"));
+    }
+}

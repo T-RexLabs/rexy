@@ -1,3 +1,4 @@
+use crate::{diff::Diff, theme::MarkdownColors};
 use crossterm::event::KeyCode;
 use ratatui::{
     layout::Rect,
@@ -13,10 +14,31 @@ pub(crate) struct Edits {
     pub(crate) visible: bool,
     items: Vec<EditSummary>,
     selected: usize,
-    reviewing: Option<i64>,
-    diff: Option<String>,
+    reviewing: Option<Review>,
+    diff: Patch,
     scroll: u16,
     pub(crate) deciding: bool,
+}
+
+enum Review {
+    Listed(i64),
+    Applied { id: i64, path: Option<String> },
+}
+
+impl Review {
+    fn id(&self) -> i64 {
+        match self {
+            Self::Listed(id) | Self::Applied { id, .. } => *id,
+        }
+    }
+}
+
+#[derive(Default)]
+enum Patch {
+    #[default]
+    Loading,
+    Loaded(Diff),
+    Unavailable,
 }
 
 pub(crate) enum Action {
@@ -40,6 +62,19 @@ impl Edits {
             .unwrap_or_default();
     }
 
+    pub(crate) fn open_applied(&mut self, id: i64, path: Option<String>) -> Action {
+        self.visible = true;
+        self.review(Review::Applied { id, path })
+    }
+
+    fn review(&mut self, review: Review) -> Action {
+        let id = review.id();
+        self.reviewing = Some(review);
+        self.diff = Patch::Loading;
+        self.scroll = 0;
+        Action::Fetch(id)
+    }
+
     pub(crate) fn pending(&self) -> bool {
         self.items
             .iter()
@@ -60,19 +95,28 @@ impl Edits {
         } else {
             self.selected = self.selected.min(self.items.len().saturating_sub(1));
         }
-        if self.reviewing.is_some() && self.edit().is_none() {
+        if matches!(self.reviewing, Some(Review::Listed(_))) && self.edit().is_none() {
             self.reviewing = None;
         }
     }
 
     pub(crate) fn save_diff(&mut self, id: i64, diff: Option<String>) {
-        if self.reviewing == Some(id) {
-            self.diff = diff;
+        if self
+            .reviewing
+            .as_ref()
+            .is_some_and(|review| review.id() == id)
+        {
+            self.diff = match diff {
+                Some(diff) => Patch::Loaded(Diff::parse(&diff)),
+                None => Patch::Unavailable,
+            };
         }
     }
 
     fn edit(&self) -> Option<&EditSummary> {
-        let id = self.reviewing?;
+        let Review::Listed(id) = *self.reviewing.as_ref()? else {
+            return None;
+        };
         self.items.iter().find(|edit| edit.id == id)
     }
 
@@ -91,10 +135,7 @@ impl Edits {
             }
             KeyCode::Enter => {
                 if let Some(edit) = self.items.get(self.selected) {
-                    self.reviewing = Some(edit.id);
-                    self.diff = None;
-                    self.scroll = 0;
-                    return Action::Fetch(edit.id);
+                    return self.review(Review::Listed(edit.id));
                 }
             }
             _ => {}
@@ -104,12 +145,19 @@ impl Edits {
 
     fn review_key(&mut self, key: KeyCode) -> Action {
         match key {
-            KeyCode::Esc => self.reviewing = None,
+            KeyCode::Esc => {
+                if matches!(self.reviewing, Some(Review::Applied { .. })) {
+                    self.visible = false;
+                }
+                self.reviewing = None;
+            }
             KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Down => self.scroll = self.scroll.saturating_add(1),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(8),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
-            KeyCode::Char('a' | 'A' | 'r' | 'R') if self.diff.is_some() && !self.deciding => {
+            KeyCode::Char('a' | 'A' | 'r' | 'R')
+                if matches!(self.diff, Patch::Loaded(_)) && !self.deciding =>
+            {
                 if let Some(edit) = self.edit().filter(|edit| edit.state == EditState::Pending) {
                     let action = Action::Decide {
                         id: edit.id,
@@ -126,8 +174,12 @@ impl Edits {
     }
 
     pub(crate) fn shortcuts(&self) -> &'static str {
-        if let Some(edit) = self.edit() {
-            if edit.state == EditState::Pending && self.diff.is_some() {
+        if self.reviewing.is_some() {
+            if self
+                .edit()
+                .is_some_and(|edit| edit.state == EditState::Pending)
+                && matches!(self.diff, Patch::Loaded(_))
+            {
                 return "A Apply  R Reject  ↑↓ Scroll  Esc Back";
             }
             "↑↓ Scroll   Esc Back"
@@ -136,7 +188,13 @@ impl Edits {
         }
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame, commands: &[CommandSummary], area: Rect) {
+    pub(crate) fn draw(
+        &self,
+        frame: &mut Frame,
+        commands: &[CommandSummary],
+        area: Rect,
+        colors: MarkdownColors,
+    ) {
         if let Some(edit) = self.edit() {
             let detail = if let Some([left, _, right]) = crate::view::review_areas(area) {
                 let rows = crate::view::section(frame, left, "Edits");
@@ -146,7 +204,12 @@ impl Edits {
                 area
             };
             let body = crate::view::section(frame, detail, "Review edit");
-            self.draw_diff(frame, commands, edit, body);
+            let path = crate::app::clean(&edit.path);
+            self.draw_review(frame, commands, (edit.id, edit.state, &path), body, colors);
+        } else if let Some(Review::Applied { id, path }) = &self.reviewing {
+            let body = crate::view::section(frame, area, "Applied edit");
+            let header = (*id, EditState::Applied, path.as_deref().unwrap_or(""));
+            self.draw_review(frame, commands, header, body, colors);
         } else {
             let body = crate::view::section(frame, area, "Edits");
             self.draw_list(frame, body);
@@ -187,21 +250,24 @@ impl Edits {
         frame.render_widget(Paragraph::new(lines), body);
     }
 
-    fn draw_diff(
+    fn draw_review(
         &self,
         frame: &mut Frame,
         commands: &[CommandSummary],
-        edit: &EditSummary,
+        (id, state, path): (i64, EditState, &str),
         body: Rect,
+        colors: MarkdownColors,
     ) {
+        let path = match &self.diff {
+            Patch::Loaded(diff) if path.is_empty() => diff.path().unwrap_or(""),
+            _ => path,
+        };
         let header = vec![
             Line::styled(
-                format!("#{}  {}", edit.id, edit.state.label()),
-                Style::new()
-                    .fg(color(edit.state))
-                    .add_modifier(Modifier::BOLD),
+                format!("#{id}  {}", state.label()),
+                Style::new().fg(color(state)).add_modifier(Modifier::BOLD),
             ),
-            Line::raw(crate::app::clean(&edit.path)),
+            Line::raw(path),
         ];
         let [title, contents] = ratatui::layout::Layout::vertical([
             ratatui::layout::Constraint::Length(2),
@@ -211,12 +277,12 @@ impl Edits {
         frame.render_widget(Paragraph::new(header), title);
 
         let mut lines = Vec::new();
-        if let Some(detail) = &edit.detail {
+        if let Some(detail) = self.edit().and_then(|edit| edit.detail.as_deref()) {
             lines.push(Line::raw(crate::app::clean(detail)));
         }
         for command in commands
             .iter()
-            .filter(|command| command.edit_id == Some(edit.id))
+            .filter(|command| command.edit_id == Some(id))
         {
             lines.push(Line::raw(format!(
                 "Test #{}  {}  (F2)",
@@ -227,10 +293,16 @@ impl Edits {
         if !lines.is_empty() {
             lines.push(Line::raw(""));
         }
-        if let Some(diff) = &self.diff {
-            lines.extend(diff.split_terminator('\n').map(diff_line));
-        } else {
-            lines.push(Line::raw("Loading diff"));
+        match &self.diff {
+            Patch::Loaded(diff) => {
+                let patch_rows = diff.lines(contents.width.into(), colors, false);
+                if patch_rows.is_empty() {
+                    lines.push(Line::raw("No textual changes"));
+                }
+                lines.extend(patch_rows);
+            }
+            Patch::Loading => lines.push(Line::raw("Loading diff")),
+            Patch::Unavailable => lines.push(Line::raw("Diff unavailable")),
         }
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         let max = paragraph
@@ -241,29 +313,6 @@ impl Edits {
             contents,
         );
     }
-}
-
-fn diff_line(line: &str) -> Line<'static> {
-    let color = if line.starts_with("---") || line.starts_with("+++") || line.starts_with("@@") {
-        Color::LightCyan
-    } else if line.starts_with('+') {
-        Color::LightGreen
-    } else if line.starts_with('-') {
-        Color::LightRed
-    } else {
-        Color::Reset
-    };
-    let mut text = String::new();
-    for ch in line.chars() {
-        if ch.is_control()
-            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            text.extend(ch.escape_default());
-        } else {
-            text.push(ch);
-        }
-    }
-    Line::styled(text, Style::new().fg(color))
 }
 
 fn color(state: EditState) -> Color {

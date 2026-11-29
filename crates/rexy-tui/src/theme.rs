@@ -34,6 +34,7 @@ pub(crate) struct MarkdownColors {
     pub(crate) marker: Color,
     pub(crate) table_header: Color,
     pub(crate) muted: Color,
+    pub(crate) diff: DiffColors,
 }
 
 impl Default for MarkdownColors {
@@ -51,6 +52,27 @@ impl Default for MarkdownColors {
             marker: Color::Rgb(125, 170, 188),
             table_header: Color::Rgb(163, 188, 236),
             muted: Color::Gray,
+            diff: DiffColors::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DiffColors {
+    pub(crate) added: Color,
+    pub(crate) removed: Color,
+    pub(crate) added_background: Color,
+    pub(crate) removed_background: Color,
+}
+
+impl Default for DiffColors {
+    fn default() -> Self {
+        Self {
+            added: Color::Rgb(184, 226, 197),
+            removed: Color::Rgb(244, 187, 188),
+            added_background: Color::Rgb(28, 48, 42),
+            removed_background: Color::Rgb(56, 38, 45),
         }
     }
 }

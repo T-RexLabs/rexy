@@ -1204,7 +1204,7 @@ impl Server {
         &self,
         session: &str,
         event: &harness_store::Event,
-    ) -> Result<Option<(EventItem, Option<String>)>, RemoteError> {
+    ) -> Result<Option<ToolResult>, RemoteError> {
         let Some(id) = &event.action_id else {
             return Ok(None);
         };
@@ -1231,7 +1231,7 @@ impl Server {
             self.edits
                 .applied_diff(session, id)
                 .map_err(|error| edit_error(&error))?
-                .map(|diff| {
+                .map(|(id, diff)| {
                     let mut end = diff.len().min(4096);
                     while !diff.is_char_boundary(end) {
                         end -= 1;
@@ -1240,12 +1240,15 @@ impl Server {
                     if end < diff.len() {
                         preview.push_str("\n… Open F3 for the full diff.");
                     }
-                    preview
+                    (id, preview)
                 })
         } else {
             None
         };
-        Ok(Some((EventItem::Tool { name, outcome }, edit_diff)))
+        Ok(Some(ToolResult {
+            item: EventItem::Tool { name, outcome },
+            edit_diff,
+        }))
     }
 
     fn project(
@@ -1293,11 +1296,11 @@ impl Server {
             }
             EventKind::RelatedFinding => self.project_finding(&event.payload_digest)?,
             EventKind::ToolResult => {
-                let Some((item, diff)) = self.project_tool_result(session, event)? else {
+                let Some(tool) = self.project_tool_result(session, event)? else {
                     return Ok(None);
                 };
-                edit_diff = diff;
-                item
+                edit_diff = tool.edit_diff;
+                tool.item
             }
             EventKind::RunStarted => EventItem::Started,
             EventKind::RunEnded => EventItem::Ended,
@@ -1320,15 +1323,22 @@ impl Server {
         } else {
             event.at_ms
         };
+        let (edit_diff_id, edit_diff) = edit_diff.unzip();
         Ok(Some(Event {
             sequence: event.sequence,
             at_ms: Some(at_ms),
             generation,
             turn_elapsed_ms: crate::activity::elapsed(&self.store, session, event, &item)?,
             edit_diff,
+            edit_diff_id,
             item,
         }))
     }
+}
+
+struct ToolResult {
+    item: EventItem,
+    edit_diff: Option<(i64, String)>,
 }
 
 fn excerpt(bytes: &[u8]) -> String {

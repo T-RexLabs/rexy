@@ -3,6 +3,7 @@ use crate::{
     activity::{Detail, Tone},
     app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase},
     composer::{Composer, WrapLayout},
+    diff::{Preview, PREVIEW_LIMIT},
     models::Picker as ModelPicker,
     sessions::{self, Picker},
     theme::ActivityColors,
@@ -48,6 +49,7 @@ pub(crate) struct Viewport {
     pub(crate) height: Option<u16>,
     pub(crate) transcript: Option<Rect>,
     activity: Vec<(Rect, i64)>,
+    edits: Vec<(Rect, i64)>,
 }
 
 impl Viewport {
@@ -60,6 +62,17 @@ impl Viewport {
             (area.x..area.right()).contains(&column) && (area.y..area.bottom()).contains(&row)
         })?;
         Some(*turn)
+    }
+
+    pub(crate) fn last_edit(&self) -> Option<i64> {
+        self.edits.last().map(|(_, id)| *id)
+    }
+
+    pub(crate) fn edit_at(&self, column: u16, row: u16) -> Option<i64> {
+        self.edits
+            .iter()
+            .find(|(area, _)| area.contains(ratatui::layout::Position::new(column, row)))
+            .map(|(_, id)| *id)
     }
 }
 
@@ -124,18 +137,12 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
     ])
     .areas(area);
     header_view(frame, app, inset_row(header));
+    let review = Rect::new(body.x, body.y, body.width, body.height + composer.height);
     if app.edits.visible {
-        let panel = Rect {
-            height: body.height + composer.height,
-            ..body
-        };
-        app.edits.draw(frame, &app.commands.items, panel);
+        app.edits
+            .draw(frame, &app.commands.items, review, app.ui.theme.markdown);
     } else if app.commands.visible {
-        let panel = Rect {
-            height: body.height + composer.height,
-            ..body
-        };
-        crate::command_view::draw(frame, &app.commands, panel);
+        crate::command_view::draw(frame, &app.commands, review);
     } else if app.show_workspace {
         if let Some(info) = &app.info {
             workspace_view(frame, info, app, body);
@@ -1046,6 +1053,9 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
             if block.toggle_activity {
                 viewport.activity.push((inset_row(visible), sequence));
             }
+            if let Some((id, link)) = block.visible_edit_link(visible, skip) {
+                viewport.edits.push((link, id));
+            }
             block.draw(frame, visible, skip, selected);
         }
         let used = shown.saturating_add(1).min(remaining.height);
@@ -1091,6 +1101,7 @@ struct TranscriptBlock {
     padding: usize,
     user: Option<UserAlignment>,
     toggle_activity: bool,
+    edit_link: Option<(i64, u16)>,
 }
 
 impl TranscriptBlock {
@@ -1099,7 +1110,7 @@ impl TranscriptBlock {
         let padding = usize::from(user.is_some() && area.height >= 12);
         let style = match kind {
             LineKind::User => Style::new().fg(SURFACE_TEXT),
-            LineKind::Assistant => Style::new(),
+            LineKind::Assistant | LineKind::AppliedEdit => Style::new(),
             LineKind::Tool => muted(),
         };
         let text_alignment = if user == Some(UserAlignment::Right) {
@@ -1107,12 +1118,13 @@ impl TranscriptBlock {
         } else {
             Alignment::Left
         };
-        let paragraph = Paragraph::new(lines)
-            .style(style)
-            .alignment(text_alignment)
-            .wrap(Wrap { trim: false });
         let width = transcript_width(kind, area, ui.max_width);
-        let rows = paragraph.line_count(width);
+        let mut rows = lines.len();
+        let mut paragraph = Paragraph::new(lines).style(style).alignment(text_alignment);
+        if kind != LineKind::AppliedEdit {
+            paragraph = paragraph.wrap(Wrap { trim: false });
+            rows = paragraph.line_count(width);
+        }
         Self {
             paragraph,
             rows,
@@ -1120,6 +1132,7 @@ impl TranscriptBlock {
             padding,
             user,
             toggle_activity: false,
+            edit_link: None,
         }
     }
 
@@ -1134,6 +1147,9 @@ impl TranscriptBlock {
         tool_count: Option<usize>,
         today: NaiveDate,
     ) -> Self {
+        if let Some(preview) = &entry.edit {
+            return Self::applied_edit(preview, area, ui);
+        }
         let mut lines = if let Some(markdown) = entry.markdown(ui.theme.markdown) {
             let width = usize::from(transcript_width(entry.kind, area, ui.max_width));
             markdown.lines(width)
@@ -1150,6 +1166,65 @@ impl TranscriptBlock {
             lines.push(details);
         }
         Self::new(lines, entry.kind, area, ui)
+    }
+
+    fn applied_edit(preview: &Preview, area: Rect, ui: &Ui) -> Self {
+        let width = usize::from(transcript_width(LineKind::AppliedEdit, area, ui.max_width));
+        let colors = ui.theme.markdown;
+        let title = match preview.patch.path() {
+            Some(path) => format!("Applied edit · {path}"),
+            None => "Applied edit".into(),
+        };
+        let mut lines = vec![Line::styled(
+            trim_menu_text(&title, width),
+            Style::new().fg(colors.strong).add_modifier(Modifier::BOLD),
+        )];
+        let mut patch = preview.patch.lines(width, colors, false);
+        let partial = preview.partial || patch.len() > PREVIEW_LIMIT;
+        patch.truncate(PREVIEW_LIMIT);
+        if patch.is_empty() && !partial {
+            patch.push(Line::styled("No textual changes", muted()));
+        }
+        lines.extend(patch);
+
+        let edit_link = if let Some(id) = preview.id {
+            let label = if partial {
+                "Partial diff · Open full diff (Alt+D)"
+            } else {
+                "Open full diff (Alt+D)"
+            };
+            lines.push(Line::styled(
+                label,
+                Style::new()
+                    .fg(colors.link)
+                    .add_modifier(Modifier::UNDERLINED),
+            ));
+            Some((id, u16::try_from(label.width()).unwrap_or_default()))
+        } else {
+            if partial {
+                lines.push(Line::styled("Partial diff · F3 for full diff", muted()));
+            }
+            None
+        };
+        let mut block = Self::new(lines, LineKind::AppliedEdit, area, ui);
+        block.edit_link = edit_link;
+        block
+    }
+
+    fn visible_edit_link(&self, visible: Rect, skip: usize) -> Option<(i64, Rect)> {
+        let (id, width) = self.edit_link?;
+        let offset = self.rows.checked_sub(1 + skip)?;
+        if offset >= usize::from(visible.height) || width == 0 || self.width == 0 {
+            return None;
+        }
+        let content = inset_row(visible);
+        let link = Rect::new(
+            content.x,
+            content.y + u16::try_from(offset).ok()?,
+            self.width.min(width),
+            1,
+        );
+        Some((id, link))
     }
 
     fn draw(self, frame: &mut Frame, area: Rect, skip: usize, selected: bool) {
@@ -1182,7 +1257,7 @@ impl TranscriptBlock {
 
 fn transcript_width(kind: LineKind, area: Rect, max_width: Option<u16>) -> u16 {
     let width = inset_row(area).width;
-    if matches!(kind, LineKind::Assistant) {
+    if matches!(kind, LineKind::Assistant | LineKind::AppliedEdit) {
         width.min(max_width.unwrap_or(REPLY_WIDTH))
     } else {
         width
@@ -2921,7 +2996,8 @@ mod tests {
             .last()
             .ok_or_else(|| io::Error::other("expanded group missing"))?;
         assert_eq!(area.x, expanded.x);
-        app.click_activity(expanded.x, expanded.y);
+        let (connection, _) = crate::connection::Connection::test_requests();
+        app.click_transcript(expanded.x, expanded.y, &connection)?;
         assert!(!screen(app, 100, 24)?.contains("Path unavailable"));
         Ok(())
     }
@@ -3466,7 +3542,7 @@ mod tests {
         );
         let display = screen(&app, 44, 15)?;
         assert!(
-            display.contains("-old") && display.contains("+new") && display.contains("A Apply"),
+            display.contains("- old") && display.contains("+ new") && display.contains("A Apply"),
             "{display}"
         );
         Ok(())

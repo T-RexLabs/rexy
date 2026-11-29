@@ -783,6 +783,9 @@ pub struct Event {
     /// Bounded diff for an applied workspace edit, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_diff: Option<String>,
+    /// ID of the applied edit that owns the preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_diff_id: Option<i64>,
     /// The UI-relevant part of this event.
     #[serde(flatten)]
     pub item: EventItem,

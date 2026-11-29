@@ -1776,11 +1776,75 @@ fn workspace_mode_applies_targeted_edits_and_survives_restart() -> Result<()> {
     })?;
     assert_eq!(std::fs::read(&file)?, after.as_bytes());
     assert!(events.iter().any(|event| {
-        event
-            .edit_diff
-            .as_ref()
-            .is_some_and(|diff| diff.contains("+Updated introduction."))
+        event.edit_diff_id.is_some()
+            && event
+                .edit_diff
+                .as_ref()
+                .is_some_and(|diff| diff.contains("+Updated introduction."))
     }));
+    Ok(())
+}
+
+#[test]
+fn applied_edit_links_survive_restart_and_fetch_the_full_patch() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("edits")?;
+    server.send(
+        "edits",
+        "first",
+        r#":edit {"path":"first.txt","content":"First edit","preview":false}"#,
+    )?;
+    let (cursor, first_events) = server.until("edits", 0, |_, events| ended(events))?;
+    let id = first_events
+        .iter()
+        .find_map(|event| event.edit_diff_id)
+        .ok_or("First preview has no edit ID")?;
+
+    let before = format!("Secondary note {}\n", "表".repeat(1500));
+    std::fs::write(root.path().join("project/second.txt"), &before)?;
+    let second = format!(
+        ":replace {}",
+        json!({
+            "path": "second.txt",
+            "revision": format!("{:x}", Sha256::digest(before.as_bytes())),
+            "expected_text": "Secondary note",
+            "replacement": "Second edit",
+        })
+    );
+    server.send("edits", "second", &second)?;
+    let (_, events) = server.until("edits", cursor, |_, events| ended(events))?;
+    let second_event = events
+        .iter()
+        .find(|event| event.edit_diff.is_some())
+        .ok_or("Missing second preview")?;
+    let second = second_event
+        .edit_diff_id
+        .ok_or("Second preview has no edit ID")?;
+    assert!(second_event.edit_diff.as_ref().is_some_and(|diff| {
+        diff.ends_with("Open F3 for the full diff.") && !diff.contains("+Second edit")
+    }));
+    assert_ne!(second, id);
+
+    drop(server);
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("edits")?;
+    let history = server.history("edits", 0)?;
+    let replayed: Vec<_> = history
+        .events
+        .iter()
+        .filter_map(|event| event.edit_diff_id)
+        .collect();
+    assert_eq!(replayed, [id, second]);
+    for (id, expected) in [(id, "+First edit"), (second, "+Second edit 表")] {
+        let diff = server.call(&Call::EditDiff {
+            session: "edits".into(),
+            id,
+        })?;
+        assert!(diff.as_str().is_some_and(|patch| patch.contains(expected)));
+    }
     Ok(())
 }
 

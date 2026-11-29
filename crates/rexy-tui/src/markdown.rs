@@ -1,4 +1,4 @@
-use crate::{app::clean, theme::MarkdownColors};
+use crate::{app::clean, diff::Diff, theme::MarkdownColors};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::{
     style::{Modifier, Style},
@@ -17,6 +17,7 @@ pub(crate) struct Document {
 enum Block {
     Text(TextRow),
     Code(String),
+    Diff(Diff),
     Table(Vec<Vec<Line<'static>>>),
     Rule,
 }
@@ -59,6 +60,7 @@ impl Document {
             match block {
                 Block::Text(row) => lines.extend(row.wrap(width, marker)),
                 Block::Code(text) => lines.extend(code_lines(text, width, code)),
+                Block::Diff(diff) => lines.extend(diff.lines(width, *colors, true)),
                 Block::Table(rows) => lines.extend(table_lines(rows, width, colors)),
                 Block::Rule => lines.push(Line::styled(
                     "─".repeat(width.min(36)),
@@ -78,6 +80,7 @@ struct ParserState {
     lists: Vec<List>,
     quotes: usize,
     code: Option<String>,
+    diff: bool,
     table: Option<Table>,
     links: Vec<(String, usize)>,
     item_prefix: Option<String>,
@@ -115,7 +118,11 @@ impl ParserState {
             Event::End(tag) => self.end(tag),
             Event::Text(value) => {
                 if let Some(code) = &mut self.code {
-                    code.push_str(&value.replace('\t', "    "));
+                    if self.diff {
+                        code.push_str(&value);
+                    } else {
+                        code.push_str(&value.replace('\t', "    "));
+                    }
                 } else {
                     self.push(&value, Style::new());
                 }
@@ -200,8 +207,11 @@ impl ParserState {
                 self.blank();
                 if let CodeBlockKind::Fenced(info) = kind {
                     if let Some(language) = info.split_whitespace().next() {
-                        self.push(language, Style::new().fg(colors.code_language));
-                        self.finish_line();
+                        self.diff = language.eq_ignore_ascii_case("diff");
+                        if !self.diff {
+                            self.push(language, Style::new().fg(colors.code_language));
+                            self.finish_line();
+                        }
                     }
                 }
                 self.code = Some(String::new());
@@ -267,7 +277,12 @@ impl ParserState {
             }
             TagEnd::CodeBlock => {
                 if let Some(code) = self.code.take() {
-                    self.document.blocks.push(Block::Code(clean(&code)));
+                    let block = if std::mem::take(&mut self.diff) {
+                        Block::Diff(Diff::parse(&code))
+                    } else {
+                        Block::Code(clean(&code))
+                    };
+                    self.document.blocks.push(block);
                 }
                 self.blank();
             }
@@ -631,5 +646,21 @@ mod tests {
             .map(|line| line.to_string()[2..].to_owned())
             .collect();
         assert_eq!(code, r#"    let fixture = "例";"#);
+    }
+
+    #[test]
+    fn diff_fences_share_patch_styles() {
+        let document = parse("``` diff\n@@ -1 +1 @@\n-old\n+\tnew\n```");
+        let rows = document.lines(40);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[1].style.bg,
+            Some(document.colors.diff.removed_background)
+        );
+        assert_eq!(
+            rows[2].style.bg,
+            Some(document.colors.diff.added_background)
+        );
+        assert!(rows[2].to_string().contains("+ \\tnew"));
     }
 }
