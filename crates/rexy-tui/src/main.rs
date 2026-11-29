@@ -42,7 +42,7 @@ use std::{
 };
 
 #[derive(Clone, Parser)]
-#[command(about = "Work with a local coding agent")]
+#[command(name = "rexy", version, about = "Work with a local coding agent")]
 struct Args {
     #[command(subcommand)]
     account: Option<AccountCommand>,
