@@ -1,5 +1,6 @@
 //! Local HTTP host for the connected Rexy platform.
 mod auth;
+mod calendar;
 mod capabilities;
 mod data;
 mod decision;

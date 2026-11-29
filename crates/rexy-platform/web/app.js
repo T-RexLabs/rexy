@@ -22,7 +22,7 @@ let timer;
 let request;
 let selection;
 let attendee;
-let slot;
+let calendar = newCalendar();
 let card;
 let lastType;
 let presentedText;
@@ -70,8 +70,7 @@ function report(message = '') {
 function updatePrompt() {
   report();
   selection = undefined;
-  attendee = undefined;
-  slot = undefined;
+  calendar = newCalendar();
   dismissed = undefined;
   if (currentJob && !card?.card) {
     currentJob = undefined;
@@ -94,7 +93,7 @@ function preview(refine = false) {
     try {
       const result = await api('/draft', {
         method: 'POST', signal: call.signal,
-        body: { id: intent, revision: next, text, attendee, capability: selection, refine },
+        body: { id: intent, revision: next, text, attendee, capability: selection, refine, calendar: calendarContext() },
       });
       if (next !== revision || next === dismissed || result.revision !== next) return;
       const changed = card?.capability !== result.capability;
@@ -102,6 +101,7 @@ function preview(refine = false) {
       card = result;
       presentedText = text;
       if (result.run) currentJob = result.run.key;
+      if (result.card?.type === 'meeting') updateCalendar(result.card);
       renderCard();
       if ((changed || first) && result.card) observe('open');
       if (result.refine && !attendee) preview(true);
@@ -171,44 +171,185 @@ function option(name, id, selected, tag, callback) {
   return item;
 }
 
-function renderMeeting(panel, meeting) {
+function newCalendar() {
+  return { days: new Map(), week: undefined, allDay: false, allTimes: false, initialized: false, edited: false, suggested: undefined };
+}
+
+function calendarContext() {
+  const now = new Date();
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(value => String(value).padStart(2, '0')).join('-');
+  return { today, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', week: calendar.week };
+}
+
+function dateLabel(date, options) {
+  return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(new Date(date + 'T00:00:00Z'));
+}
+
+function shiftWeek(date, weeks) {
+  const day = new Date(date + 'T00:00:00Z');
+  day.setUTCDate(day.getUTCDate() + weeks * 7);
+  return day.toISOString().slice(0, 10);
+}
+
+function preferredTimes(day, hint) {
+  return calendar.allTimes || !hint ? day.times : day.suggested_times;
+}
+
+function updateCalendar(meeting) {
+  if (attendee && attendee !== meeting.attendee?.id) attendee = undefined;
+  if (!calendar.initialized) calendar.allDay = meeting.time_hint?.period === 'all_day';
+  const requested = meeting.week.requested_day;
+  if (!calendar.initialized || !calendar.edited && requested && requested !== calendar.suggested) {
+    const suggested = meeting.week.days.find(day => day.date === requested);
+    const firstAvailable = meeting.week.days.find(day => calendar.allDay ? day.all_day : preferredTimes(day, meeting.time_hint).length);
+    const initial = suggested || firstAvailable;
+    if (initial) calendar.days = new Map([[initial.date, calendar.allDay ? initial.all_day : undefined]]);
+    calendar.initialized = true;
+    calendar.suggested = requested;
+  }
+  for (const day of meeting.week.days) {
+    if (!calendar.days.has(day.date)) continue;
+    const selected = calendar.days.get(day.date);
+    if (calendar.allDay) calendar.days.set(day.date, day.all_day);
+    else if (!day.times.some(slot => slot.id === selected)) calendar.days.set(day.date, undefined);
+  }
+}
+
+function renderAttendees(panel, meeting) {
   if (meeting.people.length) {
     const [people, options] = choices('Attendee');
     for (const person of meeting.people) {
       options.append(option(person.name + ' · ' + person.team, person.id, meeting.attendee?.id === person.id, 'person', () => {
         attendee = person.id;
-        slot = undefined;
+        calendar.days = new Map(Array.from(calendar.days.keys(), day => [day, undefined]));
         preview();
       }));
     }
     panel.append(people);
   } else {
-    panel.append(element('p', 'Type a name after “with” to find an attendee.', 'meta'));
+    const hint = meeting.name ? 'No attendee matches “' + meeting.name + '”.' : 'Add “with” and an attendee name.';
+    panel.append(element('p', hint, 'meta'));
   }
-  const dates = new Map();
-  for (const time of meeting.slots) {
-    if (!dates.has(time.date)) dates.set(time.date, []);
-    dates.get(time.date).push(time);
+}
+
+function renderWeek(panel, meeting) {
+  const { week } = meeting;
+  const controls = element('div', undefined, 'calendar-controls');
+  const first = dateLabel(week.start, { month: 'long', year: 'numeric' });
+  const lastDate = week.days.at(-1).date;
+  const last = dateLabel(lastDate, { month: 'long', year: 'numeric' });
+  controls.append(element('h3', first === last ? first : first + ' – ' + last));
+  const navigation = element('div', undefined, 'calendar-nav');
+  for (const [direction, label, glyph, limit] of [
+    [-1, 'Previous week', '‹', week.earliest_week], [1, 'Next week', '›', week.latest_week],
+  ]) {
+    const move = button(glyph, () => {
+      if (prompt.value !== presentedText) return;
+      calendar.edited = true;
+      calendar.week = shiftWeek(calendar.week || week.start, direction);
+      preview();
+    }, 'quiet calendar-arrow');
+    move.setAttribute('aria-label', label);
+    move.dataset.focus = label;
+    move.disabled = week.start === limit;
+    navigation.append(move);
   }
-  for (const [date, times] of dates) {
-    const title = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(date));
-    const [group, options] = choices(title);
-    for (const time of times) {
-      options.append(option(time.time, time.id, slot === time.id, 'slot', () => {
-        slot = time.id;
-        renderCard();
-      }));
+  controls.append(navigation);
+  panel.append(controls);
+  const days = element('div', undefined, 'calendar-week');
+  days.setAttribute('role', 'group');
+  days.setAttribute('aria-label', 'Dates');
+  for (const day of week.days) {
+    const selected = calendar.days.has(day.date);
+    const available = calendar.allDay ? day.all_day : day.times.length;
+    const control = option('', 'date-' + day.date, selected, 'calendar-day', () => {
+      if (prompt.value !== presentedText) return;
+      calendar.edited = true;
+      if (selected) calendar.days.delete(day.date);
+      else calendar.days.set(day.date, calendar.allDay ? day.all_day : undefined);
+      renderCard();
+    });
+    control.append(
+      element('span', dateLabel(day.date, { weekday: 'short' })),
+      element('strong', dateLabel(day.date, { day: 'numeric' })),
+    );
+    control.setAttribute('aria-label', dateLabel(day.date, { dateStyle: 'full' }));
+    control.disabled = day.date < week.today || !available && !selected || !selected && calendar.days.size >= 14;
+    if (day.date === week.today) control.setAttribute('aria-current', 'date');
+    days.append(control);
+  }
+  panel.append(days);
+}
+
+function renderTimes(panel, meeting) {
+  const tools = element('div', undefined, 'calendar-tools');
+  tools.append(option('All day', 'all-day', calendar.allDay, 'slot', () => {
+    calendar.edited = true;
+    calendar.allDay = !calendar.allDay;
+    const visible = new Map(meeting.week.days.map(day => [day.date, day.all_day]));
+    calendar.days = new Map(Array.from(calendar.days.keys()).filter(date => !calendar.allDay || visible.get(date))
+      .map(date => [date, calendar.allDay ? visible.get(date) : undefined]));
+    renderCard();
+  }));
+  if (meeting.time_hint && !calendar.allDay && meeting.time_hint.period !== 'all_day') {
+    tools.append(option('Show all times', 'all-times', calendar.allTimes, 'slot', () => {
+      calendar.allTimes = !calendar.allTimes;
+      renderCard();
+    }));
+  }
+  panel.append(tools);
+  const selected = Array.from(calendar.days.entries()).sort(([a], [b]) => a.localeCompare(b));
+  for (const [date, value] of selected) {
+    const label = dateLabel(date, { weekday: 'short', month: 'short', day: 'numeric' });
+    const day = meeting.week.days.find(day => day.date === date);
+    const [group, options] = choices(label);
+    if (calendar.allDay || !day) {
+      const label = value ? (calendar.allDay ? 'All day' : value.slice(-4).replace(/(..)(..)$/, '$1:$2')) : 'Choose a time';
+      options.append(element('span', calendar.allDay && !value ? 'Unavailable' : label, 'meta'));
+    } else {
+      for (const time of preferredTimes(day, meeting.time_hint)) {
+        options.append(option(time.time, time.id, value === time.id, 'slot', () => {
+          calendar.edited = true;
+          calendar.days.set(date, time.id);
+          renderCard();
+        }));
+      }
+      if (!options.childNodes.length) options.append(element('span', 'No times match.', 'meta'));
+      if (value && !preferredTimes(day, meeting.time_hint).some(time => time.id === value)) {
+        options.append(element('span', 'Selected ' + day.times.find(time => time.id === value)?.time, 'meta'));
+      }
     }
+    const remove = button('Remove', () => {
+      calendar.edited = true;
+      calendar.days.delete(date);
+      renderCard();
+    }, 'quiet calendar-remove');
+    remove.setAttribute('aria-label', 'Remove ' + label);
+    remove.dataset.focus = 'remove-' + date;
+    options.append(remove);
+    group.className = 'calendar-selection';
     panel.append(group);
   }
-  if (!meeting.slots.length) panel.append(element('p', 'No times are available.', 'meta'));
-  const booking = button('Book meeting', async () => {
-    if (prompt.value !== presentedText || selection && card.capability !== selection) return;
-    if (await perform('/book', { id: intent, person: meeting.attendee.id, slot })) resetComposer();
+}
+
+function renderMeeting(panel, meeting) {
+  renderAttendees(panel, meeting);
+  renderWeek(panel, meeting);
+  renderTimes(panel, meeting);
+  const slots = Array.from(calendar.days.values()).filter(Boolean);
+  const footer = element('div', undefined, 'calendar-controls calendar-footer');
+  footer.append(element('span', meeting.week.time_zone, 'meta'));
+  const booking = button(slots.length > 1 ? 'Book ' + slots.length + ' days' : 'Book meeting', async () => {
+    if (prompt.value !== presentedText || attendee && attendee !== meeting.attendee?.id) return;
+    if (await perform('/book', {
+      id: intent, person: meeting.attendee.id, slots, time_zone: calendarContext().time_zone,
+    })) resetComposer();
   }, 'primary');
   booking.dataset.focus = 'book';
-  booking.disabled = !slot || !meeting.attendee;
-  panel.append(booking);
+  booking.disabled = slots.length === 0 || slots.length !== calendar.days.size || slots.length > 14
+    || !meeting.attendee || Boolean(attendee && attendee !== meeting.attendee.id);
+  footer.append(booking);
+  panel.append(footer);
 }
 
 function renderPresentations(panel, result) {
@@ -284,7 +425,7 @@ function resetComposer() {
   send.disabled = true;
   selection = undefined;
   attendee = undefined;
-  slot = undefined;
+  calendar = newCalendar();
   card = undefined;
   intent = newIntent();
   renderCard();

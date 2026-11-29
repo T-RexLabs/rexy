@@ -97,6 +97,11 @@ pub enum Effect {
         person: String,
         slot: String,
     },
+    BookEvent {
+        person: String,
+        slots: Vec<String>,
+        time_zone: String,
+    },
     Respond {
         invite: String,
         revision: u32,
@@ -112,6 +117,7 @@ impl Effect {
     pub fn capability(&self) -> &'static str {
         match self {
             Self::Book { .. } => "calendar.book",
+            Self::BookEvent { .. } => "calendar.book_event",
             Self::Respond { .. } => "calendar.respond",
             Self::Notify { .. } => "notification.deliver",
         }
@@ -142,6 +148,7 @@ pub enum Query {
     },
     Availability {
         person: Option<String>,
+        week: Option<String>,
     },
     Invites {
         ids: Vec<String>,

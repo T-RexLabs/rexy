@@ -328,6 +328,7 @@ fn observed_effect(
     )?;
     let target = match &input.effect {
         Effect::Book { slot, .. } => slot.as_str(),
+        Effect::BookEvent { .. } => "calendar",
         Effect::Respond { invite, .. } => invite.as_str(),
         Effect::Notify { destination, .. } => destination.as_str(),
     };
@@ -376,7 +377,9 @@ fn reconcile(sources: &Sources, input: &Apply) -> std::result::Result<Proof, Sou
 
 fn match_proof(proof: Proof, input: &Apply) -> std::result::Result<Proof, SourceError> {
     let correct_target = match &input.effect {
-        Effect::Book { .. } => !proof.target.is_empty() && proof.revision == "1",
+        Effect::Book { .. } | Effect::BookEvent { .. } => {
+            !proof.target.is_empty() && proof.revision == "1"
+        }
         Effect::Respond {
             invite, revision, ..
         } => {

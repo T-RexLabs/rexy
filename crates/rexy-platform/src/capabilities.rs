@@ -1,9 +1,8 @@
 use crate::{
+    calendar::{self, CalendarContext, Meeting},
     data::{Investigation, Notification, Plan, Policy},
     decision::{Decider, Prediction},
-    sources::{
-        Effect, Event, Invite, Person, Presentation, Query, Rsvp, Scope, Signal, Slot, Sources,
-    },
+    sources::{Effect, Event, Invite, Person, Presentation, Query, Rsvp, Scope, Signal, Sources},
     Result,
 };
 use serde::{Deserialize, Serialize};
@@ -18,16 +17,13 @@ pub struct Draft {
     pub capability: Option<String>,
     #[serde(default)]
     pub refine: bool,
+    pub calendar: Option<CalendarContext>,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Card {
-    Meeting {
-        people: Vec<Person>,
-        attendee: Option<Person>,
-        slots: Vec<Slot>,
-    },
+    Meeting(Box<Meeting>),
     Presentations {
         documents: Vec<Presentation>,
         sender: Option<Person>,
@@ -42,15 +38,21 @@ pub struct DraftCapability {
     pub id: &'static str,
     pub description: &'static str,
     matches: fn(&str) -> bool,
-    prepare: fn(&Draft, &str, &Sources) -> Result<Card>,
+    prepare: fn(&Draft, &str, &Sources, Option<&Decider>) -> Result<Card>,
 }
 
 pub const DRAFTS: &[DraftCapability] = &[
     DraftCapability {
         id: "calendar.availability",
         description: "Find a person and available dates for a meeting.",
-        matches: |text| word(text, "meeting"),
-        prepare: meeting,
+        matches: |text| {
+            ["meeting", "lunch", "lunchtime", "appointment", "offsite"]
+                .iter()
+                .any(|kind| word(text, kind))
+                || (word(text, "event") && (word(text, "book") || word(text, "schedule")))
+                || (word(text, "time") && word(text, "with") && word(text, "find"))
+        },
+        prepare: calendar::meeting,
     },
     DraftCapability {
         id: "telemetry.investigate",
@@ -92,23 +94,23 @@ pub fn route_draft(
     let explicit = DRAFTS
         .iter()
         .find(|entry| draft.capability.as_deref() == Some(entry.id));
-    let prediction = if explicit.is_some() || !draft.refine || text.trim().is_empty() {
+    let calendar_only = eligible.len() == 1 && eligible[0].id == "calendar.availability";
+    let refinement = decider.filter(|provider| draft.refine && provider.accepts_drafts());
+    let prediction = if explicit.is_some() || calendar_only || text.trim().is_empty() {
         None
     } else {
-        decider
-            .filter(|provider| provider.accepts_drafts())
-            .map(|provider| {
-                let mut choices: Vec<_> = DRAFTS
-                    .iter()
-                    .map(|entry| (entry.id, entry.description))
-                    .collect();
-                choices.push(("other", "The draft has no clear connected capability yet."));
-                provider.predict(
-                    &draft.text,
-                    "Choose the capability that would best help with this unfinished draft.",
-                    &choices,
-                )
-            })
+        refinement.map(|provider| {
+            let mut choices: Vec<_> = DRAFTS
+                .iter()
+                .map(|entry| (entry.id, entry.description))
+                .collect();
+            choices.push(("other", "The draft has no clear connected capability yet."));
+            provider.predict(
+                &draft.text,
+                "Choose the capability that would best help with this unfinished draft.",
+                &choices,
+            )
+        })
     };
     let preferred = eligible
         .iter()
@@ -123,7 +125,7 @@ pub fn route_draft(
         .or(model)
         .or_else(|| eligible.first().copied());
     let card = chosen
-        .map(|entry| (entry.prepare)(draft, &text, sources))
+        .map(|entry| (entry.prepare)(draft, &text, sources, refinement))
         .transpose()?;
     Ok(DraftRoute {
         candidates: eligible.iter().map(|entry| entry.id).collect(),
@@ -144,32 +146,7 @@ fn suffix<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
     (!value.is_empty()).then_some(value)
 }
 
-fn meeting(draft: &Draft, text: &str, sources: &Sources) -> Result<Card> {
-    let people: Vec<Person> = suffix(text, " with ").map_or_else(
-        || Ok(Vec::new()),
-        |name| {
-            sources.read(&Query::People {
-                name: name.to_owned(),
-            })
-        },
-    )?;
-    let attendee = draft
-        .attendee
-        .as_deref()
-        .and_then(|id| people.iter().find(|person| person.id == id))
-        .or_else(|| (people.len() == 1).then(|| &people[0]))
-        .cloned();
-    let slots = sources.read(&Query::Availability {
-        person: attendee.as_ref().map(|person| person.id.clone()),
-    })?;
-    Ok(Card::Meeting {
-        people,
-        attendee,
-        slots,
-    })
-}
-
-fn documents(_draft: &Draft, text: &str, sources: &Sources) -> Result<Card> {
+fn documents(_draft: &Draft, text: &str, sources: &Sources, _: Option<&Decider>) -> Result<Card> {
     let sender_query = suffix(text, " sent by ")
         .or_else(|| suffix(text, " from "))
         .or_else(|| suffix(text, " sent by"))
@@ -192,7 +169,7 @@ fn documents(_draft: &Draft, text: &str, sources: &Sources) -> Result<Card> {
     Ok(Card::Presentations { documents, sender })
 }
 
-fn telemetry(_draft: &Draft, text: &str, sources: &Sources) -> Result<Card> {
+fn telemetry(_draft: &Draft, text: &str, sources: &Sources, _: Option<&Decider>) -> Result<Card> {
     let environment = ["production", "staging"]
         .into_iter()
         .find(|value| word(text, value));

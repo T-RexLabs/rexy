@@ -7,6 +7,7 @@ default-run = "rexy-platform"
 
 [dependencies]
 axum = { version = "=0.8.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.5.28", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 futures-util = { version = "0.3", default-features = false }
 fake = "=5.1.0"

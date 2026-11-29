@@ -1,4 +1,5 @@
 //! Exercise the offline platform over real loopback HTTP.
+use chrono::{Datelike as _, Days, Local, Weekday};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
@@ -181,7 +182,10 @@ fn meeting_opens_while_typing_and_only_explicit_booking_reserves_a_slot() -> Res
     let server = fixture.start()?;
     let preview = server.draft("meeting", 1, "I want to book a meeting", None)?;
     assert_eq!(preview["card"]["type"], "meeting");
-    assert_eq!(preview["card"]["slots"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        preview["card"]["week"]["days"].as_array().map(Vec::len),
+        Some(7)
+    );
     let preview = server.draft("meeting", 2, "I want to book a meeting with Jan", None)?;
     assert_eq!(preview["card"]["people"].as_array().map(Vec::len), Some(2));
     assert!(preview["card"]["attendee"].is_null());
@@ -192,7 +196,10 @@ fn meeting_opens_while_typing_and_only_explicit_booking_reserves_a_slot() -> Res
         Some("jan-core"),
     )?;
     assert_eq!(preview["card"]["attendee"]["name"], "Jan Lind");
-    assert_eq!(preview["card"]["slots"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        preview["card"]["week"]["days"].as_array().map(Vec::len),
+        Some(7)
+    );
     assert_eq!(server.get("/activity")?, json!([]));
 
     fixture.fault("mon-0930", "lose_ack")?;
@@ -216,6 +223,105 @@ fn meeting_opens_while_typing_and_only_explicit_booking_reserves_a_slot() -> Res
         server.get(&format!("/activity/{}", job(&receipt)?))?,
         committed
     );
+    Ok(())
+}
+
+#[test]
+fn drafts_resolve_relative_dates_and_suggest_available_lunch_times() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let today = Local::now().date_naive();
+    let offset = Weekday::Thu.days_since(today.weekday());
+    let thursday = today + Days::new(if offset == 0 { 7 } else { u64::from(offset) });
+    let read = |revision, text, attendee| {
+        server.send(
+            "POST",
+            "/draft",
+            &json!({"id":"dates","revision":revision,"text":text,"attendee":attendee,
+                "calendar":{"today":today.to_string(),"time_zone":"Europe/Stockholm"}
+            }),
+            200,
+        )
+    };
+    let preview = read(1, "I want to book a meeting with Jan next thursday", None)?;
+    assert_eq!(
+        preview["card"]["week"]["requested_day"],
+        thursday.to_string()
+    );
+    assert_eq!(preview["card"]["week"]["time_zone"], "Europe/Stockholm");
+    assert_eq!(preview["card"]["name"], "jan");
+    assert_eq!(preview["card"]["people"].as_array().map(Vec::len), Some(2));
+    assert!(preview["card"]["attendee"].is_null());
+
+    let preview = read(2, "book lunch with jan next week", Some("jan-design"))?;
+    let next_monday =
+        today - Days::new(u64::from(today.weekday().num_days_from_monday())) + Days::new(7);
+    assert_eq!(preview["card"]["week"]["start"], next_monday.to_string());
+    assert_eq!(preview["card"]["attendee"]["name"], "Jan Berg");
+    assert_eq!(preview["card"]["time_hint"]["period"], "lunch");
+    let thursday = &preview["card"]["week"]["days"][3];
+    let times = thursday["suggested_times"]
+        .as_array()
+        .ok_or("Missing recommended times")?;
+    let times: Vec<_> = times
+        .iter()
+        .filter_map(|slot| slot["time"].as_str())
+        .collect();
+    assert_eq!(times, ["11:30", "12:30", "13:00"]);
+    assert_eq!(server.get("/activity")?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn multi_day_booking_is_one_confirmed_event_and_rejects_partial_writes() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let preview = server.draft(
+        "span",
+        1,
+        "book an all-day event with Jan Lind next week",
+        None,
+    )?;
+    let options = &preview["card"]["week"]["days"];
+    let tue = options[1]["all_day"]
+        .as_str()
+        .ok_or("Tuesday unavailable")?;
+    let thu = options[3]["all_day"]
+        .as_str()
+        .ok_or("Thursday unavailable")?;
+    let fri = options[4]["all_day"].as_str().ok_or("Friday unavailable")?;
+    let book = |id, slots| {
+        server.send(
+            "POST",
+            "/book",
+            &json!({"id":id,"person":"jan-core","slots":slots,"time_zone":"Europe/Stockholm"}),
+            202,
+        )
+    };
+    let first = book("two-days", [thu, fri])?;
+    let first = server.wait(job(&first)?, "completed")?;
+    let proof = &first["proofs"][0];
+    assert_eq!(first["proofs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(proof["effect"]["slots"], json!([thu, fri]));
+    assert_eq!(proof["effect"]["time_zone"], "Europe/Stockholm");
+    let repeat = book("two-days", [fri, thu])?;
+    assert_eq!(job(&first)?, job(&repeat)?);
+
+    let second = book("stale-span", [tue, thu])?;
+    let second = server.wait(job(&second)?, "failed")?;
+    assert_eq!(second["proofs"], json!([]));
+    let db = Connection::open(fixture.directory.join("connected-sources.sqlite"))?;
+    let writes: i64 = db.query_row("SELECT count(*) FROM slots", [], |row| row.get(0))?;
+    assert_eq!(writes, 2);
+    let still_free = server.draft(
+        "span",
+        2,
+        "book an all-day event with Jan Lind next week",
+        None,
+    )?;
+    assert_eq!(still_free["card"]["week"]["days"][1]["all_day"], tue);
+    assert!(still_free["card"]["week"]["days"][3]["all_day"].is_null());
+    assert_eq!(still_free["card"]["week"]["days"][3]["times"], json!([]));
     Ok(())
 }
 

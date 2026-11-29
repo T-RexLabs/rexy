@@ -20,6 +20,10 @@ Open the URL in the terminal. The default address is `http://127.0.0.1:8787`. No
 | Run **Recovered staging latency** and **Sustained staging latency** under **Scenarios** | The first alert records recovery. The second offers an investigation, or starts Rexy if enabled in Settings. Activity shows the outcome. Select the mock channel in Settings to also demonstrate delivery and proof. |
 | Type “I’m looking for a presentation” and then “ sent by Mark” | Results appear in recent activity order and filter to presentations shared by Mark. |
 
+The calendar shows one week at a time. Select more than one date to book an event over several days. Choose a time for each date or turn on **All day**. Rexy checks all selected dates before it books the event.
+
+In a draft, `next Thursday` means the next Thursday after today. `Next week` starts on Monday. `Lunch` shows available times from 11:30 through 13:00. Use **Show all times** to see the rest of the calendar. If you enable remote draft refinement, Decisions can suggest an ambiguous date using the whole draft, today's local date, the time zone, and available calendar options.
+
 The JSON event and scheduling APIs use machine credentials in `connected-credentials.json` within the private state directory. Keep the host on loopback. The start page uses the local operator identity and accepts writes only from the same origin.
 
 To clear the seeded state, stop the dev server and run `cargo run --locked -p rexy-platform -- reset`. Use `--state PATH` before `reset` if you chose another state directory. Reset removes the connected dev databases and credentials and recognizes the former note prototype's state. Use a separate state directory for this platform and the standalone Rexy harness.

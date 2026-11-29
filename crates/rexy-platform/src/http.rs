@@ -333,7 +333,41 @@ async fn chat(
 struct Booking {
     id: String,
     person: String,
-    slot: String,
+    slot: Option<String>,
+    slots: Option<Vec<String>>,
+    time_zone: Option<String>,
+}
+
+impl Booking {
+    fn effect(self) -> Api<(String, Effect)> {
+        if !key(&self.id) || !key(&self.person) {
+            return Err(INVALID);
+        }
+        let effect = match (self.slot, self.slots, self.time_zone) {
+            (Some(slot), None, None) if key(&slot) => Effect::Book {
+                person: self.person,
+                slot,
+            },
+            (None, Some(mut slots), Some(time_zone))
+                if !slots.is_empty()
+                    && slots.len() <= crate::calendar::MAX_DAYS
+                    && slots.iter().all(|slot| key(slot))
+                    && crate::calendar::valid_zone(&time_zone) =>
+            {
+                slots.sort_unstable();
+                if slots.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return Err(INVALID);
+                }
+                Effect::BookEvent {
+                    person: self.person,
+                    slots,
+                    time_zone,
+                }
+            }
+            _ => return Err(INVALID),
+        };
+        Ok((self.id, effect))
+    }
 }
 
 async fn book(
@@ -342,23 +376,19 @@ async fn book(
     Json(input): Json<Booking>,
 ) -> Api<(StatusCode, Json<Job>)> {
     local_write(&headers)?;
-    if !key(&input.id) || !key(&input.person) || !key(&input.slot) {
-        return Err(INVALID);
-    }
+    let (id, effect) = input.effect()?;
     let db = app.db()?;
     let mut plan = Plan::new(
         "confirmed",
         &data::policy(&db)?,
-        "Book the selected attendee and time.",
+        "Book the selected dates and times.",
     )?;
-    plan.effects.push(Effect::Book {
-        person: input.person,
-        slot: input.slot,
-    });
+    let capability = effect.capability();
+    plan.effects.push(effect);
     let job = data::enqueue(
         &db,
-        &format!("booking-{}", input.id),
-        "calendar.book",
+        &format!("booking-{id}"),
+        capability,
         "Meeting booking",
         Input::Plan(&plan),
     )?;

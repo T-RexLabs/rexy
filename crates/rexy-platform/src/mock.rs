@@ -1,4 +1,5 @@
 use crate::{
+    calendar::{self, MAX_DAYS},
     sources::{
         Apply, Delivery, Effect, Event, Invite, Person, Presentation, Proof, Query, Scenario,
         Scope, Signal, Slot,
@@ -13,6 +14,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use chrono::{Datelike as _, Days, NaiveDate, Weekday};
 use fake::{
     faker::name::en::Name,
     rand::{rngs::StdRng, SeedableRng},
@@ -105,14 +107,20 @@ impl Mock {
                     .collect::<Vec<_>>();
                 Ok(json!(matches))
             }
-            Query::Availability { person } => {
+            Query::Availability { person, week } => {
                 if person
                     .as_ref()
                     .is_some_and(|id| !self.people.iter().any(|p| &p.id == id))
                 {
                     return Err("Unknown attendee".into());
                 }
-                Ok(json!(availability(&db, person.as_deref())?))
+                let slots = if let Some(week) = week {
+                    let start = calendar::date(&week).ok_or("Invalid week date")?;
+                    week_availability(&db, person.as_deref(), start)?
+                } else {
+                    availability(&db, person.as_deref())?
+                };
+                Ok(json!(slots))
             }
             Query::Invites { ids } => Ok(json!(ids
                 .iter()
@@ -200,22 +208,14 @@ fn presentations(seed: u64) -> Vec<Presentation> {
 
 fn availability(db: &Connection, person: Option<&str>) -> Result<Vec<Slot>> {
     let mut slots = Vec::new();
+    let booked = reserved(db)?;
     for (id, date, time) in [
         ("mon-0930", "2026-11-30", "09:30"),
         ("mon-1100", "2026-11-30", "11:00"),
         ("tue-1400", "2026-12-01", "14:00"),
     ] {
-        if (person == Some("jan-design") && id == "mon-0930")
-            || (person == Some("jan-core") && id == "mon-1100")
-        {
-            continue;
-        }
-        let taken: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM slots WHERE id=?1)",
-            [id],
-            |row| row.get(0),
-        )?;
-        if !taken {
+        let (day, code) = slot_date_and_time(id).ok_or("Unknown time")?;
+        if free(day, code, person, &booked) {
             slots.push(Slot {
                 id: id.to_owned(),
                 date: date.to_owned(),
@@ -224,6 +224,107 @@ fn availability(db: &Connection, person: Option<&str>) -> Result<Vec<Slot>> {
         }
     }
     Ok(slots)
+}
+
+const TIMES: &[(&str, &str)] = &[
+    ("0930", "09:30"),
+    ("1100", "11:00"),
+    ("1130", "11:30"),
+    ("1200", "12:00"),
+    ("1230", "12:30"),
+    ("1300", "13:00"),
+    ("1400", "14:00"),
+    ("1530", "15:30"),
+];
+
+fn slot_date_and_time(id: &str) -> Option<(NaiveDate, &str)> {
+    match id {
+        "mon-0930" => return Some((calendar::date("2026-11-30")?, "0930")),
+        "mon-1100" => return Some((calendar::date("2026-11-30")?, "1100")),
+        "tue-1400" => return Some((calendar::date("2026-12-01")?, "1400")),
+        _ => {}
+    }
+    let (date, time) = id.split_at_checked(11)?;
+    let date = calendar::date(date.strip_suffix('-')?)?;
+    (time == "all-day" || TIMES.iter().any(|(code, _)| *code == time)).then_some((date, time))
+}
+
+fn reserved(db: &Connection) -> Result<Vec<(NaiveDate, String)>> {
+    let mut query = db.prepare("SELECT id FROM slots")?;
+    let rows = query.query_map([], |row| row.get::<_, String>(0))?;
+    let booked = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(booked
+        .iter()
+        .filter_map(|id| slot_date_and_time(id).map(|(date, time)| (date, time.to_owned())))
+        .collect())
+}
+
+fn free(date: NaiveDate, time: &str, person: Option<&str>, booked: &[(NaiveDate, String)]) -> bool {
+    let day = date.weekday();
+    let busy = match (day, person) {
+        (Weekday::Mon, Some("jan-core")) => Some("1100"),
+        (Weekday::Mon, Some("jan-design")) => Some("0930"),
+        (Weekday::Thu, Some("jan-design")) => Some("1200"),
+        (Weekday::Wed, _) => Some("1230"),
+        _ => None,
+    };
+    if busy.is_some_and(|busy| time == "all-day" || time == busy) {
+        return false;
+    }
+    if time != "all-day" && matches!(day, Weekday::Sat | Weekday::Sun) {
+        return false;
+    }
+    !booked.iter().any(|(reserved, period)| {
+        *reserved == date && (time == "all-day" || period == "all-day" || period == time)
+    })
+}
+
+fn week_availability(db: &Connection, person: Option<&str>, start: NaiveDate) -> Result<Vec<Slot>> {
+    let booked = reserved(db)?;
+    let mut slots = Vec::new();
+    for offset in 0..7 {
+        let day = start + Days::new(offset);
+        for &(code, time) in TIMES.iter().chain([&("all-day", "all-day")]) {
+            if free(day, code, person, &booked) {
+                slots.push(Slot {
+                    id: format!("{day}-{code}"),
+                    date: day.to_string(),
+                    time: time.to_owned(),
+                });
+            }
+        }
+    }
+    Ok(slots)
+}
+
+fn reserve_event(db: &Connection, person: &str, slots: &[String], action: &str) -> Result<()> {
+    if slots.is_empty() || slots.len() > MAX_DAYS {
+        return Err("Invalid number of dates".into());
+    }
+    let booked = reserved(db)?;
+    let mut days = std::collections::BTreeSet::new();
+    for slot in slots {
+        let (date, time) = slot_date_and_time(slot).ok_or("Unknown time")?;
+        if !days.insert(date) || !free(date, time, Some(person), &booked) {
+            return Err("A selected day or time is no longer available".into());
+        }
+    }
+    for slot in slots {
+        db.execute(
+            "INSERT INTO slots(id,person,action) VALUES (?1,?2,?3)",
+            params![slot, person, action],
+        )?;
+    }
+    Ok(())
+}
+
+fn reserved_by(db: &Connection, person: &str, id: &str, slots: &[String]) -> Result<bool> {
+    let mut statement =
+        db.prepare("SELECT id FROM slots WHERE person=?1 AND action=?2 ORDER BY id")?;
+    let actual = statement
+        .query_map(params![person, id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(actual == slots && !actual.is_empty())
 }
 
 fn invite(db: &Connection, id: &str) -> Option<Invite> {
@@ -322,6 +423,7 @@ async fn apply(
 ) -> std::result::Result<Json<Proof>, StatusCode> {
     let target = match &input.effect {
         Effect::Book { slot, .. } => slot.as_str(),
+        Effect::BookEvent { slots, .. } => slots.first().map_or("calendar", String::as_str),
         Effect::Respond { invite, .. } => invite.as_str(),
         Effect::Notify { destination, .. } => destination.as_str(),
     };
@@ -394,6 +496,27 @@ impl Mock {
                     format!("meeting-{}-{}", self.seed, input.id),
                     "1".to_owned(),
                     "Invitation booked".to_owned(),
+                )
+            }
+            Effect::BookEvent {
+                person,
+                slots,
+                time_zone,
+            } => {
+                if !self.people.iter().any(|item| &item.id == person)
+                    || !calendar::valid_zone(time_zone)
+                {
+                    return Err("Attendee or calendar time zone unavailable".into());
+                }
+                reserve_event(db, person, slots, &input.id)?;
+                (
+                    format!("meeting-{}-{}", self.seed, input.id),
+                    "1".to_owned(),
+                    format!(
+                        "Invitation booked for {} {}",
+                        slots.len(),
+                        if slots.len() == 1 { "day" } else { "days" }
+                    ),
                 )
             }
             Effect::Respond {
@@ -474,6 +597,7 @@ impl Mock {
                 "SELECT EXISTS(SELECT 1 FROM slots WHERE id=?1 AND person=?2 AND action=?3)",
                 params![slot,person,id],|row| row.get(0)
             )?,
+            Effect::BookEvent {person,slots,..} => reserved_by(&db,person,id,slots)?,
             Effect::Respond {invite,revision,response} => db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM invite_responses WHERE id=?1 AND revision=?2 AND response=?3)",
                 params![invite,revision+1,serde_json::to_string(response)?],|row| row.get(0)
