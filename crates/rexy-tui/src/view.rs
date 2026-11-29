@@ -1651,6 +1651,7 @@ fn current_work(app: &App) -> Cow<'_, str> {
         {
             "Running approved command".into()
         }
+        Phase::Ready if app.edits.pending() => "Edit staged · Press F3 to review and apply".into(),
         Phase::Ready if app.improvement_suggestion.is_some() => {
             "Improvement suggested · F6 Review".into()
         }
@@ -2679,6 +2680,7 @@ mod tests {
     #[test]
     fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
         let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
         app.edits.update(vec![rexy_protocol::EditSummary {
             id: 5,
             path: "sample.txt".into(),
@@ -2686,6 +2688,7 @@ mod tests {
             state: rexy_protocol::EditState::Pending,
             detail: None,
         }]);
+        assert!(screen(&app, 64, 16)?.contains("Edit staged · Press F3 to review and apply"));
         app.edits.open();
         app.edits.key(crossterm::event::KeyCode::Enter);
         assert!(!screen(&app, 44, 15)?.contains("A Apply"));

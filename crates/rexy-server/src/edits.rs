@@ -339,7 +339,11 @@ impl TurnTool for Propose {
 }
 
 fn pending(id: i64) -> Outcome {
-    Outcome::Succeeded(json!({ "edit_id": id, "approval_required": true }))
+    Outcome::Succeeded(json!({
+        "edit_id": id,
+        "approval_required": true,
+        "review_instructions": "Press F3, select the edit, press Enter to open the diff, then A to apply."
+    }))
 }
 
 #[cfg(test)]

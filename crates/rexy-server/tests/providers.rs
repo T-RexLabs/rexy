@@ -1102,9 +1102,10 @@ fn serve_targeted_edit(listener: &TcpListener, legacy_replacement: &str) -> Resu
         }}]}),
     )?;
     let (connection, _, body) = read_provider_request(listener)?;
-    assert!(model_projection(&body)?
-        .to_string()
-        .contains("approval_required"));
+    let projection = model_projection(&body)?.to_string();
+    assert!(projection.contains("approval_required"));
+    assert!(projection
+        .contains("Press F3, select the edit, press Enter to open the diff, then A to apply."));
     reply(
         connection,
         json!({"finish":"reply","text":"The paragraph change is ready to review."}),
