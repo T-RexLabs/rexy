@@ -114,7 +114,8 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Alt+Enter | Insert a line break. |
 | Up or Down | Move between lines in a multiline prompt. |
 | Ctrl+W | Delete the previous word in the active text field. |
-| Ctrl+Z | Undo the last edit in the composer or queued-prompt editor. |
+| Ctrl+_ | Undo the last edit in the composer or queued-prompt editor. |
+| Ctrl+Z | Suspend Rexy on Unix. Run `fg` in the shell to resume. |
 | Page Up, Page Down, or mouse wheel | Scroll the transcript. Ctrl+End returns to the latest reply. |
 | Alt+Up or Alt+Down | Jump to the previous or next user prompt. |
 | Ctrl+End | Return to the latest turn. |
@@ -151,7 +152,7 @@ Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter 
 
 Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider. Select a prompt or reply and press Enter to jump to it.
 
-When a reply is in progress, Enter queues the next prompt. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+Z restores any draft you had there before.
+When a reply is in progress, Enter queues the next prompt. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+_ restores any draft you had there before.
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 

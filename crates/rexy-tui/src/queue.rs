@@ -86,7 +86,9 @@ impl Queue {
             return Action::None;
         };
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if key.code == KeyCode::Char('z') && key.modifiers == KeyModifiers::CONTROL {
+            if matches!(key.code, KeyCode::Char('_' | '/'))
+                && (key.modifiers - KeyModifiers::SHIFT) == KeyModifiers::CONTROL
+            {
                 editor.undo();
             }
             return Action::None;

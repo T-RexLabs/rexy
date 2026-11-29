@@ -1231,6 +1231,7 @@ dependencies = [
  "ratatui",
  "rexy-lua",
  "rexy-protocol",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",

@@ -192,15 +192,19 @@ fn run(args: &Args) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("Run Rexy in an interactive terminal."));
     }
-    let screen = Screen::enter()?;
+    let mut screen = Screen::enter()?;
     let mut terminal = DefaultTerminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
-    let result = run_client(&mut terminal, args.clone());
+    let result = run_client(&mut terminal, &mut screen, args.clone());
     drop(terminal);
     drop(screen);
     result
 }
 
-fn run_client(terminal: &mut DefaultTerminal, mut args: Args) -> io::Result<()> {
+fn run_client(
+    terminal: &mut DefaultTerminal,
+    screen: &mut Screen,
+    mut args: Args,
+) -> io::Result<()> {
     loop {
         let mut connection = if let Some(path) = &args.attach {
             Connection::attach(path)?
@@ -219,10 +223,16 @@ fn run_client(terminal: &mut DefaultTerminal, mut args: Args) -> io::Result<()> 
             app.mode = ConnectionMode::Offline;
         }
         App::initialize(&connection)?;
-        let outcome = interact(terminal, &mut app, &mut connection, &args)?;
+        let outcome = interact(terminal, screen, &mut app, &mut connection, &args)?;
         connection.close();
         let Some(issue) = outcome else { return Ok(()) };
-        match setup::run(terminal, &args.server_path()?, &args.workspace, issue)? {
+        match setup::run(
+            terminal,
+            screen,
+            &args.server_path()?,
+            &args.workspace,
+            issue,
+        )? {
             setup::Choice::Quit => return Ok(()),
             setup::Choice::Retry => {}
             setup::Choice::Offline => {
@@ -235,37 +245,101 @@ fn run_client(terminal: &mut DefaultTerminal, mut args: Args) -> io::Result<()> 
     }
 }
 
-struct Screen;
+struct Screen {
+    active: bool,
+}
 
 impl Screen {
     fn enter() -> io::Result<Self> {
+        let mut screen = Self { active: false };
+        screen.activate()?;
+        Ok(screen)
+    }
+
+    fn activate(&mut self) -> io::Result<()> {
         terminal::enable_raw_mode()?;
-        let screen = Self;
+        self.active = true;
         execute!(
             io::stdout(),
             EnterAlternateScreen,
             EnableBracketedPaste,
             EnableMouseCapture
-        )?;
-        Ok(screen)
+        )
     }
-}
 
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let _ = execute!(
+    fn restore(&mut self) -> io::Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        let screen = execute!(
             io::stdout(),
             DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             crossterm::cursor::Show
         );
-        let _ = terminal::disable_raw_mode();
+        let mode = terminal::disable_raw_mode();
+        self.active = screen.is_err() || mode.is_err();
+        screen.and(mode)
+    }
+
+    fn read(&mut self, terminal: &mut DefaultTerminal) -> io::Result<Option<Event>> {
+        debug_assert!(self.active);
+        #[cfg(not(unix))]
+        let _ = terminal;
+        let mut event = event::read()?;
+        if let Event::Key(key) = &mut event {
+            if key.modifiers == event::KeyModifiers::CONTROL {
+                match key.code {
+                    event::KeyCode::Char('z') => {
+                        #[cfg(unix)]
+                        if key.kind == event::KeyEventKind::Press {
+                            self.suspend(terminal)?;
+                        }
+                        return Ok(None);
+                    }
+                    // Crossterm decodes the legacy Ctrl+_ byte (0x1f) as Ctrl+7.
+                    event::KeyCode::Char('7') => key.code = event::KeyCode::Char('_'),
+                    _ => {}
+                }
+            }
+        }
+        Ok(Some(event))
+    }
+
+    #[cfg(unix)]
+    fn suspend(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        use rustix::{
+            process::{getpgrp, kill_process_group, Signal},
+            termios::tcgetpgrp,
+        };
+
+        let group = getpgrp();
+        if tcgetpgrp(io::stdin()).ok() != Some(group) {
+            return Ok(());
+        }
+        self.restore()?;
+        // Stop the shell job, including wrappers such as make that are waiting
+        // for Rexy. The call returns when the shell continues the job.
+        kill_process_group(group, Signal::TSTP)?;
+        while tcgetpgrp(io::stdin())? != group {
+            // A background continue must leave the terminal with the shell.
+            kill_process_group(group, Signal::TTIN)?;
+        }
+        self.activate()?;
+        terminal.clear()
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.restore();
     }
 }
 
 fn interact(
     terminal: &mut DefaultTerminal,
+    screen: &mut Screen,
     app: &mut App,
     connection: &mut Connection,
     args: &Args,
@@ -360,8 +434,10 @@ fn interact(
         let until_draw = next_draw.saturating_duration_since(Instant::now());
         if event::poll(wait.min(until_draw))? {
             next_draw = Instant::now();
-            if terminal_input(event::read()?, app, connection)? {
-                return Ok(None);
+            if let Some(input) = screen.read(terminal)? {
+                if terminal_input(input, app, connection)? {
+                    return Ok(None);
+                }
             }
         }
     }

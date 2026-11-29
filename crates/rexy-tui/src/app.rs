@@ -2004,7 +2004,7 @@ impl App {
             KeyCode::Char('g') => self.show_queue(connection)?,
             KeyCode::End => self.follow_latest(),
             KeyCode::Char('n') => self.new_session(connection)?,
-            KeyCode::Char('z') if !self.sending_prompt() => {
+            KeyCode::Char('_' | '/') if !self.sending_prompt() => {
                 self.composer.undo();
                 self.refresh_slash();
             }

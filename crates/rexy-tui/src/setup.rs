@@ -106,6 +106,7 @@ enum Action {
 
 pub(crate) fn run(
     terminal: &mut DefaultTerminal,
+    screen: &mut crate::Screen,
     server: &Path,
     workspace: &Path,
     issue: RemoteError,
@@ -128,7 +129,10 @@ pub(crate) fn run(
         }
         terminal.draw(|frame| setup.draw(frame))?;
         if event::poll(Duration::from_millis(40))? {
-            let action = setup.input(event::read()?);
+            let Some(input) = screen.read(terminal)? else {
+                continue;
+            };
+            let action = setup.input(input);
             match action {
                 Action::None => {}
                 Action::Choose(choice) => return Ok(choice),
