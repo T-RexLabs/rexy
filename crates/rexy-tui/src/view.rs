@@ -1,8 +1,10 @@
 use crate::{
     actions::{self, Palette},
+    activity::{Detail, Tone},
     app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase, Picker},
     composer::{Composer, WrapLayout},
     models::Picker as ModelPicker,
+    theme::ActivityColors,
     ui::{ModelAlignment, Panel, Placement, Ui, UserAlignment},
 };
 use chrono::{DateTime, Local, NaiveDate};
@@ -31,7 +33,6 @@ const PROMPT_BG: Color = Color::Rgb(28, 37, 44);
 const USER_BG: Color = Color::Rgb(32, 40, 49);
 const SURFACE_TEXT: Color = Color::Rgb(227, 232, 240);
 const SURFACE_MUTED: Color = Color::Rgb(168, 177, 190);
-const MESSAGE_DETAILS: Color = Color::Rgb(132, 145, 159);
 const INLINE_INSET: u16 = 2;
 const COLUMN_WIDTH: u16 = 176;
 const REPLY_WIDTH: u16 = 132;
@@ -122,7 +123,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         render_activity(
             frame,
             &activity,
-            &app.phase,
+            phase_style(&app.phase, &app.ui.theme.activity),
             activity_area,
             activity_padding,
         );
@@ -198,7 +199,7 @@ fn draw_access_review(
     );
 }
 
-fn render_activity(frame: &mut Frame, label: &str, phase: &Phase, area: Rect, padding: u16) {
+fn render_activity(frame: &mut Frame, label: &str, style: Style, area: Rect, padding: u16) {
     let area = inset_row(area);
     if label.is_empty() || area.is_empty() {
         return;
@@ -209,7 +210,7 @@ fn render_activity(frame: &mut Frame, label: &str, phase: &Phase, area: Rect, pa
         height: 1,
         ..area
     };
-    frame.render_widget(Paragraph::new(label).style(phase_style(phase)), row);
+    frame.render_widget(Paragraph::new(label).style(style), row);
 }
 
 fn modal_rows(app: &App, scene: Rect) -> usize {
@@ -761,7 +762,19 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
                 .iter()
                 .skip(app.activity.detail_offset)
                 .take(shown)
-                .map(|detail| Line::styled(format!("  {}", single_line(detail)), muted())),
+                .enumerate()
+                .map(|(index, detail)| {
+                    let selected = index == 0;
+                    let marker = if selected { "▸" } else { " " };
+                    let text = trim_menu_text(&single_line(&detail.text), width.saturating_sub(4));
+                    let style = activity_style(detail.tone, &app.ui.theme.activity);
+                    let style = if selected {
+                        style.add_modifier(Modifier::BOLD)
+                    } else {
+                        style
+                    };
+                    Line::styled(format!("  {marker} {text}"), style)
+                }),
         );
         if show_range {
             let hint = format!(
@@ -775,6 +788,11 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
     }
     let action = if turns.is_empty() {
         ""
+    } else if details
+        .get(app.activity.detail_offset)
+        .is_some_and(|detail| detail.output.is_some())
+    {
+        "Enter Collapse  O Output"
     } else if expanded.is_some() {
         "Enter Collapse"
     } else {
@@ -1066,7 +1084,12 @@ fn transcript_width(kind: LineKind, area: Rect, max_width: Option<u16>) -> u16 {
     }
 }
 
-fn message_details(metadata: MessageMetadata, today: NaiveDate) -> Option<Line<'static>> {
+fn message_details(
+    metadata: MessageMetadata,
+    today: NaiveDate,
+    tool_count: Option<usize>,
+    color: Color,
+) -> Option<Line<'static>> {
     let mut parts = Vec::new();
     parts.extend(message_time(metadata, today));
     if let Some(generation) = metadata.generation {
@@ -1079,7 +1102,15 @@ fn message_details(metadata: MessageMetadata, today: NaiveDate) -> Option<Line<'
         };
         parts.push(speed);
     }
-    (!parts.is_empty()).then(|| Line::styled(parts.join("  ·  "), Style::new().fg(MESSAGE_DETAILS)))
+    if let Some(total) = tool_count {
+        let label = if total == 1 {
+            "tool call"
+        } else {
+            "tool calls"
+        };
+        parts.push(format!("{total} {label}"));
+    }
+    (!parts.is_empty()).then(|| Line::styled(parts.join("  ·  "), Style::new().fg(color)))
 }
 
 fn message_time(metadata: MessageMetadata, today: NaiveDate) -> Option<String> {
@@ -1107,7 +1138,7 @@ fn tool_rows(text: &str) -> Vec<Line<'static>> {
 
 enum TranscriptEntry<'a> {
     Message(&'a crate::app::Line),
-    Activity(String),
+    Activity(Vec<Detail>),
 }
 
 fn transcript_blocks(
@@ -1143,24 +1174,33 @@ fn transcript_blocks(
             )
         })
         .collect();
-    messages.extend(
-        app.activity
-            .transcript(through)
-            .into_iter()
-            .map(|(anchor, sequence, text)| (anchor, sequence, TranscriptEntry::Activity(text))),
-    );
-    messages.sort_by_key(|(anchor, sequence, _)| (*anchor, *sequence));
+    let turns = app.activity.turns(through);
+    let mut tool_counts = std::collections::BTreeMap::new();
+    for turn in &turns {
+        if let Some(reply) = turn.reply.filter(|_| turn.tool_count() > 0) {
+            tool_counts.insert(reply, turn.tool_count());
+        }
+        let lines = app.activity.transcript(turn);
+        if !lines.is_empty() {
+            messages.push((turn.anchor, turn.id, TranscriptEntry::Activity(lines)));
+        }
+    }
+    // Keep the activity after all user messages delivered for this reply.
+    messages.sort_by_key(|(anchor, sequence, _)| (*anchor, (*sequence).max(*anchor)));
     let blocks = messages.into_iter().map(move |(_, sequence, item)| {
         let (kind, lines) = match item {
             TranscriptEntry::Message(entry) => {
-                let mut lines = if let Some(markdown) = entry.markdown() {
+                let mut lines = if let Some(markdown) = entry.markdown(app.ui.theme.markdown) {
                     markdown.lines(width)
                 } else if matches!(entry.kind, LineKind::Tool) {
                     tool_rows(&entry.text)
                 } else {
                     text_rows(&entry.text)
                 };
-                if let Some(details) = message_details(entry.metadata, today) {
+                let tool_count = tool_counts.get(&sequence).copied();
+                if let Some(details) =
+                    message_details(entry.metadata, today, tool_count, app.ui.theme.metadata)
+                {
                     if matches!(entry.kind, LineKind::Assistant)
                         && !lines.is_empty()
                         && area.height >= 6
@@ -1171,7 +1211,10 @@ fn transcript_blocks(
                 }
                 (entry.kind, lines)
             }
-            TranscriptEntry::Activity(text) => (LineKind::Tool, tool_rows(&text)),
+            TranscriptEntry::Activity(details) => (
+                LineKind::Tool,
+                activity_rows(details, &app.ui.theme.activity),
+            ),
         };
         (sequence, TranscriptBlock::new(lines, kind, area, &app.ui))
     });
@@ -1203,6 +1246,23 @@ fn transcript_blocks(
             )
         });
     blocks.chain(draft).chain(queued)
+}
+
+fn activity_rows(details: Vec<Detail>, colors: &ActivityColors) -> Vec<Line<'static>> {
+    details
+        .into_iter()
+        .enumerate()
+        .map(|(index, detail)| {
+            let prefix = if index == 0 { "└─  " } else { "    " };
+            Line::from(vec![
+                Span::raw(prefix),
+                Span::styled(
+                    single_line(&detail.text),
+                    activity_style(detail.tone, colors),
+                ),
+            ])
+        })
+        .collect()
 }
 
 fn paint_surface(frame: &mut Frame, area: Rect, background: Color, rail: Color, right: bool) {
@@ -1439,7 +1499,7 @@ fn result_view(frame: &mut Frame, result: &crate::app::ResultView, area: Rect) {
 fn feedback(app: &App) -> Option<(&str, Style)> {
     let error = app.error.as_deref().or(app.ui.error.as_deref());
     if let Some(error) = error {
-        return Some((error, Style::new().fg(Color::LightRed)));
+        return Some((error, activity_style(Tone::Error, &app.ui.theme.activity)));
     }
     if let Phase::Stopped(reason) = &app.phase {
         let description = match reason.as_str() {
@@ -1468,7 +1528,10 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
             }
             _ => "Request stopped. Press Ctrl+R to retry.",
         };
-        return Some((description, Style::new().fg(Color::LightRed)));
+        return Some((
+            description,
+            activity_style(Tone::Error, &app.ui.theme.activity),
+        ));
     }
     let edit_notice = if app.activity.notices {
         app.activity.edit_notice.as_deref()
@@ -1768,13 +1831,26 @@ fn muted() -> Style {
     Style::new().fg(MUTED)
 }
 
-fn phase_style(phase: &Phase) -> Style {
-    match phase {
-        Phase::Disconnected | Phase::Stopped(_) => Style::new().fg(Color::LightRed),
-        Phase::Paused | Phase::Pausing => Style::new().fg(Color::Yellow),
-        Phase::Running | Phase::Queued => Style::new().fg(ACCENT),
-        _ => muted(),
-    }
+fn phase_style(phase: &Phase, colors: &ActivityColors) -> Style {
+    let tone = match phase {
+        Phase::Disconnected | Phase::Stopped(_) => Tone::Error,
+        Phase::Paused | Phase::Pausing => Tone::Warning,
+        Phase::Running | Phase::Queued => Tone::Working,
+        _ => Tone::Notice,
+    };
+    activity_style(tone, colors)
+}
+
+fn activity_style(tone: Tone, colors: &ActivityColors) -> Style {
+    let color = match tone {
+        Tone::Working => colors.working,
+        Tone::Success => colors.success,
+        Tone::Warning => colors.warning,
+        Tone::Error => colors.error,
+        Tone::Summary => colors.summary,
+        Tone::Notice => colors.notice,
+    };
+    Style::new().fg(color)
 }
 
 #[cfg(test)]
@@ -1800,6 +1876,80 @@ mod tests {
     }
 
     use std::io;
+
+    #[test]
+    fn configured_colors_reach_saved_replies_drafts_and_tool_results() -> io::Result<()> {
+        use rexy_protocol::{Generation, ToolOutcome};
+
+        let config = tempfile::NamedTempFile::new()?;
+        std::fs::write(
+            config.path(),
+            br"return {
+                theme = {
+                    metadata = '#879bbc',
+                    markdown = { heading = '#ca87f0', strong = '#fbb0a9', inline_code = '#83e4bb' },
+                    activity = { success = '#a9ee71', error = '#ff888a', warning = '214' },
+                },
+            }",
+        )?;
+        let ui = Ui::load(Some(config.path()), true);
+        assert!(ui.error.is_none(), "{:?}", ui.error);
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Running;
+        app.transcript.push(TranscriptLine::message(
+            1,
+            1,
+            LineKind::Assistant,
+            "# Saved heading\n\n**Bold text** and `a command`.".into(),
+            MessageMetadata {
+                at_ms: None,
+                generation: Some(Generation {
+                    output_tokens: 15,
+                    duration_ms: Some(500),
+                }),
+            },
+        ));
+        app.activity
+            .legacy_tool(2, "workspace.read".into(), ToolOutcome::Succeeded);
+        app.activity
+            .legacy_tool(3, "workspace.list".into(), ToolOutcome::Unknown);
+        app.activity
+            .legacy_tool(4, "workspace.search".into(), ToolOutcome::Failed);
+        app.draft = Some(crate::app::Draft::new(
+            "# Draft heading".into(),
+            app.ui.theme.markdown,
+        ));
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let buffer = terminal.backend().buffer();
+        for (label, color) in [
+            ("Saved heading", Color::Rgb(202, 135, 240)),
+            ("Draft heading", Color::Rgb(202, 135, 240)),
+            ("Bold text", Color::Rgb(251, 176, 169)),
+            ("a command", Color::Rgb(131, 228, 187)),
+            ("15 output tokens", Color::Rgb(135, 155, 188)),
+            ("Read workspace file", Color::Rgb(169, 238, 113)),
+            ("outcome unknown", Color::Indexed(214)),
+            ("failed", Color::Rgb(255, 136, 138)),
+        ] {
+            let cells = buffer
+                .content
+                .windows(label.len())
+                .find(|cells| {
+                    cells
+                        .iter()
+                        .flat_map(|cell| cell.symbol().chars())
+                        .eq(label.chars())
+                })
+                .ok_or_else(|| io::Error::other(format!("Missing text: {label}")))?;
+            assert!(
+                cells.iter().all(|cell| cell.fg == color),
+                "Unexpected color for {label}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn narrow_history_shows_a_match_near_the_end_of_a_long_line() -> io::Result<()> {
@@ -2256,6 +2406,8 @@ mod tests {
                 item: ActivityItem::Tool {
                     name: name.into(),
                     outcome,
+                    call_id: None,
+                    summary: None,
                 },
             })
             .chain([ActivityRecord {
@@ -2268,17 +2420,22 @@ mod tests {
             ActivityPage {
                 work: Some(WorkStep::WaitingForModel),
                 records,
+                tool_calls: Vec::new(),
             },
             0,
             5,
         );
         let display = screen(&app, 88, 22)?;
         assert!(display.contains("Waiting for model"), "{display}");
-        assert!(display.contains("2 file reads"), "{display}");
+        assert_eq!(
+            display.matches("Read workspace file").count(),
+            2,
+            "{display}"
+        );
         assert!(display.contains("Saved 1 workspace memory"), "{display}");
         assert!(display.contains("F3 Review edit"), "{display}");
 
-        app.activity.toggle_turn(1);
+        app.activity.toggle_turn(2);
         let display = screen(&app, 88, 22)?;
         assert_eq!(
             display.matches("Read workspace file").count(),
@@ -2310,6 +2467,139 @@ mod tests {
         app.status = Some("Activity notices off.".into());
         let display = screen(&app, 88, 24)?;
         assert!(display.contains("Provider request failed"), "{display}");
+        Ok(())
+    }
+
+    #[test]
+    fn tool_calls_stay_visible_until_the_reply_and_replay_with_one_count() -> io::Result<()> {
+        use crate::connection::{Connection, Notice};
+        use rexy_protocol::Call;
+        use serde_json::json;
+
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("fixture".into());
+        let server = json!({
+            "version": rexy_protocol::VERSION, "workspace": "/fixture", "model": "Offline",
+            "sandbox": {"backend": "fixture", "unavailable": null}
+        });
+        app.info = Some(serde_json::from_value(server.clone())?);
+        let page = |app: &mut App, after, payload| {
+            app.notice(
+                Notice::Reply(
+                    Call::Events {
+                        session: "fixture".into(),
+                        after,
+                    },
+                    payload,
+                ),
+                &connection,
+            )
+        };
+        let first = json!({
+            "through": 3, "more": false, "paused": false, "commands": [], "edits": [],
+            "events": [
+                {"sequence": 1, "kind": "user", "message_id": "prompt", "text": "Find the marker"},
+                {"sequence": 2, "kind": "started"}
+            ],
+            "activity": {
+                "work": {"step": "tool", "name": "workspace.read"}, "records": [],
+                "tool_calls": [{"sequence": 3, "turn": 1, "id": "a", "name": "workspace.read", "label": "Read notes.txt"}]
+            }
+        });
+        page(&mut app, 0, first.clone())?;
+        assert!(screen(&app, 100, 24)?.contains("Read notes.txt · Result pending"));
+
+        let second = json!({
+            "through": 7, "more": false, "paused": false, "commands": [], "edits": [],
+            "events": [{"sequence": 5, "kind": "user", "message_id": "followup", "text": "Also search"}],
+            "conversation": {"source_through": 5, "replies": [], "waiting": 0, "previews": []},
+            "activity": {
+                "work": {"step": "waiting_for_model"},
+                "tool_calls": [{"sequence": 6, "turn": 5, "id": "b", "name": "workspace.search", "label": "Search for marker in docs"}],
+                "records": [
+                    {"sequence": 4, "turn": 1, "kind": "tool", "name": "workspace.read", "outcome": "succeeded", "call_id": "a", "summary": "Lines 1–3"},
+                    {"sequence": 7, "turn": 5, "kind": "tool", "name": "workspace.search", "outcome": "failed", "call_id": "b", "summary": "Path unavailable"}
+                ]
+            }
+        });
+        page(&mut app, 3, second.clone())?;
+        let live = screen(&app, 100, 24)?;
+        for expected in [
+            "Read notes.txt · Lines 1–3",
+            "Search for marker in docs · Failed: Path unavailable",
+            "Waiting for model",
+        ] {
+            assert!(live.contains(expected), "{live}");
+        }
+        assert_eq!(live.matches("Read notes.txt").count(), 1, "{live}");
+
+        let reply = json!({
+            "through": 9, "more": false, "paused": false, "commands": [], "edits": [],
+            "events": [
+                {"sequence": 8, "at_ms": 1_712_329_620_000_i64, "kind": "assistant", "text": "I found the marker.", "generation": {"output_tokens": 75, "duration_ms": 2500}},
+                {"sequence": 9, "kind": "ended"}
+            ],
+            "activity": {"work": null, "records": []},
+            "conversation": {"source_through": 5, "replies": [[8, 5]], "waiting": 0, "previews": []}
+        });
+        page(&mut app, 7, reply.clone())?;
+        let collapsed = screen(&app, 100, 24)?;
+        assert!(
+            collapsed.contains("1 file read · 1 search · 1 failed · Ctrl+T for details"),
+            "{collapsed}"
+        );
+        assert!(!collapsed.contains("Path unavailable"), "{collapsed}");
+        assert!(collapsed.find("Also search") < collapsed.find("1 file read"));
+        let footer = collapsed
+            .lines()
+            .find(|line| line.contains("75 output tokens"));
+        assert!(
+            footer.is_some_and(|line| line.contains("30.0") && line.contains("2 tool calls")),
+            "{collapsed}"
+        );
+
+        let mut reopened = App::new(None, Ui::default());
+        reopened.session = Some("fixture".into());
+        reopened.info = Some(serde_json::from_value(server)?);
+        page(&mut reopened, 0, first)?;
+        page(&mut reopened, 3, second)?;
+        page(&mut reopened, 7, reply)?;
+        assert_eq!(screen(&reopened, 100, 24)?, collapsed);
+
+        inspect_tool_output(&mut app, &connection, &calls)
+    }
+
+    fn inspect_tool_output(
+        app: &mut App,
+        connection: &crate::connection::Connection,
+        calls: &std::sync::mpsc::Receiver<rexy_protocol::Call>,
+    ) -> io::Result<()> {
+        use crate::{app::Input, connection::Notice};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use rexy_protocol::Call;
+
+        let key = |app: &mut App, code, modifiers| {
+            app.input(Input::Key(KeyEvent::new(code, modifiers)), connection)
+        };
+        key(app, KeyCode::Char('t'), KeyModifiers::CONTROL)?;
+        key(app, KeyCode::Enter, KeyModifiers::NONE)?;
+        let expanded = screen(app, 100, 24)?;
+        assert!(expanded.contains("O Output"), "{expanded}");
+        assert!(
+            expanded.contains("Read notes.txt · Lines 1–3"),
+            "{expanded}"
+        );
+        key(app, KeyCode::Char('o'), KeyModifiers::NONE)?;
+        let request = calls.try_recv().map_err(io::Error::other)?;
+        assert!(matches!(request, Call::ToolOutput { sequence: 4, .. }));
+        app.notice(
+            Notice::Reply(request, serde_json::json!("Recorded file text")),
+            connection,
+        )?;
+        assert!(screen(app, 100, 24)?.contains("Recorded file text"));
+        key(app, KeyCode::Esc, KeyModifiers::NONE)?;
+        assert!(screen(app, 100, 24)?.contains("O Output"));
         Ok(())
     }
 
@@ -2519,7 +2809,7 @@ mod tests {
             .ok_or_else(|| io::Error::other("missing reply details"))?;
         assert!(rows[details - 1].trim().is_empty(), "{display}");
         assert!(rows[details - 2].contains("run();"), "{display}");
-        let today = message_details(metadata, stamp.date_naive())
+        let today = message_details(metadata, stamp.date_naive(), None, app.ui.theme.metadata)
             .ok_or_else(|| io::Error::other("missing metadata"))?;
         assert!(today.to_string().starts_with("16:07  ·"));
         Ok(())
@@ -2538,6 +2828,8 @@ mod tests {
                     }),
                 },
                 today,
+                None,
+                crate::theme::Theme::default().metadata,
             )
             .ok_or_else(|| io::Error::other("missing reply details"))?;
             assert_eq!(
@@ -2602,7 +2894,12 @@ mod tests {
             assert!(rows[start - 1].trim().is_empty(), "{display}");
             assert_eq!(rows[start - 2].trim(), "Working", "{display}");
             assert!(rows[start - 3].trim().is_empty(), "{display}");
-            assert!(rows[start - 4].contains("1 file read"), "{display}");
+            assert!(
+                rows[start.saturating_sub(5)..start - 3]
+                    .iter()
+                    .any(|row| row.contains("Read workspace")),
+                "{display}"
+            );
             assert!(
                 rows[start..]
                     .iter()
@@ -2722,7 +3019,10 @@ mod tests {
     fn renders_the_draft_and_pause_control_on_a_narrow_terminal() -> io::Result<()> {
         let mut app = App::new(None, crate::ui::Ui::default());
         app.phase = Phase::Running;
-        app.draft = Some(crate::app::Draft::new("Draft arrives now.".into()));
+        app.draft = Some(crate::app::Draft::new(
+            "Draft arrives now.".into(),
+            app.ui.theme.markdown,
+        ));
         let display = screen(&app, 24, 8)?;
         assert!(display.contains("Draft arrives now."), "{display}");
         assert!(display.contains("Working"), "{display}");

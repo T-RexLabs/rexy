@@ -234,6 +234,7 @@ impl Server {
                 change,
             } => self.revise_queue(&session, ordinal, revision, &change),
             Call::Events { session, after } => self.events(&session, after),
+            Call::ToolOutput { session, sequence } => self.tool_output(&session, sequence),
             Call::Interrupt { session } => {
                 self.require_owner(&session)?;
                 let accepted = self
@@ -946,6 +947,11 @@ impl Server {
         self.queue(session)
     }
 
+    fn tool_output(&self, session: &str, sequence: i64) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        encode(crate::activity::output(&self.store, session, sequence)?)
+    }
+
     fn events(&self, session: &str, after: i64) -> Result<Value, RemoteError> {
         self.require_owner(session)?;
         if after < 0 {
@@ -972,11 +978,15 @@ impl Server {
         };
         let mut events = Vec::new();
         let mut records = Vec::new();
+        let mut tool_calls = Vec::new();
         for (origin, event) in page {
             let source = origin.as_deref().unwrap_or(session);
             let projected = self.project(source, &event)?;
             let item = projected.as_ref().map(|event| &event.item);
             if origin.is_none() {
+                if event.kind == EventKind::ToolIntent {
+                    tool_calls.extend(crate::activity::dispatch(&self.store, session, &event)?);
+                }
                 if let Some(record) = crate::activity::project(&self.store, session, &event, item)?
                 {
                     records.push(record);
@@ -1011,6 +1021,7 @@ impl Server {
                     crate::activity::current(&self.store, session, draft.is_some())?
                 },
                 records,
+                tool_calls,
             }),
             title: self
                 .store

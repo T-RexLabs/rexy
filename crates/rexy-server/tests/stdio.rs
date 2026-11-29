@@ -387,7 +387,7 @@ fn catalog_names_and_conversation_boundaries_survive_reopen() -> Result<()> {
 }
 
 #[test]
-fn history_reports_current_work_and_replays_activity_by_turn() -> Result<()> {
+fn history_reports_current_work_and_replays_memory_activity() -> Result<()> {
     let root = tempfile::tempdir()?;
     let config = root.path().join("init.lua");
     std::fs::write(&config, "return { memory = { capture = true } }")?;
@@ -397,7 +397,6 @@ fn history_reports_current_work_and_replays_activity_by_turn() -> Result<()> {
     ];
     let mut server = Server::with_options(root.path(), 1000, &options)?;
     server.open("main")?;
-    std::fs::write(root.path().join("project/sample.txt"), "fixture")?;
     server.send("main", "memory", "Remember: Aurora is the migration marker")?;
     server.until("main", 0, |page, _| {
         matches!(
@@ -416,10 +415,7 @@ fn history_reports_current_work_and_replays_activity_by_turn() -> Result<()> {
                 Some(WorkStep::WritingReply)
             )
     })?;
-    let (first_turn, _) = server.until("main", 0, |_, events| ended(events))?;
-
-    server.send("main", "read", ":read sample.txt")?;
-    let (last, _) = server.until("main", first_turn, |_, events| ended(events))?;
+    let (last, _) = server.until("main", 0, |_, events| ended(events))?;
     assert!(server
         .history("main", last)?
         .activity
@@ -448,24 +444,78 @@ fn history_reports_current_work_and_replays_activity_by_turn() -> Result<()> {
         ActivityItem::MemoryContext { count: 1 }
     ));
     assert!(!serde_json::to_string(&memory)?.contains("Aurora"));
+    Ok(())
+}
 
-    let read = server.history("main", first_turn)?;
+#[test]
+fn tool_history_links_dispatches_and_returns_owned_outputs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 1000)?;
+    server.open("main")?;
+    std::fs::write(root.path().join("project/sample.txt"), "fixture")?;
+    server.send("main", "read", ":read sample.txt")?;
+    let (result_at, _) = server.until("main", 0, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Tool { .. }))
+            && !events
+                .iter()
+                .any(|event| matches!(event.item, EventItem::Assistant { .. }))
+    })?;
+    server.until("main", result_at, |_, events| ended(events))?;
+    drop(server);
+
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("main")?;
+    let read = server.history("main", 0)?;
     let prompt = read
         .events
         .iter()
         .find(|event| matches!(event.item, EventItem::User { .. }))
         .ok_or("missing read prompt")?;
-    let records = read.activity.ok_or("missing tool activity")?.records;
+    let activity = read.activity.ok_or("missing tool activity")?;
+    let [call] = activity.tool_calls.as_slice() else {
+        return Err("expected one saved dispatch".into());
+    };
+    assert_eq!(call.turn, prompt.sequence);
+    assert_eq!(call.label.as_deref(), Some("Read sample.txt"));
+    let records = activity.records;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].turn, prompt.sequence);
     assert!(matches!(&records[0].item,
-        ActivityItem::Tool { name, outcome: ToolOutcome::Succeeded } if name == "workspace.read"
+        ActivityItem::Tool { name, outcome: ToolOutcome::Succeeded, call_id, summary }
+            if name == "workspace.read" && call_id.as_ref() == Some(&call.id)
+                && summary.as_deref() == Some("Line 1")
     ));
     assert!(read
         .events
         .iter()
         .any(|event| event.sequence == records[0].sequence
             && matches!(event.item, EventItem::Tool { .. })));
+    let output = server.call(&Call::ToolOutput {
+        session: "main".into(),
+        sequence: records[0].sequence,
+    })?;
+    assert!(output
+        .as_str()
+        .is_some_and(|text| text.contains("\"text\": \"fixture\"")));
+    for sequence in [prompt.sequence, call.sequence] {
+        assert!(matches!(
+            server.reply(&Call::ToolOutput {
+                session: "main".into(),
+                sequence,
+            })?,
+            ReplyBody::Failure { .. }
+        ));
+    }
+    server.open("other")?;
+    assert!(matches!(
+        server.reply(&Call::ToolOutput {
+            session: "other".into(),
+            sequence: records[0].sequence,
+        })?,
+        ReplyBody::Failure { .. }
+    ));
     Ok(())
 }
 

@@ -258,6 +258,14 @@ pub enum Call {
         /// Last scanned sequence, or zero for the start of history.
         after: i64,
     },
+    /// Read the recorded result of a tool call in an owned session.
+    #[serde(rename = "session.tool_output")]
+    ToolOutput {
+        /// Session that recorded the result.
+        session: String,
+        /// Sequence of the tool result event.
+        sequence: i64,
+    },
     /// Ask an active run to pause at the next safe boundary.
     #[serde(rename = "session.interrupt")]
     Interrupt {
@@ -621,6 +629,24 @@ pub struct ActivityPage {
     pub work: Option<WorkStep>,
     /// Completed activity in the page's sequence range.
     pub records: Vec<ActivityRecord>,
+    /// Tool dispatches recorded in the page's sequence range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallActivity>,
+}
+
+/// One durable tool dispatch shown in the transcript.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ToolCallActivity {
+    /// Sequence of the recorded dispatch.
+    pub sequence: i64,
+    /// Delivery boundary of the dispatch, or its sequence for a standalone action.
+    pub turn: i64,
+    /// Action ID used to match the recorded result.
+    pub id: String,
+    /// Registered tool name.
+    pub name: String,
+    /// Short description of the call and its target, when available.
+    pub label: Option<String>,
 }
 
 /// Observable work by an active session.
@@ -662,6 +688,12 @@ pub enum ActivityItem {
         name: String,
         /// Durable execution outcome.
         outcome: ToolOutcome,
+        /// Action ID of the corresponding dispatch, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        /// Short description of the recorded result, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
     /// An automatic memory save committed.
     MemorySaved,

@@ -155,9 +155,9 @@ When a reply is in progress, Enter queues the next prompt. Press Ctrl+G or run `
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
-The line above the composer reports current work, such as waiting for the model, writing a reply, or reading the workspace. Tool results appear as a summary per turn. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain tool outcomes stay visible. Review requests remain available with F2 or F3.
+The transcript shows recent calls and their results while Rexy works. The line above the composer shows when Rexy waits for the model or writes a reply. After Rexy saves the reply, the tool rows collapse into a summary. The reply footer shows the number of dispatched calls, including failures and unknown outcomes. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain outcomes stay visible. Review requests remain available with F2 or F3.
 
-Press Ctrl+T or run `/activity` to inspect turns in the current session. Select a turn and press Enter to expand or collapse its tool activity. The Activity view is available in Hidden mode. Use `/extra-activity` or **Toggle activity notices** to show or hide notices in the conversation. These notices distinguish saved memory, memory added to model context, and applied file changes.
+Press Ctrl+T or run `/activity` to inspect turns in the current session. Select a turn and press Enter to expand or collapse its tool activity. Use Page Up or Page Down to select a call in the details, then press O to read its recorded output. Press Esc to return to Activity. The Activity view is available in Hidden mode. Use `/extra-activity` or **Toggle activity notices** to show or hide notices in the conversation. These notices distinguish saved memory, memory added to model context, and applied file changes.
 
 Use `/tag NAME` and `/untag NAME` to label the current session. Ctrl+S shows its tags in the session picker. Each workspace stores its own tags.
 
@@ -205,6 +205,29 @@ Set `layout.max_width` to `"full"` to use the terminal width with the usual edge
 User messages align to the left by default. Set `transcript.user_alignment` to `"right"` to place them on the right. The setting applies to sent messages in the transcript. Set `transcript.tools` to `"summary"`, `"expanded"`, or `"hidden"` for the startup tool view. Set `transcript.activity_notices` to `false` to start with routine notices hidden. Palette changes apply until Rexy exits. Restart Rexy to load Lua changes.
 
 The model and provider appear on the right side of the composer. Set `composer.model_alignment` to `"left"` to move them to the left.
+
+Set `theme` in `ui.lua` to change the colors of reply details, Markdown, and tool activity. Omitted colors use their defaults. Use a hex color such as `"#9aa8bc"`, a terminal color name such as `"light cyan"`, a palette index as a string such as `"214"`, or `"reset"` for the terminal default.
+
+```lua
+return {
+  theme = {
+    metadata = "#9aa8bc",
+    markdown = {
+      heading = "light cyan",
+      strong = "#d6cbf5",
+      inline_code = "#a6d5ae",
+      code_background = "#1c222b",
+    },
+    activity = {
+      success = "#a5c9b5",
+      warning = "214",
+      error = "#f99da0",
+    },
+  },
+}
+```
+
+Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_language`, `quote`, `marker` (list and quote markers), `table_header`, and `muted` (separators and link destinations). Activity also accepts `working`, `summary`, and `notice`. Rexy uses the activity colors in the transcript, Activity details, and work status. Restart Rexy after editing the file. If the file has an invalid color or an unknown theme key, Rexy shows a configuration error and starts with the default UI settings.
 
 Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback selects a built-in action. Review decisions still require the keys on the review screen.
 

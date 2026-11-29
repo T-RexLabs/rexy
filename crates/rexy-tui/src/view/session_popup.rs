@@ -234,7 +234,13 @@ fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
         draw_preview(
             frame,
             preview_area,
-            history_preview(search, message, width, preview_area.height),
+            history_preview(
+                search,
+                message,
+                width,
+                preview_area.height,
+                app.ui.theme.markdown,
+            ),
         );
     }
 }
@@ -248,10 +254,11 @@ fn history_preview(
     message: &Message,
     width: u16,
     rows: u16,
+    colors: crate::theme::MarkdownColors,
 ) -> Paragraph<'static> {
     let width = usize::from(width);
     let lines = if search.query.trim().is_empty() {
-        if let Some(markdown) = message.markdown() {
+        if let Some(markdown) = message.markdown(colors) {
             markdown.lines(width)
         } else {
             super::text_rows(&message.text)

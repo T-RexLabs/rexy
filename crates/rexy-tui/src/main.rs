@@ -17,6 +17,7 @@ mod models;
 mod queue;
 mod references;
 mod setup;
+mod theme;
 mod ui;
 mod view;
 
@@ -56,7 +57,7 @@ struct Args {
     /// Load user settings from a Lua file.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Load client commands, mappings, and panels from a Lua file.
+    /// Load client settings, colors, commands, and panels from a Lua file.
     #[arg(long)]
     ui_config: Option<PathBuf>,
     /// Load project configuration and discover repository skills.

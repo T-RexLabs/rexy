@@ -1,8 +1,11 @@
 use rexy_protocol::{
-    ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, ToolOutcome, WorkStep,
+    ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, ToolCallActivity,
+    ToolOutcome, WorkStep,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+
+const LIVE_TOOL_ROWS: usize = 5;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -36,12 +39,19 @@ pub(crate) struct Activity {
     pub(crate) notices: bool,
     pub(crate) position: Option<usize>,
     pub(crate) detail_offset: usize,
+    pub(crate) output_request: Option<i64>,
     pub(crate) edit_notice: Option<String>,
-    records: BTreeMap<i64, ActivityRecord>,
+    records: BTreeMap<i64, Record>,
+    replies: BTreeMap<i64, i64>,
     pub(crate) tool_events: usize,
     expanded: BTreeMap<i64, bool>,
     work: Option<WorkStep>,
     applied: Option<BTreeSet<i64>>,
+}
+
+enum Record {
+    Dispatch(ToolCallActivity),
+    Observation(ActivityRecord),
 }
 
 impl Activity {
@@ -51,8 +61,10 @@ impl Activity {
             notices,
             position: None,
             detail_offset: 0,
+            output_request: None,
             edit_notice: None,
             records: BTreeMap::new(),
+            replies: BTreeMap::new(),
             tool_events: 0,
             expanded: BTreeMap::new(),
             work: None,
@@ -66,6 +78,13 @@ impl Activity {
 
     pub(crate) fn ingest(&mut self, page: ActivityPage, after: i64, through: i64) {
         self.work = page.work;
+        for call in page.tool_calls {
+            if (after < call.sequence && call.sequence <= through)
+                && (0 < call.turn && call.turn <= call.sequence)
+            {
+                self.records.insert(call.sequence, Record::Dispatch(call));
+            }
+        }
         for record in page.records {
             if (after < record.sequence && record.sequence <= through)
                 && (0 < record.turn && record.turn <= record.sequence)
@@ -75,17 +94,29 @@ impl Activity {
         }
     }
 
+    pub(crate) fn observe_reply(&mut self, sequence: i64, anchor: i64) {
+        self.replies.insert(sequence, anchor);
+    }
+
     pub(crate) fn legacy_tool(&mut self, sequence: i64, name: String, outcome: ToolOutcome) {
         self.record(ActivityRecord {
             sequence,
             turn: sequence,
-            item: ActivityItem::Tool { name, outcome },
+            item: ActivityItem::Tool {
+                name,
+                outcome,
+                call_id: None,
+                summary: None,
+            },
         });
     }
 
     fn record(&mut self, record: ActivityRecord) {
         let tool = matches!(record.item, ActivityItem::Tool { .. });
-        if self.records.insert(record.sequence, record).is_none() && tool {
+        let previous = self
+            .records
+            .insert(record.sequence, Record::Observation(record));
+        if previous.is_none() && tool {
             self.tool_events += 1;
         }
     }
@@ -136,77 +167,213 @@ impl Activity {
     }
 
     pub(crate) fn turns(&self, through: i64) -> Vec<Turn<'_>> {
-        let mut turns = BTreeMap::new();
-        for (_, record) in self.records.range(..=through) {
-            let turn = turns.entry(record.turn).or_insert_with(|| Turn {
-                id: record.turn,
-                first: record.sequence,
-                tools: Vec::new(),
-                saves: 0,
-                memories: 0,
-            });
-            match &record.item {
-                ActivityItem::Tool { name, outcome } => turn.tools.push((name.as_str(), *outcome)),
-                ActivityItem::MemorySaved => turn.saves += 1,
-                ActivityItem::MemoryContext { count } => turn.memories = turn.memories.max(*count),
+        let mut turns: Vec<Turn<'_>> = Vec::new();
+        let mut calls = BTreeMap::new();
+        let mut replies = self.replies.range(..=through).peekable();
+        for (&sequence, record) in self.records.range(..=through) {
+            // A queued prompt can be delivered between tool batches for the same reply.
+            while replies.peek().is_some_and(|(&reply, _)| reply < sequence) {
+                replies.next();
             }
-        }
-        turns.into_values().collect()
-    }
-
-    pub(crate) fn transcript(&self, through: i64) -> Vec<(i64, i64, String)> {
-        self.turns(through)
-            .into_iter()
-            .filter_map(|turn| {
-                let mut lines = if self.tools != ToolVisibility::Hidden && self.is_expanded(turn.id)
-                {
-                    turn.tool_details()
-                } else {
-                    let mut lines = Vec::new();
-                    if self.tools != ToolVisibility::Hidden {
-                        if let Some(summary) = turn.successes() {
-                            lines.push(summary);
+            let reply = replies.peek().map(|(sequence, _)| **sequence);
+            let source = match record {
+                Record::Dispatch(call) => call.turn,
+                Record::Observation(record) => record.turn,
+            };
+            if turns.last().is_none_or(|turn| turn.reply != reply) {
+                calls.clear();
+                turns.push(Turn {
+                    id: sequence,
+                    anchor: replies.peek().map_or(source, |(_, anchor)| **anchor),
+                    reply,
+                    tools: Vec::new(),
+                    saves: 0,
+                    memories: 0,
+                });
+            }
+            let Some(turn) = turns.last_mut() else {
+                continue;
+            };
+            if reply.is_none() {
+                turn.anchor = turn.anchor.max(source);
+            }
+            match record {
+                Record::Dispatch(call) => {
+                    calls.insert(call.id.as_str(), turn.tools.len());
+                    turn.tools.push(Tool {
+                        name: &call.name,
+                        label: call.label.as_deref(),
+                        result: None,
+                    });
+                }
+                Record::Observation(record) => match &record.item {
+                    ActivityItem::Tool {
+                        name,
+                        outcome,
+                        call_id,
+                        summary,
+                    } => {
+                        let result = Some(ToolResult {
+                            sequence,
+                            outcome: *outcome,
+                            summary: summary.as_deref(),
+                        });
+                        if let Some(&index) = call_id.as_deref().and_then(|id| calls.get(id)) {
+                            turn.tools[index].result = result;
+                        } else {
+                            turn.tools.push(Tool {
+                                name,
+                                label: None,
+                                result,
+                            });
                         }
                     }
-                    lines.extend(
-                        turn.tools
-                            .iter()
-                            .filter(|(_, outcome)| !matches!(outcome, ToolOutcome::Succeeded))
-                            .map(|&(name, outcome)| tool_label(name, outcome)),
-                    );
-                    lines
-                };
-                if self.notices {
-                    lines.extend(turn.notices());
-                }
-                (!lines.is_empty()).then(|| (turn.id, turn.first, lines.join("\n")))
-            })
-            .collect()
+                    ActivityItem::MemorySaved => turn.saves += 1,
+                    ActivityItem::MemoryContext { count } => {
+                        turn.memories = turn.memories.max(*count);
+                    }
+                },
+            }
+        }
+        turns
+    }
+
+    pub(crate) fn transcript(&self, turn: &Turn<'_>) -> Vec<Detail> {
+        let mut lines = if self.tools == ToolVisibility::Hidden {
+            turn.tools
+                .iter()
+                .filter(|tool| tool.has_issue())
+                .map(Tool::detail)
+                .collect()
+        } else if self.is_expanded(turn.id) {
+            turn.tools.iter().map(Tool::detail).collect()
+        } else if turn.reply.is_none() && !self.expanded.contains_key(&turn.id) {
+            turn.recent()
+        } else if let Some(summary) = turn.tool_summary() {
+            vec![Detail::text(
+                format!("▸ {summary} · Ctrl+T for details"),
+                summary_tone(&turn.tools),
+            )]
+        } else {
+            Vec::new()
+        };
+        if self.notices {
+            lines.extend(
+                turn.notices()
+                    .into_iter()
+                    .map(|text| Detail::text(text, Tone::Notice)),
+            );
+        }
+        lines
     }
 }
 
 pub(crate) struct Turn<'a> {
     pub(crate) id: i64,
-    first: i64,
-    tools: Vec<(&'a str, ToolOutcome)>,
+    pub(crate) anchor: i64,
+    pub(crate) reply: Option<i64>,
+    tools: Vec<Tool<'a>>,
     saves: usize,
     memories: usize,
 }
 
-impl Turn<'_> {
-    fn successes(&self) -> Option<String> {
-        let mut counts = BTreeMap::new();
-        for &(name, outcome) in &self.tools {
-            if matches!(outcome, ToolOutcome::Succeeded) {
-                *counts.entry(name).or_insert(0) += 1;
-            }
+struct Tool<'a> {
+    name: &'a str,
+    label: Option<&'a str>,
+    result: Option<ToolResult<'a>>,
+}
+
+struct ToolResult<'a> {
+    sequence: i64,
+    outcome: ToolOutcome,
+    summary: Option<&'a str>,
+}
+
+pub(crate) struct Detail {
+    pub(crate) text: String,
+    pub(crate) output: Option<i64>,
+    pub(crate) tone: Tone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Working,
+    Success,
+    Warning,
+    Error,
+    Summary,
+    Notice,
+}
+
+impl Detail {
+    fn text(text: String, tone: Tone) -> Self {
+        Self {
+            text,
+            tone,
+            output: None,
         }
-        let lines: Vec<_> = counts
+    }
+}
+
+impl Tool<'_> {
+    fn tone(&self) -> Tone {
+        match self.result.as_ref().map(|result| result.outcome) {
+            Some(ToolOutcome::Succeeded) => Tone::Success,
+            Some(ToolOutcome::Failed) => Tone::Error,
+            Some(ToolOutcome::Unknown) => Tone::Warning,
+            None => Tone::Working,
+        }
+    }
+
+    fn has_issue(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_some_and(|result| !matches!(result.outcome, ToolOutcome::Succeeded))
+    }
+
+    fn text(&self) -> String {
+        let label = self.label.unwrap_or_else(|| tool_label(self.name));
+        let Some(result) = &self.result else {
+            return format!("{label} · Result pending");
+        };
+        match (result.outcome, result.summary) {
+            (ToolOutcome::Succeeded, Some(summary)) => format!("{label} · {summary}"),
+            (ToolOutcome::Succeeded, None) if self.label.is_some() => format!("{label} · Done"),
+            (ToolOutcome::Succeeded, None) => label.into(),
+            (ToolOutcome::Failed, Some(summary)) => format!("{label} · Failed: {summary}"),
+            (ToolOutcome::Failed, None) => format!("{label} (failed)"),
+            (ToolOutcome::Unknown, Some(summary)) => {
+                format!("{label} · Outcome unknown: {summary}")
+            }
+            (ToolOutcome::Unknown, None) => format!("{label} (outcome unknown)"),
+        }
+    }
+
+    fn detail(&self) -> Detail {
+        Detail {
+            text: self.text(),
+            tone: self.tone(),
+            output: self.result.as_ref().map(|result| result.sequence),
+        }
+    }
+}
+
+impl Turn<'_> {
+    pub(crate) fn tool_count(&self) -> usize {
+        self.tools.len()
+    }
+
+    fn tool_summary(&self) -> Option<String> {
+        let mut counts = BTreeMap::new();
+        for tool in &self.tools {
+            *counts.entry(tool.name).or_insert(0) += 1;
+        }
+        let mut parts: Vec<_> = counts
             .into_iter()
             .map(|(name, amount)| match name {
                 "workspace.read" => count(amount, "file read", "file reads"),
                 "workspace.list" => count(amount, "directory listing", "directory listings"),
-                "workspace.search" => count(amount, "Workspace search", "Workspace searches"),
+                "workspace.search" => count(amount, "search", "searches"),
                 "workspace.command" => count(
                     amount,
                     "Command review requested",
@@ -217,37 +384,45 @@ impl Turn<'_> {
                     "Checked {}",
                     count(amount, "command result", "command results")
                 ),
+                "session.tool_result" => {
+                    count(amount, "saved result lookup", "saved result lookups")
+                }
                 _ => format!("{name} ×{amount}"),
             })
             .collect();
-        (!lines.is_empty()).then(|| lines.join(" · "))
+        parts.extend(issue_counts(&self.tools));
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     pub(crate) fn title(&self) -> String {
-        let mut parts = self.successes().into_iter().collect::<Vec<_>>();
-        let failed = self
-            .tools
-            .iter()
-            .filter(|(_, state)| !matches!(state, ToolOutcome::Succeeded))
-            .count();
-        if failed != 0 {
-            parts.push(count(failed, "tool issue", "tool issues"));
-        }
+        let mut parts: Vec<_> = self.tool_summary().into_iter().collect();
         parts.extend(self.notices());
         parts.join(" · ")
     }
 
-    pub(crate) fn details(&self) -> Vec<String> {
-        let mut details = self.tool_details();
-        details.extend(self.notices());
-        details
+    pub(crate) fn details(&self) -> Vec<Detail> {
+        let tools = self.tools.iter().map(Tool::detail);
+        let notices = self
+            .notices()
+            .into_iter()
+            .map(|text| Detail::text(text, Tone::Notice));
+        tools.chain(notices).collect()
     }
 
-    fn tool_details(&self) -> Vec<String> {
-        self.tools
-            .iter()
-            .map(|&(name, outcome)| tool_label(name, outcome))
-            .collect()
+    fn recent(&self) -> Vec<Detail> {
+        let omitted = self.tools.len().saturating_sub(LIVE_TOOL_ROWS);
+        let (earlier, recent) = self.tools.split_at(omitted);
+        let mut lines = Vec::new();
+        if omitted > 0 {
+            let mut parts = vec![count(omitted, "earlier call", "earlier calls")];
+            parts.extend(issue_counts(earlier));
+            lines.push(Detail::text(
+                format!("{} · Ctrl+T for details", parts.join(" · ")),
+                summary_tone(earlier),
+            ));
+        }
+        lines.extend(recent.iter().map(Tool::detail));
+        lines
     }
 
     fn notices(&self) -> Vec<String> {
@@ -268,8 +443,41 @@ impl Turn<'_> {
     }
 }
 
-fn tool_label(name: &str, outcome: ToolOutcome) -> String {
-    let text = match name {
+fn summary_tone(tools: &[Tool<'_>]) -> Tone {
+    if tools.iter().any(|tool| tool.tone() == Tone::Error) {
+        Tone::Error
+    } else if tools.iter().any(|tool| tool.tone() == Tone::Warning) {
+        Tone::Warning
+    } else {
+        Tone::Summary
+    }
+}
+
+fn issue_counts(tools: &[Tool<'_>]) -> Vec<String> {
+    let mut failed = 0;
+    let mut unknown = 0;
+    let mut pending = 0;
+    for tool in tools {
+        match tool.result.as_ref().map(|result| result.outcome) {
+            Some(ToolOutcome::Succeeded) => {}
+            Some(ToolOutcome::Failed) => failed += 1,
+            Some(ToolOutcome::Unknown) => unknown += 1,
+            None => pending += 1,
+        }
+    }
+    [
+        (failed, "failed"),
+        (unknown, "unknown"),
+        (pending, "pending"),
+    ]
+    .into_iter()
+    .filter(|(total, _)| *total > 0)
+    .map(|(total, label)| format!("{total} {label}"))
+    .collect()
+}
+
+fn tool_label(name: &str) -> &str {
+    match name {
         "workspace.read" => "Read workspace file",
         "workspace.list" => "Listed workspace files",
         "workspace.search" => "Searched workspace files",
@@ -278,11 +486,6 @@ fn tool_label(name: &str, outcome: ToolOutcome) -> String {
         "workspace.command_result" => "Read command outcome",
         "session.tool_result" => "Retrieved saved tool result",
         _ => name,
-    };
-    match outcome {
-        ToolOutcome::Succeeded => text.into(),
-        ToolOutcome::Failed => format!("{text} (failed)"),
-        ToolOutcome::Unknown => format!("{text} (outcome unknown)"),
     }
 }
 

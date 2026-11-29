@@ -1,7 +1,12 @@
 use crate::app::{rpc_error, store_error};
 use harness_runtime::model;
 use harness_store::{Event, EventKind, Store};
-use rexy_protocol::{ActivityItem, ActivityRecord, EventItem, RemoteError, WorkStep};
+use rexy_protocol::{
+    ActivityItem, ActivityRecord, EventItem, RemoteError, ToolCallActivity, ToolOutcome, WorkStep,
+};
+use serde_json::Value;
+
+const OUTPUT_BYTES: u32 = 65_536;
 
 pub(crate) fn current(
     store: &Store,
@@ -45,6 +50,8 @@ pub(crate) fn project(
                 ActivityItem::Tool {
                     name: name.clone(),
                     outcome: *outcome,
+                    call_id: Some(id.clone()),
+                    summary: result_summary(store, event, name, *outcome)?,
                 },
             )
         }
@@ -66,6 +73,186 @@ pub(crate) fn project(
         turn: if turn > 0 { turn } else { sequence },
         item,
     }))
+}
+
+pub(crate) fn dispatch(
+    store: &Store,
+    session: &str,
+    event: &Event,
+) -> Result<Option<ToolCallActivity>, RemoteError> {
+    let Some(id) = &event.action_id else {
+        return Ok(None);
+    };
+    let name = if event.goal_id.is_some() {
+        store
+            .action(id)
+            .map(|action| action.map(|action| action.tool))
+    } else {
+        store
+            .turn_action(id)
+            .map(|action| action.map(|action| action.tool))
+    };
+    let Some(name) = name.map_err(|error| store_error(&error))? else {
+        return Ok(None);
+    };
+    let turn = store
+        .tool_source(session, id)
+        .map_err(|error| store_error(&error))?;
+    let label = call_label(store, event, &name)?;
+    Ok(Some(ToolCallActivity {
+        sequence: event.sequence,
+        turn: turn.filter(|turn| *turn > 0).unwrap_or(event.sequence),
+        id: id.clone(),
+        name,
+        label,
+    }))
+}
+
+fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>, RemoteError> {
+    if !matches!(
+        name,
+        "workspace.list"
+            | "workspace.read"
+            | "workspace.search"
+            | "workspace.edit"
+            | "workspace.command"
+            | "workspace.command_result"
+            | "session.tool_result"
+    ) {
+        return Ok(None);
+    }
+    let bytes = store
+        .payload(&event.payload_digest)
+        .map_err(|error| store_error(&error))?;
+    let Ok(args) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+    let path = || args["path"].as_str().map(short_text);
+    let label = match name {
+        "workspace.list" => path().map(|path| format!("List {path}")),
+        "workspace.read" => path().map(|path| format!("Read {path}")),
+        "workspace.search" => path()
+            .zip(args["query"].as_str())
+            .map(|(path, query)| format!("Search for \"{}\" in {path}", short_text(query))),
+        "workspace.edit" => path().map(|path| format!("Propose edit to {path}")),
+        "workspace.command" => args["argv"][0]
+            .as_str()
+            .map(|program| format!("Request command review for {}", short_text(program))),
+        "workspace.command_result" => args["id"]
+            .as_i64()
+            .map(|id| format!("Read command #{id} result")),
+        "session.tool_result" => args["sequence"]
+            .as_i64()
+            .map(|sequence| format!("Retrieve saved result #{sequence}"))
+            .or_else(|| {
+                args["tool"]
+                    .as_str()
+                    .map(|tool| format!("Retrieve saved result for {}", short_text(tool)))
+            }),
+        _ => None,
+    };
+    Ok(label)
+}
+
+fn result_summary(
+    store: &Store,
+    event: &Event,
+    name: &str,
+    outcome: ToolOutcome,
+) -> Result<Option<String>, RemoteError> {
+    let workspace_read = matches!(
+        name,
+        "workspace.list" | "workspace.read" | "workspace.search"
+    );
+    if matches!(outcome, ToolOutcome::Succeeded)
+        && !workspace_read
+        && !matches!(
+            name,
+            "workspace.command" | "workspace.command_result" | "workspace.edit"
+        )
+    {
+        return Ok(None);
+    }
+    let bytes = store
+        .payload(&event.payload_digest)
+        .map_err(|error| store_error(&error))?;
+    let Ok(result) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+    let summary = match outcome {
+        ToolOutcome::Failed | ToolOutcome::Unknown => {
+            result["code"].as_str().map(|code| match code {
+                "workspace_path_unavailable" => "Path unavailable".into(),
+                "workspace_file_too_large" => "File exceeds the read limit".into(),
+                "workspace_file_not_text" => "File is not supported text".into(),
+                "workspace_read_interrupted" => "Read interrupted".into(),
+                _ => short_text(code).replace('_', " "),
+            })
+        }
+        ToolOutcome::Succeeded if workspace_read => workspace_summary(name, &result),
+        ToolOutcome::Succeeded => match name {
+            "workspace.edit" | "workspace.command" => Some("Review requested".into()),
+            "workspace.command_result" => result["state"].as_str().map(short_text),
+            _ => None,
+        },
+    };
+    Ok(summary)
+}
+
+fn workspace_summary(name: &str, result: &Value) -> Option<String> {
+    let items = result["items"].as_array()?;
+    let summary = match (name, items.as_slice()) {
+        ("workspace.read", []) => "No lines returned".into(),
+        ("workspace.read", [line]) => format!("Line {}", line["line"].as_u64()?),
+        ("workspace.read", [first, .., last]) => {
+            format!(
+                "Lines {}–{}",
+                first["line"].as_u64()?,
+                last["line"].as_u64()?
+            )
+        }
+        ("workspace.list", [_]) => "1 entry".into(),
+        ("workspace.list", _) => format!("{} entries", items.len()),
+        (_, [_]) => "1 match".into(),
+        (_, _) => format!("{} matches", items.len()),
+    };
+    if result["truncated"] == true {
+        return Some(format!("{summary} (partial result)"));
+    }
+    Some(summary)
+}
+
+fn short_text(text: &str) -> String {
+    let mut chars = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch });
+    let mut short: String = chars.by_ref().take(96).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    short
+}
+
+pub(crate) fn output(store: &Store, session: &str, sequence: i64) -> Result<String, RemoteError> {
+    let Some((bytes, clipped)) = store
+        .recorded_tool_output(session, sequence, OUTPUT_BYTES)
+        .map_err(|error| store_error(&error))?
+    else {
+        return Err(rpc_error(-32002, "Recorded tool output is unavailable"));
+    };
+    let pretty = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|value| serde_json::to_string_pretty(&value).ok());
+    let mut text = pretty.unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+    if clipped || text.len() > OUTPUT_BYTES as usize {
+        let mut end = text.len().min(OUTPUT_BYTES as usize);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("\n[Display limit reached]");
+    }
+    Ok(text)
 }
 
 fn memory_context(

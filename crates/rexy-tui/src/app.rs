@@ -10,6 +10,7 @@ use crate::{
     keys, models,
     queue::{Action as QueueAction, Queue},
     references::{self, Target},
+    theme::MarkdownColors,
     ui::{State, Ui},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -180,8 +181,8 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
-    pub(crate) fn new(text: String) -> Self {
-        let markdown = crate::markdown::Document::parse(&text);
+    pub(crate) fn new(text: String, colors: MarkdownColors) -> Self {
+        let markdown = crate::markdown::Document::parse(&text, colors);
         Self { text, markdown }
     }
 }
@@ -210,10 +211,10 @@ impl Line {
         }
     }
 
-    pub(crate) fn markdown(&self) -> Option<&crate::markdown::Document> {
+    pub(crate) fn markdown(&self, colors: MarkdownColors) -> Option<&crate::markdown::Document> {
         (self.kind == LineKind::Assistant).then(|| {
             self.markdown
-                .get_or_init(|| crate::markdown::Document::parse(&self.text))
+                .get_or_init(|| crate::markdown::Document::parse(&self.text, colors))
         })
     }
 }
@@ -332,6 +333,7 @@ impl App {
         self.commands.visible = false;
         self.edits.visible = false;
         self.activity.position = None;
+        self.activity.output_request = None;
         self.show_workspace = false;
         self.picker = None;
         self.palette = None;
@@ -404,6 +406,11 @@ impl App {
                     Call::Events { .. } => {
                         self.unanswered.remove(&Unanswered::History);
                         self.disconnected();
+                    }
+                    Call::ToolOutput { session, sequence } => {
+                        if !self.accept_tool_output(&session, sequence) {
+                            return Ok(());
+                        }
                     }
                     Call::Open { .. } | Call::SessionFork { .. } => {
                         self.unanswered.remove(&Unanswered::Open);
@@ -524,6 +531,9 @@ impl App {
                 self.queue_reply(call, result, connection)?;
             }
             Call::Events { .. } => self.history_reply(result, connection)?,
+            Call::ToolOutput { session, sequence } => {
+                self.tool_output_reply(&session, sequence, result)?;
+            }
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
             | Call::EditDecide { .. }
@@ -1193,13 +1203,16 @@ impl App {
                         metadata,
                     ));
                 }
-                EventItem::Assistant { text } => self.transcript.push(Line::message(
-                    sequence,
-                    anchor,
-                    LineKind::Assistant,
-                    text,
-                    metadata,
-                )),
+                EventItem::Assistant { text } => {
+                    self.activity.observe_reply(sequence, anchor);
+                    self.transcript.push(Line::message(
+                        sequence,
+                        anchor,
+                        LineKind::Assistant,
+                        text,
+                        metadata,
+                    ));
+                }
                 EventItem::Tool { name, outcome } => {
                     if !detailed {
                         self.activity.legacy_tool(sequence, name, outcome);
@@ -1225,9 +1238,7 @@ impl App {
         if !page.more && self.submission == Submission::Acknowledged {
             self.submission = Submission::Idle;
         }
-        if self.draft.as_ref().map(|draft| &draft.text) != page.draft.as_ref() {
-            self.draft = page.draft.map(Draft::new);
-        }
+        self.update_draft(page.draft);
         self.conversation = if page.more { None } else { page.conversation };
         if page.more {
             self.refresh(connection)?;
@@ -1240,6 +1251,12 @@ impl App {
             self.phase = Phase::Ready;
         }
         Ok(())
+    }
+
+    fn update_draft(&mut self, text: Option<String>) {
+        if self.draft.as_ref().map(|draft| &draft.text) != text.as_ref() {
+            self.draft = text.map(|text| Draft::new(text, self.ui.theme.markdown));
+        }
     }
 
     fn open(&mut self, session: String, connection: &Connection) -> io::Result<()> {
@@ -1341,8 +1358,8 @@ impl App {
             self.session_dialog_key(key, connection)?;
             return Ok(false);
         }
-        if self.activity.position.is_some() {
-            self.activity_key(key);
+        if self.activity.position.is_some() && self.result.is_none() {
+            self.activity_key(key, connection)?;
             return Ok(false);
         }
         if self.edits.visible && key.code == KeyCode::F(2) {
@@ -1541,15 +1558,16 @@ impl App {
         Ok(())
     }
 
-    fn activity_key(&mut self, key: KeyEvent) {
+    fn activity_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         let Some(position) = self.activity.position else {
-            return;
+            return Ok(());
         };
         let code = if key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL {
             KeyCode::Esc
         } else {
             key.code
         };
+        self.activity.output_request = None;
         match code {
             KeyCode::Up => {
                 self.activity.position = Some(position.saturating_sub(1));
@@ -1584,6 +1602,25 @@ impl App {
                     self.activity.detail_offset = 0;
                 }
             }
+            KeyCode::Char('o' | 'O')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let turns = self.activity.turns(i64::MAX);
+                let selected = turns
+                    .get(position)
+                    .filter(|turn| self.activity.is_expanded(turn.id));
+                let output = selected.and_then(|turn| {
+                    turn.details()
+                        .get(self.activity.detail_offset)
+                        .and_then(|detail| detail.output)
+                });
+                if let (Some(session), Some(sequence)) = (self.session.clone(), output) {
+                    connection.send(Call::ToolOutput { session, sequence })?;
+                    self.activity.output_request = Some(sequence);
+                }
+            }
             KeyCode::Esc => {
                 self.activity.position = None;
                 self.palette = self.return_palette.take();
@@ -1593,6 +1630,26 @@ impl App {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn accept_tool_output(&mut self, session: &str, sequence: i64) -> bool {
+        if self.session.as_deref() == Some(session)
+            && self.activity.position.is_some()
+            && self.activity.output_request == Some(sequence)
+        {
+            self.activity.output_request = None;
+            return true;
+        }
+        false
+    }
+
+    fn tool_output_reply(&mut self, session: &str, sequence: i64, result: Value) -> io::Result<()> {
+        if self.accept_tool_output(session, sequence) {
+            let output = serde_json::from_value(result)?;
+            self.show_result("Recorded tool output", output);
+        }
+        Ok(())
     }
 
     fn has_surface(&self) -> bool {

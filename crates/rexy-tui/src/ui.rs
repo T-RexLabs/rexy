@@ -1,6 +1,7 @@
 use crate::{
     actions::{self, Entry},
     activity::ToolVisibility,
+    theme::Theme,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rexy_lua::{
@@ -26,6 +27,7 @@ pub(crate) struct Ui {
     pub(crate) model_alignment: ModelAlignment,
     pub(crate) tools: ToolVisibility,
     pub(crate) activity_notices: bool,
+    pub(crate) theme: Theme,
     pub(crate) error: Option<String>,
 }
 
@@ -83,6 +85,7 @@ impl Default for Ui {
             model_alignment: ModelAlignment::default(),
             tools: ToolVisibility::default(),
             activity_notices: true,
+            theme: Theme::default(),
             error: None,
         }
     }
@@ -92,6 +95,7 @@ struct Script {
     max_width: Option<u16>,
     transcript: TranscriptSettings,
     composer: ComposerSettings,
+    theme: Theme,
     engine: Engine,
     commands: BTreeMap<String, Command>,
     mappings: BTreeMap<String, String>,
@@ -155,6 +159,7 @@ impl Ui {
                 model_alignment: script.composer.model_alignment,
                 tools: script.transcript.tools,
                 activity_notices: script.transcript.activity_notices.unwrap_or(true),
+                theme: script.theme,
                 script: Some(script),
                 ..Self::default()
             },
@@ -257,6 +262,7 @@ impl Script {
             engine.lua().from_value(config.get("transcript")?)?;
         let composer: Option<ComposerSettings> =
             engine.lua().from_value(config.get("composer")?)?;
+        let theme: Option<Theme> = engine.lua().from_value(config.get("theme")?)?;
         let mut commands = BTreeMap::new();
         if let Some(registered) = config.get::<Option<Table>>("commands")? {
             for item in registered.pairs::<String, Table>() {
@@ -305,6 +311,7 @@ impl Script {
             max_width,
             transcript: transcript.unwrap_or_default(),
             composer: composer.unwrap_or_default(),
+            theme: theme.unwrap_or_default(),
             engine,
             commands,
             mappings,
@@ -517,6 +524,37 @@ mod tests {
         assert_eq!(script.transcript.tools, ToolVisibility::Hidden);
         assert_eq!(script.transcript.activity_notices, Some(false));
         assert!(Script::from_source(b"return { transcript = { tools = 'all' } }", path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn theme_overrides_keep_defaults_and_invalid_themes_fall_back() -> io::Result<()> {
+        use ratatui::style::Color;
+
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(
+            file.path(),
+            "return { theme = { metadata = '214', markdown = { heading = 'light cyan' }, activity = { notice = 'reset' } } }",
+        )?;
+        let ui = Ui::load(Some(file.path()), true);
+        assert!(ui.error.is_none(), "{:?}", ui.error);
+        assert_eq!(ui.theme.metadata, Color::Indexed(214));
+        assert_eq!(ui.theme.markdown.heading, Color::LightCyan);
+        assert_eq!(ui.theme.activity.notice, Color::Reset);
+        assert_eq!(ui.theme.markdown.link, Theme::default().markdown.link);
+
+        for config in [
+            "return { theme = { metadata = '#wrong' } }",
+            "return { theme = { activity = { susccess = 'cyan' } } }",
+        ] {
+            std::fs::write(file.path(), config)?;
+            let ui = Ui::load(Some(file.path()), true);
+            assert!(ui
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("UI Lua:")));
+            assert_eq!(ui.theme.metadata, Theme::default().metadata);
+        }
         Ok(())
     }
 

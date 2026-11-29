@@ -35,6 +35,28 @@ const RESULTS: &str = "FROM events e
       AND (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt)";
 
 impl Store {
+    /// Reads a bounded tool result recorded in the given session.
+    ///
+    /// # Errors
+    /// Returns an error if storage cannot read the result.
+    pub fn recorded_tool_output(
+        &self,
+        session: &str,
+        sequence: i64,
+        limit: u32,
+    ) -> Result<Option<(Vec<u8>, bool)>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT substr(p.bytes, 1, ?3), length(p.bytes) > ?3
+                 FROM events e JOIN payloads p ON p.digest = e.payload_digest
+                 WHERE e.session_id = ?1 AND e.sequence = ?2 AND e.kind = 'tool_result'",
+                params![session, sequence, limit],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Finds the latest saved result for the exact tool name and argument bytes.
     /// The result belongs to this session and can be loaded by sequence.
     /// # Errors
