@@ -567,6 +567,8 @@ fn context_stats(values: &[String], width: usize) -> Vec<Line<'static>> {
 fn context_record(app: &App, record: &ContextRecord, width: u16, focused: bool) -> Line<'static> {
     let (label, text) = if record.kind == "context_summary" {
         ("", "Earlier context summary".into())
+    } else if record.kind == "work_state" {
+        ("", "Working notes and prerequisites".into())
     } else if record.kind == "context_overflow_retry" {
         ("", "Retried with reduced context".into())
     } else if let Some(message) = app.context_message(record) {
@@ -574,7 +576,7 @@ fn context_record(app: &App, record: &ContextRecord, width: u16, focused: bool) 
     } else {
         ("", record.kind.replace('_', " "))
     };
-    let detail = match (width >= 38, record.truncated) {
+    let detail = match (width >= 38 && record.sequence > 0, record.truncated) {
         (true, true) => format!("#{} · Clipped", record.sequence),
         (true, false) => format!("#{}", record.sequence),
         (false, true) => "Clipped".into(),

@@ -73,6 +73,8 @@ Rexy estimates input size and reserves room for the reply. Set `worker.context_t
 
 Rexy saves compacted context so it can continue from it after a restart. When the provider reports a context overflow, Rexy reduces the context and retries the model request once. The earlier messages and tool results stay in the event history. Open `/context` to inspect the latest request. Sign in with ChatGPT does not provide a hard output cap for an individual request. [OpenAI preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
+During multi-step work, Rexy carries forward the model's objective, findings with saved result references, and next action. When a prerequisite blocks further work, Rexy can report what it needs and carry that prerequisite into the next turn. It also identifies identical results from repeated calls. The model can look up a saved result by sequence or by its tool name and original arguments. A lookup reads the historical observation. Use the live tool when current state matters.
+
 Add `triage = { provider = "openai", model = "your-decision-model", mode = "decisions" }` as a separate field to classify user messages with the Decisions API. Use `mode = "structured"` to select a conversation model on either provider for that role. Rexy saves the classifier selection and result and uses the classification as advice for the conversation model.
 
 ### Use your ChatGPT plan

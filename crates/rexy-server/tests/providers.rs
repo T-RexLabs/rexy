@@ -912,7 +912,9 @@ fn a_short_followup_reuses_saved_findings_to_stage_an_edit() -> Result<(), Failu
         );
         let reference = history_reference(&projection, "initial.txt")?;
         let retrieval = json!({"finish":"turn_tools","calls":[
-            {"name":"session.tool_result","arguments":{"sequence":reference}}
+            {"name":"session.tool_result","arguments":{
+                "tool":"workspace.read","arguments":{"path":"initial.txt"}
+            }}
         ]});
         write_openai_stream(connection, "openai-fixture", &retrieval.to_string())?;
 
@@ -971,6 +973,112 @@ fn model_projection(body: &Value) -> Result<Value, Failure> {
         .as_str()
         .ok_or("Missing model projection")?;
     Ok(serde_json::from_str(text)?)
+}
+
+#[test]
+fn a_missing_prerequisite_reports_early_and_continues_when_supplied() -> Result<(), Failure> {
+    const PLAN: &str = "Update draft.txt after the required baseline check.";
+    const BLOCKER: &str = "The baseline has to pass before I edit. Please provide its result.";
+    const REPLY: &str = "The edit is ready for review.";
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("draft.txt"), "original\n")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (connection, _, _) = read_provider_request(&listener)?;
+        write_openai_stream(
+            connection,
+            "openai-fixture",
+            &json!({"finish":"reply","text":PLAN}).to_string(),
+        )?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        assert!(projection.to_string().contains(PLAN));
+        assert_eq!(work_state(&projection)?["goal_proposals_available"], false);
+        let tools = projection["turn_tools"].as_array().ok_or("Missing tools")?;
+        assert!(tools.iter().any(|tool| tool["name"] == "workspace.edit"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "workspace.command"));
+        let waiting = json!({"finish":"waiting","text":BLOCKER,
+            "prerequisite":"A passing baseline", "missing_tool":"workspace.command"});
+        write_openai_stream(connection, "openai-fixture", &waiting.to_string())?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        assert!(projection.to_string().contains("The baseline passed"));
+        let state = work_state(&projection)?;
+        assert_eq!(state["waiting"]["prerequisite"], "A passing baseline");
+        assert_eq!(state["waiting"]["tool"], "workspace.command");
+        assert_eq!(state["waiting"]["tool_available_now"], false);
+        let edit = json!({"finish":"turn_tools","calls":[
+            {"name":"workspace.edit","arguments":{"path":"draft.txt","content":"reviewed\n"}}
+        ]});
+        write_openai_stream(connection, "openai-fixture", &edit.to_string())?;
+        let (connection, _, _) = read_provider_request(&listener)?;
+        write_openai_stream(
+            connection,
+            "openai-fixture",
+            &json!({"finish":"reply","text":REPLY}).to_string(),
+        )
+    });
+
+    {
+        let (_rexy, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", json!({"session":"shared"}))?;
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"plan","text":"Plan the update."}),
+        )?;
+        wait_for_reply(&mut call, PLAN)?;
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"edit","text":"make the changes and then let me review them"}),
+        )?;
+        let stopped = wait_for_reply(&mut call, BLOCKER)?;
+        assert_eq!(stopped["edits"], json!([]));
+        assert_eq!(stopped["commands"], json!([]));
+        assert!(!stopped["events"]
+            .as_array()
+            .ok_or("Missing events")?
+            .iter()
+            .any(|event| event["kind"] == "tool"));
+        wait_for_idle(
+            &mut call,
+            stopped["through"].as_i64().ok_or("Missing event cursor")?,
+        )?;
+    }
+    let (_rexy, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"baseline","text":"The baseline passed. Continue with the edit."}),
+    )?;
+    let page = wait_for_reply(&mut call, REPLY)?;
+    assert_eq!(page["edits"][0]["state"], "pending");
+    assert_eq!(
+        fs::read_to_string(root.path().join("draft.txt"))?,
+        "original\n"
+    );
+    fixture
+        .join()
+        .map_err(|_| "Prerequisite provider fixture failed")??;
+    Ok(())
+}
+
+fn work_state(projection: &Value) -> Result<Value, Failure> {
+    let note = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?
+        .iter()
+        .find(|item| item["kind"] == "work_state")
+        .and_then(|item| item["text"].as_str())
+        .ok_or("Missing work state")?;
+    Ok(serde_json::from_str(note)?)
 }
 
 fn history_reference(projection: &Value, expected: &str) -> Result<i64, Failure> {
@@ -1181,34 +1289,7 @@ fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Re
     lua.push_str(", worker = { tool_calls = 2, tokens = 8192, context_tokens = 24000 } }");
     fs::write(&config, lua)?;
     let fixture = thread::spawn(move || -> Result<(), Failure> {
-        let read = json!({"name":"workspace.read","arguments":{"path":"note.txt"}});
-        let tools = json!({"finish":"turn_tools","calls":vec![read;6]}).to_string();
-        let mut previous = Vec::new();
-        let mut saw_compaction = false;
-        for _ in 0..9 {
-            let (connection, _, body) = read_provider_request(&listener)?;
-            let projection = model_projection(&body)?;
-            let messages = projection["messages"]
-                .as_array()
-                .ok_or("Missing projected messages")?;
-            assert!(messages
-                .iter()
-                .any(|item| item["text"] == "Read the fixture."));
-            assert!(!messages
-                .iter()
-                .any(|item| item["kind"] == "tool_history" || item["kind"] == "tool_progress"));
-            if messages
-                .iter()
-                .any(|item| item["kind"] == "context_summary")
-            {
-                saw_compaction = true;
-            } else {
-                assert!(messages.starts_with(&previous));
-            }
-            previous.clone_from(messages);
-            write_openai_stream_with_usage(connection, "openai-fixture", &tools, 8_000)?;
-        }
-        assert!(saw_compaction);
+        serve_inspection_calls(&listener)?;
         let recovered = recover_fixture_context(&listener, REPLY)?;
         let (connection, _, body) = read_provider_request(&listener)?;
         let after_restart = model_projection(&body)?;
@@ -1225,6 +1306,7 @@ fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Re
         );
         assert!(after_restart.to_string().contains(REPLY));
         assert!(!after_restart.to_string().contains("context_overflow_retry"));
+        assert!(work_state(&after_restart)?["progress"].is_null());
         write_openai_stream(
             connection,
             "openai-fixture",
@@ -1255,6 +1337,53 @@ fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Re
     Ok(())
 }
 
+fn serve_inspection_calls(listener: &TcpListener) -> Result<(), Failure> {
+    let read = json!({"name":"workspace.read","arguments":{"path":"note.txt"}});
+    let tools = json!({"finish":"turn_tools","calls":vec![read;6]}).to_string();
+    let mut previous = Vec::new();
+    let mut saw_compaction = false;
+    for round in 0..9 {
+        let (connection, _, body) = read_provider_request(listener)?;
+        let projection = model_projection(&body)?;
+        let messages = projection["messages"]
+            .as_array()
+            .ok_or("Missing projected messages")?;
+        assert!(messages
+            .iter()
+            .any(|item| item["text"] == "Read the fixture."));
+        assert!(!messages
+            .iter()
+            .any(|item| item["kind"] == "tool_history" || item["kind"] == "tool_progress"));
+        let transcript: Vec<_> = messages
+            .iter()
+            .filter(|item| item["kind"] != "work_state")
+            .cloned()
+            .collect();
+        if transcript
+            .iter()
+            .any(|item| item["kind"] == "context_summary")
+        {
+            saw_compaction = true;
+        } else {
+            assert!(transcript.starts_with(&previous));
+        }
+        previous = transcript;
+        let response = if round == 1 {
+            inspection_progress(&projection)?
+        } else {
+            if round >= 2 {
+                let state = work_state(&projection)?;
+                assert_inspection_progress(&state);
+                assert_eq!(state["repeated_results"][0]["tool"], "workspace.read");
+            }
+            tools.clone()
+        };
+        write_openai_stream_with_usage(connection, "openai-fixture", &response, 8_000)?;
+    }
+    assert!(saw_compaction);
+    Ok(())
+}
+
 fn recover_fixture_context(listener: &TcpListener, reply: &str) -> Result<Value, Failure> {
     let (mut connection, _, body) = read_provider_request(listener)?;
     let previous = model_projection(&body)?;
@@ -1263,6 +1392,7 @@ fn recover_fixture_context(listener: &TcpListener, reply: &str) -> Result<Value,
     drop(connection);
     let (connection, _, body) = read_provider_request(listener)?;
     let recovered = model_projection(&body)?;
+    assert_inspection_progress(&work_state(&recovered)?);
     assert!(recovered.to_string().len() < previous.to_string().len());
     let messages = recovered["messages"]
         .as_array()
@@ -1289,6 +1419,32 @@ fn recover_fixture_context(listener: &TcpListener, reply: &str) -> Result<Value,
     Ok(recovered)
 }
 
+fn inspection_progress(projection: &Value) -> Result<String, Failure> {
+    let reference = history_reference(projection, "note.txt")?;
+    let read = json!({"name":"workspace.read","arguments":{"path":"note.txt"}});
+    Ok(json!({
+        "finish": "work",
+        "progress": {
+            "objective": "Inspect the fixture",
+            "findings": [
+                {"sequence": reference, "note": "The fixture contains repeated lines"},
+                {"sequence": 999_999, "note": "This reference does not exist"}
+            ],
+            "next_step": "Explain the result"
+        },
+        "calls": vec![read; 6],
+    })
+    .to_string())
+}
+
+fn assert_inspection_progress(state: &Value) {
+    assert_eq!(state["progress"]["objective"], "Inspect the fixture");
+    assert_eq!(state["progress"]["next_step"], "Explain the result");
+    let findings = &state["progress"]["findings"];
+    assert_eq!(findings.as_array().map(Vec::len), Some(1));
+    assert_eq!(findings[0]["note"], "The fixture contains repeated lines");
+}
+
 fn wait_for_tool_batch(call: &mut Call) -> Result<usize, Failure> {
     let mut cursor = 0;
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -1301,6 +1457,7 @@ fn wait_for_tool_batch(call: &mut Call) -> Result<usize, Failure> {
                 reads += 1;
             }
             if event["kind"] == "assistant" {
+                wait_for_idle(call, cursor)?;
                 return Ok(reads);
             }
             if event["kind"] == "suspended" {
@@ -1309,6 +1466,20 @@ fn wait_for_tool_batch(call: &mut Call) -> Result<usize, Failure> {
         }
         if Instant::now() >= deadline {
             return Err("Missing assistant event".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_idle(call: &mut Call, cursor: i64) -> Result<(), Failure> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let page = call("session.events", json!({"session":"shared","after":cursor}))?;
+        if page["activity"]["work"].is_null() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("The worker did not finish the run before restart".into());
         }
         thread::sleep(Duration::from_millis(20));
     }

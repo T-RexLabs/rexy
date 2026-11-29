@@ -44,7 +44,7 @@ pub enum EventKind {
     ModelOutput,
     /// A recorded model request is being tried again after interruption.
     ModelRetry,
-    /// An explicit model choice superseded an unanswered model request.
+    /// An unanswered model request was replaced.
     ModelReplaced,
     /// The runtime replaced the older model context with a checkpoint.
     ContextCompacted,

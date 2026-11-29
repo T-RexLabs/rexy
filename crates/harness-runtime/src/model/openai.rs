@@ -363,6 +363,36 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn distinguishes_header_and_stream_deadlines_from_transport_errors() -> TestResult {
+        for stream_started in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let address = listener.local_addr()?;
+            let (release, hold) = mpsc::channel();
+            let fixture = thread::spawn(move || -> TestResult {
+                let mut socket = accept(&listener)?;
+                read_fixture_request(&socket)?;
+                if stream_started {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
+                    socket.flush()?;
+                }
+                hold.recv_timeout(Duration::from_secs(3))?;
+                Ok(())
+            });
+            let provider = OpenAi::new("fixture-model", "fixture-key")?;
+            let response = provider.complete_stream_at(
+                &format!("http://{address}/v1/chat/completions"),
+                &fixture_request(&provider),
+                Duration::from_millis(200),
+                &mut |_| {},
+            );
+            release.send(())?;
+            fixture.join().map_err(|_| "deadline fixture failed")??;
+            assert!(response.is_err_and(|error| error.code == "provider_deadline"));
+        }
+        Ok(())
+    }
+
     fn fixture_request(provider: &OpenAi) -> Request {
         Request {
             schema: SCHEMA,

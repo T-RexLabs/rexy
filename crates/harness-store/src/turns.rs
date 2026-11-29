@@ -235,7 +235,7 @@ impl Store {
                    AND t.output_sequence = e.sequence AND t.source_through <= ?2
                    AND t.handled = 1 AND t.followup = 0
              ) AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
-                    THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'reply'
+                    THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting')
                     ELSE 0 END
              ORDER BY e.sequence DESC LIMIT 2"
         ))?;
@@ -337,7 +337,7 @@ impl Store {
                      SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                        AND t.output_sequence = e.sequence AND t.suppressed = 0)
                      AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
-                         THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'reply'
+                         THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting')
                          ELSE 0 END)
              ) ORDER BY e.sequence LIMIT ?4",
         )?;
@@ -349,6 +349,31 @@ impl Store {
             records.push(record?);
         }
         Ok(records)
+    }
+
+    /// Reads the latest handled work response of the given kind after the last ordinary reply.
+    /// # Errors
+    /// Returns an error if storage cannot read the model responses.
+    pub fn model_work_response(
+        &self,
+        session: &str,
+        finish: &str,
+    ) -> Result<Option<(i64, Vec<u8>)>, Error> {
+        let row = self.connection.query_row(
+            "SELECT t.output_sequence, p.bytes, json_extract(CAST(p.bytes AS TEXT), '$.content.finish')
+             FROM model_turns t JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
+             JOIN payloads p ON p.digest = e.payload_digest
+             WHERE t.session_id = ?1 AND t.handled = 1 AND t.suppressed = 0 AND e.kind = 'model_output'
+             AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                      THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', ?2)
+                      ELSE 0 END
+             ORDER BY t.input_sequence DESC LIMIT 1",
+            params![session, finish],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?)),
+        ).optional()?;
+        Ok(row
+            .filter(|(_, _, kind)| kind == finish)
+            .map(|(sequence, bytes, _)| (sequence, bytes)))
     }
 
     /// Checks for unprojected inbox events below a prospective checkpoint.

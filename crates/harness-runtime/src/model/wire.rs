@@ -2,7 +2,8 @@ use super::{Content, Error, Request};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    io::{BufRead, BufReader, Read},
+    error::Error as _,
+    io::{self, BufRead, BufReader, Read},
 };
 use url::Url;
 
@@ -17,13 +18,22 @@ Use only the tool definitions listed for each goal. The host validates and execu
 Report an external outcome only when it is present in the supplied evidence."#;
 
 const TURN_SYSTEM: &str = r#"When the saved request advertises turn_tools, propose them using {"finish":"turn_tools","calls":[{"name":"registered.name","arguments":{}}]}. Use only the tools listed in turn_tools. Keep file references relative to the workspace and cite the reported path and line number.
-Match tool_intent and tool_result records by action_id. Continue from saved results. When session.tool_result is available, use the result's sequence to look up a saved result."#;
+Match tool_intent and tool_result records by action_id. Continue from saved results. When session.tool_result is available, retrieve earlier results by sequence or by the original tool name and exact arguments. Use the live tool when current state matters."#;
+
+const WORK_SYSTEM: &str = r#"Treat work_state as working notes and capability status for this session. User instructions can redirect the task. When asked to continue, use the findings already recorded. Before using tools, check the previous reply and work_state for any still-required prerequisite. A tool that is absent from the current definitions cannot be used. If goal_proposals_available is false, use ordinary turn tools and replies instead of goal_request.
+For work requiring several tool calls, use {"finish":"work","progress":{"objective":"...","findings":[{"sequence":12,"note":"..."}],"next_step":"..."},"calls":[{"name":"registered.name","arguments":{}}]}. Keep the findings that still matter and refer to saved tool result sequences. Each call should serve the next step.
+When repeated_results lists identical outcomes, use the saved findings and choose a different action that moves the task forward. If a prerequisite blocks all remaining useful work, give a brief user-facing explanation and a concrete request for what is needed using {"finish":"waiting","text":"...","prerequisite":"...","missing_tool":"registered.name"}. Omit missing_tool when the prerequisite is user input or an external decision. Further inspection cannot substitute for missing authority, capability, or required evidence. Use the normal reply format when you can answer or finish the task."#;
 
 pub(super) fn instructions<'a>(prompt: &'a str, request: &Request) -> Cow<'a, str> {
-    if request.turn_tools.is_empty() {
-        Cow::Borrowed(prompt)
-    } else {
-        Cow::Owned(format!("{prompt}\n{TURN_SYSTEM}"))
+    let work = request
+        .messages
+        .iter()
+        .any(|item| item.kind == "work_state");
+    match (request.turn_tools.is_empty(), work) {
+        (true, false) => Cow::Borrowed(prompt),
+        (true, true) => Cow::Owned(format!("{prompt}\n{WORK_SYSTEM}")),
+        (false, false) => Cow::Owned(format!("{prompt}\n{TURN_SYSTEM}")),
+        (false, true) => Cow::Owned(format!("{prompt}\n{TURN_SYSTEM}\n{WORK_SYSTEM}")),
     }
 }
 
@@ -116,7 +126,21 @@ pub(super) fn http_error(error: ureq::Error) -> Error {
                 }
             }
             ureq::Error::Status(_, _) => "provider_http_status",
-            ureq::Error::Transport(_) => "provider_transport",
+            ureq::Error::Transport(transport) => {
+                let mut cause = transport.source();
+                while let Some(error) = cause {
+                    if error
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
+                    {
+                        return Error {
+                            code: "provider_deadline",
+                        };
+                    }
+                    cause = error.source();
+                }
+                "provider_transport"
+            }
         },
     }
 }
@@ -135,15 +159,23 @@ pub(super) fn response_bytes(reader: impl Read) -> Result<Vec<u8>, Error> {
     reader
         .take(MAX_RESPONSE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| Error {
-            code: "provider_transport",
-        })?;
+        .map_err(|error| transport_read_error(error.kind()))?;
     if bytes.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(Error {
             code: "provider_response_size",
         });
     }
     Ok(bytes)
+}
+
+fn transport_read_error(kind: io::ErrorKind) -> Error {
+    Error {
+        code: if kind == io::ErrorKind::TimedOut {
+            "provider_deadline"
+        } else {
+            "provider_transport"
+        },
+    }
 }
 
 pub(super) fn content(body: &str) -> Result<Content, Error> {
@@ -219,9 +251,7 @@ impl<R: Read> Events<R> {
             let used = self
                 .reader
                 .read_until(b'\n', &mut self.line)
-                .map_err(|_| Error {
-                    code: "provider_transport",
-                })?;
+                .map_err(|error| transport_read_error(error.kind()))?;
             if used == 0 {
                 return Err(Error {
                     code: "provider_stream_incomplete",

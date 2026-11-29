@@ -1,5 +1,5 @@
 use crate::{scheduler::require_lease, turns::append_worker_record, Error, Lease, Store};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction};
 
 impl Store {
     /// Reads the model selected for a session under this provider configuration.
@@ -88,24 +88,52 @@ impl Store {
         if authorized == 0 {
             return Ok(None);
         }
-        append_worker_record(
-            &transaction,
-            lease,
-            "model_replaced",
-            input.to_string().as_bytes(),
-            now_ms,
-        )?;
-        let sequence = append_worker_record(&transaction, lease, "model_input", payload, now_ms)?;
-        // This row tracks the unresolved call. The original input event remains immutable.
-        let changed = transaction.execute(
-            "UPDATE model_turns SET input_sequence = ?3
-             WHERE session_id = ?1 AND input_sequence = ?2 AND output_sequence IS NULL AND handled = 0",
-            params![lease.session(), input, sequence],
-        )?;
-        if changed != 1 {
-            return Err(Error::TurnState);
-        }
+        let sequence = replace_unanswered(&transaction, lease, input, payload, now_ms)?;
         transaction.commit()?;
         Ok(Some(sequence))
     }
+
+    /// Records a refreshed projection for an unanswered request without changing its model.
+    /// # Errors
+    /// Returns an error if the lease or pending request is stale, or storage fails.
+    pub fn refresh_model_request(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<i64, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let sequence = replace_unanswered(&transaction, lease, input, payload, now_ms)?;
+        transaction.commit()?;
+        Ok(sequence)
+    }
+}
+
+fn replace_unanswered(
+    transaction: &Transaction<'_>,
+    lease: &Lease,
+    input: i64,
+    payload: &[u8],
+    now_ms: i64,
+) -> Result<i64, Error> {
+    append_worker_record(
+        transaction,
+        lease,
+        "model_replaced",
+        input.to_string().as_bytes(),
+        now_ms,
+    )?;
+    let sequence = append_worker_record(transaction, lease, "model_input", payload, now_ms)?;
+    // This row tracks the unresolved call. The original input event remains immutable.
+    let changed = transaction.execute(
+        "UPDATE model_turns SET input_sequence = ?3
+         WHERE session_id = ?1 AND input_sequence = ?2 AND output_sequence IS NULL AND handled = 0",
+        params![lease.session(), input, sequence],
+    )?;
+    if changed != 1 {
+        return Err(Error::TurnState);
+    }
+    Ok(sequence)
 }

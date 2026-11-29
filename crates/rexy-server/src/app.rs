@@ -675,17 +675,21 @@ impl Server {
                 }
                 let response: model::Response = serde_json::from_slice(&bytes)
                     .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
-                Ok(if let model::Content::Reply { text } = response.content {
-                    Some((
-                        SharedMessage {
-                            assistant: true,
-                            text,
-                        },
-                        Some(response.usage.output_tokens).filter(|tokens| *tokens > 0),
-                    ))
-                } else {
-                    None
-                })
+                Ok(
+                    if let model::Content::Reply { text } | model::Content::Waiting { text, .. } =
+                        response.content
+                    {
+                        Some((
+                            SharedMessage {
+                                assistant: true,
+                                text,
+                            },
+                            Some(response.usage.output_tokens).filter(|tokens| *tokens > 0),
+                        ))
+                    } else {
+                        None
+                    },
+                )
             }
             _ => Ok(None),
         }

@@ -1391,6 +1391,7 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
                 "Sign-in needs attention. Check Workspace details (F1)."
             }
             "provider_rate_limit" => "Provider usage limit reached. Retry when available.",
+            "provider_deadline" => "The model request timed out. Press Ctrl+R to retry it.",
             "provider_http_status" | "provider_response_failed" | "provider_transport" => {
                 "Provider request failed. Press Ctrl+R to retry."
             }

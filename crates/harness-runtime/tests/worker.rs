@@ -185,6 +185,63 @@ fn continuous_worker_renews_its_lease_and_operation_timeout_between_calls() -> T
 }
 
 #[test]
+fn upgrading_an_unanswered_interactive_request_keeps_the_original_record() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(), 1)?;
+    let mut interrupted = Probe(|_: &Request| {
+        Err(model::Error {
+            code: "provider_deadline",
+        })
+    });
+    let worker = Worker::new(Limits::default())?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut interrupted, &mut Gateway::new(), &|| 2)?,
+        Outcome::Suspended("provider_deadline")
+    );
+    let turn = store
+        .latest_model_turn(SESSION)?
+        .ok_or("missing model request")?;
+    let bytes = store.event_payload(SESSION, turn.input_sequence)?;
+    let before: Request = serde_json::from_slice(&bytes)?;
+    drop(store);
+
+    let mut reopened = Store::open(&path)?;
+    assert!(reopened.resume_worker(SESSION, 3)?);
+    let mut resumed = Probe(|request: &Request| {
+        let mut original = request.clone();
+        let status = original.messages.remove(0);
+        assert_eq!(status.kind, "work_state");
+        assert_eq!(original, before);
+        Ok(reply("The resumed request completed."))
+    });
+    assert_eq!(
+        worker.with_continuous_context().run_next(
+            &mut reopened,
+            &mut resumed,
+            &mut Gateway::new(),
+            &|| 3
+        )?,
+        Outcome::Finished
+    );
+    let latest = reopened
+        .latest_model_turn(SESSION)?
+        .ok_or("missing resumed request")?;
+    assert!(latest.input_sequence > turn.input_sequence && latest.handled);
+    assert_eq!(reopened.event_payload(SESSION, turn.input_sequence)?, bytes);
+    assert_eq!(
+        reopened
+            .events(SESSION, 0)?
+            .iter()
+            .filter(|event| event.kind == EventKind::ModelOutput)
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn a_new_worker_replays_the_interrupted_call_with_its_exact_context() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("harness.db");

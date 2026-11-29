@@ -2,6 +2,7 @@
 
 mod conversation;
 mod projection;
+mod work;
 
 use crate::{
     gateway::{self, Call, Capability, Gateway, Grant, TurnGrant},
@@ -865,7 +866,7 @@ impl Run<'_, '_> {
     }
 
     fn resume_turn(&mut self, turn: &ModelTurn) -> Result<Step, Error> {
-        let request: Request = self.read_record(turn.input_sequence)?;
+        let mut request: Request = self.read_record(turn.input_sequence)?;
         if request.schema != model::SCHEMA || request.session != self.lease.session() {
             return Err(Error::Protocol);
         }
@@ -882,6 +883,18 @@ impl Run<'_, '_> {
         let selection = self.provider.selection();
         if request.selection != selection {
             return self.retry_with_selected_model(turn.input_sequence, request, selection);
+        }
+        if self.add_work_state_to_saved_request(&mut request)? {
+            let Some(payload) = encode(&request)? else {
+                return Ok(Step::Stop("projection_size_limit"));
+            };
+            let sequence = self.store.refresh_model_request(
+                &self.lease,
+                turn.input_sequence,
+                &payload,
+                (self.clock)(),
+            )?;
+            return self.call_model(sequence, &request);
         }
         if !self.continuous {
             if let Err(reason) = self.budget().check_replay(self.provider, &request) {
@@ -903,6 +916,7 @@ impl Run<'_, '_> {
             return Ok(Step::Stop("provider_selection_changed"));
         }
         request.selection = selection;
+        self.add_work_state_to_saved_request(&mut request)?;
         if !self.continuous {
             if let Err(reason) = self.budget().check_replay(self.provider, &request) {
                 return Ok(Step::Stop(reason));
@@ -923,6 +937,22 @@ impl Run<'_, '_> {
             return Ok(Step::Stop("provider_selection_changed"));
         };
         self.call_model(sequence, &request)
+    }
+
+    fn add_work_state_to_saved_request(&self, request: &mut Request) -> Result<bool, Error> {
+        if !self.continuous
+            || request
+                .messages
+                .iter()
+                .any(|item| item.kind == work::WORK_STATE)
+        {
+            return Ok(false);
+        }
+        let state = self.work_state(request)?;
+        // Save the revised input under a new sequence before sending it. The
+        // original input and all completed outputs stay in the event log.
+        request.messages.insert(0, state);
+        Ok(true)
     }
 
     fn stop_requested(&self) -> Result<Option<&'static str>, Error> {
@@ -1043,7 +1073,7 @@ impl Run<'_, '_> {
         content: &Content,
     ) -> Result<Step, Error> {
         let (followup, step) = match content {
-            Content::Reply { .. } => (false, Step::Continue),
+            Content::Reply { .. } | Content::Waiting { .. } => (false, Step::Continue),
             Content::GoalRequest { source_sequence } => {
                 return self.handle_goal_proposal(turn, request, *source_sequence);
             }
@@ -1055,7 +1085,7 @@ impl Run<'_, '_> {
                 })?;
                 return self.finish_proposals(turn, stopped);
             }
-            Content::TurnTools { calls } => {
+            Content::TurnTools { calls } | Content::Work { calls, .. } => {
                 let stopped = self.dispatch_proposals(output, calls, |run, id, proposal| {
                     run.dispatch_turn_proposal(id, request, turn.input_sequence, proposal)
                 })?;

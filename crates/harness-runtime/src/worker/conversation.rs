@@ -77,6 +77,7 @@ impl Run<'_, '_> {
             memory: Vec::new(),
             max_output_tokens: MAX_OUTPUT_TOKENS.min((window / 4).max(1)),
         };
+        request.messages.push(self.work_state(&request)?);
         let replaced = match self.extend_conversation(
             cursor,
             delivered,
@@ -97,7 +98,9 @@ impl Run<'_, '_> {
                 let messages = request
                     .messages
                     .iter()
-                    .filter(|message| message.sequence <= through)
+                    .filter(|message| {
+                        message.sequence <= through && message.kind != super::work::WORK_STATE
+                    })
                     .cloned()
                     .collect();
                 let checkpoint = Checkpoint {
@@ -209,7 +212,7 @@ fn to_message(record: ContextRecord) -> Message {
     }
 }
 
-fn note(sequence: i64, kind: &str, text: &str) -> Message {
+pub(super) fn note(sequence: i64, kind: &str, text: &str) -> Message {
     Message {
         sequence,
         kind: kind.to_owned(),
@@ -257,10 +260,11 @@ fn compact(
     let mut older = Vec::new();
     let summary_bytes = (target as usize / 2).min(2_400);
     loop {
-        let Some(index) = recent
-            .iter()
-            .position(|message| !protected.contains(&message.sequence) || message.kind == SUMMARY)
-        else {
+        let Some(index) = recent.iter().position(|message| {
+            message.kind == SUMMARY
+                || (message.kind != super::work::WORK_STATE
+                    && !protected.contains(&message.sequence))
+        }) else {
             return if !fits_window(provider, request, window)
                 || (force && estimate(provider, request) >= initial)
             {

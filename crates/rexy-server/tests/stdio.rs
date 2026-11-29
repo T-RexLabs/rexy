@@ -310,16 +310,23 @@ fn forks_keep_only_the_selected_conversation_and_consume_own_messages() -> Resul
         .sequence;
     assert!(own_prompt > kept_reply);
     let report: ContextReport = serde_json::from_value(server.call(&context)?)?;
+    assert!(report
+        .records
+        .iter()
+        .any(|record| record.kind == "work_state"));
     assert_eq!(
         report
             .records
             .iter()
-            .map(|record| record.sequence)
+            .filter(|record| record.kind != "work_state")
+            .map(|record| (record.sequence, record.kind.as_str()))
             .collect::<Vec<_>>(),
-        [kept_prompt, kept_reply, own_prompt]
+        [
+            (kept_prompt, "message"),
+            (kept_reply, "model_output"),
+            (own_prompt, "message"),
+        ]
     );
-    assert_eq!(report.records[0].kind, "message");
-    assert_eq!(report.records[1].kind, "model_output");
     assert!(report.request > own_prompt);
 
     server.call(&Call::SessionFork {

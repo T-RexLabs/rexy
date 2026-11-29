@@ -123,6 +123,29 @@ pub struct TurnProposal {
     pub arguments: Value,
 }
 
+/// Model-authored working notes tied to results in the current session.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProgress {
+    /// Current objective, as understood from the user's instructions.
+    pub objective: String,
+    /// Findings associated with saved observations.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+    /// The next action that would move the objective forward.
+    pub next_step: String,
+}
+
+/// A model interpretation of a tool result.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Finding {
+    /// Sequence of the saved tool result.
+    pub sequence: i64,
+    /// The model's short note about the result.
+    pub note: String,
+}
+
 /// Why the provider ended this turn.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "finish", rename_all = "snake_case", deny_unknown_fields)]
@@ -141,6 +164,23 @@ pub enum Content {
     TurnTools {
         /// Tool proposals, in dispatch order.
         calls: Vec<TurnProposal>,
+    },
+    /// The model proposes actions and records the current work.
+    Work {
+        /// Working notes to carry across tool calls and compaction.
+        progress: WorkProgress,
+        /// Tool proposals, in dispatch order.
+        calls: Vec<TurnProposal>,
+    },
+    /// The model reports a prerequisite it needs to continue the task.
+    Waiting {
+        /// Explanation and the action or input needed from the user.
+        text: String,
+        /// The outstanding prerequisite.
+        prerequisite: String,
+        /// Required tool, if one is unavailable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missing_tool: Option<String>,
     },
     /// The model asks the host to consider a saved user request for a new goal.
     GoalRequest {

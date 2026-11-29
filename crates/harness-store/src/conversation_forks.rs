@@ -48,7 +48,7 @@ impl Store {
                  (SELECT origin_session FROM conversation_prefix
                   WHERE session_id = ?1 AND sequence = ?2), ?1
              ) AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
-                        THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'reply'
+                        THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting')
                         ELSE 0 END",
                 params![source, through],
                 |row| row.get::<_, i64>(0),
@@ -82,7 +82,7 @@ impl Store {
                      WHEN e.kind = 'model_output' AND json_valid(CAST(p.bytes AS TEXT))
                           AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                                           AND t.output_sequence = e.sequence AND t.suppressed = 1)
-                         THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'reply'
+                         THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting')
                      ELSE 0
                  END",
             params![target, source, through, source_through],

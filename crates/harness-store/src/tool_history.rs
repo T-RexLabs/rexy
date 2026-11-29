@@ -35,6 +35,71 @@ const RESULTS: &str = "FROM events e
       AND (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt)";
 
 impl Store {
+    /// Finds the latest saved result for the exact tool name and argument bytes.
+    /// The result belongs to this session and can be loaded by sequence.
+    /// # Errors
+    /// Returns an error if storage cannot read the history.
+    pub fn find_tool_result(
+        &self,
+        session: &str,
+        lookup_tool: &str,
+        tool: &str,
+        arguments: &[u8],
+    ) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT e.sequence {RESULTS} AND a.tool = ?3 AND a.input_digest = ?4
+                      ORDER BY e.sequence DESC LIMIT 1"
+                ),
+                params![
+                    session,
+                    lookup_tool,
+                    tool,
+                    crate::history::payload_digest(arguments)
+                ],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Finds recent observations in the current turn that repeat an earlier result.
+    /// # Errors
+    /// Returns an error if storage cannot read the history.
+    pub fn repeated_tool_results(
+        &self,
+        session: &str,
+        lookup_tool: &str,
+    ) -> Result<Vec<(String, i64)>, Error> {
+        let mut statement = self.connection.prepare(
+            "WITH recent AS (
+                 SELECT t.input_sequence FROM model_turns t
+                 WHERE t.session_id = ?1 AND t.handled = 1 AND t.suppressed = 0 AND t.followup = 1
+                 AND t.input_sequence > COALESCE((
+                     SELECT MAX(s.input_sequence) FROM model_turns s
+                     WHERE s.session_id = ?1 AND s.handled = 1 AND s.followup = 0
+                 ), 0)
+                 ORDER BY t.input_sequence DESC LIMIT 3
+             )
+             SELECT a.tool, MAX(previous.sequence)
+             FROM actions a
+             JOIN actions prior ON prior.session_id = a.session_id AND prior.tool = a.tool
+                 AND prior.tool_version = a.tool_version AND prior.input_digest = a.input_digest
+                 AND prior.result_digest = a.result_digest
+             JOIN events previous ON previous.action_id = prior.id AND previous.session_id = a.session_id
+                 AND previous.kind = 'tool_result'
+             WHERE a.session_id = ?1 AND a.turn_input_sequence IN (SELECT input_sequence FROM recent)
+                 AND a.tool <> ?2 AND prior.turn_input_sequence < a.turn_input_sequence
+                 AND a.state = 'succeeded' AND prior.state = 'succeeded'
+             GROUP BY a.tool, a.tool_version, a.input_digest ORDER BY MAX(previous.sequence) DESC LIMIT 5",
+        )?;
+        let rows = statement.query_map(params![session, lookup_tool], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Indexes recent operations without copying their full results.
     ///
     /// The index spans active work and up to two recently settled exchanges.

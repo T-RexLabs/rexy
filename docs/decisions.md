@@ -76,6 +76,12 @@ The file-operation lock covers approval, application, and recovery. On restart, 
 
 An approved test command can bind the edit digest to its staged workspace digest. The runner applies the saved edit to the private copy and then starts the command with the normal sandbox policy.
 
+## Working notes in interactive sessions
+
+The model can include an objective, findings, and a next step with its tool proposals. The worker derives the next request's working notes from handled responses and checks that cited results exist in the same session. The notes stay available when the transcript is compacted. A response that asks for a missing prerequisite ends the turn and keeps the prerequisite for follow-up. An ordinary reply clears the previous working state.
+
+The event log retains the original responses and tool outcomes. A worker that resumes an older unanswered request saves its updated projection before calling the provider. The store closes that write transaction before the model call. These notes provide context for planning, and goal verification continues to use the approved contract and observed evidence.
+
 ## macOS command boundary
 
 A signed App Sandbox probe denied access to its host fixture. Direct Xcode Clang produced a sample binary which the helper could not execute. The probe also allowed a child to create a separate process session. Rexy uses Apple Virtualization for command execution on macOS.

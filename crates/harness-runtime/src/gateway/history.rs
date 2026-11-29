@@ -14,20 +14,37 @@ pub struct SavedToolResult;
 const PAGE_BYTES: u32 = 1_400;
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum Input {
+    BySequence(Sequenced),
+    ByArguments(ToolQuery),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+struct Sequenced {
     sequence: i64,
     #[serde(default)]
     offset: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolQuery {
+    tool: String,
+    arguments: Value,
+    #[serde(default)]
+    offset: u32,
+}
+
 fn parse(arguments: &Value) -> Result<Input, &'static str> {
-    let input: Input =
+    let input =
         serde_json::from_value(arguments.clone()).map_err(|_| "invalid_result_reference")?;
-    if input.sequence <= 0 {
-        return Err("invalid_result_reference");
+    match &input {
+        Input::BySequence(Sequenced { sequence, .. }) if *sequence > 0 => Ok(input),
+        Input::ByArguments(ToolQuery { tool, .. }) if !tool.is_empty() => Ok(input),
+        _ => Err("invalid_result_reference"),
     }
-    Ok(input)
 }
 
 impl TurnTool for SavedToolResult {
@@ -36,14 +53,17 @@ impl TurnTool for SavedToolResult {
     }
 
     fn description(&self) -> &'static str {
-        "Read the exact historical output referenced in the tool history. This reads the saved result in this session, without calling the original tool. Use next_offset to continue. Check the live source when current state matters."
+        "Read saved output from this session by result sequence or exact tool name and original arguments. This reads history without running the tool again. Continue by sequence and next_offset. Use the live tool when current state matters."
     }
 
     fn argument_schema(&self) -> Value {
         json!({
-            "type":"object","additionalProperties":false,"required":["sequence"],
+            "type":"object","additionalProperties":false,
+            "oneOf":[{"required":["sequence"]},{"required":["tool","arguments"]}],
             "properties":{
                 "sequence":{"type":"integer","minimum":1},
+                "tool":{"type":"string","minLength":1},
+                "arguments":{},
                 "offset":{"type":"integer","minimum":0,"default":0}
             }
         })
@@ -66,7 +86,23 @@ impl TurnTool for SavedToolResult {
 }
 
 fn read(context: &TurnContext<'_>, arguments: &Value) -> Result<Value, &'static str> {
-    let Input { sequence, offset } = parse(arguments)?;
+    let (sequence, offset) = match parse(arguments)? {
+        Input::BySequence(Sequenced { sequence, offset }) => (sequence, offset),
+        Input::ByArguments(ToolQuery {
+            tool,
+            arguments,
+            offset,
+        }) => {
+            let arguments =
+                serde_json::to_vec(&arguments).map_err(|_| "invalid_result_reference")?;
+            let sequence = context
+                .store
+                .find_tool_result(context.session, SAVED_TOOL_RESULT.name, &tool, &arguments)
+                .map_err(|_| "saved_tool_history_unavailable")?
+                .ok_or("saved_tool_result_unavailable")?;
+            (sequence, offset)
+        }
+    };
     let page = context
         .store
         .tool_result_page(
