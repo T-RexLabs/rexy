@@ -7,20 +7,22 @@ use std::{
 };
 
 const ENDPOINT: &str = "https://api.openai.com/v1/responses";
-const PROVIDER: &str = "chatgpt-responses-v1";
+const PLAN_PROVIDER: &str = "chatgpt-responses-v1";
+const API_PROVIDER: &str = "openai-responses-v1";
 const MAX_TEXT_BYTES: usize = 262_144;
 
 type AccessToken = Box<dyn FnMut(Duration) -> Result<String, Error> + Send>;
 
-/// Streams Responses using a `ChatGPT` plan OAuth token supplied by the host.
-pub struct ChatGpt {
+/// Streams model output from the Responses API using a key or a renewable token.
+pub struct Responses {
     selection: Selection,
     prompt: String,
     access_token: AccessToken,
     agent: ureq::Agent,
+    enforce_output_limit: bool,
 }
 
-impl ChatGpt {
+impl Responses {
     /// Configures a model, verified registration identity, and renewable token source.
     ///
     /// # Errors
@@ -36,12 +38,42 @@ impl ChatGpt {
             return Err(wire::invalid_configuration());
         }
         let prompt = wire::prompt(instructions);
-        let provider = wire::revision(PROVIDER, ENDPOINT, &format!("{registration}\0{prompt}"));
+        let provider = wire::revision(
+            PLAN_PROVIDER,
+            ENDPOINT,
+            &format!("{registration}\0{prompt}"),
+        );
         Ok(Self {
             selection: Selection { provider, model },
             prompt,
             access_token: Box::new(access_token),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
+            enforce_output_limit: false,
+        })
+    }
+
+    /// Configures the API-key Responses endpoint with a bounded output budget.
+    ///
+    /// # Errors
+    /// Rejects a missing model or malformed API key.
+    pub fn with_api_key(
+        model: impl Into<String>,
+        credential: impl Into<String>,
+        instructions: &str,
+    ) -> Result<Self, Error> {
+        let model = model.into();
+        let credential = credential.into();
+        if model.trim().is_empty() || !wire::valid_credential(&credential) {
+            return Err(wire::invalid_configuration());
+        }
+        let prompt = wire::prompt(instructions);
+        let provider = wire::revision(API_PROVIDER, ENDPOINT, &prompt);
+        Ok(Self {
+            selection: Selection { provider, model },
+            prompt,
+            access_token: Box::new(move |_| Ok(credential.clone())),
+            agent: ureq::AgentBuilder::new().redirects(0).build(),
+            enforce_output_limit: true,
         })
     }
 
@@ -75,7 +107,7 @@ impl ChatGpt {
         })?;
         // JSON mode checks the input messages for "JSON" separately from instructions.
         let input = format!("Request JSON:\n{context}");
-        let body = json!({
+        let mut body = json!({
             "model": self.selection.model,
             "instructions": wire::instructions(&self.prompt, request),
             "input": [{
@@ -87,6 +119,9 @@ impl ChatGpt {
             "stream": true,
             "text": {"format":{"type":"json_object"}},
         });
+        if self.enforce_output_limit {
+            body["max_output_tokens"] = json!(request.max_output_tokens);
+        }
         let response = self
             .agent
             .post(endpoint)
@@ -117,7 +152,7 @@ impl ChatGpt {
     }
 }
 
-impl Provider for ChatGpt {
+impl Provider for Responses {
     fn selection(&self) -> Selection {
         self.selection.clone()
     }
@@ -127,7 +162,7 @@ impl Provider for ChatGpt {
     }
 
     fn enforces_output_limit(&self) -> bool {
-        false
+        self.enforce_output_limit
     }
 
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
@@ -307,9 +342,10 @@ mod tests {
             hold.recv_timeout(Duration::from_secs(3))
                 .map_err(std::io::Error::other)
         });
-        let mut provider = ChatGpt::configured("fixture-model".into(), "registration", "", |_| {
-            Ok("synthetic-access".into())
-        })?;
+        let mut provider =
+            Responses::configured("fixture-model".into(), "registration", "", |_| {
+                Ok("synthetic-access".into())
+            })?;
         let request = Request {
             schema: SCHEMA,
             session: "fixture".into(),
@@ -333,11 +369,16 @@ mod tests {
     #[test]
     fn chatgpt_plan_completes_without_api_key_or_response_content_type(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-            thread,
-        };
+        responses_fixture(false)
+    }
+
+    #[test]
+    fn api_key_responses_sends_max_output_tokens() -> Result<(), Box<dyn std::error::Error>> {
+        responses_fixture(true)
+    }
+
+    fn responses_fixture(api_key: bool) -> Result<(), Box<dyn std::error::Error>> {
+        use std::{io::Write, net::TcpListener, thread};
 
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
@@ -356,28 +397,7 @@ mod tests {
                     Err(error) => return Err(error),
                 }
             };
-            connection.set_read_timeout(Some(Duration::from_secs(2)))?;
-            let mut reader = BufReader::new(&connection);
-            let mut headers = String::new();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line)? == 0 {
-                    return Err(std::io::Error::other("Incomplete HTTP request"));
-                }
-                if line == "\r\n" {
-                    break;
-                }
-                headers.push_str(&line.to_ascii_lowercase());
-            }
-            let size: usize = headers
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-                .ok_or_else(|| std::io::Error::other("Missing request body"))?
-                .parse()
-                .map_err(std::io::Error::other)?;
-            let mut bytes = vec![0; size];
-            reader.read_exact(&mut bytes)?;
-            let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let (headers, body) = read_responses_request(&connection)?;
             assert!(headers.starts_with("post /v1/responses "));
             assert!(headers.contains("authorization: bearer synthetic-access"));
             assert_eq!(body["model"], "fixture-model");
@@ -393,7 +413,11 @@ mod tests {
             let context: serde_json::Value = serde_json::from_str(context)?;
             assert_eq!(context["session"], "fixture");
             assert!(body["instructions"].is_string());
-            assert!(body.get("max_output_tokens").is_none());
+            if api_key {
+                assert_eq!(body["max_output_tokens"], 48);
+            } else {
+                assert!(body.get("max_output_tokens").is_none());
+            }
             let output = json!({"finish": "reply", "text": "fixture"});
             let event = json!({"type":"response.completed","response": {
                 "id":"fixture-id","model":"fixture-model","status":"completed",
@@ -407,9 +431,14 @@ mod tests {
                 body.len()
             )
         });
-        let mut provider = ChatGpt::configured("fixture-model".into(), "registration", "", |_| {
-            Ok("synthetic-access".into())
-        })?;
+        let mut provider = if api_key {
+            Responses::with_api_key("fixture-model", "synthetic-access", "")?
+        } else {
+            Responses::configured("fixture-model".into(), "registration", "", |_| {
+                Ok("synthetic-access".into())
+            })?
+        };
+        assert_eq!(provider.enforces_output_limit(), api_key);
         let request = Request {
             schema: SCHEMA,
             session: "fixture".into(),
@@ -429,6 +458,35 @@ mod tests {
             }
         );
         Ok(())
+    }
+
+    fn read_responses_request(
+        connection: &std::net::TcpStream,
+    ) -> std::io::Result<(String, serde_json::Value)> {
+        use std::io::{BufRead, BufReader};
+        connection.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut reader = BufReader::new(connection);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                return Err(std::io::Error::other("Incomplete HTTP request"));
+            }
+            if line == "\r\n" {
+                break;
+            }
+            headers.push_str(&line.to_ascii_lowercase());
+        }
+        let size: usize = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .ok_or_else(|| std::io::Error::other("Missing request body"))?
+            .parse()
+            .map_err(std::io::Error::other)?;
+        let mut bytes = vec![0; size];
+        reader.read_exact(&mut bytes)?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+        Ok((headers, body))
     }
 
     #[test]

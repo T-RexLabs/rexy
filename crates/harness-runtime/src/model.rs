@@ -12,7 +12,7 @@ mod wire;
 
 pub use anthropic::Anthropic;
 pub use openai::OpenAi;
-pub use responses::ChatGpt;
+pub use responses::{Responses, Responses as ChatGpt};
 
 /// Version of the persisted worker request and response format.
 pub const SCHEMA: u32 = 1;
