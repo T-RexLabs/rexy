@@ -18,6 +18,7 @@ mod queue;
 mod references;
 mod sessions;
 mod setup;
+mod task_result;
 mod theme;
 mod ui;
 mod view;

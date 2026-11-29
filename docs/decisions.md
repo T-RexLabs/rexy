@@ -117,3 +117,9 @@ Workspace history joins committed local records under the current workspace and 
 ## Workspace Git inspection
 
 The turn gateway registers a single Git capability with typed, read-only operations. The server locates a repository within the workspace and checks that its metadata and object store are local. Local external includes and alternate object stores are outside this capability. The Git adapter builds its own arguments and disables optional writes, external diff commands, and network protocols. Each child process has an elapsed time and output limit. The ordinary workspace path policy continues to protect raw Git metadata.
+
+## Autonomous task completion
+
+The interactive host can admit a goal from the latest owned user message under the active session lease. The owner approves the task contract and the evaluator executable together. The evaluator checks intent and coverage. The task checker compares actual observations with the qualified rules. This keeps rule generation open to the working model and keeps the completion decision in the coordinator. The host requires typed file or CLI predicates so a generated rule cannot run an arbitrary checker on the host.
+
+The admission transaction saves the qualified rules and a separate model brief. Repair reuses the brief and the original contract pin. The recorded verdict and the idempotent repair schedule use existing SQLite records. Recovery under a new lease can schedule a missing repair from a saved failure. Session pages add an optional task event projection. Existing file checks keep their contract and storage.

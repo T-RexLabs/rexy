@@ -1831,3 +1831,330 @@ fn wait_for_idle(call: &mut Call, cursor: i64) -> Result<(), Failure> {
         thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn autonomous_file_task_repairs_a_false_completion_and_reopens_the_verdict() -> Result<(), Failure>
+{
+    autonomous_task(TaskCase::FileRepair)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn autonomous_repository_task_rejects_a_hardcoded_cli_and_repairs_it() -> Result<(), Failure> {
+    if std::env::var_os("REXY_TEST_TASK_SANDBOX").is_none() {
+        return Ok(());
+    }
+    autonomous_task(TaskCase::CliRepair)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn autonomous_task_with_an_unreadable_target_goes_to_review() -> Result<(), Failure> {
+    autonomous_task(TaskCase::Missing)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn autonomous_task_exhausts_its_repair_budget() -> Result<(), Failure> {
+    autonomous_task(TaskCase::Exhausted)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq)]
+enum TaskCase {
+    FileRepair,
+    CliRepair,
+    Missing,
+    Exhausted,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
+    let cli = case == TaskCase::CliRepair;
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    fs::create_dir(&workspace)?;
+    let registry = root.path().join("task-registry");
+    write_autonomous_task_registry(&registry)?;
+    let (prompt, path, before, after) = if cli {
+        (
+            "Fix price.sh to return the price passed as its argument.",
+            "price.sh",
+            "printf '1200\n'\n",
+            "printf '%s\n' \"$1\"\n",
+        )
+    } else {
+        (
+            "Write Approved and a trailing newline to note.txt.",
+            "note.txt",
+            "Pending\n",
+            "Approved\n",
+        )
+    };
+    if case != TaskCase::Missing {
+        fs::write(workspace.join(path), before)?;
+    }
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || task_provider(&listener, case, path, before, after));
+    let start = || {
+        connect_configured(root.path(), &workspace, &config, false, |command| {
+            command.env("REXY_TASK_REGISTRY", &registry);
+            if let Some(sandbox) = std::env::var_os("REXY_TEST_TASK_SANDBOX").filter(|_| cli) {
+                command.env("REXY_MACOS_SANDBOX_DIR", sandbox);
+            }
+        })
+    };
+
+    let (server, mut call) = start()?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"task","text":prompt}),
+    )?;
+    let states = task_updates(&mut call, case)?;
+    match case {
+        TaskCase::Missing => assert_eq!(states.len(), 3),
+        TaskCase::Exhausted => {
+            assert_eq!(
+                states
+                    .iter()
+                    .filter(|update| update["state"] == "failed")
+                    .count(),
+                3
+            );
+            assert_eq!(
+                states
+                    .iter()
+                    .filter(|update| update["state"] == "repairing")
+                    .count(),
+                2
+            );
+            assert_eq!(fs::read_to_string(workspace.join(path))?, before);
+        }
+        TaskCase::CliRepair | TaskCase::FileRepair => {
+            assert_task_repair(&states, cli)?;
+            assert_eq!(fs::read_to_string(workspace.join(path))?, after);
+        }
+    }
+    fixture.join().map_err(|_| "Task provider stopped")??;
+    drop(call);
+    drop(server);
+
+    let (_server, mut reopened) = start()?;
+    reopened("initialize", json!({"version":VERSION}))?;
+    reopened("session.open", json!({"session":"shared"}))?;
+    assert_eq!(collect_task_updates(&mut reopened)?, states);
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn task_provider(
+    listener: &TcpListener,
+    case: TaskCase,
+    path: &str,
+    before: &str,
+    after: &str,
+) -> Result<(), Failure> {
+    use sha2::{Digest, Sha256};
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    assert_eq!(work_state(&projection)?["task_rules_available"], true);
+    let source = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?
+        .iter()
+        .find(|item| item["kind"] == "message")
+        .ok_or("Missing user request")?["sequence"]
+        .clone();
+    let predicate = if case == TaskCase::CliRepair {
+        json!({"kind":"cli","argv":["/bin/sh","price.sh","1200"],"directory":".","exit_code":0,"stdout":"1200\n"})
+    } else {
+        json!({"kind":"file_text","path":path,"expected":after})
+    };
+    let proposal = json!({"finish":"task_request","source_sequence":source,"rules":[
+        {"condition":"Meet the requested result","source_sequence":source,"predicate":predicate}
+    ]});
+    write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?.to_string();
+    assert!(projection.contains("accepted conditions"));
+    assert!(
+        !projection.contains("1737"),
+        "Evaluator probe was disclosed to the model"
+    );
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Done."}).to_string(),
+    )?;
+
+    if case == TaskCase::Missing {
+        return Ok(());
+    }
+    if case == TaskCase::Exhausted {
+        for _ in 0..2 {
+            let (connection, _, body) = read_provider_request(listener)?;
+            assert!(model_projection(&body)?
+                .to_string()
+                .contains("Repair the failed conditions"));
+            write_openai_stream(
+                connection,
+                "openai-fixture",
+                &json!({"finish":"reply","text":"Done."}).to_string(),
+            )?;
+        }
+        return Ok(());
+    }
+
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?.to_string();
+    assert!(
+        projection.contains("Repair the failed conditions"),
+        "{projection}"
+    );
+    assert!(
+        !projection.contains("1737"),
+        "Evaluator probe was disclosed to the model"
+    );
+    let edit = json!({"finish":"turn_tools","calls":[
+        {"name":"workspace.edit","arguments":{"path":path,"content":after,"preview":false,
+            "revision":format!("{:x}", Sha256::digest(before.as_bytes()))}}
+    ]});
+    write_openai_stream(connection, "openai-fixture", &edit.to_string())?;
+    let (connection, _, _) = read_provider_request(listener)?;
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Ready for verification."}).to_string(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn task_updates(call: &mut Call, case: TaskCase) -> Result<Vec<Value>, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let states = collect_task_updates(call)?;
+        if let Some(update) = states.last() {
+            let finished = match case {
+                TaskCase::Missing => update["state"] == "needs_review",
+                TaskCase::Exhausted => update["state"] == "failed" && update["attempt"] == 3,
+                TaskCase::CliRepair | TaskCase::FileRepair => update["state"] == "verified",
+            };
+            if finished {
+                return Ok(states);
+            }
+        }
+        if states
+            .iter()
+            .any(|update| update["state"] == "needs_review")
+            || Instant::now() >= deadline
+        {
+            return Err(format!("Task did not verify: {states:?}").into());
+        }
+        thread::sleep(Duration::from_millis(35));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn collect_task_updates(call: &mut Call) -> Result<Vec<Value>, Failure> {
+    let mut cursor = 0;
+    let mut states = Vec::new();
+    loop {
+        let page = call("session.events", json!({"session":"shared","after":cursor}))?;
+        if let Some(events) = page["task_events"].as_array() {
+            states.extend(events.iter().map(|event| event["update"].clone()));
+        }
+        if page["more"] != true {
+            return Ok(states);
+        }
+        cursor = page["through"].as_i64().ok_or("Missing task cursor")?;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_task_repair(states: &[Value], cli: bool) -> Result<(), Failure> {
+    let failed = states
+        .iter()
+        .find(|state| state["state"] == "failed")
+        .ok_or("Missing failed verdict")?;
+    let passed = states
+        .iter()
+        .find(|state| state["state"] == "verified")
+        .ok_or("Missing passing verdict")?;
+    assert_eq!(failed["attempt"], 1);
+    assert_eq!(passed["attempt"], 2);
+    assert_eq!(passed["goal_id"], failed["goal_id"]);
+    assert_eq!(passed["contract_digest"], failed["contract_digest"]);
+    assert_ne!(passed["observation_digest"], failed["observation_digest"]);
+    assert_eq!(failed["conditions"][0]["matched"], cli);
+    let failed_rule = usize::from(cli);
+    assert_eq!(failed["conditions"][failed_rule]["matched"], false);
+    assert_eq!(passed["conditions"][failed_rule]["matched"], true);
+    assert_eq!(
+        states
+            .iter()
+            .filter(|state| state["state"] == "repairing")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn write_autonomous_task_registry(path: &Path) -> Result<(), Failure> {
+    use sha2::{Digest, Sha256};
+    fs::create_dir(path)?;
+    let evaluator = r"#!/usr/bin/python3
+import hashlib, json, sys
+
+proposal = json.load(sys.stdin)
+sequence = proposal['source_sequence']
+request = proposal['sources'][str(sequence)]
+def rule(condition, **predicate):
+    return dict(condition=condition, source_sequence=sequence, predicate=predicate)
+def file_value(text):
+    return dict(kind='file', digest=hashlib.sha256(text.encode()).hexdigest())
+def process_value(text):
+    return dict(kind='process', exit_code=0, stdout=text)
+if request == 'Write Approved and a trailing newline to note.txt.':
+    rules = [rule('Save the requested note', kind='file_text', path='note.txt', expected='Approved\n')]
+    passing = [file_value('Approved\n')]
+    alternatives = [[file_value('Pending\n')]]
+elif request == 'Fix price.sh to return the price passed as its argument.':
+    rules = [rule('Return the price supplied as input', kind='cli', argv=['/bin/sh', 'price.sh', case], directory='.', exit_code=0, stdout=case+'\n') for case in ['1200', '1737']]
+    passing = [process_value('1200\n'), process_value('1737\n')]
+    alternatives = [[process_value('1200\n'), process_value('1200\n')], [process_value('0\n'), process_value('0\n')]]
+else:
+    json.dump(dict(accepted=False), sys.stdout)
+    sys.exit(0)
+json.dump(dict(accepted=True, rules=rules, passing=passing, counterexamples=alternatives), sys.stdout)
+";
+    let checker = fs::read(env!("CARGO_BIN_EXE_rexy-task-checker"))?;
+    fs::write(path.join("checker"), &checker)?;
+    fs::write(path.join("task-evaluator"), evaluator)?;
+    let digest = |bytes: &[u8]| format!("sha256:{:x}", Sha256::digest(bytes));
+    let registry = json!({
+        "schema": 1,
+        "contracts": [{
+            "schema": 1, "id": "workspace.task", "revision": "1", "goal_kind": "workspace.task",
+            "collector": {"id":"workspace-task-v1","version":"1"}, "evidence_schema":"workspace-task-v1",
+            "required_checks": ["all_conditions"],
+            "executable": "checker", "verifier_digest": digest(&checker),
+            "artifacts": [{"file":"task-evaluator","digest":digest(evaluator.as_bytes())}],
+            "approval": {"owner":"test host","reference":"independent task fixture"}
+        }],
+        "active": [{"id":"workspace.task","revision":"1"}]
+    });
+    fs::write(path.join("registry.json"), serde_json::to_vec(&registry)?)?;
+    Ok(())
+}

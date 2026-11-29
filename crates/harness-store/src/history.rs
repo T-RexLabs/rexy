@@ -162,6 +162,52 @@ pub(crate) struct RunEvent<'a> {
 }
 
 impl Store {
+    /// Reads the newest delivered user message and its immutable payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session history cannot be read.
+    pub fn latest_user_message(&self, session: &str) -> Result<Option<(i64, Vec<u8>)>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT e.sequence, p.bytes FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.kind = 'message' AND e.actor = (
+                 SELECT owner FROM sessions WHERE id = ?1
+             ) ORDER BY e.sequence DESC LIMIT 1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+    }
+
+    /// Reports whether a turn dispatched after the request has an unresolved outcome.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the action history cannot be read.
+    pub fn unsettled_turn_actions(&self, session: &str, after: i64) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events e JOIN actions a ON a.id = e.action_id
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'tool_intent'
+             AND a.state IN ('dispatched', 'unknown'))",
+            params![session, after],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Counts saved task proposal rejections since the current request.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session history cannot be read.
+    pub fn task_rejections(&self, session: &str, after: i64) -> Result<i64, Error> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'goal_proposal_rejected'
+             AND json_extract(CAST(p.bytes AS TEXT), '$.task_rules') = 1",
+            params![session, after],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Reads the arrival time of the first inbox item in a session.
     /// # Errors
     /// Returns an error if the database rejects the read.

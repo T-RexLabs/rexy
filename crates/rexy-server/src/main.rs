@@ -16,6 +16,7 @@ mod models;
 mod sandbox;
 mod session_title;
 mod shares;
+mod tasks;
 mod workspace;
 mod workspace_git;
 mod workspace_history;
@@ -136,6 +137,7 @@ fn serve_workspace(
     let stop = Arc::new(AtomicBool::new(false));
     let command_worker = commands.worker(workspace.clone(), stop.clone(), history.clone())?;
     let worker_stop = stop.clone();
+    let mut tasks = tasks::Tasks::open(workspace.clone(), enabled, stop.clone())?;
     let access = Arc::new(access::Access::new(
         stop.clone(),
         config.workspace_path.clone(),
@@ -172,7 +174,9 @@ fn serve_workspace(
                     &mut gateway,
                     &now_ms,
                     RunOptions {
-                        finalizer: None,
+                        finalizer: tasks
+                            .as_mut()
+                            .map(|tasks| tasks as &mut dyn harness_runtime::worker::Finalizer),
                         stopping: &|| worker_stop.load(Ordering::Relaxed),
                         on_draft: Some(&mut |session, input, text| {
                             worker_drafts.set(session, input, text);

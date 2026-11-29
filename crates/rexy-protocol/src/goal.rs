@@ -75,3 +75,59 @@ pub enum GoalReply {
         goal: FileGoal,
     },
 }
+
+/// An autonomous task update read from the saved session history.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct TaskUpdate {
+    /// Task identifier once the rules have been accepted.
+    pub goal_id: Option<i64>,
+    /// User message sequence that authorized the task.
+    pub source_sequence: i64,
+    /// Attempt associated with a verifier result.
+    pub attempt: Option<i64>,
+    /// Current task stage or recorded verdict.
+    pub state: TaskState,
+    /// Conditions in the pinned rule set.
+    pub conditions: Vec<TaskCondition>,
+    /// Checked source revision, when the observation was available.
+    pub source_revision: Option<String>,
+    /// Exact identity of the saved observation.
+    pub observation_digest: Option<String>,
+    /// Exact contract revision identity.
+    pub contract_digest: Option<String>,
+    /// Reason the result needs attention.
+    pub diagnostic: Option<String>,
+}
+
+/// User-visible task stages.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    /// Rules accepted and work can proceed.
+    Working,
+    /// The verifier received an observation.
+    Checking,
+    /// A failed attempt scheduled a repair.
+    Repairing,
+    /// The verifier recorded a pass.
+    Verified,
+    /// The verifier recorded a failure.
+    Failed,
+    /// The current conditions or observations need review.
+    NeedsReview,
+}
+
+/// One declared task condition and its saved result.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct TaskCondition {
+    /// Description of the condition.
+    pub condition: String,
+    /// Sequence of the source in the session.
+    pub source_sequence: i64,
+    /// Exact expected value or its digest.
+    pub expected: String,
+    /// Observed value or its digest.
+    pub observed: Option<String>,
+    /// Whether the observed value matched.
+    pub matched: Option<bool>,
+}

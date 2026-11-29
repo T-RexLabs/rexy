@@ -1033,6 +1033,7 @@ impl Server {
             None
         };
         let mut events = Vec::new();
+        let mut task_events = Vec::new();
         let mut records = Vec::new();
         let mut tool_calls = Vec::new();
         for (origin, event) in page {
@@ -1048,7 +1049,13 @@ impl Server {
                     records.push(record);
                 }
             }
-            events.extend(projected);
+            if let Some(projected) = projected {
+                if matches!(projected.item, EventItem::Task { .. }) {
+                    task_events.push(projected);
+                } else {
+                    events.push(projected);
+                }
+            }
         }
         let commands = self
             .commands
@@ -1103,6 +1110,7 @@ impl Server {
             more,
             paused,
             events,
+            task_events,
             draft,
             commands,
             edits: self
@@ -1192,6 +1200,54 @@ impl Server {
         Ok(EventItem::RelatedFinding { finding })
     }
 
+    fn project_tool_result(
+        &self,
+        session: &str,
+        event: &harness_store::Event,
+    ) -> Result<Option<(EventItem, Option<String>)>, RemoteError> {
+        let Some(id) = &event.action_id else {
+            return Ok(None);
+        };
+        let action = if event.goal_id.is_some() {
+            self.store
+                .action(id)
+                .map(|action| action.map(|action| (action.tool, action.state)))
+        } else {
+            self.store
+                .turn_action(id)
+                .map(|action| action.map(|action| (action.tool, action.state)))
+        }
+        .map_err(|error| store_error(&error))?;
+        let Some((name, state)) = action else {
+            return Ok(None);
+        };
+        let outcome = match state {
+            ActionState::Succeeded => ToolOutcome::Succeeded,
+            ActionState::Failed => ToolOutcome::Failed,
+            ActionState::Unknown => ToolOutcome::Unknown,
+            ActionState::Dispatched => return Ok(None),
+        };
+        let edit_diff = if matches!(name.as_str(), "workspace.edit" | "workspace.replace") {
+            self.edits
+                .applied_diff(session, id)
+                .map_err(|error| edit_error(&error))?
+                .map(|diff| {
+                    let mut end = diff.len().min(4096);
+                    while !diff.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    let mut preview = display_text(&diff[..end]);
+                    if end < diff.len() {
+                        preview.push_str("\n… Open F3 for the full diff.");
+                    }
+                    preview
+                })
+        } else {
+            None
+        };
+        Ok(Some((EventItem::Tool { name, outcome }, edit_diff)))
+    }
+
     fn project(
         &self,
         session: &str,
@@ -1200,6 +1256,17 @@ impl Server {
         let mut generation = None;
         let mut edit_diff = None;
         let item = match event.kind {
+            EventKind::Request
+            | EventKind::GoalRetry
+            | EventKind::GoalProposalRejected
+            | EventKind::EvidenceCollected
+            | EventKind::Verification
+            | EventKind::VerificationError => {
+                let Some(item) = crate::tasks::project(&self.store, session, event)? else {
+                    return Ok(None);
+                };
+                item
+            }
             EventKind::Message | EventKind::ModelOutput => {
                 let Some((message, output_tokens)) = self.stored_message(event, session)? else {
                     return Ok(None);
@@ -1226,46 +1293,11 @@ impl Server {
             }
             EventKind::RelatedFinding => self.project_finding(&event.payload_digest)?,
             EventKind::ToolResult => {
-                let Some(id) = &event.action_id else {
+                let Some((item, diff)) = self.project_tool_result(session, event)? else {
                     return Ok(None);
                 };
-                let action = if event.goal_id.is_some() {
-                    self.store
-                        .action(id)
-                        .map(|action| action.map(|action| (action.tool, action.state)))
-                } else {
-                    self.store
-                        .turn_action(id)
-                        .map(|action| action.map(|action| (action.tool, action.state)))
-                }
-                .map_err(|error| store_error(&error))?;
-                let Some((name, state)) = action else {
-                    return Ok(None);
-                };
-                let outcome = match state {
-                    ActionState::Succeeded => ToolOutcome::Succeeded,
-                    ActionState::Failed => ToolOutcome::Failed,
-                    ActionState::Unknown => ToolOutcome::Unknown,
-                    ActionState::Dispatched => return Ok(None),
-                };
-                if matches!(name.as_str(), "workspace.edit" | "workspace.replace") {
-                    edit_diff = self
-                        .edits
-                        .applied_diff(session, id)
-                        .map_err(|error| edit_error(&error))?
-                        .map(|diff| {
-                            let mut end = diff.len().min(4096);
-                            while !diff.is_char_boundary(end) {
-                                end -= 1;
-                            }
-                            let mut preview = display_text(&diff[..end]);
-                            if end < diff.len() {
-                                preview.push_str("\n… Open F3 for the full diff.");
-                            }
-                            preview
-                        });
-                }
-                EventItem::Tool { name, outcome }
+                edit_diff = diff;
+                item
             }
             EventKind::RunStarted => EventItem::Started,
             EventKind::RunEnded => EventItem::Ended,

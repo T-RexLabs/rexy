@@ -187,6 +187,13 @@ pub enum Content {
         /// Sequence of the user message that authorizes the request.
         source_sequence: i64,
     },
+    /// The model supplies a proposed task-specific rule set.
+    TaskRequest {
+        /// Sequence of the user message that authorizes the task.
+        source_sequence: i64,
+        /// Rules to qualify under the host's evaluator policy.
+        rules: serde_json::Value,
+    },
     /// The provider exhausted its token limit.
     Limit,
     /// The provider blocked the request or response.

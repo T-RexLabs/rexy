@@ -54,18 +54,48 @@ impl Store {
     /// Returns an error for invalid authority, state, or inputs, pending old work,
     /// uncertainty without owner confirmation, or storage failure.
     pub fn retry_goal(&mut self, retry: &Retry<'_>, now_ms: i64) -> Result<RetryReceipt, Error> {
+        self.retry_with_authority(retry, None, now_ms)
+    }
+
+    /// Schedules repair under the current session lease after a confirmed verifier failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or previous verdict is invalid, or dispatch is uncertain.
+    pub fn repair_goal(
+        &mut self,
+        lease: &crate::Lease,
+        retry: &Retry<'_>,
+        previous_attempt: i64,
+        now_ms: i64,
+    ) -> Result<RetryReceipt, Error> {
+        self.retry_with_authority(retry, Some((lease, previous_attempt)), now_ms)
+    }
+
+    fn retry_with_authority(
+        &mut self,
+        retry: &Retry<'_>,
+        repair: Option<(&crate::Lease, i64)>,
+        now_ms: i64,
+    ) -> Result<RetryReceipt, Error> {
         require_value(retry.key, "retry key")?;
         require_value(retry.reason, "retry reason")?;
         if retry.key.len() > 128 || retry.reason.len() > 1_500 {
             return Err(Error::InvalidInput("retry key or reason limit"));
         }
         let transaction = self.write()?;
+        if let Some((lease, _)) = repair {
+            crate::scheduler::require_lease(&transaction, lease, now_ms)?;
+        }
         let goal = read_goal(&transaction, retry.goal_id)?
             .filter(|goal| goal.owner == retry.actor)
             .ok_or(Error::GoalUnavailable)?;
         let original: Vec<u8> = transaction.query_row(
-            "SELECT p.bytes FROM requests r JOIN payloads p ON p.digest = r.payload_digest WHERE r.id = ?1",
-            [goal.request_id], |row| row.get(0),
+            "SELECT p.bytes FROM requests r LEFT JOIN inbox i ON i.session_id = r.session_id
+             AND i.kind = 'request' AND i.message_id = CAST(r.id AS TEXT)
+             JOIN payloads p ON p.digest = COALESCE(i.payload_digest, r.payload_digest) WHERE r.id = ?1",
+            [goal.request_id],
+            |row| row.get(0),
         )?;
         let payload = serde_json::to_vec(&serde_json::json!({
             "reason": retry.reason,
@@ -91,18 +121,24 @@ impl Store {
         if !goal.status.can_retry() {
             return Err(Error::GoalInactive);
         }
+        let excluded_run = repair
+            .map(|(lease, attempt)| {
+                authorize_repair(&transaction, lease, retry.goal_id, &goal, attempt)
+            })
+            .transpose()?;
         let (busy, uncertain) = transaction.query_row(
-            "SELECT EXISTS (SELECT 1 FROM runs WHERE session_id = ?1 AND status = 'leased' AND expires_at_ms > ?2)
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE session_id = ?1 AND status = 'leased'
+                            AND expires_at_ms > ?2 AND id IS NOT ?4)
                  OR EXISTS (SELECT 1 FROM model_turns WHERE session_id = ?1 AND handled = 0)
                  OR EXISTS (SELECT 1 FROM actions WHERE goal_id = ?3 AND state = 'dispatched'),
-                EXISTS (SELECT 1 FROM actions WHERE goal_id = ?3 AND attempt_number = ?4 AND state = 'unknown')",
-            params![goal.session, now_ms, retry.goal_id, goal.attempt],
+                EXISTS (SELECT 1 FROM actions WHERE goal_id = ?3 AND attempt_number = ?5 AND state = 'unknown')",
+            params![goal.session, now_ms, retry.goal_id, excluded_run, goal.attempt],
             |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
         )?;
         if busy {
             return Err(Error::RetryBusy);
         }
-        if uncertain && !retry.confirmed_uncertain_effects {
+        if uncertain && (repair.is_some() || !retry.confirmed_uncertain_effects) {
             return Err(Error::RetryUncertain);
         }
 
@@ -201,4 +237,26 @@ fn read_attempts(
         })
     })
     .collect()
+}
+
+fn authorize_repair(
+    transaction: &rusqlite::Transaction<'_>,
+    lease: &crate::Lease,
+    goal_id: i64,
+    goal: &StoredGoal,
+    previous_attempt: i64,
+) -> Result<i64, Error> {
+    if lease.session() != goal.session || goal.attempt != previous_attempt {
+        return Err(Error::GoalInactive);
+    }
+    let failed: bool = transaction.query_row(
+        "SELECT EXISTS (SELECT 1 FROM verifications
+         WHERE goal_id = ?1 AND attempt_number = ?2 AND verdict = 'fail')",
+        params![goal_id, previous_attempt],
+        |row| row.get(0),
+    )?;
+    if !failed {
+        return Err(Error::GoalInactive);
+    }
+    Ok(lease.run_id())
 }

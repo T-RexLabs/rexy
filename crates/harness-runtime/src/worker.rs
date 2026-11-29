@@ -113,6 +113,50 @@ pub trait Finalizer {
         Ok(Err("goal_proposals_disabled"))
     }
 
+    /// Qualifies a task rule proposal before admitting it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot record the transition.
+    fn propose_task(
+        &mut self,
+        _store: &mut Store,
+        _lease: &Lease,
+        _source_sequence: i64,
+        _rules: &serde_json::Value,
+        _deadline_ms: i64,
+    ) -> Result<Result<(), &'static str>, Error> {
+        Ok(Err("task_rules_unavailable"))
+    }
+
+    /// Reports whether this host qualifies task-specific rules.
+    fn task_rules_available(&self) -> bool {
+        false
+    }
+
+    /// Applies host-specific prerequisites before a turn tool dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot read the prerequisites.
+    fn allow_turn_tool(
+        &self,
+        _store: &Store,
+        _session: &str,
+        _proposal: &TurnProposal,
+    ) -> Result<bool, Error> {
+        Ok(true)
+    }
+
+    /// Records unresolved action outcomes before suspension.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot persist the review state.
+    fn review_uncertain(&mut self, _store: &mut Store, _lease: &Lease) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Checks saved target state before the run releases its lease.
     ///
     /// Returns false when some work must wait for another activation.
@@ -518,6 +562,11 @@ impl Run<'_, '_> {
                 self.start_turn(request)?
             };
             if let Step::Stop(reason) = step {
+                if reason == "unknown_action" {
+                    if let Some(host) = self.finalizer.as_deref_mut() {
+                        host.review_uncertain(self.store, &self.lease)?;
+                    }
+                }
                 return self.suspend(reason);
             }
         }
@@ -1099,7 +1148,13 @@ impl Run<'_, '_> {
         let (followup, step) = match content {
             Content::Reply { .. } | Content::Waiting { .. } => (false, Step::Continue),
             Content::GoalRequest { source_sequence } => {
-                return self.handle_goal_proposal(turn, request, *source_sequence);
+                return self.handle_goal_proposal(turn, request, *source_sequence, None);
+            }
+            Content::TaskRequest {
+                source_sequence,
+                rules,
+            } => {
+                return self.handle_goal_proposal(turn, request, *source_sequence, Some(rules));
             }
             Content::Limit => (false, Step::Stop("provider_output_limit")),
             Content::Blocked => (false, Step::Stop("provider_blocked")),
@@ -1143,6 +1198,7 @@ impl Run<'_, '_> {
         turn: &ModelTurn,
         request: &Request,
         sequence: i64,
+        rules: Option<&serde_json::Value>,
     ) -> Result<Step, Error> {
         if (self.clock)() >= self.deadline {
             return Ok(Step::Stop("time_limit"));
@@ -1152,7 +1208,12 @@ impl Run<'_, '_> {
             message.sequence == sequence && message.kind == "message" && !message.truncated
         });
         let decision = match (visible, self.finalizer.as_deref_mut()) {
-            (true, Some(host)) => host.propose_goal(self.store, &self.lease, sequence, now)?,
+            (true, Some(host)) => match rules {
+                Some(rules) => {
+                    host.propose_task(self.store, &self.lease, sequence, rules, self.deadline)?
+                }
+                None => host.propose_goal(self.store, &self.lease, sequence, now)?,
+            },
             (true, None) => Err("goal_proposals_disabled"),
             (false, _) => Err("goal_source_not_visible"),
         };
@@ -1161,10 +1222,27 @@ impl Run<'_, '_> {
                 .store
                 .finish_model_turn(&self.lease, turn.input_sequence, false, now)?,
             Err(code) => {
-                let payload =
-                    serde_json::to_vec(&json!({"source_sequence": sequence, "code": code}))?;
-                self.store
-                    .reject_goal_proposal(&self.lease, turn.input_sequence, &payload, now)?;
+                let payload = serde_json::to_vec(&json!({
+                    "source_sequence": sequence,
+                    "code": code,
+                    "task_rules": rules.is_some(),
+                }))?;
+                let followup = if rules.is_some() {
+                    let current = self
+                        .store
+                        .latest_user_message(self.lease.session())?
+                        .map_or(sequence, |(sequence, _)| sequence);
+                    self.store.task_rejections(self.lease.session(), current)? == 0
+                } else {
+                    true
+                };
+                self.store.record_goal_rejection(
+                    &self.lease,
+                    turn.input_sequence,
+                    &payload,
+                    followup,
+                    now,
+                )?;
             }
         }
         Ok(Step::Continue)
@@ -1276,6 +1354,12 @@ impl Run<'_, '_> {
             self.reject(id, "tool_not_advertised")?;
             return Ok(false);
         };
+        if let Some(host) = self.finalizer.as_deref() {
+            if !host.allow_turn_tool(self.store, self.lease.session(), proposal)? {
+                self.reject(id, "qualified_task_required")?;
+                return Ok(false);
+            }
+        }
         let grant = TurnGrant {
             input_sequence,
             capability: Capability {

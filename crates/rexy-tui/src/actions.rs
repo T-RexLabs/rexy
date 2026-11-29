@@ -12,6 +12,7 @@ pub(crate) enum Action {
     Improvements,
     DraftImprovement,
     FileChecks,
+    TaskResult,
     History,
     WorkspaceHistory,
     OpenFinding,
@@ -77,6 +78,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         action: Action::FileChecks,
         name: "goals",
         description: "View saved workspace file checks",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::TaskResult,
+        name: "task-result",
+        description: "Review the latest task or open one by request number",
         arguments: None,
     },
     Builtin {
@@ -302,6 +309,7 @@ impl From<&Builtin> for Entry {
             Action::Improvements => ("Improvements", "Review", None),
             Action::VerifyFile => ("Verify workspace file", "Review", None),
             Action::FileChecks => ("File checks", "Review", None),
+            Action::TaskResult => ("Task result", "Review", None),
             Action::NewSession => ("New session", "Session", Some("Ctrl+N")),
             Action::RenameSession => ("Rename session", "Session", None),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),

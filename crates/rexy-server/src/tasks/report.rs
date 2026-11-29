@@ -1,0 +1,188 @@
+use crate::app::{rpc_error, store_error};
+use harness_runtime::worker::Error;
+use harness_store::{
+    verification::{Certificate, Evidence, EvidenceBody},
+    Event, EventKind, Store, Verdict,
+};
+use rexy_protocol::{EventItem, RemoteError, TaskCondition, TaskState, TaskUpdate};
+use rexy_server::task_rules::{Measurements, Task, Value, CONTRACT};
+use std::fmt::Write as _;
+
+pub(crate) fn project(
+    store: &Store,
+    session: &str,
+    event: &Event,
+) -> Result<Option<EventItem>, RemoteError> {
+    if event.kind == EventKind::GoalProposalRejected {
+        return rejected(store, event);
+    }
+    let goal_id = if event.kind == EventKind::Request {
+        let Some(request) = event.message_id.as_deref().and_then(|id| id.parse().ok()) else {
+            return Ok(None);
+        };
+        store
+            .goal_for_request(session, request)
+            .map_err(|error| store_error(&error))?
+    } else {
+        event.goal_id
+    };
+    let Some(id) = goal_id else {
+        return Ok(None);
+    };
+    let Some(goal) = store
+        .goal(id)
+        .map_err(|error| store_error(&error))?
+        .filter(|goal| goal.contract_id == CONTRACT)
+    else {
+        return Ok(None);
+    };
+    let payload = store
+        .goal_request(id)
+        .map_err(|error| store_error(&error))?;
+    let task: Task = serde_json::from_slice(&payload).map_err(|_| invalid_result())?;
+    let mut update = TaskUpdate {
+        goal_id: Some(id),
+        source_sequence: task.source_sequence,
+        attempt: None,
+        state: TaskState::Working,
+        conditions: Vec::new(),
+        source_revision: None,
+        observation_digest: None,
+        contract_digest: Some(goal.contract_digest),
+        diagnostic: None,
+    };
+
+    let mut measurements = None;
+    match event.kind {
+        EventKind::Request => update.attempt = Some(1),
+        EventKind::GoalRetry => {
+            update.state = TaskState::Repairing;
+            update.attempt = event.message_id.as_deref().and_then(retry_attempt);
+        }
+        EventKind::EvidenceCollected => update.state = TaskState::Checking,
+        EventKind::Verification | EventKind::VerificationError => {
+            let certificate: Certificate = decode(store, &event.payload_digest)?;
+            update.state = match certificate.verdict {
+                Verdict::Pass => TaskState::Verified,
+                Verdict::Fail => TaskState::Failed,
+                Verdict::NeedsReview => TaskState::NeedsReview,
+            };
+            update.attempt = store
+                .attempts(id)
+                .map_err(|_| invalid_result())?
+                .into_iter()
+                .find(|attempt| attempt.verification.as_ref() == Some(&certificate))
+                .map(|attempt| attempt.number);
+            update.diagnostic = certificate.diagnostic;
+            let observed: Evidence = decode(store, &certificate.evidence_digest)?;
+            update.observation_digest = Some(certificate.evidence_digest);
+            if let EvidenceBody::Observed { observation } = observed.body {
+                update.source_revision = Some(observation.source_revision);
+                measurements = serde_json::from_value::<Measurements>(serde_json::Value::Object(
+                    observation.observations,
+                ))
+                .ok();
+            }
+        }
+        _ => return Ok(None),
+    }
+
+    for (index, rule) in task.rules.into_iter().enumerate() {
+        let expected = rule.predicate.expected();
+        let actual = measurements
+            .as_ref()
+            .and_then(|values| values.observed.get(index));
+        update.conditions.push(TaskCondition {
+            condition: safe_text(&rule.condition),
+            source_sequence: rule.source_sequence,
+            expected: display(&expected),
+            observed: actual.map(display),
+            matched: actual.map(|actual| *actual == expected),
+        });
+    }
+    Ok(Some(EventItem::Task {
+        update: Box::new(update),
+    }))
+}
+
+fn rejected(store: &Store, event: &Event) -> Result<Option<EventItem>, RemoteError> {
+    let value: serde_json::Value = decode(store, &event.payload_digest)?;
+    if value["task_rules"] != true {
+        return Ok(None);
+    }
+    let Some(source_sequence) = value["source_sequence"].as_i64() else {
+        return Ok(None);
+    };
+    let update = TaskUpdate {
+        goal_id: None,
+        source_sequence,
+        attempt: None,
+        state: TaskState::NeedsReview,
+        conditions: Vec::new(),
+        source_revision: None,
+        observation_digest: None,
+        contract_digest: None,
+        diagnostic: value["code"].as_str().map(safe_text),
+    };
+    Ok(Some(EventItem::Task {
+        update: Box::new(update),
+    }))
+}
+
+fn retry_attempt(id: &str) -> Option<i64> {
+    id.strip_prefix("retry:")?.rsplit_once(':')?.1.parse().ok()
+}
+
+fn decode<T: serde::de::DeserializeOwned>(store: &Store, digest: &str) -> Result<T, RemoteError> {
+    let bytes = store.payload(digest).map_err(|error| store_error(&error))?;
+    serde_json::from_slice(&bytes).map_err(|_| invalid_result())
+}
+
+fn invalid_result() -> RemoteError {
+    rpc_error(-32603, "Invalid saved task result")
+}
+
+pub(super) fn repair_reason(store: &Store, certificate: &Certificate) -> Result<String, Error> {
+    let task: Task = serde_json::from_slice(&store.goal_request(certificate.goal_id)?)?;
+    let observation: Evidence =
+        serde_json::from_slice(&store.payload(&certificate.evidence_digest)?)?;
+    let mut report = "Repair the failed conditions using the original request.".to_owned();
+    if let EvidenceBody::Observed { observation } = observation.body {
+        let values: Measurements =
+            serde_json::from_value(serde_json::Value::Object(observation.observations))?;
+        for (rule, actual) in task.rules.iter().zip(&values.observed) {
+            if rule.predicate.expected() != *actual {
+                let condition = safe_text(&rule.condition);
+                let observed = display(actual);
+                let _ = write!(report, "\n{condition}. Observed: {observed}");
+            }
+        }
+    }
+    Ok(truncate(&report, 1500).into())
+}
+
+fn display(value: &Value) -> String {
+    match value {
+        Value::File { digest } => format!("SHA-256 {digest}"),
+        Value::Process { exit_code, stdout } => format!(
+            "Exit {exit_code}, stdout {:?}",
+            truncate(&safe_text(stdout), 384)
+        ),
+        Value::BuildFailed { diagnostic } => format!("Build failed · {}", safe_text(diagnostic)),
+    }
+}
+
+fn truncate(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn safe_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_control() || matches!(character, '\n' | '\r' | '\t'))
+        .collect()
+}

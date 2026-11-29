@@ -308,3 +308,74 @@ fn completion_laws_distinguish_passing_failing_and_unconfirmed_evidence() -> Tes
     }
     Ok(())
 }
+
+#[test]
+fn a_durable_failed_attempt_schedules_one_repair_after_lease_expiry() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("repair.sqlite");
+    let mut store = Store::open(&database)?;
+    let seed = admit(&mut store, "seed", PIN)?;
+    let stale_lease = claim(&mut store, 1)?;
+    let id = store
+        .submit_with_brief(
+            &stale_lease,
+            &Submission {
+                actor: "owner",
+                session: "session",
+                source: "test",
+                idempotency_key: "repair-case",
+                kind: GoalKind::new("fixture"),
+                contract: PIN,
+                payload: b"private probes",
+            },
+            b"public work brief",
+            2,
+        )?
+        .goal_id;
+    store.import_inbox(&stale_lease, 2)?;
+    let mut failed = certificate(&mut store, &stale_lease, id, 3)?;
+    failed.verdict = Verdict::Fail;
+    failed.checks[0].result = Verdict::Fail;
+    persistence::record(&mut store, &stale_lease, &failed, 3)?;
+    drop(store);
+
+    let mut store = Store::open(&database)?;
+    store.reconcile(102)?;
+    let lease = claim(&mut store, 102)?;
+    let retry = Retry {
+        goal_id: id,
+        actor: "owner",
+        key: "repair-1",
+        reason: "Repair the saved mismatch",
+        confirmed_uncertain_effects: false,
+    };
+    assert!(store.repair_goal(&stale_lease, &retry, 1, 103).is_err());
+    assert!(store
+        .repair_goal(
+            &lease,
+            &Retry {
+                goal_id: seed,
+                ..retry
+            },
+            1,
+            103
+        )
+        .is_err());
+    assert!(store.repair_goal(&lease, &retry, 1, 104)?.accepted);
+    assert!(!store.repair_goal(&lease, &retry, 1, 105)?.accepted);
+    assert_eq!(store.goal_request(id)?, b"private probes");
+    assert_eq!(store.attempts(id)?[0].verification.as_ref(), Some(&failed));
+    store.finish_run(&lease, RunOutcome::Succeeded, 105)?;
+
+    let _ = claim(&mut store, 106)?;
+    let retries: Vec<_> = store
+        .events("session", 0)?
+        .into_iter()
+        .filter(|event| event.kind == crate::EventKind::GoalRetry)
+        .collect();
+    assert_eq!(retries.len(), 1);
+    let brief = String::from_utf8(store.payload(&retries[0].payload_digest)?)?;
+    assert!(brief.contains("public work brief"));
+    assert!(!brief.contains("private probes"));
+    Ok(())
+}

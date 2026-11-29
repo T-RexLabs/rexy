@@ -38,6 +38,23 @@ pub struct StoredGoal {
 }
 
 impl Store {
+    /// Looks up a goal by its admitted request ID within the owning session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot read the association.
+    pub fn goal_for_request(&self, session: &str, request: i64) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT g.id FROM goals g JOIN requests r ON r.id = g.request_id
+             WHERE r.id = ?1 AND r.session_id = ?2",
+                params![request, session],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Reads an admitted goal's identity, status and pinned contract.
     ///
     /// # Errors

@@ -678,9 +678,25 @@ impl Store {
         payload: &[u8],
         now_ms: i64,
     ) -> Result<(), Error> {
+        self.record_goal_rejection(lease, input_sequence, payload, true, now_ms)
+    }
+
+    /// Saves a rejection and records whether the model may revise its proposal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or model turn is stale, or the write fails.
+    pub fn record_goal_rejection(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        payload: &[u8],
+        followup: bool,
+        now_ms: i64,
+    ) -> Result<(), Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
-        close_turn(&transaction, lease, input_sequence, true)?;
+        close_turn(&transaction, lease, input_sequence, followup)?;
         append_worker_record(
             &transaction,
             lease,

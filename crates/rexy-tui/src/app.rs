@@ -42,6 +42,7 @@ pub(crate) struct App {
     pub(crate) info: Option<ServerInfo>,
     pub(crate) session: Option<String>,
     pub(crate) transcript: Vec<Line>,
+    tasks: BTreeMap<i64, crate::task_result::History>,
     pub(crate) draft: Option<Draft>,
     pub(crate) mode: ConnectionMode,
     pub(crate) composer: Composer,
@@ -233,6 +234,7 @@ impl App {
             pending_findings: 0,
             session: None,
             transcript: Vec::new(),
+            tasks: BTreeMap::new(),
             draft: None,
             mode: ConnectionMode::Stdio,
             composer: Composer::default(),
@@ -921,6 +923,7 @@ impl App {
         self.context = None;
         self.queue = None;
         self.transcript.clear();
+        self.tasks.clear();
         self.references = None;
         self.reference_target = None;
         self.draft = None;
@@ -1179,6 +1182,10 @@ impl App {
         if let Some(activity) = page.activity {
             self.activity.ingest(activity, self.cursor, page.through);
         }
+        if !page.task_events.is_empty() {
+            page.events.append(&mut page.task_events);
+            page.events.sort_unstable_by_key(|event| event.sequence);
+        }
         for event in page.events {
             if event.sequence <= self.cursor || event.sequence > page.through {
                 return Err(io::Error::other(
@@ -1228,6 +1235,30 @@ impl App {
         };
         self.add_edit_diff(event.edit_diff, sequence, anchor);
         match event.item {
+            EventItem::Task { update } => {
+                let source = update.source_sequence;
+                let history = self.tasks.entry(source).or_default();
+                let text = history.record(*update);
+                if let Some(index) = history.line {
+                    let prior = &mut self.transcript[index];
+                    *prior = Line::message(
+                        prior.sequence,
+                        prior.anchor,
+                        LineKind::Tool,
+                        text,
+                        prior.metadata,
+                    );
+                } else {
+                    history.line = Some(self.transcript.len());
+                    self.transcript.push(Line::message(
+                        sequence,
+                        anchor,
+                        LineKind::Tool,
+                        text,
+                        metadata,
+                    ));
+                }
+            }
             EventItem::User { message_id, text } => {
                 self.observe_sent_draft(&message_id);
                 self.transcript.push(Line::message(
@@ -2373,6 +2404,7 @@ impl App {
             Action::VerifyFile | Action::FileChecks => {
                 return self.file_goal(command.action, arguments, connection)
             }
+            Action::TaskResult => self.show_task_result(arguments),
             Action::Extensions => connection.send(Call::ExtensionCatalog)?,
             Action::Workspace => self.show_workspace = self.info.is_some(),
             Action::SwitchWorkspace | Action::Attach => {
@@ -2929,6 +2961,22 @@ impl App {
             suggestion: None,
         });
     }
+
+    fn show_task_result(&mut self, arguments: &str) {
+        let history = if arguments.is_empty() {
+            self.tasks.last_key_value().map(|(_, history)| history)
+        } else {
+            arguments
+                .parse()
+                .ok()
+                .and_then(|source| self.tasks.get(&source))
+        };
+        let text = history.map_or_else(
+            || "No matching task in this session.".into(),
+            crate::task_result::History::details,
+        );
+        self.show_result("Task result", text);
+    }
 }
 
 pub(crate) fn clean(text: &str) -> String {
@@ -2955,6 +3003,64 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_verdict_updates_one_row_and_retains_prior_attempts() -> io::Result<()> {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("active".into());
+        app.phase = Phase::Ready;
+
+        let update = |sequence, attempt, state, observed, matched| {
+            serde_json::json!({
+                "sequence": sequence, "at_ms": 0, "kind": "task",
+                "update": {
+                    "goal_id": 3, "source_sequence": 2, "attempt": attempt, "state": state,
+                    "source_revision": "snapshot", "observation_digest": "observation",
+                    "contract_digest": "contract", "diagnostic": null,
+                    "conditions": [{"condition":"Save requested text", "source_sequence":2,
+                        "expected":"Approved", "observed": observed, "matched": matched}]
+                }
+            })
+        };
+        let page = serde_json::from_value(serde_json::json!({
+            "through": 8, "more": false, "paused": false, "events": [], "edits": [], "commands": [],
+            "task_events": [
+                update(6, 1, "failed", "Pending", false),
+                update(8, 2, "verified", "Approved", true)
+            ]
+        }))?;
+        app.events(page, &connection)?;
+        assert_eq!(app.transcript.len(), 1);
+
+        let mut terminal = Terminal::new(TestBackend::new(96, 25))?;
+        let frame = terminal.draw(|frame| {
+            crate::view::draw(frame, &app);
+        })?;
+        assert!(frame
+            .buffer
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>()
+            .contains("Task #2 · Verified · attempt 2"));
+        app.composer = Composer::at_end("/task-result 2".into());
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        let detail = &app
+            .result
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing task detail"))?
+            .text;
+        assert!(detail.contains("Failed · attempt 1"));
+        assert!(detail.contains("Observed Pending"));
+        assert!(detail.contains("Verified · attempt 2"));
+        Ok(())
+    }
 
     #[test]
     fn rename_command_preserves_the_session_and_picker_tag_edits_apply_on_reply() -> io::Result<()>

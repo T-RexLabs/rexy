@@ -390,6 +390,28 @@ Use **File checks** in Ctrl+P or run `/goals` to refresh. Use `/goals ID` to loo
 
 Rexy reads the file within the workspace and compares its SHA-256 digest with that of the expected text. This check uses no model calls. A match passes, a mismatch fails, and an unavailable or unstable observation requires review. The server stores the outcome against the exact approved contract and checker digests.
 
+## Verify work automatically
+
+On macOS and Linux, a workspace operator can enable autonomous task verification. Supply an evaluator that you trust to check whether proposed conditions cover the user’s request. Install the evaluator and checker in a new registry directory outside the workspace.
+
+```sh
+bash scripts/setup-task-verification.sh /absolute/path/to/task-registry approval-reference /absolute/path/to/evaluator
+REXY_TASK_REGISTRY=/absolute/path/to/task-registry make tui
+```
+
+Ask Rexy to change a file or fix a local command-line program. Rexy proposes rules before applying direct edits. The evaluator can accept, refine, or reject those rules. Rexy checks the saved file or runs approved probes in a private workspace copy. Repository probes require a working native sandbox. Build commands must leave any products in private scratch, such as `/tmp` in the sandbox.
+
+The conversation shows the current task state. Open **Task result** in Ctrl+P or run `/task-result` for the latest task. Add the request number shown in the conversation to open an earlier task. The report shows the conditions, their source references, and the result of each attempt. Rexy can make up to two automatic repairs after the first attempt. If an action outcome is unknown or if verification cannot establish a result, the task needs review.
+
+### Task evaluator interface
+
+The evaluator is a trusted Unix executable. Rexy runs the exact bytes pinned by the active task contract, with an empty environment and a private working directory. Use absolute interpreter paths. The evaluator reads one JSON object on standard input and writes one JSON object on standard output. Keep each envelope within 64 KiB. The input has `schema` set to 1, the user message's `source_sequence`, `sources` keyed by their saved sequence numbers, and the model's `proposed` rule array. Each rule has a short `condition`, its `source_sequence`, and a `predicate`.
+
+- A `file_text` predicate supplies a relative `path` and exact `expected` text.
+- A `cli` predicate supplies `directory`, `argv`, `exit_code`, and exact `stdout`. It may include a `build` argument array for a build that runs in the same sandbox invocation.
+
+Return `{"accepted":false}` when intent or coverage is unclear. To accept, return `accepted: true`, the qualified `rules`, a `passing` array with one value per rule, and a `counterexamples` array of complete failing value arrays. Each rule must reject at least one counterexample. File values use `{"kind":"file","digest":"<lowercase SHA-256 of bytes>"}`. CLI values use `{"kind":"process","exit_code":0,"stdout":"<observed stdout>"}`. The evaluator supplies the control values. The task checker compares live collected values separately. For a regression, approve probes that exercise the requested behavior with varied inputs and reject a plausible broken implementation. Keep private probe inputs outside the model's work brief.
+
 ## Improve workspace instructions and skills
 
 Rexy shows **Improvement suggested** above the input box when the same approved command exits with an error three times in a row in the same working directory. The workspace command history supplies the evidence. Detection uses no model calls and needs no evaluation setup. Successful executions break the sequence. Commands against staged edits, timeouts, and cancellations do not count as failed exits.

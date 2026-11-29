@@ -12,7 +12,9 @@ pub mod windows_local;
 
 pub use command::{CommandDecision, CommandOutput, CommandState, CommandSummary};
 pub use edit::{EditState, EditSummary};
-pub use goal::{FileExpectation, FileGoal, GoalCall, GoalReply};
+pub use goal::{
+    FileExpectation, FileGoal, GoalCall, GoalReply, TaskCondition, TaskState, TaskUpdate,
+};
 pub use improvement::{Guidance, ImprovementCall, ImprovementSuggestion};
 
 mod workspace_history;
@@ -599,6 +601,9 @@ pub struct EventPage {
     pub paused: bool,
     /// Displayable events in durable order.
     pub events: Vec<Event>,
+    /// Task updates in the same sequence range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_events: Vec<Event>,
     /// Current draft reply when the latest model call is still in progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
@@ -797,6 +802,11 @@ pub struct Generation {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EventItem {
+    /// Progress or a saved verdict for an autonomous task.
+    Task {
+        /// Task state and the scope of any recorded result.
+        update: Box<TaskUpdate>,
+    },
     /// An imported user message.
     User {
         /// Stable admission ID.

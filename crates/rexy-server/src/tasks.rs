@@ -1,0 +1,522 @@
+//! Qualifies task rules under a trusted policy and drives verification and repair.
+
+mod collect;
+mod report;
+
+pub(crate) use report::project;
+
+use crate::{app::ACTOR, now_ms, workspace, workspace::Workspace, Failure};
+use harness_runtime::{
+    model::TurnProposal,
+    worker::{Error, Finalizer},
+};
+use harness_store::{
+    verification::{Coordinator, Registry},
+    ContractPin, GoalStatus, Lease, Retry, Store, Submission, Verdict,
+};
+use rexy_server::task_rules::{
+    Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT, SCHEMA,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+const EVALUATOR: &str = "task-evaluator";
+const MAX_ATTEMPTS: i64 = 3;
+const MAX_RULES: usize = 8;
+const MAX_VALUE: usize = 4096;
+
+pub(crate) struct Tasks {
+    registry: Registry,
+    workspace: Arc<Workspace>,
+    sandbox: bool,
+    stopping: Arc<AtomicBool>,
+}
+
+impl Tasks {
+    pub(crate) fn open(
+        workspace: Arc<Workspace>,
+        sandbox: bool,
+        stopping: Arc<AtomicBool>,
+    ) -> Result<Option<Self>, Failure> {
+        let Some(path) = std::env::var_os("REXY_TASK_REGISTRY") else {
+            return Ok(None);
+        };
+        if !cfg!(unix) {
+            return Err("Task verification is unavailable on this platform".into());
+        }
+        let path = Path::new(&path);
+        if !path.is_absolute() || path.canonicalize()?.starts_with(workspace.path()) {
+            return Err("Use an absolute task registry path outside the workspace".into());
+        }
+        let tasks = Self {
+            registry: Registry::open(path)?,
+            workspace,
+            sandbox,
+            stopping,
+        };
+        tasks.contract()?;
+        Ok(Some(tasks))
+    }
+
+    fn contract(&self) -> Result<(ContractPin<'_>, &str), &'static str> {
+        let (pin, contract) = self.registry.checked_contract(CONTRACT, None)?;
+        if contract.goal_kind.as_str() != CONTRACT
+            || contract.collector.id != SCHEMA
+            || contract.collector.version != "1"
+            || contract.evidence_schema != SCHEMA
+            || contract.required_checks != [CHECK]
+        {
+            return Err("invalid_task_contract");
+        }
+        let evaluator = contract
+            .artifacts
+            .iter()
+            .find(|artifact| {
+                artifact.runtime_name.as_deref().unwrap_or(&artifact.file) == EVALUATOR
+            })
+            .ok_or("task_evaluator_unavailable")?;
+        Ok((pin, &evaluator.digest))
+    }
+
+    fn qualify(
+        &self,
+        store: &Store,
+        lease: &Lease,
+        sequence: i64,
+        proposal: &serde_json::Value,
+        deadline_ms: i64,
+    ) -> Result<Result<Qualified, &'static str>, Error> {
+        let Some((latest, request)) = store.latest_user_message(lease.session())? else {
+            return Ok(Err("task_request_unavailable"));
+        };
+        if sequence != latest {
+            return Ok(Err("task_request_superseded"));
+        }
+        let Ok(proposed) = serde_json::from_value::<Vec<Rule>>(proposal.clone()) else {
+            return Ok(Err("invalid_task_rules"));
+        };
+        Ok(self.evaluate(store, lease, latest, &request, &proposed, deadline_ms))
+    }
+
+    fn evaluate(
+        &self,
+        store: &Store,
+        lease: &Lease,
+        sequence: i64,
+        request: &[u8],
+        proposed: &[Rule],
+        deadline_ms: i64,
+    ) -> Result<Qualified, &'static str> {
+        validate_rules(proposed, self.sandbox)?;
+        let (pin, evaluator_digest) = self.contract()?;
+        let mut sources = serde_json::Map::new();
+        sources.insert(
+            sequence.to_string(),
+            json!(String::from_utf8_lossy(request)),
+        );
+        for rule in proposed
+            .iter()
+            .filter(|rule| rule.source_sequence != sequence)
+        {
+            let source = saved_source(store, lease.session(), sequence, rule.source_sequence)?;
+            sources.insert(rule.source_sequence.to_string(), source);
+        }
+        let input = serde_json::to_vec(&json!({
+            "schema": 1,
+            "source_sequence": sequence,
+            "sources": sources,
+            "proposed": proposed,
+        }))
+        .map_err(|_| "invalid_task_rules")?;
+        let output = self
+            .registry
+            .evaluate(pin, EVALUATOR, input, remaining(deadline_ms)?)?;
+        let response: Evaluation =
+            serde_json::from_slice(&output).map_err(|_| "invalid_task_evaluation")?;
+        if !response.accepted {
+            return Err("task_requirements_need_review");
+        }
+        validate_rules(&response.rules, self.sandbox)?;
+        if response
+            .rules
+            .iter()
+            .any(|rule| !sources.contains_key(&rule.source_sequence.to_string()))
+        {
+            return Err("task_rule_source_unavailable");
+        }
+        qualify_controls(&response)?;
+        Ok(Qualified {
+            task: Task {
+                source_sequence: sequence,
+                rules: response.rules,
+                evaluator_digest: evaluator_digest.into(),
+            },
+            contract_digest: pin.digest.into(),
+        })
+    }
+
+    fn finish_tasks(
+        &self,
+        store: &mut Store,
+        lease: &Lease,
+        clock: &dyn Fn() -> i64,
+        deadline_ms: i64,
+        uncertain: bool,
+    ) -> Result<bool, Error> {
+        let session = lease.session();
+        let source = store
+            .latest_user_message(session)?
+            .map(|(sequence, _)| sequence);
+        let waiting = store
+            .model_work_response(session, "waiting")?
+            .map(|(sequence, _)| sequence);
+        for id in store.session_goals(session)? {
+            let Some(goal) = store.goal(id)?.filter(|goal| goal.contract_id == CONTRACT) else {
+                continue;
+            };
+            if !matches!(
+                goal.status,
+                GoalStatus::Queued
+                    | GoalStatus::Running
+                    | GoalStatus::AwaitingVerification
+                    | GoalStatus::Failed
+            ) {
+                continue;
+            }
+            let task: Task = serde_json::from_slice(&store.goal_request(id)?)?;
+            let review = if source != Some(task.source_sequence) {
+                Some("task_request_superseded")
+            } else if uncertain || store.unsettled_turn_actions(session, task.source_sequence)? {
+                Some("task_action_outcome_unknown")
+            } else if !self.sandbox
+                && task
+                    .rules
+                    .iter()
+                    .any(|rule| matches!(rule.predicate, Predicate::Cli { .. }))
+            {
+                Some("task_sandbox_unavailable")
+            } else {
+                None
+            };
+            if review.is_none() && waiting.is_some_and(|sequence| sequence > task.source_sequence) {
+                continue;
+            }
+            if goal.status != GoalStatus::Failed {
+                let Ok(timeout) = remaining(deadline_ms) else {
+                    return Ok(false);
+                };
+                let mut collector = collect::TaskCollector {
+                    workspace: &self.workspace,
+                    review,
+                    stopping: &self.stopping,
+                    deadline_ms,
+                };
+                Coordinator::new(&self.registry, timeout).verify(
+                    store,
+                    lease,
+                    id,
+                    &mut collector,
+                    clock,
+                )?;
+            }
+            if review.is_none() && goal.attempt < MAX_ATTEMPTS {
+                if self.stopping.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                if store.worker_pause_requested(session)? {
+                    continue;
+                }
+                repair(store, lease, id, goal.attempt, clock())?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Finalizer for Tasks {
+    fn task_rules_available(&self) -> bool {
+        true
+    }
+
+    fn propose_task(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        source_sequence: i64,
+        proposal: &serde_json::Value,
+        deadline_ms: i64,
+    ) -> Result<Result<(), &'static str>, Error> {
+        let key = task_key(lease.session(), source_sequence);
+        if store.goal_for_key(ACTOR, &key)?.is_some() {
+            return Ok(Ok(()));
+        }
+        let qualified = match self.qualify(store, lease, source_sequence, proposal, deadline_ms)? {
+            Ok(qualified) => qualified,
+            Err(code) => return Ok(Err(code)),
+        };
+        let conditions: Vec<_> = qualified
+            .task
+            .rules
+            .iter()
+            .map(|rule| &rule.condition)
+            .collect();
+        let brief = serde_json::to_vec(&json!({
+            "task": "Implement the accepted conditions. Reply when ready for verification.",
+            "source_sequence": source_sequence,
+            "conditions": conditions,
+        }))?;
+        let payload = serde_json::to_vec(&qualified.task)?;
+        let request = Submission {
+            actor: ACTOR,
+            session: lease.session(),
+            source: "rexy-task",
+            idempotency_key: &key,
+            kind: harness_store::GoalKind::new(CONTRACT),
+            contract: ContractPin {
+                id: CONTRACT,
+                digest: &qualified.contract_digest,
+            },
+            payload: &payload,
+        };
+        store.submit_with_brief(lease, &request, &brief, now_ms())?;
+        Ok(Ok(()))
+    }
+
+    fn allow_turn_tool(
+        &self,
+        store: &Store,
+        session: &str,
+        proposal: &TurnProposal,
+    ) -> Result<bool, Error> {
+        let writes = match proposal.name.as_str() {
+            "workspace.edit" | "workspace.replace" => proposal.arguments["preview"] != true,
+            "external.replace" => true,
+            "workspace.command" => proposal
+                .arguments
+                .get("outputs")
+                .is_some_and(|outputs| !outputs.as_array().is_some_and(Vec::is_empty)),
+            _ => false,
+        };
+        if !writes {
+            return Ok(true);
+        }
+        let Some((sequence, _)) = store.latest_user_message(session)? else {
+            return Ok(false);
+        };
+        let Some(id) = store.goal_for_key(ACTOR, &task_key(session, sequence))? else {
+            return Ok(false);
+        };
+        Ok(store
+            .goal(id)?
+            .is_some_and(|goal| matches!(goal.status, GoalStatus::Queued | GoalStatus::Running)))
+    }
+
+    fn finish(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        clock: &dyn Fn() -> i64,
+        deadline_ms: i64,
+    ) -> Result<bool, Error> {
+        self.finish_tasks(store, lease, clock, deadline_ms, false)
+    }
+
+    fn review_uncertain(&mut self, store: &mut Store, lease: &Lease) -> Result<(), Error> {
+        self.finish_tasks(store, lease, &now_ms, now_ms() + 1000, true)?;
+        Ok(())
+    }
+}
+
+struct Qualified {
+    task: Task,
+    contract_digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evaluation {
+    accepted: bool,
+    #[serde(default)]
+    rules: Vec<Rule>,
+    #[serde(default)]
+    passing: Vec<Value>,
+    #[serde(default)]
+    counterexamples: Vec<Vec<Value>>,
+}
+
+fn qualify_controls(evaluation: &Evaluation) -> Result<(), &'static str> {
+    let expected: Vec<_> = evaluation
+        .rules
+        .iter()
+        .map(|rule| rule.predicate.expected())
+        .collect();
+    let matches = |observed: &[Value]| {
+        Measurements {
+            expected: expected.clone(),
+            observed: observed.to_vec(),
+        }
+        .matches()
+    };
+    if matches(&evaluation.passing) != Some(true)
+        || evaluation.counterexamples.is_empty()
+        || evaluation.counterexamples.len() > MAX_RULES
+        || evaluation
+            .counterexamples
+            .iter()
+            .any(|sample| matches(sample) != Some(false))
+        || expected.iter().enumerate().any(|(index, value)| {
+            !evaluation
+                .counterexamples
+                .iter()
+                .any(|sample| sample.get(index) != Some(value))
+        })
+    {
+        return Err("task_rule_controls_failed");
+    }
+    Ok(())
+}
+
+fn saved_source(
+    store: &Store,
+    session: &str,
+    request: i64,
+    sequence: i64,
+) -> Result<serde_json::Value, &'static str> {
+    if sequence <= request {
+        return Err("task_rule_source_unavailable");
+    }
+    let source = store
+        .tool_result_page(session, "session.tool_result", sequence, 0, 4096)
+        .map_err(|_| "task_rule_source_unavailable")?
+        .filter(|page| page.tool == "workspace.read" && page.state == "succeeded")
+        .ok_or("task_rule_source_unavailable")?;
+    let end = source.bytes.len();
+    Ok(json!({
+        "excerpt": String::from_utf8_lossy(&source.bytes),
+        "truncated": usize::try_from(source.size).is_ok_and(|size| end < size),
+    }))
+}
+
+fn validate_rules(rules: &[Rule], sandbox: bool) -> Result<(), &'static str> {
+    if rules.is_empty() || rules.len() > MAX_RULES {
+        return Err("task_rule_count");
+    }
+    for rule in rules {
+        if rule.condition.trim().is_empty() || rule.condition.len() > 256 {
+            return Err("task_condition_invalid");
+        }
+        match &rule.predicate {
+            Predicate::FileText { path, expected }
+                if workspace::valid_path(path) && expected.len() <= MAX_VALUE => {}
+            Predicate::Cli {
+                argv,
+                directory,
+                build,
+                exit_code,
+                stdout,
+            } if sandbox
+                && valid_argv(argv)
+                && (build.is_empty() || valid_argv(build))
+                && (directory == "." || workspace::valid_path(directory))
+                && (0..=255).contains(exit_code)
+                && !matches!(exit_code, 125..=127)
+                && stdout.len() <= MAX_VALUE => {}
+            Predicate::Cli { .. } if !sandbox => return Err("task_sandbox_unavailable"),
+            _ => return Err("invalid_task_predicate"),
+        }
+    }
+    Ok(())
+}
+
+fn valid_argv(argv: &[String]) -> bool {
+    !argv.is_empty()
+        && !argv[0].is_empty()
+        && argv.len() <= 32
+        && argv.iter().map(String::len).sum::<usize>() <= 1600
+        && argv.iter().all(|arg| !arg.contains('\0'))
+}
+
+fn remaining(deadline: i64) -> Result<Duration, &'static str> {
+    let remaining = u64::try_from(deadline.saturating_sub(now_ms())).unwrap_or_default();
+    if remaining == 0 {
+        return Err("task_time_limit");
+    }
+    Ok(Duration::from_millis(remaining).min(Duration::from_secs(20)))
+}
+
+fn task_key(session: &str, sequence: i64) -> String {
+    format!("task:{session}:{sequence}")
+}
+
+fn repair(store: &mut Store, lease: &Lease, id: i64, attempt: i64, now: i64) -> Result<(), Error> {
+    let Some(certificate) = store
+        .verification(id)?
+        .filter(|certificate| certificate.verdict == Verdict::Fail)
+    else {
+        return Ok(());
+    };
+    let reason = report::repair_reason(store, &certificate)?;
+    match store.repair_goal(
+        lease,
+        &Retry {
+            goal_id: id,
+            actor: ACTOR,
+            key: &format!("task-repair-{attempt}"),
+            reason: &reason,
+            confirmed_uncertain_effects: false,
+        },
+        attempt,
+        now,
+    ) {
+        Ok(_)
+        | Err(
+            harness_store::Error::RetryBusy
+            | harness_store::Error::RetryUncertain
+            | harness_store::Error::GoalInactive,
+        ) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qualification_rejects_a_counterexample_that_the_rule_would_pass() {
+        let process = |stdout: &str| Value::Process {
+            exit_code: 0,
+            stdout: stdout.into(),
+        };
+        let mut evaluation = Evaluation {
+            accepted: true,
+            rules: vec![Rule {
+                condition: "Return the price from the selected source".into(),
+                source_sequence: 2,
+                predicate: Predicate::Cli {
+                    argv: vec!["./price".into(), "A17".into()],
+                    directory: ".".into(),
+                    build: Vec::new(),
+                    exit_code: 0,
+                    stdout: "1200\n".into(),
+                },
+            }],
+            passing: vec![process("1200\n")],
+            counterexamples: vec![vec![process("1200\n")]],
+        };
+        assert_eq!(
+            qualify_controls(&evaluation),
+            Err("task_rule_controls_failed")
+        );
+        evaluation.counterexamples[0][0] = process("1450\n");
+        assert_eq!(qualify_controls(&evaluation), Ok(()));
+    }
+}

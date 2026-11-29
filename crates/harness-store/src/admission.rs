@@ -103,6 +103,7 @@ enum AdmissionAuthority<'a> {
     Owner,
     ChildOf(i64),
     Session(&'a Lease),
+    SessionBrief(&'a Lease, &'a [u8]),
 }
 
 impl Store {
@@ -181,6 +182,26 @@ impl Store {
         now_ms: i64,
     ) -> Result<Admission, Error> {
         self.submit_request(request, tools, now_ms, AdmissionAuthority::Session(lease))
+    }
+
+    /// Admits a goal from the current session and supplies a public work brief for the model.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease, ownership, or admission checks fail.
+    pub fn submit_with_brief(
+        &mut self,
+        lease: &Lease,
+        request: &Submission<'_>,
+        brief: &[u8],
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        self.submit_request(
+            request,
+            &[],
+            now_ms,
+            AdmissionAuthority::SessionBrief(lease, brief),
+        )
     }
 
     fn submit_request(
@@ -275,6 +296,7 @@ impl Store {
                 params![goal_id, name, version],
             )?;
         }
+        let brief_digest = save_brief(&transaction, authority, digest)?;
         transaction.execute(
             "INSERT INTO inbox (session_id, kind, message_id, actor, payload_digest, arrived_at_ms)
              VALUES (?1, 'request', ?2, ?3, ?4, ?5)",
@@ -282,7 +304,7 @@ impl Store {
                 request.session,
                 request_id.to_string(),
                 request.actor,
-                digest,
+                brief_digest,
                 now_ms
             ],
         )?;
@@ -387,6 +409,17 @@ impl Store {
     }
 }
 
+fn save_brief(
+    transaction: &rusqlite::Transaction<'_>,
+    authority: AdmissionAuthority<'_>,
+    digest: String,
+) -> Result<String, Error> {
+    match authority {
+        AdmissionAuthority::SessionBrief(_, brief) => save_payload(transaction, brief),
+        _ => Ok(digest),
+    }
+}
+
 fn authorize_session(
     transaction: &Transaction<'_>,
     authority: AdmissionAuthority<'_>,
@@ -394,7 +427,7 @@ fn authorize_session(
     now_ms: i64,
 ) -> Result<(), Error> {
     match authority {
-        AdmissionAuthority::Session(lease) => {
+        AdmissionAuthority::Session(lease) | AdmissionAuthority::SessionBrief(lease, _) => {
             require_lease(transaction, lease, now_ms)?;
             if lease.session() != request.session
                 || session_owner(transaction, request.session)?.as_deref() != Some(request.actor)

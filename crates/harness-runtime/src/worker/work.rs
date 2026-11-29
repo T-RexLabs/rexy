@@ -10,6 +10,7 @@ pub(super) const WORK_STATE: &str = "work_state";
 #[derive(Serialize)]
 struct State {
     goal_proposals_available: bool,
+    task_rules_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     progress: Option<WorkProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,6 +41,10 @@ impl Run<'_, '_> {
         let repeated_results = self.repeated_results()?;
         let state = State {
             goal_proposals_available: self.finalizer.is_some(),
+            task_rules_available: self
+                .finalizer
+                .as_deref()
+                .is_some_and(super::Finalizer::task_rules_available),
             progress,
             waiting,
             repeated_results,

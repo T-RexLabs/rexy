@@ -188,6 +188,35 @@ impl Registry {
             .map(|entry| &entry.contract)
     }
 
+    /// Runs an evaluator artifact named by a host, using only approved bytes from the exact pin.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic if the artifact is absent, changed, or fails to run.
+    pub fn evaluate(
+        &self,
+        pin: ContractPin<'_>,
+        name: &str,
+        input: Vec<u8>,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, &'static str> {
+        let contract = self.contract_for_pin(pin).ok_or("unapproved_contract")?;
+        let evaluator = contract
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.runtime_name() == name)
+            .ok_or("task_evaluator_unavailable")?;
+        let entrypoint = self.read_artifact(&evaluator.file, &evaluator.digest)?;
+        super::process::run(
+            &Program {
+                entrypoint,
+                artifacts: Vec::new(),
+            },
+            input,
+            timeout,
+        )
+    }
+
     pub(super) fn executable<'a>(
         &self,
         approved: &'a Approved,
