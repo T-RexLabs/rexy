@@ -684,7 +684,9 @@ impl Run<'_, '_> {
             let Some(adapter) = self.gateway.approved_turn_adapter(pin) else {
                 return Ok(None);
             };
-            if adapter.available() && definitions.len() < MAX_TOOL_DEFINITIONS {
+            if adapter.available_for(self.store, self.lease.session())
+                && definitions.len() < MAX_TOOL_DEFINITIONS
+            {
                 definitions.push(TurnToolDefinition {
                     name: tool.name,
                     version: tool.version,

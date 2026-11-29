@@ -19,6 +19,7 @@ mod notifications;
 mod scheduler;
 mod session_activity;
 mod session_models;
+mod session_preferences;
 mod session_tags;
 mod session_view;
 pub use message_queue::QueuedMessage;

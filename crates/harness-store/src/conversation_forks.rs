@@ -65,6 +65,11 @@ impl Store {
             "INSERT INTO conversation_forks VALUES (?1, ?2, ?3)",
             params![target, source, through],
         )?;
+        transaction.execute(
+            "INSERT INTO session_preferences (session_id, name, value)
+             SELECT ?1, name, value FROM session_preferences WHERE session_id = ?2",
+            params![target, source],
+        )?;
         // Prefix rows reference immutable original events, including when
         // branching from a reply that was itself inherited.
         transaction.execute(

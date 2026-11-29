@@ -1,7 +1,7 @@
 use crate::{Error, Store};
 use rusqlite::OptionalExtension;
 
-const MIGRATIONS: [(i64, &str); 26] = [
+const MIGRATIONS: [(i64, &str); 27] = [
     (1, include_str!("../migrations/001_sessions.sql")),
     (2, include_str!("../migrations/002_actions.sql")),
     (3, include_str!("../migrations/003_worker.sql")),
@@ -39,6 +39,10 @@ const MIGRATIONS: [(i64, &str); 26] = [
     (
         26,
         include_str!("../migrations/026_context_checkpoints.sql"),
+    ),
+    (
+        27,
+        include_str!("../migrations/027_session_preferences.sql"),
     ),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;

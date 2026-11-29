@@ -18,6 +18,12 @@ pub struct TurnContext<'a> {
 }
 
 impl TurnContext<'_> {
+    /// Returns the store for reading host-defined session settings.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        self.store
+    }
+
     /// Returns whether the session owner requested a pause, or the pause state is unavailable.
     #[must_use]
     pub fn pause_requested(&self) -> bool {
@@ -35,6 +41,11 @@ pub trait TurnTool {
     /// Reports whether new model requests can use this adapter.
     fn available(&self) -> bool {
         true
+    }
+
+    /// Reports whether this session can use the adapter.
+    fn available_for(&self, _store: &Store, _session: &str) -> bool {
+        self.available()
     }
 
     /// Describes the tool to the model.
@@ -134,7 +145,11 @@ impl<'a> Gateway<'a> {
             deadline_ms,
             store,
         };
-        let outcome = tool.execute(&context, &call.arguments);
+        let outcome = if tool.available_for(store, lease.session()) {
+            tool.execute(&context, &call.arguments)
+        } else {
+            Outcome::Failed("turn_tool_unavailable")
+        };
         record_outcome(outcome, |record| {
             store.record_turn_action_outcome(lease, call.id, record, clock())
         })
