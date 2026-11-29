@@ -746,10 +746,36 @@ fn authorized_plugin_tools_and_skills_pass_through_the_gateway() -> Result<()> {
         r#":mcp reference/docs lookup {"keyword":"paper"}"#,
     )?;
     let (cursor, events) = server.until("main", cursor, |_, events| ended(events))?;
-    assert!(messages(&events)
+    let result = events
         .iter()
-        .any(|text| text.contains("one document found")));
-    assert!(events.iter().any(|event| matches!(&event.item, EventItem::Tool { name, outcome: rexy_protocol::ToolOutcome::Succeeded } if name.starts_with("mcp."))));
+        .find(|event| matches!(&event.item, EventItem::Tool { name, outcome: ToolOutcome::Succeeded } if name.starts_with("mcp.")))
+        .ok_or("MCP response within the gateway limit did not succeed")?;
+    let output = server.call(&Call::ToolOutput {
+        session: "main".into(),
+        sequence: result.sequence,
+    })?;
+    assert!(output.as_str().is_some_and(|text| {
+        text.contains("one document found") && text.contains("end of document")
+    }));
+
+    server.send(
+        "main",
+        "oversize-id",
+        r#":mcp reference/docs lookup {"keyword":"oversize"}"#,
+    )?;
+    let (cursor, events) = server.until("main", cursor, |_, events| ended(events))?;
+    let rejected = events
+        .iter()
+        .find(|event| matches!(&event.item, EventItem::Tool { name, outcome: ToolOutcome::Failed } if name.starts_with("mcp.")))
+        .ok_or("Oversized MCP response did not fail")?;
+    let output = server.call(&Call::ToolOutput {
+        session: "main".into(),
+        sequence: rejected.sequence,
+    })?;
+    assert!(output
+        .as_str()
+        .is_some_and(|text| text.contains("mcp_output_limit")));
+
     server.send("main", "blocked-id", ":mcp reference/docs erase {}")?;
     let (_, events) = server.until("main", cursor, |_, events| ended(events))?;
     assert!(!events
@@ -765,6 +791,7 @@ fn serve_mcp_fixture(listener: &TcpListener) -> Result<()> {
         "initialize",
         "notifications/initialized",
         "tools/list",
+        "tools/call",
         "tools/call",
     ] {
         let mut stream = loop {
@@ -806,9 +833,15 @@ fn serve_mcp_fixture(listener: &TcpListener) -> Result<()> {
             ]}),
             _ => {
                 assert_eq!(request["params"]["name"], "lookup");
-                assert_eq!(request["params"]["arguments"]["keyword"], "paper");
                 assert!(request["params"]["_meta"]["rexy/action-id"].is_string());
-                json!({"content":[{"type":"text","text":"one document found"}]})
+                let text = match request["params"]["arguments"]["keyword"].as_str() {
+                    Some("paper") => {
+                        format!("one document found\n{}\nend of document", "x".repeat(8_192))
+                    }
+                    Some("oversize") => "x".repeat(harness_runtime::gateway::MAX_PAYLOAD_BYTES),
+                    _ => return Err("unexpected MCP search keyword".into()),
+                };
+                json!({"content":[{"type":"text","text":text}]})
             }
         };
         let body = json!({"jsonrpc":"2.0","id":request["id"],"result":result});

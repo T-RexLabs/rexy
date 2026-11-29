@@ -11,7 +11,8 @@ pub use history::{SavedToolResult, SAVED_TOOL_RESULT};
 pub(crate) use turn::TurnGrant;
 pub use turn::{TurnContext, TurnTool};
 
-const MAX_PAYLOAD_BYTES: usize = 65_536;
+/// Maximum size of serialized tool arguments and successful results.
+pub const MAX_PAYLOAD_BYTES: usize = 65_536;
 
 pub use harness_store::ToolPin as Capability;
 

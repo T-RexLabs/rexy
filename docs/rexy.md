@@ -310,6 +310,8 @@ Use `/extensions` to see the workspace catalog. Complete `@skill:` or `@mcp:` wi
 
 Rexy loads the shared skill and MCP components of Agent Plugins 1.0 and 1.1, legacy Codex packages, and Copilot packages. An imported MCP server requires an explicit allow list. Rexy supports Streamable HTTP and exposes only allowed tools advertised as read-only. Configure bearer credentials through a direct MCP entry. Stdio servers, hosted app registrations, hooks, and client-specific commands or agents are outside the current import support. [OpenAI plugin packaging](https://developers.openai.com/plugins/build/plugins) · [Copilot plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) · [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
+In the Rexy source workspace, start `rexy --workspace-config` to load Exa web search and page reading in Work mode. Rexy sends the search query or page URL to Exa. The hosted tools can run without an API key. MCP results up to 64 KiB are saved with the turn. The model can read a saved result in pages with `session.tool_result`. [Exa MCP](https://exa.ai/mcp)
+
 ## Native sandbox
 
 Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`.

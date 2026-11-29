@@ -1,4 +1,4 @@
-use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
+use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool, MAX_PAYLOAD_BYTES};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -11,7 +11,6 @@ use url::{Host, Url};
 
 const VERSION: &str = "2025-11-25";
 const MAX_RESPONSE: u64 = 256 * 1024;
-const MAX_TOOL_RESULT: usize = 3_600;
 const MAX_TIMEOUT: Duration = Duration::from_secs(6);
 type Error = &'static str;
 
@@ -376,7 +375,7 @@ impl TurnTool for RemoteTool {
             "name": self.remote_name, "arguments": args, "_meta": {"rexy/action-id": context.action_id}
         }), deadline) {
             Ok(value) if value["isError"] == true => Outcome::Failed("mcp_tool_failed"),
-            Ok(value) if value.to_string().len() <= MAX_TOOL_RESULT => Outcome::Succeeded(value),
+            Ok(value) if value.to_string().len() <= MAX_PAYLOAD_BYTES => Outcome::Succeeded(value),
             Ok(_) => Outcome::Failed("mcp_output_limit"),
             Err(_) => Outcome::Unknown("mcp_result_unavailable"),
         }
