@@ -1138,6 +1138,7 @@ impl App {
 
     fn add_edit_diff(&mut self, diff: Option<String>, sequence: i64, anchor: i64) {
         if let Some(diff) = diff {
+            let anchor = self.activity.tool_turn(sequence).unwrap_or(anchor);
             self.transcript.push(Line::message(
                 sequence,
                 anchor,
@@ -3003,6 +3004,60 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latest_transcript_shows_reply_after_applied_edit() -> io::Result<()> {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("active".into());
+        app.phase = Phase::Running;
+
+        let edits = serde_json::from_value(serde_json::json!({
+            "through": 3, "more": true, "paused": false, "edits": [], "commands": [],
+            "events": [
+                {"sequence": 1, "kind": "user", "message_id": "edit", "text": "Update notes"},
+                {"sequence": 3, "kind": "tool", "name": "workspace.replace", "outcome": "succeeded",
+                 "edit_diff": format!("{}+Last changed line", "+Changed line\n".repeat(30))}
+            ],
+            "activity": {"work": null, "records": [
+                {"sequence": 3, "turn": 1, "kind": "tool", "name": "workspace.replace",
+                 "outcome": "succeeded"}
+            ]}
+        }))?;
+        app.events(edits, &connection)?;
+        let next_page = calls.try_recv().map_err(io::Error::other)?;
+        assert!(matches!(next_page, Call::Events { after: 3, .. }));
+
+        let reply = serde_json::json!({
+            "through": 5, "more": false, "paused": false, "edits": [], "commands": [],
+            "events": [
+                {"sequence": 4, "kind": "assistant", "text": "Notes are ready"},
+                {"sequence": 5, "kind": "ended"}
+            ],
+            "conversation": {"source_through": 1, "replies": [[4, 1]], "waiting": 0, "previews": []}
+        });
+        app.notice(Notice::Reply(next_page, reply), &connection)?;
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        let frame = terminal.draw(|frame| {
+            crate::view::draw(frame, &app);
+        })?;
+        let display: String = frame
+            .buffer
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        let diff = display.find("Last changed line");
+        let reply = display.find("Notes are ready");
+        assert!(
+            matches!(diff.zip(reply), Some((diff, reply)) if diff < reply),
+            "{display}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn task_verdict_updates_one_row_and_retains_prior_attempts() -> io::Result<()> {

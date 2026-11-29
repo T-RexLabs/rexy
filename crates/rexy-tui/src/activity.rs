@@ -103,6 +103,17 @@ impl Activity {
         self.replies.insert(sequence, anchor);
     }
 
+    pub(crate) fn tool_turn(&self, sequence: i64) -> Option<i64> {
+        match self.records.get(&sequence)? {
+            Record::Observation(ActivityRecord {
+                turn,
+                item: ActivityItem::Tool { .. },
+                ..
+            }) => Some(*turn),
+            _ => None,
+        }
+    }
+
     pub(crate) fn legacy_tool(&mut self, sequence: i64, name: String, outcome: ToolOutcome) {
         self.record(ActivityRecord {
             sequence,
