@@ -117,6 +117,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+_ | Undo the last edit in the composer or queued-prompt editor. |
 | Ctrl+Z | Suspend Rexy on Unix. Run `fg` in the shell to resume. |
 | Page Up, Page Down, or mouse wheel | Scroll the transcript. Ctrl+End returns to the latest reply. |
+| Left-drag, then Ctrl+C | Select and copy visible transcript text without changing modes. Mouse-wheel scrolling stays enabled. Clipboard copying requires a terminal that allows OSC 52. |
 | Alt+Up or Alt+Down | Jump to the previous or next user prompt. |
 | Ctrl+End | Return to the latest turn. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |

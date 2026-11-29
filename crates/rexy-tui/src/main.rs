@@ -16,6 +16,7 @@ mod markdown;
 mod models;
 mod queue;
 mod references;
+mod selection;
 mod sessions;
 mod setup;
 mod task_result;
@@ -260,12 +261,8 @@ impl Screen {
     fn activate(&mut self) -> io::Result<()> {
         terminal::enable_raw_mode()?;
         self.active = true;
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableBracketedPaste,
-            EnableMouseCapture
-        )
+        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+        execute!(io::stdout(), EnableMouseCapture)
     }
 
     fn restore(&mut self) -> io::Result<()> {
@@ -346,6 +343,7 @@ fn interact(
     args: &Args,
 ) -> io::Result<Option<rexy_protocol::RemoteError>> {
     let mut pending = None;
+    let mut selection = selection::Selection::default();
     let mut next_refresh = Instant::now();
     let mut next_draw = Instant::now();
     loop {
@@ -417,13 +415,7 @@ fn interact(
             next_refresh = Instant::now() + Duration::from_millis(200);
         }
         if Instant::now() >= next_draw {
-            let mut viewport = view::Viewport::default();
-            terminal.draw(|frame| {
-                let area = frame.area();
-                app.update_ui(area.width, area.height);
-                viewport = view::draw(frame, app);
-            })?;
-            app.viewport = viewport;
+            draw_frame(terminal, app, &mut selection)?;
             next_draw = Instant::now() + Duration::from_millis(40);
         }
         let wait = if app.sending_prompt()
@@ -438,7 +430,7 @@ fn interact(
         if event::poll(wait.min(until_draw))? {
             next_draw = Instant::now();
             if let Some(input) = screen.read(terminal)? {
-                if terminal_input(input, app, connection)? {
+                if terminal_input(input, app, connection, &mut selection)? {
                     return Ok(None);
                 }
             }
@@ -446,7 +438,28 @@ fn interact(
     }
 }
 
-fn terminal_input(event: Event, app: &mut App, connection: &mut Connection) -> io::Result<bool> {
+fn draw_frame(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    selection: &mut selection::Selection,
+) -> io::Result<()> {
+    let mut viewport = view::Viewport::default();
+    terminal.draw(|frame| {
+        let area = frame.area();
+        app.update_ui(area.width, area.height);
+        viewport = view::draw(frame, app);
+        selection.draw(frame, viewport.transcript.as_slice());
+    })?;
+    app.viewport = viewport;
+    Ok(())
+}
+
+fn terminal_input(
+    event: Event,
+    app: &mut App,
+    connection: &mut Connection,
+    selection: &mut selection::Selection,
+) -> io::Result<bool> {
     match event {
         Event::Key(key)
             if app.mode == ConnectionMode::Attached
@@ -455,6 +468,7 @@ fn terminal_input(event: Event, app: &mut App, connection: &mut Connection) -> i
                 && key.code == event::KeyCode::Char('r')
                 && key.modifiers.contains(event::KeyModifiers::CONTROL) =>
         {
+            selection.clear();
             if let Err(error) = connection
                 .reconnect()
                 .and_then(|()| app.reconnect(connection))
@@ -463,17 +477,46 @@ fn terminal_input(event: Event, app: &mut App, connection: &mut Connection) -> i
             }
             Ok(false)
         }
-        Event::Key(key) => app.input(Input::Key(key), connection),
-        Event::Paste(text) => app.input(Input::Paste(text), connection),
+        Event::Key(key) => {
+            if key.kind != event::KeyEventKind::Release {
+                if key.code == event::KeyCode::Char('c')
+                    && key.modifiers == event::KeyModifiers::CONTROL
+                {
+                    if let Some(text) = selection.text() {
+                        if let Err(error) = selection::copy(&text) {
+                            app.error = Some(format!("Could not copy selection: {error}"));
+                        }
+                        return Ok(false);
+                    }
+                }
+                selection.clear();
+            }
+            app.input(Input::Key(key), connection)
+        }
+        Event::Paste(text) => {
+            selection.clear();
+            app.input(Input::Paste(text), connection)
+        }
         Event::Mouse(mouse) => {
+            let point = ratatui::layout::Position::new(mouse.column, mouse.row);
             match mouse.kind {
-                MouseEventKind::ScrollUp => app.scroll_wheel(false),
-                MouseEventKind::ScrollDown => app.scroll_wheel(true),
-                MouseEventKind::Down(event::MouseButton::Left) => {
-                    app.click_activity(mouse.column, mouse.row);
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    selection.clear();
+                    app.scroll_wheel(mouse.kind == MouseEventKind::ScrollDown);
+                }
+                MouseEventKind::Down(event::MouseButton::Left) => selection.down(point),
+                MouseEventKind::Drag(event::MouseButton::Left) => selection.drag(point),
+                MouseEventKind::Up(event::MouseButton::Left) => {
+                    if selection.up(point) {
+                        app.click_activity(mouse.column, mouse.row);
+                    }
                 }
                 _ => {}
             }
+            Ok(false)
+        }
+        Event::Resize(..) => {
+            selection.clear();
             Ok(false)
         }
         _ => Ok(false),

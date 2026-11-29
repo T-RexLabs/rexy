@@ -46,6 +46,7 @@ const WORK_FRAMES: [char; 8] = ['⠋', '⠙', '⠸', '⠴', '⠦', '⠇', '⠏',
 #[derive(Default)]
 pub(crate) struct Viewport {
     pub(crate) height: Option<u16>,
+    pub(crate) transcript: Option<Rect>,
     activity: Vec<(Rect, i64)>,
 }
 
@@ -161,6 +162,9 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
         if let Some(suggestions) = suggestions {
             suggestions.draw(frame, inline);
         }
+    }
+    if dialog_rows > 0 || app.access_review.is_some() || app.references.is_some() {
+        viewport.transcript = None;
     }
     draw_overlays(frame, app, status, scene, dialog_rows);
     viewport
@@ -1003,6 +1007,7 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
         empty_transcript(frame, app, area);
         return viewport;
     }
+    viewport.transcript = Some(area);
     let total = blocks
         .iter()
         .map(|(_, block)| block.height() + 1)
