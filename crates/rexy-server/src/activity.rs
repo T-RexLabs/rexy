@@ -161,6 +161,7 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
         "workspace.list"
             | "workspace.read"
             | "workspace.search"
+            | "workspace.git"
             | "workspace.edit"
             | "workspace.command"
             | "workspace.command_result"
@@ -181,6 +182,10 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
         "workspace.search" => path()
             .zip(args["query"].as_str())
             .map(|(path, query)| format!("Search for \"{}\" in {path}", short_text(query))),
+        "workspace.git" => args["operation"].as_str().map(|operation| {
+            let directory = args["directory"].as_str().unwrap_or(".");
+            format!("Git {} in {}", short_text(operation), short_text(directory))
+        }),
         "workspace.edit" => path().map(|path| format!("Propose edit to {path}")),
         "workspace.command" => args["argv"][0]
             .as_str()

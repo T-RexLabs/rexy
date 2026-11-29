@@ -17,6 +17,7 @@ mod sandbox;
 mod session_title;
 mod shares;
 mod workspace;
+mod workspace_git;
 mod workspace_history;
 mod workspace_tools;
 
@@ -314,6 +315,7 @@ fn worker_gateway(
     )?;
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
+    gateway.register_turn_tool(workspace_git::Git(workspace.clone()))?;
     access::register(&mut gateway, access)?;
     gateway.register_turn_tool(harness_runtime::gateway::SavedToolResult)?;
     extensions.register(&mut gateway)?;
@@ -376,6 +378,7 @@ fn pin_tools(
 fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     let mut pins = extensions.pins();
     pins.extend(workspace_tools::PINS);
+    pins.push(workspace_git::PIN);
     pins.extend([workspace_history::PIN, workspace_history::READ_PIN]);
     pins.push(harness_runtime::gateway::SAVED_TOOL_RESULT);
     pins.extend(commands::PINS);

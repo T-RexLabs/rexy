@@ -113,3 +113,7 @@ The Linux HTTPS relay uses a private Unix socket mounted into the sandbox after 
 Schema 28 adds an advisory inbox record. The session lease still controls history writes. The activation queries use a view that excludes advisory records, so receipt alone does not start a turn. The worker can import them during an ordinary run. The dedicated event type distinguishes saved findings from user instructions and goal input. Existing events and payload identities remain valid through migration.
 
 Workspace history joins committed local records under the current workspace and actor. The index is a bounded search projection. The source stores retain authority over the excerpt. Git and content identities accompany observations when available. An operator-managed scripted command fixture can establish whether improved guidance follows the expected recovery. The fixture and the candidate stay bound to the existing reviewed promotion path.
+
+## Workspace Git inspection
+
+The turn gateway registers a single Git capability with typed, read-only operations. The server locates a repository within the workspace and checks that its metadata and object store are local. Local external includes and alternate object stores are outside this capability. The Git adapter builds its own arguments and disables optional writes, external diff commands, and network protocols. Each child process has an elapsed time and output limit. The ordinary workspace path policy continues to protect raw Git metadata.

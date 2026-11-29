@@ -394,6 +394,7 @@ impl Turn<'_> {
                 "workspace.read" => count(amount, "file read", "file reads"),
                 "workspace.list" => count(amount, "directory listing", "directory listings"),
                 "workspace.search" => count(amount, "search", "searches"),
+                "workspace.git" => count(amount, "Git inspection", "Git inspections"),
                 "workspace.command" => count(
                     amount,
                     "Command review requested",
@@ -501,6 +502,7 @@ fn tool_label(name: &str) -> &str {
         "workspace.read" => "Read workspace file",
         "workspace.list" => "Listed workspace files",
         "workspace.search" => "Searched workspace files",
+        "workspace.git" => "Inspected Git repository",
         "workspace.command" => "Requested command approval",
         "workspace.edit" => "Proposed workspace edit",
         "workspace.command_result" => "Read command outcome",
@@ -513,6 +515,7 @@ fn active_tool_label(name: &str) -> String {
     match name {
         "workspace.list" | "workspace.read" => "Reading workspace".into(),
         "workspace.search" => "Searching workspace".into(),
+        "workspace.git" => "Inspecting Git repository".into(),
         "workspace.edit" | "workspace.replace" => "Working on edit".into(),
         "workspace.command" => "Running command".into(),
         "workspace.command_result" => "Reading command result".into(),

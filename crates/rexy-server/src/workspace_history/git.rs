@@ -35,11 +35,10 @@ pub(crate) fn observe(workspace: &Path, directory: &str) -> Option<Value> {
     }))
 }
 
-fn read(directory: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn command(directory: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
-        .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .env_clear()
@@ -50,7 +49,11 @@ fn read(directory: &Path, args: &[&str]) -> Option<String> {
             if cfg!(windows) { "NUL" } else { "/dev/null" },
         )
         .env("GIT_OPTIONAL_LOCKS", "0");
-    let output = command.output().ok()?;
+    command
+}
+
+fn read(directory: &Path, args: &[&str]) -> Option<String> {
+    let output = command(directory).args(args).output().ok()?;
     if !output.status.success() || output.stdout.len() > 16_384 {
         return None;
     }

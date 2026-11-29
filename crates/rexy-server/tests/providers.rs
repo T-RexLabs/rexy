@@ -1138,6 +1138,87 @@ fn model_projection(body: &Value) -> Result<Value, Failure> {
 }
 
 #[test]
+fn a_question_about_recent_work_can_use_git_commits() -> Result<(), Failure> {
+    const QUESTION: &str = "what recent work was done to this repo?";
+    const SUBJECT: &str = "Add the fixture release checklist";
+    let root = tempfile::tempdir()?;
+    let checkout = root.path().join("checkout");
+    fs::create_dir(&checkout)?;
+    let git = |arguments: &[&str]| -> Result<(), Failure> {
+        let output = Command::new("git")
+            .current_dir(&checkout)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .arg("-c")
+            .arg(format!(
+                "core.hooksPath={}",
+                root.path().join("disabled-hooks").display()
+            ))
+            .args(arguments)
+            .output()?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+        }
+        Ok(())
+    };
+    git(&["init", "-qb", "main"])?;
+    git(&["commit", "--allow-empty", "-qm", SUBJECT])?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        assert!(projection.to_string().contains(QUESTION));
+        let tools = projection["turn_tools"]
+            .as_array()
+            .ok_or("Missing turn tools")?;
+        assert!(tools.iter().any(|tool| tool["name"] == "workspace.git"));
+        let plan = json!({"finish":"turn_tools","calls":[
+            {"name":"workspace.git","arguments":{"operation":"log","count":5}}
+        ]});
+        write_openai_stream(connection, "openai-fixture", &plan.to_string())?;
+
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        let messages = projection["messages"]
+            .as_array()
+            .ok_or("Missing messages")?;
+        assert!(messages
+            .iter()
+            .any(|message| message["kind"] == "tool_result"
+                && message["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(SUBJECT))));
+        let reply = json!({"finish":"reply","text":SUBJECT});
+        write_openai_stream(connection, "openai-fixture", &reply.to_string())
+    });
+
+    let (_server, mut call) = connect(root.path(), &checkout, &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"recent-work","text":QUESTION}),
+    )?;
+    wait_for_reply(&mut call, SUBJECT)?;
+    fixture
+        .join()
+        .map_err(|_| "Git provider fixture failed")??;
+    Ok(())
+}
+
+#[test]
 fn a_missing_prerequisite_reports_early_and_continues_when_supplied() -> Result<(), Failure> {
     const PLAN: &str = "Update draft.txt after the required baseline check.";
     const BLOCKER: &str = "The baseline has to pass before I edit. Please provide its result.";

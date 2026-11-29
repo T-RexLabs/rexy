@@ -319,7 +319,7 @@ impl Workspace {
         })
     }
 
-    fn directory(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Dir, Error> {
+    pub(crate) fn directory(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Dir, Error> {
         if path == "." {
             return self.root.try_clone().map_err(|_| Error::Unavailable);
         }

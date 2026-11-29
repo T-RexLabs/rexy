@@ -421,6 +421,10 @@ Rexy sends trial prompts and disposable fixture contents to the selected provide
 
 The first launch with improvements enabled records the initial workspace instructions and standalone skills, including any repository skills discovered at startup. Once this record exists, the workspace loads its skills from the approved revision. Use the improvement workflow to update that revision. Promotion and rollback apply to new sessions. Existing sessions keep their pinned revision. Changes to provider settings, plugins, and tool permissions use their existing configuration paths.
 
+### Inspect Git repositories
+
+Ask Rexy about recent commits, working tree or staged changes, a specific commit, branches, or tags. The read-only tool is `workspace.git`. It uses local Git and can inspect a repository at or below the active workspace. A linked worktree needs its Git metadata inside that workspace. A diff can list changed files or show a patch for one visible file.
+
 ### Search workspace history
 
 Run `/search-history QUERY` or select **Search workspace history** in the command palette. Select a result and press Enter to read it or F5 to send it to the current session. You can also use `/open-finding NUMBER` or `/send-finding NUMBER`. Rexy can also use the read-only `workspace.search_history` tool with repository, session, and record-type filters. Search includes locally registered descendant workspaces in the same state directory and provider mode. Open an older descendant workspace once to register it. A result can refer to an older Git revision or file snapshot.
