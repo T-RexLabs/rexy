@@ -319,6 +319,8 @@ To try the approval flow with the offline provider, enter this in the Rexy promp
 
 Each review covers one UTF-8 file in an existing directory. Rexy can propose a creation, replacement, or deletion. Press F3, select the request, and press Enter to see the diff. Press A to apply or R to reject. If someone changes the starting file before approval, the state becomes **File changed** and Rexy leaves that version in place.
 
+For a change within an existing file, Rexy reads the relevant excerpt and uses `workspace.replace`. The proposal includes the file revision, the exact text to find, and the replacement. The text must match once. The old and new text together can be up to 16 KiB, and each file version can be up to 256 KiB. The server builds the diff locally. Whole-file proposals through `workspace.edit` can be up to 16 KiB.
+
 When the native sandbox is ready, a command request can include the edit ID. The command runs after its own approval and sees the proposed change in the private workspace copy. The edit view shows the linked command's status. Open the command in F2 to see its exit code and output.
 
 To try the flow with the offline provider, enter a proposal and then request a test with the displayed edit ID.

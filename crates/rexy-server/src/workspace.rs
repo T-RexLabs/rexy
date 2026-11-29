@@ -16,7 +16,9 @@ use std::{
 mod edit;
 mod stage;
 
-pub(crate) use edit::{valid_text, Apply, Image, Patch};
+pub(crate) use edit::{
+    valid_text, Apply, Image, Patch, MAX_EDIT_BYTES, MAX_REPLACEMENT_FILE_BYTES,
+};
 pub(crate) use stage::Snapshot;
 
 const MAX_DEPTH: usize = 24;
@@ -159,14 +161,13 @@ impl Workspace {
     }
 
     pub(crate) fn file_digest(&self, path: &str) -> Result<String, Error> {
-        use sha2::{Digest, Sha256};
         let (parent, name) = split_file(path)?;
         let start = std::time::Instant::now();
         let stop = || start.elapsed() >= std::time::Duration::from_millis(300);
         let directory = self.directory(parent, &stop)?;
         require_visible_name(&directory, name, &stop)?;
         let text = read_text(&directory, name, &stop)?;
-        Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
+        Ok(text_revision(&text))
     }
 
     pub(crate) fn read(
@@ -175,13 +176,11 @@ impl Workspace {
         range: &ReadRange,
         stop: &impl Fn() -> bool,
     ) -> Result<ReadPage, Error> {
-        use sha2::{Digest, Sha256};
-
         let (parent, name) = split_file(path)?;
         let directory = self.directory(parent, stop)?;
         require_visible_name(&directory, name, stop)?;
         let text = read_text(&directory, name, stop)?;
-        let revision = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let revision = text_revision(&text);
         if range
             .revision
             .as_ref()
@@ -510,6 +509,11 @@ fn visible_entry(directory: &Dir, parent: &str, entry: &cap_std::fs::DirEntry) -
         path,
         directory: metadata.is_dir(),
     })
+}
+
+pub(crate) fn text_revision(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 fn read_text(directory: &Dir, name: &str, stop: &impl Fn() -> bool) -> Result<String, Error> {

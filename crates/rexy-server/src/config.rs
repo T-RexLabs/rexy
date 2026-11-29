@@ -291,7 +291,14 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
     use serde_json::json;
 
     let text = message.text.trim();
-    let proposal = if let Some(edit) = text.strip_prefix(":edit ") {
+    let proposal = if let Some(replace) = text.strip_prefix(":replace ") {
+        let Ok(arguments) = serde_json::from_str::<serde_json::Value>(replace) else {
+            return model::Content::Reply {
+                text: "Use :replace followed by a JSON object with path, revision, expected_text and replacement.".into(),
+            };
+        };
+        ("workspace.replace", arguments)
+    } else if let Some(edit) = text.strip_prefix(":edit ") {
         let Ok(edit) = serde_json::from_str::<serde_json::Value>(edit) else {
             return model::Content::Reply {
                 text: "Use :edit followed by a JSON object with path and content.".into(),
@@ -419,6 +426,12 @@ fn offline_tool_reply(message: &model::Message) -> String {
             "workspace_file_not_text" => "The file is not supported text.",
             "workspace_read_interrupted" => "The workspace read was interrupted.",
             "edit_file_unavailable" => "The file is unavailable for editing.",
+            "edit_file_too_large" => "The file exceeds the targeted edit size limit.",
+            "edit_revision_changed" => {
+                "The file changed. Read the passage again before proposing an edit."
+            }
+            "edit_text_not_found" => "The expected text was not found in the file.",
+            "edit_text_ambiguous" => "The expected text matches more than once.",
             "edit_has_no_change" => "The proposed content matches the file.",
             "staged_edit_unavailable" => "The edit no longer matches the workspace.",
             _ => "The workspace tool rejected the request.",

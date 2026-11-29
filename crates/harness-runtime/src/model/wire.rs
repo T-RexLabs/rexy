@@ -18,6 +18,7 @@ Use only the tool definitions listed for each goal. The host validates and execu
 Report an external outcome only when it is present in the supplied evidence."#;
 
 const TURN_SYSTEM: &str = r#"When the saved request advertises turn_tools, propose them using {"finish":"turn_tools","calls":[{"name":"registered.name","arguments":{}}]}. Use only the tools listed in turn_tools. Keep file references relative to the workspace and cite the reported path and line number.
+When workspace.replace is available, use it for a local text change. Read the relevant excerpt for the exact existing text and file revision. A pending edit still requires operator approval.
 Match tool_intent and tool_result records by action_id. Continue from saved results. When session.tool_result is available, retrieve earlier results by sequence or by the original tool name and exact arguments. Use the live tool when current state matters."#;
 
 const WORK_SYSTEM: &str = r#"Treat work_state as working notes and capability status for this session. User instructions can redirect the task. When asked to continue, use the findings already recorded. Before using tools, check the previous reply and work_state for any still-required prerequisite. A tool that is absent from the current definitions cannot be used. If goal_proposals_available is false, use ordinary turn tools and replies instead of goal_request.

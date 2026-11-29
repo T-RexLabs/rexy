@@ -1,5 +1,6 @@
 //! Review and apply exact workspace edits.
 
+mod replace;
 mod store;
 
 use crate::workspace::{self, Apply, Image, Patch, Workspace};
@@ -17,10 +18,15 @@ use std::{
 };
 use store::Ledger;
 
-pub(crate) const PIN: Capability<'static> = Capability {
+const PIN: Capability<'static> = Capability {
     name: "workspace.edit",
     version: "1",
 };
+const REPLACE_PIN: Capability<'static> = Capability {
+    name: "workspace.replace",
+    version: "1",
+};
+pub(crate) const PINS: [Capability<'static>; 2] = [PIN, REPLACE_PIN];
 
 pub(crate) struct Edits {
     ledger: Ledger,
@@ -193,12 +199,15 @@ pub(crate) fn stage_edit(
 pub(crate) fn register(
     gateway: &mut Gateway<'_>,
     database: &Path,
-    workspace: Arc<Workspace>,
+    workspace: &Arc<Workspace>,
 ) -> Result<(), crate::Failure> {
-    gateway.register_turn_tool(Propose {
-        ledger: Ledger::open(&store::path(database))?,
-        workspace,
-    })?;
+    for capability in PINS {
+        gateway.register_turn_tool(Propose {
+            ledger: Ledger::open(&store::path(database))?,
+            workspace: workspace.clone(),
+            capability,
+        })?;
+    }
     Ok(())
 }
 
@@ -232,6 +241,7 @@ impl Arguments {
 struct Propose {
     ledger: Ledger,
     workspace: Arc<Workspace>,
+    capability: Capability<'static>,
 }
 
 impl Propose {
@@ -243,6 +253,18 @@ impl Propose {
         {
             return Ok(id);
         }
+        let patch = if self.capability == REPLACE_PIN {
+            replace::Arguments::parse(arguments)?.patch(&self.workspace)?
+        } else {
+            self.whole_file_patch(arguments)?
+        };
+        self.ledger
+            .request(context.action_id, context.session, &patch)
+            .map_err(|_| "edit_storage")?
+            .ok_or("edit_request_limit")
+    }
+
+    fn whole_file_patch(&self, arguments: &Value) -> Result<Patch, &'static str> {
         let args = Arguments::parse(arguments)?;
         let before = self
             .workspace
@@ -253,28 +275,39 @@ impl Propose {
         if before == after {
             return Err("edit_has_no_change");
         }
-        let patch = Patch {
+        Ok(Patch {
             path: args.path,
             before,
             after,
-        };
-        self.ledger
-            .request(context.action_id, context.session, &patch)
-            .map_err(|_| "edit_storage")?
-            .ok_or("edit_request_limit")
+        })
     }
 }
 
 impl TurnTool for Propose {
     fn capability(&self) -> Capability<'_> {
-        PIN
+        self.capability
     }
 
     fn description(&self) -> &'static str {
-        "Propose a reviewed change to one UTF-8 file. Supply the complete replacement text, or explicit null to delete. Changes require operator approval. To test a proposed edit first, request a workspace.command with the returned edit_id."
+        if self.capability == REPLACE_PIN {
+            return "Propose a reviewed replacement of one exact passage in an existing UTF-8 file. Read the relevant excerpt and pass its revision, the exact expected text and the replacement. Use an empty replacement to remove the passage. Files may be up to 256 KiB, with 16 KiB combined expected and replacement text. Returns an edit_id for review or sandboxed command preview. Changes require operator approval.";
+        }
+        "Propose a reviewed whole-file change to a UTF-8 file up to 16 KiB. Supply the complete replacement text, or explicit null to delete. Prefer workspace.replace for a local change when available. Changes require operator approval. To test a proposed edit first, request a workspace.command with the returned edit_id."
     }
 
     fn argument_schema(&self) -> Value {
+        if self.capability == REPLACE_PIN {
+            return json!({
+                "type":"object","additionalProperties":false,
+                "required":["path","revision","expected_text","replacement"],
+                "properties": {
+                    "path":{"type":"string"},
+                    "revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "expected_text":{"type":"string","minLength":1},
+                    "replacement":{"type":"string"}
+                }
+            });
+        }
         json!({
             "type":"object", "additionalProperties":false, "required":["path","content"],
             "properties":{"path":{"type":"string"}, "content":{"type":["string","null"]}}
@@ -282,7 +315,11 @@ impl TurnTool for Propose {
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
-        Arguments::parse(arguments).map(|_| ())
+        if self.capability == REPLACE_PIN {
+            replace::Arguments::parse(arguments).map(|_| ())
+        } else {
+            Arguments::parse(arguments).map(|_| ())
+        }
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {

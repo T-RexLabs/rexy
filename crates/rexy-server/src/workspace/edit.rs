@@ -3,7 +3,8 @@ use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-const MAX_EDIT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_EDIT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_REPLACEMENT_FILE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Image {
@@ -28,13 +29,21 @@ pub(crate) enum Apply {
 impl Workspace {
     pub(crate) fn image(&self, path: &str) -> io::Result<Option<Image>> {
         let (directory, name) = self.target(path)?;
-        image(&directory, name)
+        image(&directory, name, MAX_EDIT_BYTES)
+    }
+
+    pub(crate) fn replacement_image(&self, path: &str) -> io::Result<Option<Image>> {
+        let (directory, name) = self.target(path)?;
+        image(&directory, name, MAX_REPLACEMENT_FILE_BYTES)
     }
 
     pub(crate) fn apply(&self, patch: &Patch, ticket: &str) -> io::Result<Apply> {
         let (directory, name) = self.target(&patch.path)?;
-        if image(&directory, name)? != patch.before {
-            return Ok(Apply::Stale);
+        match image(&directory, name, MAX_REPLACEMENT_FILE_BYTES) {
+            Ok(current) if current == patch.before => {}
+            Ok(_) => return Ok(Apply::Stale),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(Apply::Stale),
+            Err(error) => return Err(error),
         }
         #[cfg(unix)]
         let mode = if patch.before.is_some() {
@@ -63,7 +72,7 @@ impl Workspace {
                     Err(error)
                 };
             }
-            match image(&journal, "before") {
+            match image(&journal, "before", MAX_REPLACEMENT_FILE_BYTES) {
                 Ok(Some(ref moved)) if moved == before => {}
                 Ok(_) if restore(&journal, &directory, name).is_ok() => {
                     cleanup(&directory, &journal, ticket)?;
@@ -91,7 +100,12 @@ impl Workspace {
 
         // A program with a previously opened file can still write to the old
         // inode. Keep the journal when the lifted file changed during apply.
-        if patch.before.is_some() && image(&journal, "before").ok() != Some(patch.before.clone()) {
+        if patch.before.is_some()
+            && image(&journal, "before", MAX_REPLACEMENT_FILE_BYTES)
+                .ok()
+                .as_ref()
+                != Some(&patch.before)
+        {
             remove_if_present(&journal, "after")?;
             return Ok(recovery_notice(&patch.path, ticket));
         }
@@ -149,7 +163,7 @@ fn create_journal(parent: &Dir, ticket: &str) -> io::Result<()> {
     }
 }
 
-fn image(directory: &Dir, name: &str) -> io::Result<Option<Image>> {
+fn image(directory: &Dir, name: &str, limit: usize) -> io::Result<Option<Image>> {
     match directory.symlink_metadata(name) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -158,14 +172,15 @@ fn image(directory: &Dir, name: &str) -> io::Result<Option<Image>> {
     require_visible_name(directory, name, &|| false).map_err(io_error)?;
     let (source, metadata) = open_regular(directory, name).map_err(io_error)?;
     let mut bytes = Vec::new();
-    source
-        .take(MAX_EDIT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_EDIT_BYTES {
-        return Err(io::Error::other("File exceeds the edit size limit"));
+    source.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "File exceeds the edit size limit",
+        ));
     }
     let text = String::from_utf8(bytes).map_err(|_| io::Error::other("File is not UTF-8 text"))?;
-    if !valid_text(&text) {
+    if !supported_text(&text) {
         return Err(io::Error::other("File is not supported text"));
     }
     #[cfg(unix)]
@@ -182,10 +197,12 @@ fn image(directory: &Dir, name: &str) -> io::Result<Option<Image>> {
 }
 
 pub(crate) fn valid_text(text: &str) -> bool {
-    text.len() <= MAX_EDIT_BYTES
-        && text
-            .chars()
-            .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
+    text.len() <= MAX_EDIT_BYTES && supported_text(text)
+}
+
+fn supported_text(text: &str) -> bool {
+    text.chars()
+        .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
 }
 
 fn write_image(directory: &Dir, after: &Image, mode: Option<u32>) -> io::Result<()> {

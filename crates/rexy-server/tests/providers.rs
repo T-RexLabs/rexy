@@ -968,6 +968,167 @@ fn a_short_followup_reuses_saved_findings_to_stage_an_edit() -> Result<(), Failu
     Ok(())
 }
 
+#[test]
+fn targeted_edit_stages_and_applies_one_paragraph_in_a_large_readme() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let readme = root.path().join("README.md");
+    let original = format!(
+        "# Project\r\n\r\n{EDIT_BEFORE}\r\n\r\n{}End of fixture.\r\n",
+        format!("{}\r\n", "Unchanged detail. ".repeat(31)).repeat(40)
+    );
+    let expected = original.replacen(EDIT_BEFORE, EDIT_AFTER, 1);
+    fs::write(&readme, &original)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let legacy_replacement = expected.clone();
+    let fixture = thread::spawn(move || serve_targeted_edit(&listener, &legacy_replacement));
+    let session = json!({"session":"shared"});
+    let id = {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", session.clone())?;
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"legacy","text":"Try the legacy whole-file edit."}),
+        )?;
+        let rejected = wait_for_reply(&mut call, "The whole-file edit exceeded its limit.")?;
+        assert_eq!(rejected["edits"], json!([]));
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"inspect","text":"Find the opening paragraph and suggest a small improvement."}),
+        )?;
+        wait_for_reply(&mut call, "I suggest updating the opening paragraph.")?;
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"stage","text":"Go ahead and make the change for review."}),
+        )?;
+        let staged = wait_for_reply(&mut call, "The paragraph change is ready to review.")?;
+        let edit = &staged["edits"][0];
+        assert_eq!(edit["state"], "pending");
+        let id = edit["id"].as_i64().ok_or("Missing edit ID")?;
+        wait_for_idle(
+            &mut call,
+            staged["through"].as_i64().ok_or("Missing event cursor")?,
+        )?;
+        id
+    };
+    assert_eq!(fs::read(&readme)?, original.as_bytes());
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", session)?;
+    let diff = call("edit.diff", json!({"session":"shared","id":id}))?;
+    let diff = diff.as_str().ok_or("Missing diff")?;
+    let changes: Vec<_> = diff
+        .lines()
+        .skip(2)
+        .filter(|line| line.starts_with(['-', '+']))
+        .collect();
+    assert_eq!(
+        changes,
+        [format!("-{EDIT_BEFORE}"), format!("+{EDIT_AFTER}")]
+    );
+    let page = call("session.events", json!({"session":"shared","after":0}))?;
+    let edit = &page["edits"][0];
+    assert_eq!(edit["id"], id);
+    assert_eq!(edit["state"], "pending");
+    call(
+        "edit.decide",
+        json!({"session":"shared","id":id,"digest":edit["digest"],"approve":true}),
+    )?;
+    assert_eq!(fs::read(&readme)?, expected.as_bytes());
+    fixture
+        .join()
+        .map_err(|_| "Targeted edit fixture failed")??;
+    Ok(())
+}
+
+const EDIT_BEFORE: &str = "The project organizes notes.";
+const EDIT_AFTER: &str = "The project organizes notes and links each finding to its source.";
+
+fn serve_targeted_edit(listener: &TcpListener, legacy_replacement: &str) -> Result<(), Failure> {
+    let reply = |connection, content: Value| {
+        write_openai_stream(connection, "openai-fixture", &content.to_string())
+    };
+    let (connection, _, _) = read_provider_request(listener)?;
+    reply(
+        connection,
+        json!({"finish":"turn_tools","calls":[{"name":"workspace.edit","arguments":{
+            "path":"README.md","content":legacy_replacement
+        }}]}),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    assert!(model_projection(&body)?
+        .to_string()
+        .contains("invalid_edit_arguments"));
+    reply(
+        connection,
+        json!({"finish":"reply","text":"The whole-file edit exceeded its limit."}),
+    )?;
+
+    let (connection, _, body) = read_provider_request(listener)?;
+    assert!(model_projection(&body)?["turn_tools"]
+        .as_array()
+        .ok_or("Missing tools")?
+        .iter()
+        .any(|tool| tool["name"] == "workspace.replace"));
+    reply(
+        connection,
+        json!({"finish":"turn_tools","calls":[{"name":"workspace.read","arguments":{
+            "path":"README.md","first":1,"count":3
+        }}]}),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let result = opening_read(&projection)?;
+    assert_eq!(result["items"][2]["text"], EDIT_BEFORE);
+    assert_eq!(result["next"]["first"], 4);
+    reply(
+        connection,
+        json!({"finish":"reply","text":"I suggest updating the opening paragraph."}),
+    )?;
+
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let result = opening_read(&projection)?;
+    reply(
+        connection,
+        json!({"finish":"turn_tools","calls":[{"name":"workspace.replace","arguments":{
+            "path":"README.md","revision":result["revision"],"expected_text":result["items"][2]["text"],"replacement":EDIT_AFTER
+        }}]}),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    assert!(model_projection(&body)?
+        .to_string()
+        .contains("approval_required"));
+    reply(
+        connection,
+        json!({"finish":"reply","text":"The paragraph change is ready to review."}),
+    )
+}
+
+fn opening_read(projection: &Value) -> Result<Value, Failure> {
+    let raw = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?
+        .iter()
+        .find(|item| {
+            item["kind"] == "tool_result"
+                && item["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(EDIT_BEFORE))
+        })
+        .and_then(|item| item["text"].as_str())
+        .ok_or("Missing excerpt")?;
+    let result: Value = serde_json::from_str(raw)?;
+    assert_eq!(result["items"].as_array().map(Vec::len), Some(3));
+    Ok(result)
+}
+
 fn model_projection(body: &Value) -> Result<Value, Failure> {
     let text = body["messages"][1]["content"]
         .as_str()
