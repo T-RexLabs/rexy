@@ -122,6 +122,18 @@ impl Edits {
             Some(false) => Ok(true),
             Some(true) => {
                 if approve {
+                    let directory = Path::new(&edit.patch.path)
+                        .parent()
+                        .and_then(Path::to_str)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or(".");
+                    if let Some(git) =
+                        crate::workspace_history::git::observe(self.workspace.path(), directory)
+                    {
+                        if let Err(error) = self.ledger.observe_git(edit.id, &git) {
+                            eprintln!("Could not record edit Git metadata: {error}");
+                        }
+                    }
                     let ticket = self.ledger.ticket(&edit);
                     let result = self.workspace.apply(&edit.patch, &ticket);
                     self.settle(&edit, result)?;

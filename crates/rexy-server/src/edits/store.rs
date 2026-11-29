@@ -73,6 +73,18 @@ impl Ledger {
         }
     }
 
+    pub(super) fn observe_git(
+        &self,
+        edit: i64,
+        metadata: &serde_json::Value,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO edit_git VALUES (?1, ?2)",
+            params![edit, metadata.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub(super) fn find_action(&self, action: &str) -> rusqlite::Result<Option<i64>> {
         self.connection
             .query_row("SELECT id FROM edits WHERE action = ?1", [action], |row| {

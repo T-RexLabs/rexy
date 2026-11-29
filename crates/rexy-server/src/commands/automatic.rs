@@ -23,8 +23,15 @@ pub(super) fn run(
     access: &crate::access::Access,
 ) -> Result<Outcome, crate::Failure> {
     let mut publication = Publication::prepare(workspace, snapshot, &args.outputs)?;
+    let git = crate::workspace_history::git::observe(workspace.path(), &args.directory);
     let id = ledger
-        .request(context.action_id, context.session, args, snapshot.stamp())?
+        .request(
+            context.action_id,
+            context.session,
+            args,
+            snapshot.stamp(),
+            git.as_ref(),
+        )?
         .ok_or("Command request limit")?;
     let Some(command) = ledger.claim_automatic(id)? else {
         return result(ledger, context.session, id);

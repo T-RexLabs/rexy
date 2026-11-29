@@ -15,6 +15,11 @@ pub use edit::{EditState, EditSummary};
 pub use goal::{FileExpectation, FileGoal, GoalCall, GoalReply};
 pub use improvement::{Guidance, ImprovementCall, ImprovementSuggestion};
 
+mod workspace_history;
+pub use workspace_history::{
+    HistoryFinding, HistoryQuery, HistoryRecord, HistoryResults, HistorySource,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, BufRead, Read, Write};
@@ -137,6 +142,30 @@ pub enum Call {
     References {
         /// Partial workspace-relative path.
         prefix: String,
+    },
+    /// Search committed workspace history.
+    #[serde(rename = "workspace.history.search")]
+    HistorySearch {
+        /// Session requesting the search.
+        session: String,
+        /// Search terms and filters.
+        query: HistoryQuery,
+    },
+    /// Open the saved excerpt for a history reference.
+    #[serde(rename = "workspace.history.read")]
+    HistoryRead {
+        /// Session requesting the source.
+        session: String,
+        /// Source reference from a search result.
+        source: HistorySource,
+    },
+    /// Queue a selected history result for the session.
+    #[serde(rename = "workspace.history.send")]
+    HistorySend {
+        /// Destination session.
+        session: String,
+        /// Source reference from a search result.
+        source: HistorySource,
     },
     /// Lists extensions configured for the current workspace.
     #[serde(rename = "extensions.list")]
@@ -541,6 +570,9 @@ pub struct EventPage {
     /// Effective access mode reported by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<WorkspaceMode>,
+    /// Advisory findings waiting for a turn.
+    #[serde(default)]
+    pub pending_findings: u32,
     /// Most recent pending improvement suggestion in the current workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub improvement_suggestion: Option<i64>,
@@ -771,6 +803,11 @@ pub enum EventItem {
         message_id: String,
         /// Message text.
         text: String,
+    },
+    /// Advisory context delivered to a session.
+    RelatedFinding {
+        /// Saved excerpt and provenance.
+        finding: Box<HistoryFinding>,
     },
     /// A committed assistant reply.
     Assistant {

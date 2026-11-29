@@ -151,7 +151,7 @@ impl Store {
                  SELECT r.session_id, 2 FROM requests r
                  JOIN goals g ON g.request_id = r.id WHERE g.status = 'cancelling'
                  UNION ALL
-                 SELECT session_id, 3 FROM deliverable_inbox WHERE consumed_sequence IS NULL
+                 SELECT session_id, 3 FROM wakeable_inbox WHERE consumed_sequence IS NULL
              )
              INSERT INTO activations (session_id, ready_at_ms, reason)
              SELECT work.session_id, ?1, CASE MIN(priority)
@@ -182,7 +182,7 @@ pub(crate) fn queue_activation(
         "INSERT INTO activations (session_id, ready_at_ms, reason)
          SELECT ?1, ?2, ?3 FROM sessions WHERE id = ?1
          AND (NOT ?4 OR EXISTS (
-             SELECT 1 FROM deliverable_inbox WHERE session_id = ?1 AND consumed_sequence IS NULL
+             SELECT 1 FROM wakeable_inbox WHERE session_id = ?1 AND consumed_sequence IS NULL
          ))
          AND NOT EXISTS (
              SELECT 1 FROM activations WHERE session_id = ?1 AND status = 'pending'

@@ -95,11 +95,12 @@ impl Commands {
         &self,
         workspace: Arc<Workspace>,
         stop: Arc<AtomicBool>,
+        history: crate::workspace_history::History,
     ) -> Result<Option<JoinHandle<()>>, crate::Failure> {
         if !self.enabled {
             return Ok(None);
         }
-        let ledger = Ledger::open(&self.path)?;
+        let ledger = Ledger::open(&self.path)?.with_history(history);
         let lock_path = self.path.with_extension("sqlite3-command-lock");
         Ok(Some(
             thread::Builder::new()
@@ -119,10 +120,11 @@ fn register(
     workspace: Arc<Workspace>,
     enabled: bool,
     access: &Arc<crate::access::Access>,
+    history: crate::workspace_history::History,
 ) -> Result<(), crate::Failure> {
     let edits = crate::edits::Edits::open(path, workspace.clone())?;
     gateway.register_turn_tool(tools::Propose::new(
-        Ledger::open(path)?,
+        Ledger::open(path)?.with_history(history),
         workspace,
         enabled,
         edits,
@@ -138,6 +140,7 @@ pub(crate) fn register_worker(
     workspace: Arc<Workspace>,
     enabled: bool,
     access: &Arc<crate::access::Access>,
+    history: crate::workspace_history::History,
 ) -> Result<(), crate::Failure> {
     register(
         gateway,
@@ -145,6 +148,7 @@ pub(crate) fn register_worker(
         workspace,
         enabled,
         access,
+        history,
     )
 }
 
@@ -208,6 +212,21 @@ impl Arguments {
     }
 }
 
+pub(crate) fn failure_signature(exit_code: i32, stderr: &str) -> String {
+    let line = stderr
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let text: String = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect();
+    format!("{exit_code}:{text}")
+}
+
 fn run(
     mut ledger: Ledger,
     lock_path: &Path,
@@ -233,6 +252,9 @@ fn run(
     // A process owns the lock for the lifetime of its command worker.
     // Only the new owner can settle abandoned claims.
     ledger.recover_running()?;
+    if let Err(error) = ledger.dispatch_findings() {
+        eprintln!("Could not recover related findings: {error}");
+    }
     while !stop.load(Ordering::Relaxed) {
         if let Some(command) = ledger.claim()? {
             let (state, output) = execute(&ledger, &command, workspace, stop);
@@ -289,6 +311,10 @@ fn execute(
             "stale",
             detail("The workspace changed. Request a new approval."),
         );
+    }
+    let git = crate::workspace_history::git::observe(workspace.path(), &command.directory);
+    if let Err(error) = ledger.observe_git(command.id, git.as_ref()) {
+        eprintln!("Could not record command Git metadata: {error}");
     }
     let run = crate::sandbox::run_approved(&snapshot, command, false, &stopping);
     match run {

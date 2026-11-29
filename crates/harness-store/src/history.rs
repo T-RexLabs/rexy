@@ -34,6 +34,8 @@ pub enum EventKind {
     GoalRetry,
     /// An outcome recorded by the harness for a linked child goal.
     ChildResult,
+    /// Advisory context sent to this session.
+    RelatedFinding,
     /// An imported inbox message.
     Message,
     /// A scheduled timer occurrence delivered through the inbox.
@@ -82,6 +84,7 @@ impl EventKind {
             "request" => Ok(Self::Request),
             "goal_retry" => Ok(Self::GoalRetry),
             "child_result" => Ok(Self::ChildResult),
+            "related_finding" => Ok(Self::RelatedFinding),
             "message" => Ok(Self::Message),
             "timer" => Ok(Self::Timer),
             "model_input" => Ok(Self::ModelInput),
@@ -189,6 +192,54 @@ impl Store {
             .optional()?)
     }
 
+    /// Queues advisory context for an owned session without requesting an activation.
+    ///
+    /// # Errors
+    /// Returns an error for an unauthorized session or a failed write.
+    pub fn enqueue_finding(
+        &mut self,
+        message: &crate::Message<'_>,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        crate::require_value(message.id, "finding ID")?;
+        let transaction = self.write()?;
+        let authorized: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND owner = ?2)",
+            rusqlite::params![message.session, message.actor],
+            |row| row.get(0),
+        )?;
+        if !authorized {
+            return Err(Error::GoalUnavailable);
+        }
+        let digest = save_payload(&transaction, message.payload)?;
+        let inserted = transaction.execute(
+            "INSERT INTO inbox (session_id, kind, message_id, actor, payload_digest, arrived_at_ms)
+             VALUES (?1, 'request', ?2, ?3, ?4, ?5)
+             ON CONFLICT (session_id, kind, message_id) DO NOTHING",
+            rusqlite::params![message.session, message.id, message.actor, digest, now_ms],
+        )?;
+        if inserted == 1 {
+            transaction.execute(
+                "INSERT INTO related_findings VALUES (last_insert_rowid())",
+                [],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(inserted == 1)
+    }
+
+    /// Counts advisory records awaiting import for the session.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot read the queue.
+    pub fn pending_findings(&self, session: &str) -> Result<u32, Error> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM deliverable_inbox i JOIN related_findings f ON f.inbox_ordinal = i.ordinal
+             WHERE i.session_id = ?1 AND i.consumed_sequence IS NULL",
+            [session], |row| row.get(0),
+        )?)
+    }
+
     /// Appends waiting messages and records their delivery in one transaction.
     ///
     /// The worker calls this before a model call. Messages that arrive after
@@ -208,11 +259,14 @@ impl Store {
                                  message_id, inbox_ordinal, at_ms, payload_digest, goal_id)
              SELECT inbox.session_id, previous.sequence + ROW_NUMBER() OVER (ORDER BY inbox.ordinal),
                     1, ?2, CASE WHEN a.retry_inbox IS NOT NULL THEN 'goal_retry'
-                                WHEN c.inbox_ordinal IS NOT NULL THEN 'child_result' ELSE inbox.kind END,
+                                WHEN c.inbox_ordinal IS NOT NULL THEN 'child_result'
+                                WHEN f.inbox_ordinal IS NOT NULL THEN 'related_finding'
+                                ELSE inbox.kind END,
                     inbox.actor, inbox.message_id, inbox.ordinal, ?3, inbox.payload_digest,
                     COALESCE(a.goal_id, link.parent_goal, inbox.timer_goal_id)
              FROM deliverable_inbox inbox CROSS JOIN previous
              LEFT JOIN goal_attempts a ON a.retry_inbox = inbox.ordinal
+             LEFT JOIN related_findings f ON f.inbox_ordinal = inbox.ordinal
              LEFT JOIN child_results c ON c.inbox_ordinal = inbox.ordinal
              LEFT JOIN child_sessions link ON link.child_goal = c.child_goal
              WHERE inbox.session_id = ?1 AND inbox.consumed_sequence IS NULL",

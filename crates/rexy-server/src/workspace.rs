@@ -33,6 +33,7 @@ const MAX_LINE_BYTES: usize = 320;
 
 pub(crate) struct Workspace {
     root: Dir,
+    path: std::path::PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -143,7 +144,17 @@ impl Workspace {
                 .map_err(|_| io::Error::other("External directory is unavailable"))?;
         }
         let metadata = directory.dir_metadata()?;
-        Ok((Self { root: directory }, (metadata.dev(), metadata.ino())))
+        Ok((
+            Self {
+                root: directory,
+                path: path.into(),
+            },
+            (metadata.dev(), metadata.ino()),
+        ))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
@@ -154,7 +165,10 @@ impl Workspace {
             ));
         }
         let root = Dir::open_ambient_dir(path, ambient_authority())?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            path: path.into(),
+        })
     }
 
     pub(crate) fn list(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Page<Entry>, Error> {

@@ -10,6 +10,7 @@ use std::{
 pub(super) struct Ledger {
     connection: Connection,
     database: PathBuf,
+    history: Option<crate::workspace_history::History>,
 }
 
 const COLUMNS: &str = "id, argv, directory, snapshot, policy, state, edit_id";
@@ -20,6 +21,20 @@ impl Ledger {
         connection.busy_timeout(Duration::from_secs(2))?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(include_str!("schema.sql"))?;
+        let has_signature: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('improvement_suggestions') WHERE name = 'signature')",
+            [], |row| row.get(0),
+        )?;
+        if !has_signature {
+            transaction.execute_batch(include_str!("upgrade_suggestions.sql"))?;
+        }
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS suggestion_observations (
+    suggestion INTEGER NOT NULL REFERENCES improvement_suggestions(id),
+    command INTEGER NOT NULL REFERENCES commands(id),
+    PRIMARY KEY(suggestion, command)
+) STRICT;",
+        )?;
         let has_edit: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('commands') WHERE name = 'edit_id')",
             [],
@@ -36,7 +51,20 @@ impl Ledger {
         Ok(Self {
             connection,
             database: path.to_path_buf(),
+            history: None,
         })
+    }
+
+    pub(super) fn with_history(mut self, history: crate::workspace_history::History) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    pub(super) fn dispatch_findings(&self) -> Result<(), crate::Failure> {
+        if let Some(history) = &self.history {
+            history.dispatch_pending(&self.connection, &self.database.with_extension("sqlite3"))?;
+        }
+        Ok(())
     }
 
     pub(super) fn database(&self) -> &Path {
@@ -66,6 +94,7 @@ impl Ledger {
         session: &str,
         command: &super::Arguments,
         snapshot: &str,
+        git: Option<&serde_json::Value>,
     ) -> rusqlite::Result<Option<i64>> {
         let policy = if command.preview == Some(false) {
             crate::sandbox::AUTOMATIC_POLICY
@@ -74,6 +103,7 @@ impl Ledger {
         };
         let argv = serde_json::to_string(&command.argv)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+        let guidance = self.guidance(session);
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -85,8 +115,18 @@ impl Ledger {
             params![action, session, argv, command.directory, snapshot, policy, crate::now_ms(), command.edit_id],
             |row| row.get(0),
         ).optional()?;
-        let id = if new.is_some() {
-            new
+        let id = if let Some(id) = new {
+            transaction.execute(
+                "INSERT INTO command_observations VALUES (?1, '', ?2)",
+                params![id, guidance],
+            )?;
+            if let Some(git) = git {
+                transaction.execute(
+                    "INSERT INTO command_git VALUES (?1, ?2)",
+                    params![id, git.to_string()],
+                )?;
+            }
+            Some(id)
         } else {
             transaction.query_row(
                 "SELECT id FROM commands WHERE action = ?1 AND session = ?2 AND argv = ?3 AND directory = ?4 AND snapshot = ?5 AND policy = ?6 AND edit_id IS ?7",
@@ -95,6 +135,36 @@ impl Ledger {
         };
         transaction.commit()?;
         Ok(id)
+    }
+
+    fn guidance(&self, session: &str) -> String {
+        let path = self.database.with_extension("improvements.sqlite3");
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT digest FROM session_revisions WHERE session = ?1",
+                    [session],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn observe_git(
+        &self,
+        id: i64,
+        metadata: Option<&serde_json::Value>,
+    ) -> rusqlite::Result<()> {
+        if let Some(metadata) = metadata {
+            self.connection.execute(
+                "INSERT INTO command_git VALUES (?1, ?2) ON CONFLICT(command) DO UPDATE SET metadata=excluded.metadata",
+                params![id, metadata.to_string()],
+            )?;
+        } else {
+            self.connection
+                .execute("DELETE FROM command_git WHERE command = ?1", [id])?;
+        }
+        Ok(())
     }
 
     pub(super) fn list(&self, session: &str) -> rusqlite::Result<Vec<CommandSummary>> {
@@ -235,6 +305,8 @@ impl Ledger {
         let failed_exit = state == "failed"
             && output.detail == crate::sandbox::COMMAND_EXIT_ERROR
             && output.exit_code.is_some_and(|code| code != 0);
+        let signature =
+            super::failure_signature(output.exit_code.unwrap_or_default(), &output.stderr);
         let output = serde_json::to_string(output)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         let transaction = self
@@ -245,9 +317,19 @@ impl Ledger {
             params![id, state, output, crate::now_ms()],
         )?;
         if changed == 1 && failed_exit {
+            transaction.execute(
+                "UPDATE command_observations SET signature = ?2 WHERE command = ?1",
+                params![id, signature],
+            )?;
             record_suggestion(&transaction, id)?;
         }
-        transaction.commit()
+        transaction.commit()?;
+        if changed == 1 && failed_exit {
+            if let Err(error) = self.dispatch_findings() {
+                eprintln!("Could not deliver a related finding: {error}");
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn pending_suggestion(&self) -> rusqlite::Result<Option<i64>> {
@@ -284,29 +366,43 @@ impl Ledger {
 }
 
 fn record_suggestion(connection: &Connection, id: i64) -> rusqlite::Result<()> {
-    // Keep the two preceding executions in order, before testing their outcomes.
     connection.execute(
-        "WITH subject AS (
-             SELECT id, argv, directory, policy FROM commands WHERE id = ?1 AND edit_id IS NULL
+        "WITH scope AS (
+             SELECT c.id, c.argv, c.directory, c.policy, o.signature, o.guidance,
+                    COALESCE(json_extract(g.metadata, '$.repository'), '') AS repository
+             FROM commands c JOIN command_observations o ON o.command = c.id
+             LEFT JOIN command_git g ON g.command = c.id WHERE c.id = ?1 AND c.edit_id IS NULL
          ), previous AS (
-             SELECT commands.id, commands.state, commands.output, commands.resolved_at
-             FROM subject JOIN commands USING (argv, directory, policy)
-             WHERE commands.id <> ?1 AND commands.edit_id IS NULL
-               AND commands.state IN ('succeeded', 'failed')
-             ORDER BY commands.resolved_at DESC, commands.id DESC LIMIT 2
+             SELECT c.id, c.state, o.signature, c.resolved_at
+             FROM scope JOIN commands c USING (argv, directory, policy)
+             JOIN command_observations o ON o.command = c.id AND o.guidance = scope.guidance
+             LEFT JOIN command_git g ON g.command = c.id
+             WHERE c.id <> ?1 AND c.edit_id IS NULL AND c.state IN ('succeeded', 'failed')
+               AND COALESCE(json_extract(g.metadata, '$.repository'), '') = scope.repository
+             ORDER BY c.resolved_at DESC, c.id DESC LIMIT 2
          ), failures AS (
-             SELECT id, resolved_at FROM previous WHERE state = 'failed'
-               AND json_extract(output, '$.exit_code') <> 0
-               AND json_extract(output, '$.detail') = ?2
+             SELECT id, resolved_at FROM previous
+             WHERE state = 'failed' AND signature = (SELECT signature FROM scope)
          )
-         INSERT INTO improvement_suggestions (id, first_command, second_command, argv, directory, policy)
+         INSERT INTO improvement_suggestions
+              (id, first_command, second_command, argv, directory, policy, repository, signature, guidance)
          SELECT id,
                 (SELECT id FROM failures ORDER BY resolved_at DESC, id DESC LIMIT 1 OFFSET 1),
                 (SELECT id FROM failures ORDER BY resolved_at DESC, id DESC LIMIT 1),
-                argv, directory, policy
-         FROM subject WHERE (SELECT count(*) FROM failures) = 2
-         ON CONFLICT(argv, directory, policy) DO NOTHING",
-        params![id, crate::sandbox::COMMAND_EXIT_ERROR],
+                argv, directory, policy, repository, signature, guidance
+         FROM scope WHERE (SELECT count(*) FROM failures) = 2
+         ON CONFLICT(argv, directory, policy, repository, signature, guidance) DO NOTHING",
+        [id],
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO suggestion_observations
+         SELECT s.id, c.id FROM commands c JOIN improvement_suggestions s USING (argv, directory, policy)
+         JOIN command_observations o ON o.command = c.id
+         LEFT JOIN command_git g ON g.command = c.id
+         WHERE c.id = ?1 AND c.edit_id IS NULL AND s.dismissed = 0
+           AND s.guidance = o.guidance AND s.signature = o.signature
+           AND s.repository = COALESCE(json_extract(g.metadata, '$.repository'), '')",
+        [id],
     )?;
     Ok(())
 }
@@ -396,13 +492,16 @@ mod tests {
         };
         let snap = "a".repeat(64);
         let id = ledger
-            .request("tool-1", "session", &args, &snap)?
+            .request("tool-1", "session", &args, &snap, None)?
             .ok_or("command not saved")?;
         assert!(ledger.claim()?.is_none());
         drop(ledger);
 
         let mut ledger = Ledger::open(&db)?;
-        assert_eq!(ledger.request("tool-1", "session", &args, &snap)?, Some(id));
+        assert_eq!(
+            ledger.request("tool-1", "session", &args, &snap, None)?,
+            Some(id)
+        );
         assert!(!ledger.decide("other", id, &snap, CommandDecision::Approve)?);
         assert!(!ledger.decide("session", id, &"b".repeat(64), CommandDecision::Approve)?);
         assert!(ledger.decide("session", id, &snap, CommandDecision::Approve)?);
@@ -464,6 +563,144 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep the failure, diagnosis and delivery in one fixture"
+    )]
+    fn repeated_failure_sends_prior_diagnosis_and_preserves_draft_sources(
+    ) -> Result<(), crate::Failure> {
+        use harness_store::{EventKind, Message, ModelEventKind, Store};
+        use serde_json::json;
+
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let workspace = workspace.canonicalize()?;
+        let identity = crate::config::workspace_identity(&workspace);
+        let database = temp.path().join(format!("offline-{identity}.sqlite3"));
+        let history = crate::workspace_history::History::register(&workspace, &database, true)?;
+        let mut store = Store::open(&database)?;
+        for session in ["prior", "wrong-repo", "current"] {
+            store.open_session(session, crate::app::ACTOR)?;
+        }
+        let path = database.with_extension("sqlite3-commands");
+        let mut ledger = Ledger::open(&path)?.with_history(history.clone());
+        let command = super::super::Arguments {
+            argv: vec!["make".into(), "check".into()],
+            directory: ".".into(),
+            edit_id: None,
+            preview: None,
+            outputs: Vec::new(),
+            external_input: None,
+            https_origin: None,
+        };
+        let snapshot = "a".repeat(64);
+        let mut ids = Vec::new();
+        for (index, (session, repository)) in [
+            ("prior", "repo"),
+            ("wrong-repo", "other"),
+            ("current", "repo"),
+            ("current", "repo"),
+            ("current", "repo"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let git = json!({"repository": repository});
+            let id = ledger
+                .request(
+                    &format!("fixture-{index}"),
+                    session,
+                    &command,
+                    &snapshot,
+                    Some(&git),
+                )?
+                .ok_or("missing command")?;
+            assert!(ledger.decide(session, id, &snapshot, CommandDecision::Approve)?);
+            assert_eq!(ledger.claim()?.ok_or("missing claim")?.id, id);
+            ledger.finish(
+                id,
+                "failed",
+                &CommandOutput {
+                    exit_code: Some(6),
+                    detail: crate::sandbox::COMMAND_EXIT_ERROR.into(),
+                    stdout: String::new(),
+                    stderr: "missing fixture prerequisite".into(),
+                },
+            )?;
+            if index < 2 {
+                let earlier = i64::try_from(index)? * 10 + 1;
+                ledger.connection.execute(
+                    "UPDATE command_observations SET guidance = 'earlier revision' WHERE command = ?1",
+                    [id],
+                )?;
+                ledger.connection.execute(
+                    "UPDATE commands SET resolved_at = ?2 WHERE id = ?1",
+                    params![id, earlier],
+                )?;
+                store.enqueue_owned(
+                    &Message {
+                        session,
+                        id: "turn",
+                        actor: crate::app::ACTOR,
+                        payload: b"Diagnose the failure",
+                    },
+                    earlier,
+                )?;
+                store.activate(session, earlier)?;
+                let lease = store
+                    .claim_next(earlier, 5)?
+                    .ok_or("missing fixture session")?;
+                store.import_inbox(&lease, earlier + 1)?;
+                store.append_model_event(&lease, ModelEventKind::Output,
+                    &serde_json::to_vec(&json!({"content": {"text": format!("missing fixture prerequisite in {session}")}}))?,
+                    earlier + 2)?;
+            }
+            ids.push(id);
+        }
+        let suggestion = ledger.pending_suggestion()?.ok_or("missing suggestion")?;
+        assert_eq!(suggestion, ids[4]);
+        assert_eq!(ledger.suggestions()?.len(), 1);
+        assert_eq!(store.reconcile(crate::now_ms())?, 2); // Expired fixture runs only.
+        assert!(store.activations("current")?.is_empty());
+        let context = history.draft_context(suggestion)?;
+        assert_eq!(context["related"]["source"]["session"], "prior");
+        assert_eq!(
+            context["observations"]
+                .as_array()
+                .ok_or("missing observations")?
+                .len(),
+            3
+        );
+
+        store.enqueue_owned(
+            &Message {
+                session: "current",
+                id: "turn",
+                actor: crate::app::ACTOR,
+                payload: b"Continue",
+            },
+            100,
+        )?;
+        store.activate("current", 100)?;
+        let lease = store.claim_next(100, 5)?.ok_or("missing current session")?;
+        assert_eq!(lease.session(), "current");
+        ledger.dispatch_findings()?;
+        store.import_inbox(&lease, 101)?;
+        let events = store.events("current", 0)?;
+        let findings: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind == EventKind::RelatedFinding)
+            .collect();
+        assert_eq!(findings.len(), 1);
+        assert!(
+            String::from_utf8(store.payload(&findings[0].payload_digest)?)?
+                .contains("missing fixture prerequisite in prior")
+        );
+        Ok(())
+    }
+
     fn run_command(
         ledger: &mut Ledger,
         number: usize,
@@ -482,7 +719,7 @@ mod tests {
         };
         let snap = "a".repeat(64);
         let id = ledger
-            .request(&format!("tool-{number}"), session, &args, &snap)?
+            .request(&format!("tool-{number}"), session, &args, &snap, None)?
             .ok_or("command not saved")?;
         assert!(ledger.decide(session, id, &snap, CommandDecision::Approve)?);
         assert_eq!(ledger.claim()?.ok_or("approval not claimed")?.id, id);

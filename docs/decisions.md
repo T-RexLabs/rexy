@@ -107,3 +107,9 @@ Automatic commands stay under the turn lease and use the native backend. On Linu
 An external access request belongs to one live action in one server and session. A decision consumes it once. The server checks the canonical path and file identity again before use. A restart loses pending access and reconciles the tool action as unknown. Linux and macOS commands can receive an approved filtered copy as read-only input.
 
 The Linux HTTPS relay uses a private Unix socket mounted into the sandbox after approval. It accepts bounded GET requests to one TLS origin, discards caller headers, disables redirects, and excludes local and special-use addresses. The sandbox still has a separate network namespace. Startup probes command access to the socket before advertising the capability.
+
+## Related findings and improvement replays
+
+Schema 28 adds an advisory inbox record. The session lease still controls history writes. The activation queries use a view that excludes advisory records, so receipt alone does not start a turn. The worker can import them during an ordinary run. The dedicated event type distinguishes saved findings from user instructions and goal input. Existing events and payload identities remain valid through migration.
+
+Workspace history joins committed local records under the current workspace and actor. The index is a bounded search projection. The source stores retain authority over the excerpt. Git and content identities accompany observations when available. An operator-managed scripted command fixture can establish whether improved guidance follows the expected recovery. The fixture and the candidate stay bound to the existing reviewed promotion path.

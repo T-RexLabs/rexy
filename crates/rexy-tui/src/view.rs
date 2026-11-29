@@ -140,7 +140,7 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
             workspace_view(frame, info, app, body);
         }
     } else if let Some(result) = &app.result {
-        result_view(frame, result, body);
+        result_view(frame, app, result, body);
     } else {
         viewport = match &app.ui.panel {
             Some(panel) => panel_view(frame, app, panel, body),
@@ -1589,8 +1589,29 @@ fn relative_activity(at_ms: i64) -> String {
     }
 }
 
-fn result_view(frame: &mut Frame, result: &crate::app::ResultView, area: Rect) {
+fn result_view(frame: &mut Frame, app: &App, result: &crate::app::ResultView, area: Rect) {
     let body = section(frame, area, result.title);
+    if result.title == crate::app::HISTORY_RESULTS_TITLE && !app.history_findings.is_empty() {
+        let lines = menu_entries(
+            app.history_findings
+                .iter()
+                .enumerate()
+                .map(|(index, finding)| {
+                    (
+                        format!("{}. {}", index + 1, finding.excerpt),
+                        format!(
+                            "{} · {} · {}",
+                            finding.workspace_path, finding.source.session, finding.kind
+                        ),
+                    )
+                }),
+            usize::from(result.scroll),
+            usize::from(body.height),
+            usize::from(body.width),
+        );
+        frame.render_widget(Paragraph::new(lines), body);
+        return;
+    }
     if !result.shares.is_empty() {
         let lines = menu_entries(
             result.shares.iter().map(|share| {
@@ -1683,6 +1704,10 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             } else {
                 "D Dismiss  R Refresh  Esc Back"
             }
+        } else if result.title == crate::app::HISTORY_RESULTS_TITLE
+            && !app.history_findings.is_empty()
+        {
+            "↑↓ Move  Enter Open  F5 Send to this session  Esc Back"
         } else if result.shares.is_empty() {
             "↑↓ Scroll  Esc Back"
         } else {
@@ -2001,6 +2026,11 @@ fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static str) {
         Phase::Ready if app.improvement_suggestion.is_some() => {
             ("Improvement suggested".into(), "F6", "F6 Review")
         }
+        Phase::Ready if app.pending_findings > 0 => (
+            format!("Related findings queued: {}", app.pending_findings).into(),
+            "",
+            "",
+        ),
         Phase::Ready => ("".into(), "", ""),
         Phase::Running => {
             let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());

@@ -368,6 +368,8 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
             "workspace.search",
             json!({"path": ".", "query": query.trim()}),
         )
+    } else if let Some(query) = text.strip_prefix(":search-history ") {
+        ("workspace.search_history", json!({"query": query.trim()}))
     } else if text == ":list" || text.starts_with(":list ") {
         (
             "workspace.list",

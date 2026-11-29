@@ -1984,3 +1984,128 @@ fn linux_publishes_only_declared_outputs_on_success() -> Result<()> {
     assert!(!root.path().join("project/undeclared").exists());
     Ok(())
 }
+
+#[test]
+fn workspace_history_queues_an_authorized_descendant_finding_once() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut child = Server::in_workspace(temp.path(), "project/nested", 0, &[])?;
+    child.open("diagnosis")?;
+    child.send("diagnosis", "first", "needle E403 isolated diagnosis")?;
+    child.until("diagnosis", 0, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Assistant { .. }))
+    })?;
+    drop(child);
+
+    let mut outside = Server::in_workspace(temp.path(), "project-side", 0, &[])?;
+    outside.open("foreign")?;
+    outside.send("foreign", "first", "needle E403 unrelated workspace")?;
+    outside.until("foreign", 0, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Assistant { .. }))
+    })?;
+
+    let mut server = Server::start(temp.path(), 0)?;
+    server.open("destination")?;
+    let results: rexy_protocol::HistoryResults =
+        serde_json::from_value(server.call(&Call::HistorySearch {
+            session: "destination".into(),
+            query: rexy_protocol::HistoryQuery {
+                query: "needle E403".into(),
+                repository: None,
+                session: None,
+                kind: Some("message".into()),
+            },
+        })?)?;
+    assert_eq!(results.findings.len(), 1);
+    let finding = &results.findings[0];
+    assert_eq!(finding.workspace_path, "nested");
+    assert_eq!(finding.source.session, "diagnosis");
+    let send = Call::HistorySend {
+        session: "destination".into(),
+        source: finding.source.clone(),
+    };
+    assert_eq!(server.call(&send)?["added"], true);
+    assert_eq!(server.call(&send)?["added"], false);
+    assert!(server.history("destination", 0)?.events.is_empty());
+    drop(server);
+
+    let mut server = Server::start(temp.path(), 0)?;
+    server.open("destination")?;
+    server.send("destination", "next", "Resume")?;
+    let (_, events) = server.until("destination", 0, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Assistant { .. }))
+    })?;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.item, EventItem::RelatedFinding { .. }))
+            .count(),
+        1
+    );
+    let report = server.call(&Call::SessionContext {
+        session: "destination".into(),
+    })?;
+    assert!(report.to_string().contains("related_finding"));
+    Ok(())
+}
+
+#[test]
+fn a_finding_arriving_during_a_model_call_reaches_the_next_tool_followup() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut server = Server::start(temp.path(), 300)?;
+    server.open("source")?;
+    server.send("source", "seed", "earlier observation")?;
+    server.until("source", 0, |_, events| ended(events))?;
+    server.open("current")?;
+    let results: rexy_protocol::HistoryResults =
+        serde_json::from_value(server.call(&Call::HistorySearch {
+            session: "current".into(),
+            query: rexy_protocol::HistoryQuery {
+                query: "earlier observation".into(),
+                repository: None,
+                session: Some("source".into()),
+                kind: Some("message".into()),
+            },
+        })?)?;
+    let source = results
+        .findings
+        .first()
+        .ok_or("missing saved observation")?
+        .source
+        .clone();
+    server.send("current", "query", ":search-history earlier observation")?;
+    let (cursor, _) = server.until("current", 0, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Started))
+    })?;
+    assert_eq!(
+        server.call(&Call::HistorySend {
+            session: "current".into(),
+            source
+        })?["added"],
+        true
+    );
+    let (_, events) = server.until("current", cursor, |_, events| ended(events))?;
+    assert!(events.iter().any(|event| matches!(event.item, EventItem::Tool { ref name, .. } if name == "workspace.search_history")));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.item, EventItem::RelatedFinding { .. }))
+            .count(),
+        1
+    );
+    let report: ContextReport = serde_json::from_value(server.call(&Call::SessionContext {
+        session: "current".into(),
+    })?)?;
+    assert!(report
+        .records
+        .iter()
+        .any(|record| record.kind == "related_finding"));
+    Ok(())
+}

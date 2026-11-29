@@ -207,7 +207,7 @@ pub(crate) fn close_run(
     transaction.execute(
         "UPDATE activations SET status = 'satisfied'
          WHERE session_id = ?1 AND status = 'pending' AND NOT EXISTS (
-             SELECT 1 FROM deliverable_inbox WHERE session_id = ?1 AND consumed_sequence IS NULL
+             SELECT 1 FROM wakeable_inbox WHERE session_id = ?1 AND consumed_sequence IS NULL
          ) AND NOT EXISTS (
              SELECT 1 FROM requests r JOIN goals g ON g.request_id = r.id
              WHERE r.session_id = ?1 AND g.status = 'cancelling'

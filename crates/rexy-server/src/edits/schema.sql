@@ -26,3 +26,8 @@ BEFORE UPDATE OF action, session, path, patch, digest ON edits
 BEGIN
     SELECT RAISE(ABORT, 'edit intent is immutable');
 END;
+
+CREATE TABLE IF NOT EXISTS edit_git (
+    edit INTEGER PRIMARY KEY REFERENCES edits(id),
+    metadata TEXT NOT NULL CHECK(json_valid(metadata))
+) STRICT;

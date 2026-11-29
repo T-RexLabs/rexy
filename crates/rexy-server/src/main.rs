@@ -17,6 +17,7 @@ mod sandbox;
 mod session_title;
 mod shares;
 mod workspace;
+mod workspace_history;
 mod workspace_tools;
 
 use clap::Parser;
@@ -108,6 +109,12 @@ fn serve_workspace(
         .ok()
         .map(improvements::Improvements::routes)
         .transpose()?;
+    let history = workspace_history::History::register(
+        &config.workspace_path,
+        &config.database,
+        config.offline,
+    )?;
+    let worker_history = history.clone();
     let worker_extensions = extensions.clone();
     let mut worker_store = Store::open(&config.database)?;
     let mut worker_memory = MemoryStore::open(&config.memory_path)?;
@@ -126,7 +133,7 @@ fn serve_workspace(
     let commands = commands::Commands::open(&config.database, enabled)?;
     let edits = edits::Edits::open(&config.database, workspace.clone())?;
     let stop = Arc::new(AtomicBool::new(false));
-    let command_worker = commands.worker(workspace.clone(), stop.clone())?;
+    let command_worker = commands.worker(workspace.clone(), stop.clone(), history.clone())?;
     let worker_stop = stop.clone();
     let access = Arc::new(access::Access::new(
         stop.clone(),
@@ -145,8 +152,15 @@ fn serve_workspace(
                 enabled,
                 &worker_extensions,
                 &worker_access,
+                worker_history.clone(),
             )
             .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(workspace_history::ReadHistory(worker_history.clone()))
+                .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(worker_history)
+                .map_err(|error| error.to_string())?;
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
                 match worker.run_next_configured_gateway(
@@ -195,6 +209,7 @@ fn serve_workspace(
         drafts,
         app::WorkspaceContext {
             memory,
+            history,
             identity: memory_scope,
             files: workspace_files,
             access,
@@ -286,9 +301,17 @@ fn worker_gateway(
     enabled: bool,
     extensions: &extensions::Registry,
     access: &Arc<access::Access>,
+    history: workspace_history::History,
 ) -> Result<Gateway<'static>, Failure> {
     let mut gateway = Gateway::new();
-    commands::register_worker(&mut gateway, database, workspace.clone(), enabled, access)?;
+    commands::register_worker(
+        &mut gateway,
+        database,
+        workspace.clone(),
+        enabled,
+        access,
+        history,
+    )?;
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
     access::register(&mut gateway, access)?;
@@ -353,6 +376,7 @@ fn pin_tools(
 fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     let mut pins = extensions.pins();
     pins.extend(workspace_tools::PINS);
+    pins.extend([workspace_history::PIN, workspace_history::READ_PIN]);
     pins.push(harness_runtime::gateway::SAVED_TOOL_RESULT);
     pins.extend(commands::PINS);
     pins.extend(edits::PINS);

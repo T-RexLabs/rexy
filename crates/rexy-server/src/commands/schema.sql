@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS commands (
     edit_id INTEGER
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS command_git (
+    command INTEGER PRIMARY KEY REFERENCES commands(id),
+    metadata TEXT NOT NULL CHECK(json_valid(metadata))
+) STRICT;
+
 CREATE INDEX IF NOT EXISTS commands_by_session ON commands(session, id);
 CREATE INDEX IF NOT EXISTS due_commands ON commands(id) WHERE state = 'approved';
 CREATE INDEX IF NOT EXISTS completed_commands ON commands(argv, directory, policy, resolved_at DESC, id DESC)
@@ -42,3 +47,10 @@ BEFORE UPDATE OF action, session, argv, directory, snapshot, policy ON commands
 BEGIN
     SELECT RAISE(ABORT, 'command intent is immutable');
 END;
+
+
+CREATE TABLE IF NOT EXISTS command_observations (
+    command INTEGER PRIMARY KEY REFERENCES commands(id),
+    signature TEXT NOT NULL,
+    guidance TEXT NOT NULL
+) STRICT;

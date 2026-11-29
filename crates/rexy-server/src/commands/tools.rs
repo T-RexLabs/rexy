@@ -118,8 +118,15 @@ impl Propose {
             &snapshot,
         )
         .map_err(|_| "staged_edit_unavailable")?;
+        let git = crate::workspace_history::git::observe(self.workspace.path(), &args.directory);
         self.ledger
-            .request(context.action_id, context.session, &args, &binding)
+            .request(
+                context.action_id,
+                context.session,
+                &args,
+                &binding,
+                git.as_ref(),
+            )
             .map_err(|_| "command_storage")?
             .ok_or("command_request_limit")
             .map(pending)

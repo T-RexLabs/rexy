@@ -62,6 +62,7 @@ pub(crate) struct Server {
 
 pub(crate) struct WorkspaceContext {
     pub(crate) memory: MemoryStore,
+    pub(crate) history: crate::workspace_history::History,
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
     pub(crate) access: Arc<crate::access::Access>,
@@ -189,10 +190,17 @@ impl Server {
         self.dispatch(call).map(ReplyWork::Value)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep the typed protocol routes in one dispatcher"
+    )]
     fn dispatch(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
             Call::Goal { session, request } => self.file_goal(&session, request),
             Call::Improvement { session, request } => self.improve(&session, request),
+            call @ (Call::HistorySearch { .. }
+            | Call::HistoryRead { .. }
+            | Call::HistorySend { .. }) => self.history_call(call),
             Call::List => self.list(),
             Call::SessionCatalog => self.session_catalog(),
             Call::SessionTag {
@@ -851,7 +859,15 @@ impl Server {
                     .collect();
                 let description = format!("The approved {executable} command exited with an error three times. Improve the workspace guidance for finding the correct command and checking its prerequisites.");
                 improvements
-                    .start_draft(&model, &description, Some(id))
+                    .start_draft(
+                        &model,
+                        &description,
+                        Some(id),
+                        self.workspace
+                            .history
+                            .draft_context(id)
+                            .map_err(|error| rpc_error(-32002, &error.to_string()))?,
+                    )
                     .map_err(|error| rpc_error(-32002, &error.to_string()))?;
                 self.suggestion_review(id, None)
             }
@@ -991,6 +1007,7 @@ impl Server {
         encode(crate::activity::output(&self.store, session, sequence)?)
     }
 
+    #[allow(clippy::too_many_lines, reason = "Serialize one coherent session page")]
     fn events(&self, session: &str, after: i64) -> Result<Value, RemoteError> {
         self.require_owner(session)?;
         if after < 0 {
@@ -1043,6 +1060,10 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
         encode(EventPage {
+            pending_findings: self
+                .store
+                .pending_findings(session)
+                .map_err(|error| store_error(&error))?,
             access: self.workspace.access.pending(session),
             mode: Some(
                 crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?,
@@ -1116,6 +1137,61 @@ impl Server {
         Ok(events)
     }
 
+    fn history_call(&mut self, call: Call) -> Result<Value, RemoteError> {
+        match call {
+            Call::HistorySearch { session, query } => {
+                self.require_owner(&session)?;
+                let results = self
+                    .workspace
+                    .history
+                    .search(ACTOR, &query)
+                    .map_err(|error| rpc_error(-32002, &error.to_string()))?;
+                encode(results)
+            }
+            Call::HistoryRead { session, source } => {
+                self.require_owner(&session)?;
+                let finding = self
+                    .workspace
+                    .history
+                    .read(ACTOR, &source)
+                    .map_err(|error| rpc_error(-32002, &error.to_string()))?
+                    .ok_or_else(|| rpc_error(-32004, "History source unavailable"))?;
+                encode(finding)
+            }
+            Call::HistorySend { session, source } => {
+                self.require_owner(&session)?;
+                let finding = self
+                    .workspace
+                    .history
+                    .read(ACTOR, &source)
+                    .map_err(|error| rpc_error(-32002, &error.to_string()))?
+                    .ok_or_else(|| rpc_error(-32004, "History source unavailable"))?;
+                let added = crate::workspace_history::History::send(
+                    &mut self.store,
+                    &session,
+                    ACTOR,
+                    &finding,
+                    "operator",
+                )
+                .map_err(|error| rpc_error(-32002, &error.to_string()))?;
+                Ok(json!({"added": added}))
+            }
+            _ => Err(rpc_error(-32601, "Unknown history method")),
+        }
+    }
+
+    fn project_finding(&self, digest: &str) -> Result<EventItem, RemoteError> {
+        let bytes = self
+            .store
+            .payload(digest)
+            .map_err(|error| store_error(&error))?;
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| rpc_error(-32002, "Invalid saved finding"))?;
+        let finding = serde_json::from_value(value["finding"].clone())
+            .map_err(|_| rpc_error(-32002, "Invalid saved finding"))?;
+        Ok(EventItem::RelatedFinding { finding })
+    }
+
     fn project(
         &self,
         session: &str,
@@ -1148,6 +1224,7 @@ impl Server {
                     }
                 }
             }
+            EventKind::RelatedFinding => self.project_finding(&event.payload_digest)?,
             EventKind::ToolResult => {
                 let Some(id) = &event.action_id else {
                     return Ok(None);

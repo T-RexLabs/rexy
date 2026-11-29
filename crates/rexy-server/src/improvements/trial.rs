@@ -19,6 +19,7 @@ const SESSION: &str = "trial";
 
 use std::{
     path::PathBuf,
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -32,18 +33,21 @@ pub(super) struct Driver {
     pub(super) model: String,
     pub(super) registry: PathBuf,
     pub(super) contract: String,
+    pub(super) required_replays: Vec<i64>,
 }
 
 #[derive(Serialize)]
 pub(super) struct Report {
     pub(super) eligible: bool,
     cases: Vec<CaseResult>,
+    required_replays: Vec<i64>,
 }
 
 #[derive(Serialize)]
 struct CaseResult {
     name: String,
     comparison: evaluation::MatchedTrial,
+    suggestion: Option<i64>,
     baseline_tokens: u64,
     candidate_tokens: u64,
 }
@@ -57,8 +61,6 @@ impl Driver {
         stop: &AtomicBool,
     ) -> Result<Report, Failure> {
         let mut cases = Vec::new();
-        let mut improved = false;
-        let mut all_passed = true;
         for case in &suite.cases {
             let mut baseline_tokens = 0;
             let mut candidate_tokens = 0;
@@ -79,20 +81,18 @@ impl Driver {
                 .into_iter()
                 .next()
                 .ok_or("missing trial result")?;
-            improved |= comparison.baseline.verdict == Verdict::Fail
-                && comparison.candidate.verdict == Verdict::Pass;
-            all_passed &= comparison.candidate.verdict == Verdict::Pass
-                && comparison.baseline.verdict != Verdict::NeedsReview;
             cases.push(CaseResult {
                 name: case.name.clone(),
+                suggestion: case.replay.as_ref().map(|replay| replay.suggestion),
                 comparison,
                 baseline_tokens,
                 candidate_tokens,
             });
         }
         Ok(Report {
-            eligible: all_passed && improved,
+            eligible: qualifies(&cases, &self.required_replays),
             cases,
+            required_replays: self.required_replays.clone(),
         })
     }
 
@@ -110,8 +110,31 @@ impl Driver {
             .profile
             .with_instructions(bundle.guidance.instructions.clone());
         let provider = profile.connect(Some(&self.model))?;
-        run_case(case, bundle, limits, provider, self, stop)
+        run_case(
+            case,
+            bundle,
+            limits,
+            provider,
+            (&self.registry, &self.contract),
+            stop,
+        )
     }
+}
+
+fn qualifies(cases: &[CaseResult], required_replays: &[i64]) -> bool {
+    let improved = |case: &CaseResult| {
+        case.comparison.baseline.verdict == Verdict::Fail
+            && case.comparison.candidate.verdict == Verdict::Pass
+    };
+    cases.iter().all(|case| {
+        case.comparison.baseline.verdict != Verdict::NeedsReview
+            && case.comparison.candidate.verdict == Verdict::Pass
+    }) && cases.iter().any(improved)
+        && required_replays.iter().all(|id| {
+            cases
+                .iter()
+                .any(|case| case.suggestion == Some(*id) && improved(case))
+        })
 }
 
 fn run_case(
@@ -119,7 +142,7 @@ fn run_case(
     bundle: &Bundle,
     limits: Limits,
     provider: Box<dyn Provider + Send>,
-    driver: &Driver,
+    verification: (&std::path::Path, &str),
     stop: &AtomicBool,
 ) -> Result<(ResultSummary, u64), Failure> {
     let started = Instant::now();
@@ -143,22 +166,17 @@ fn run_case(
         paths: case.expected.keys().cloned().collect(),
     })?;
     crate::workspace_tools::register(&mut gateway, &workspace)?;
+    let replay_progress = Rc::new(super::replay::Progress::default());
     let mut pins = input_tools.pins();
+    if let Some(script) = &case.replay {
+        gateway.register_turn_tool(script.adapter(replay_progress.clone()))?;
+        pins.push(super::replay::PIN);
+    }
     pins.extend(crate::workspace_tools::PINS);
     pins.push(EDIT);
     store.open_session(SESSION, crate::app::ACTOR)?;
     store.pin_session_tools(SESSION, crate::app::ACTOR, &pins)?;
-    let now = now_ms();
-    store.enqueue_owned(
-        &Message {
-            session: SESSION,
-            actor: crate::app::ACTOR,
-            id: "fixture",
-            payload: case.prompt.as_bytes(),
-        },
-        now,
-    )?;
-    store.activate(SESSION, now)?;
+    admit_fixture(&mut store, case)?;
     let mut metered = Metered {
         provider,
         calls: 0,
@@ -187,27 +205,15 @@ fn run_case(
     {
         return Err(format!("Trial did not finish within its budget: {outcome:?}").into());
     }
-    let mut verdict = Verdict::Pass;
-    let mut checks = crate::goals::FixtureChecks::open(
-        &driver.registry,
-        &database,
+    let verdict = grade(
+        case,
+        verification,
         workspace,
-        &driver.contract,
+        &database,
+        &replay_progress,
+        stop,
+        time_limit.saturating_sub(started.elapsed()),
     )?;
-    for (path, expected) in &case.expected {
-        if stopping() || started.elapsed() >= time_limit {
-            return Err("Trial stopped before grading completed".into());
-        }
-        let result = checks.verify(path, expected)?;
-        verdict = match (verdict, result) {
-            (Verdict::NeedsReview, _) | (_, Verdict::NeedsReview) => Verdict::NeedsReview,
-            (Verdict::Fail, _) | (_, Verdict::Fail) => Verdict::Fail,
-            _ => Verdict::Pass,
-        };
-    }
-    if stopping() || started.elapsed() >= time_limit {
-        return Err("Trial stopped before grading completed".into());
-    }
     let tool_actions = store
         .events(SESSION, 0)?
         .iter()
@@ -222,6 +228,77 @@ fn run_case(
         },
         metered.tokens,
     ))
+}
+
+fn admit_fixture(store: &mut Store, case: &Case) -> Result<(), Failure> {
+    let now = now_ms();
+    store.enqueue_owned(
+        &Message {
+            session: SESSION,
+            actor: crate::app::ACTOR,
+            id: "fixture",
+            payload: case.prompt.as_bytes(),
+        },
+        now,
+    )?;
+    if let Some(finding) = case
+        .replay
+        .as_ref()
+        .and_then(|script| script.finding.as_deref())
+    {
+        store.enqueue_finding(
+            &Message {
+                session: SESSION,
+                actor: crate::app::ACTOR,
+                id: "fixture:finding",
+                payload: finding.as_bytes(),
+            },
+            now,
+        )?;
+    }
+    store.activate(SESSION, now)?;
+    Ok(())
+}
+
+fn grade(
+    case: &Case,
+    verification: (&std::path::Path, &str),
+    workspace: Arc<Workspace>,
+    database: &std::path::Path,
+    replay_progress: &super::replay::Progress,
+    stop: &AtomicBool,
+    remaining: Duration,
+) -> Result<Verdict, Failure> {
+    let started = Instant::now();
+    let mut verdict = if case
+        .replay
+        .as_ref()
+        .is_some_and(|script| !script.passed(replay_progress))
+    {
+        Verdict::Fail
+    } else {
+        Verdict::Pass
+    };
+    if case.expected.is_empty() {
+        return Ok(verdict);
+    }
+    let (registry, contract) = verification;
+    let mut checks = crate::goals::FixtureChecks::open(registry, database, workspace, contract)?;
+    for (path, expected) in &case.expected {
+        if stop.load(Ordering::Relaxed) || started.elapsed() >= remaining {
+            return Err("Trial stopped before grading completed".into());
+        }
+        let result = checks.verify(path, expected)?;
+        verdict = match (verdict, result) {
+            (Verdict::NeedsReview, _) | (_, Verdict::NeedsReview) => Verdict::NeedsReview,
+            (Verdict::Fail, _) | (_, Verdict::Fail) => Verdict::Fail,
+            _ => Verdict::Pass,
+        };
+    }
+    if stop.load(Ordering::Relaxed) || started.elapsed() >= remaining {
+        return Err("Trial stopped before grading completed".into());
+    }
+    Ok(verdict)
 }
 
 struct Metered {
@@ -324,5 +401,134 @@ impl TurnTool for Edit {
 
     fn reconcile(&mut self, _: &TurnContext<'_>) -> Option<ToolResult> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[derive(Default)]
+    struct Recovery {
+        calls: usize,
+    }
+
+    impl Provider for Recovery {
+        fn selection(&self) -> model::Selection {
+            model::Selection {
+                provider: "scripted".into(),
+                model: "fixture".into(),
+            }
+        }
+
+        fn complete(
+            &mut self,
+            request: &model::Request,
+            _: Duration,
+        ) -> Result<model::Response, model::Error> {
+            let has_finding = request
+                .messages
+                .iter()
+                .any(|m| m.kind == "related_finding" && m.text.contains("run prepare"));
+            self.calls += 1;
+            let argv = match (has_finding, self.calls) {
+                (_, 1) | (true, 3) | (false, 2..=4) => Some("check"),
+                (true, 2) => Some("prepare"),
+                _ => None,
+            };
+            let content = argv.map_or_else(
+                || model::Content::Reply {
+                    text: "Done".into(),
+                },
+                |arg| model::Content::TurnTools {
+                    calls: vec![model::TurnProposal {
+                        name: "workspace.command".into(),
+                        arguments: json!({"argv":[arg], "preview":false}),
+                    }],
+                },
+            );
+            Ok(model::Response {
+                schema: model::SCHEMA,
+                request_id: self.calls.to_string(),
+                model: "fixture".into(),
+                content,
+                usage: model::Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn unrelated_improvement_cannot_qualify_the_linked_candidate() {
+        let trial = |baseline, candidate, suggestion| {
+            let observation = |verdict| ResultSummary {
+                verdict,
+                completion_claimed: false,
+                model_calls: 1,
+                tool_actions: 0,
+            };
+            CaseResult {
+                name: "fixture".into(),
+                suggestion,
+                baseline_tokens: 1,
+                candidate_tokens: 1,
+                comparison: evaluation::MatchedTrial {
+                    baseline: observation(baseline),
+                    candidate: observation(candidate),
+                },
+            }
+        };
+        let mut cases = [
+            trial(Verdict::Pass, Verdict::Pass, Some(7)),
+            trial(Verdict::Fail, Verdict::Pass, None),
+        ];
+        assert!(qualifies(&cases, &[]));
+        assert!(!qualifies(&cases, &[7]));
+        cases[0].comparison.baseline.verdict = Verdict::Fail;
+        assert!(qualifies(&cases, &[7]));
+    }
+
+    #[test]
+    fn replay_measures_recovery_from_the_related_finding() -> Result<(), Failure> {
+        let mut case: Case = serde_json::from_value(json!({
+            "name": "check", "prompt": "Run the check",
+            "files": {}, "expected": {},
+            "replay": {"suggestion": 7, "steps": [
+                {"argv":["check"],"directory":".","exit_code":1,"output":"Prerequisite missing"},
+                {"argv":["prepare"],"directory":".","exit_code":0},
+                {"argv":["check"],"directory":".","exit_code":0}
+            ]}
+        }))?;
+        let bundle = Bundle {
+            guidance: rexy_protocol::Guidance::default(),
+        };
+        let limits = Limits {
+            model_calls: 6,
+            ..Limits::default()
+        };
+        let stop = AtomicBool::new(false);
+        let run = |case: &Case| {
+            run_case(
+                case,
+                &bundle,
+                limits,
+                Box::<Recovery>::default(),
+                (Path::new("."), ""),
+                &stop,
+            )
+        };
+        let (baseline, _) = run(&case)?;
+        case.replay
+            .as_mut()
+            .ok_or("missing fixture replay")?
+            .finding = Some("Earlier run found the fix: run prepare".into());
+        let (candidate, _) = run(&case)?;
+        assert_eq!(baseline.verdict, Verdict::Fail);
+        assert_eq!(candidate.verdict, Verdict::Pass);
+        assert_eq!((baseline.tool_actions, candidate.tool_actions), (4, 3));
+        Ok(())
     }
 }

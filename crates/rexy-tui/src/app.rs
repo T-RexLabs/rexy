@@ -34,7 +34,11 @@ pub(crate) enum Input {
     Paste(String),
 }
 
+pub(crate) const HISTORY_RESULTS_TITLE: &str = "Workspace history";
+
 pub(crate) struct App {
+    pub(crate) history_findings: Vec<rexy_protocol::HistoryFinding>,
+    pub(crate) pending_findings: u32,
     pub(crate) info: Option<ServerInfo>,
     pub(crate) session: Option<String>,
     pub(crate) transcript: Vec<Line>,
@@ -225,6 +229,8 @@ impl App {
     pub(crate) fn new(requested_session: Option<String>, ui: Ui) -> Self {
         Self {
             info: None,
+            history_findings: Vec::new(),
+            pending_findings: 0,
             session: None,
             transcript: Vec::new(),
             draft: None,
@@ -442,6 +448,9 @@ impl App {
     fn reply(&mut self, call: Call, result: Value, connection: &Connection) -> io::Result<()> {
         match call {
             Call::Goal { .. } | Call::Improvement { .. } => {}
+            call @ (Call::HistorySearch { .. }
+            | Call::HistoryRead { .. }
+            | Call::HistorySend { .. }) => self.history_search_reply(&call, result)?,
             Call::Initialize { .. } => {
                 self.accept_server(serde_json::from_value(result)?, connection)?;
             }
@@ -1153,6 +1162,7 @@ impl App {
     fn events(&mut self, mut page: EventPage, connection: &Connection) -> io::Result<()> {
         self.update_workspace_policy(&mut page);
         self.current_model = page.model;
+        self.pending_findings = page.pending_findings;
         if !page.more {
             self.activity.observe_edits(&page.edits);
             self.improvement_suggestion = page.improvement_suggestion;
@@ -1238,6 +1248,18 @@ impl App {
                     metadata,
                 ));
             }
+            EventItem::RelatedFinding { finding } => {
+                self.transcript.push(Line::message(
+                    sequence,
+                    anchor,
+                    LineKind::Tool,
+                    format!(
+                        "Related finding · {} · {}\n{}",
+                        finding.workspace_path, finding.source.session, finding.excerpt
+                    ),
+                    metadata,
+                ));
+            }
             EventItem::Tool { name, outcome } => {
                 if !detailed {
                     self.activity.legacy_tool(sequence, name, outcome);
@@ -1269,6 +1291,8 @@ impl App {
     }
 
     fn open(&mut self, session: String, connection: &Connection) -> io::Result<()> {
+        self.history_findings.clear();
+        self.pending_findings = 0;
         self.error = None;
         self.unanswered.insert(Unanswered::Open);
         connection.send(Call::Open { session })
@@ -1535,6 +1559,9 @@ impl App {
         let Some(result) = &mut self.result else {
             return Ok(());
         };
+        if result.title == HISTORY_RESULTS_TITLE && !self.history_findings.is_empty() {
+            return self.history_result_key(key, connection);
+        }
         if let Some(suggestion) = &result.suggestion {
             let id = suggestion.id;
             let request = match key.code {
@@ -2328,6 +2355,9 @@ impl App {
             Action::Models => self.show_models(connection)?,
             Action::Mode => self.switch_mode(connection)?,
             Action::History => self.show_search(),
+            Action::WorkspaceHistory | Action::OpenFinding | Action::SendFinding => {
+                return self.workspace_history_call(command.action, arguments, connection);
+            }
             Action::Queue => self.show_queue(connection)?,
             Action::Context => {
                 if let Some(session) = self.session.clone() {
@@ -2406,6 +2436,130 @@ impl App {
                 connection.send(call)?;
             }
         }
+        Ok(true)
+    }
+
+    fn history_result_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        let Some(view) = &mut self.result else {
+            return Ok(());
+        };
+        match key.code {
+            KeyCode::Esc => self.result = None,
+            KeyCode::Down | KeyCode::PageDown => {
+                let step = if key.code == KeyCode::Down { 1 } else { 8 };
+                let last = u16::try_from(self.history_findings.len().saturating_sub(1))
+                    .unwrap_or(u16::MAX);
+                view.scroll = view.scroll.saturating_add(step).min(last);
+            }
+            KeyCode::Up | KeyCode::PageUp => {
+                let step = if key.code == KeyCode::Up { 1 } else { 8 };
+                view.scroll = view.scroll.saturating_sub(step);
+            }
+            KeyCode::Enter | KeyCode::F(5) => {
+                let number = (usize::from(view.scroll) + 1).to_string();
+                let action = if key.code == KeyCode::Enter {
+                    Action::OpenFinding
+                } else {
+                    Action::SendFinding
+                };
+                if self.workspace_history_call(action, &number, connection)? {
+                    let previous = self.result.take();
+                    if key.code == KeyCode::Enter {
+                        self.return_result = previous;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn history_search_reply(&mut self, call: &Call, result: Value) -> io::Result<()> {
+        match call {
+            Call::HistorySearch { session, .. } if self.session.as_ref() == Some(session) => {
+                let results: rexy_protocol::HistoryResults = serde_json::from_value(result)?;
+                self.history_findings = results.findings;
+                self.return_result = None;
+                self.show_result(
+                    HISTORY_RESULTS_TITLE,
+                    "No matching workspace history.".into(),
+                );
+                if results.partial {
+                    self.local_notice("Some workspace history could not be searched.".into());
+                }
+            }
+            Call::HistoryRead { session, .. } if self.session.as_ref() == Some(session) => {
+                let item: rexy_protocol::HistoryFinding = serde_json::from_value(result)?;
+                let mut detail = format!(
+                    "{} · {} · {}\n{}\n\n{}",
+                    item.workspace_path,
+                    item.source.session,
+                    item.source.record,
+                    item.reason,
+                    item.excerpt
+                );
+                if let Some(git) = item.git {
+                    let branch = git["branch"].as_str().unwrap_or("detached HEAD");
+                    let head = git["head"].as_str().unwrap_or("unknown commit");
+                    let root = git["root"].as_str().unwrap_or(".");
+                    let _ = write!(detail, "\n\n{root} · {branch} · {head}");
+                }
+                self.show_result("Related finding", detail);
+            }
+            Call::HistorySend { session, .. } if self.session.as_ref() == Some(session) => {
+                self.local_notice(if result["added"] == true {
+                    "Related finding queued for this session.".into()
+                } else {
+                    "This finding is already in the session.".into()
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn workspace_history_call(
+        &mut self,
+        action: Action,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let Some(session) = self.session.clone() else {
+            return Ok(false);
+        };
+        let call = if matches!(action, Action::WorkspaceHistory) {
+            if arguments.is_empty() {
+                self.error = Some("Use /search-history QUERY.".into());
+                return Ok(false);
+            }
+            self.history_findings.clear();
+            Call::HistorySearch {
+                session,
+                query: rexy_protocol::HistoryQuery {
+                    query: arguments.into(),
+                    repository: None,
+                    session: None,
+                    kind: None,
+                },
+            }
+        } else {
+            let finding = arguments
+                .parse::<usize>()
+                .ok()
+                .and_then(|number| number.checked_sub(1))
+                .and_then(|index| self.history_findings.get(index));
+            let Some(finding) = finding else {
+                self.error = Some("Enter a result number from /search-history.".into());
+                return Ok(false);
+            };
+            let source = finding.source.clone();
+            if matches!(action, Action::SendFinding) {
+                Call::HistorySend { session, source }
+            } else {
+                Call::HistoryRead { session, source }
+            }
+        };
+        connection.send(call)?;
         Ok(true)
     }
 

@@ -62,7 +62,7 @@ const CONTEXT_SELECT: &str = "SELECT e.sequence, e.kind,
       LEFT JOIN goals action_goal ON action_goal.id = a.goal_id
       WHERE e.session_id = ?1 AND e.kind IN (
          'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
-         'tool_rejected', 'goal_proposal_rejected'
+         'tool_rejected', 'goal_proposal_rejected', 'related_finding'
       ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
              OR a.attempt_number = action_goal.current_attempt)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
@@ -330,7 +330,7 @@ impl Store {
              LEFT JOIN goals g ON g.id = a.goal_id
              WHERE e.session_id = ?1 AND e.sequence > ?2 AND (
                  (e.kind IN ('request','message','timer','goal_retry','child_result') AND e.sequence <= ?5)
-                 OR e.kind IN ('tool_rejected','goal_proposal_rejected')
+                 OR e.kind IN ('tool_rejected','goal_proposal_rejected','related_finding')
                  OR (e.kind IN ('tool_intent','tool_result') AND
                      (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt))
                  OR (e.kind = 'model_output' AND EXISTS (

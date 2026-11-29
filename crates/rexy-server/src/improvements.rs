@@ -1,6 +1,7 @@
 //! Workspace revisions and operator-controlled matched trials.
 
 mod draft;
+mod replay;
 mod trial;
 
 use crate::{app::rpc_error, config::ModelProfile, extensions::Registry, now_ms, Failure};
@@ -50,6 +51,12 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS drafts (
         id INTEGER PRIMARY KEY, base TEXT NOT NULL REFERENCES bundles(digest), description TEXT NOT NULL,
         status TEXT NOT NULL, proposal TEXT, revision TEXT, failure TEXT
+    );
+    CREATE TABLE IF NOT EXISTS revision_suggestions (
+        revision TEXT NOT NULL REFERENCES revisions(digest),
+        suggestion INTEGER NOT NULL,
+        context TEXT NOT NULL,
+        PRIMARY KEY(revision, suggestion)
     );
     CREATE TABLE IF NOT EXISTS revision_decisions (
         id INTEGER PRIMARY KEY, kind TEXT NOT NULL, previous TEXT NOT NULL, revision TEXT NOT NULL,
@@ -107,6 +114,8 @@ struct Case {
     prompt: String,
     files: BTreeMap<String, String>,
     expected: BTreeMap<String, String>,
+    #[serde(default)]
+    replay: Option<replay::Script>,
 }
 
 impl Suite {
@@ -131,12 +140,17 @@ impl Suite {
             return Err("Invalid fixture count or trial budget".into());
         }
         let mut names = BTreeSet::new();
+        let mut replays = BTreeSet::new();
         for case in &suite.cases {
             if case.name.trim().is_empty()
                 || !names.insert(&case.name)
                 || case.prompt.trim().is_empty()
                 || case.prompt.len() > 2_048
-                || case.expected.is_empty()
+                || (case.expected.is_empty() && case.replay.is_none())
+                || case
+                    .replay
+                    .as_ref()
+                    .is_some_and(|replay| !replay.valid() || !replays.insert(replay.suggestion))
                 || case.expected.len() > 4
                 || case.files.len() > 32
                 || case.files.iter().chain(&case.expected).any(|(path, text)| {
@@ -161,6 +175,7 @@ struct Plan {
     provider: &'static str,
     model: String,
     cases: usize,
+    required_replays: Vec<i64>,
     model_calls_per_run: u32,
     tokens_per_run: u32,
     duration_ms_per_run: u32,
@@ -214,6 +229,21 @@ impl Improvements {
         )?;
         if !has_suggestion {
             tx.execute_batch("ALTER TABLE drafts ADD COLUMN suggestion INTEGER;")?;
+        }
+        let has_context: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('drafts') WHERE name = 'context')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_context {
+            tx.execute_batch(
+                "ALTER TABLE drafts ADD COLUMN context TEXT NOT NULL DEFAULT 'null';",
+            )?;
+            tx.execute_batch(
+                "INSERT OR IGNORE INTO revision_suggestions
+                 SELECT d.revision, d.suggestion, d.context FROM drafts d JOIN revisions r ON r.digest = d.revision
+                 WHERE d.suggestion IS NOT NULL;",
+            )?;
         }
         if active(&tx).optional()?.is_none() {
             let initial = Guidance {
@@ -327,7 +357,9 @@ impl Improvements {
         }
         match request {
             ImprovementCall::List => self.list(),
-            ImprovementCall::Draft { description } => self.start_draft(model, &description, None),
+            ImprovementCall::Draft { description } => {
+                self.start_draft(model, &description, None, Value::Null)
+            }
             ImprovementCall::ReviewSuggestion { .. }
             | ImprovementCall::DismissSuggestion { .. }
             | ImprovementCall::DraftSuggestion { .. } => {
@@ -340,7 +372,7 @@ impl Improvements {
                 base,
                 description,
                 guidance,
-            } => self.stage(&base, &description, &guidance),
+            } => self.stage(&base, &description, &guidance, None),
             ImprovementCall::Preview { revision } => {
                 let (plan, _, _) = self.plan(&revision, model)?;
                 Ok(json!({ "plan": plan.token()?, "configuration": plan }))
@@ -413,6 +445,7 @@ impl Improvements {
         base: &str,
         description: &str,
         guidance: &Guidance,
+        suggestion: Option<(i64, String)>,
     ) -> Result<Value, Failure> {
         if description.trim().is_empty() || description.len() > 512 {
             return Err("Describe the improvement in 1 to 512 bytes".into());
@@ -439,6 +472,14 @@ impl Improvements {
             "INSERT INTO revisions VALUES (?1, ?2, ?3) ON CONFLICT(digest) DO UPDATE SET base=excluded.base, description=excluded.description",
             params![revision, base, description],
         )?;
+        if let Some((id, context)) = suggestion {
+            tx.execute(
+                "INSERT INTO revision_suggestions VALUES (?1, ?2, ?3)
+                 ON CONFLICT(revision,suggestion) DO UPDATE SET context=excluded.context
+                 WHERE revision_suggestions.context = 'null'",
+                params![revision, id, context],
+            )?;
+        }
         tx.commit()?;
         self.inspect(&revision)
     }
@@ -454,6 +495,7 @@ impl Improvements {
             return Err("The candidate must be sealed against the current active revision".into());
         }
         let (suite, digest) = self.settings.read_suite()?;
+        let required_replays = replay::required(&self.connection, candidate, &suite)?;
         let settings = self.settings.management()?;
         let contract = crate::goals::contract_digest(&settings.registry)?;
         let (profile, model) = settings.evaluation.as_ref().map_or_else(
@@ -470,6 +512,7 @@ impl Improvements {
             provider: profile.provider_name(),
             model: model.to_owned(),
             cases: suite.cases.len(),
+            required_replays: required_replays.clone(),
             model_calls_per_run: suite.model_calls,
             tokens_per_run: suite.tokens,
             duration_ms_per_run: suite.duration_ms,
@@ -479,6 +522,7 @@ impl Improvements {
             model: model.to_owned(),
             registry: settings.registry.clone(),
             contract,
+            required_replays,
         };
         Ok((plan, suite, driver))
     }
@@ -550,7 +594,7 @@ impl Improvements {
     }
 
     fn promote(&mut self, trial: i64, revision: &str) -> Result<Value, Failure> {
-        let (_, suite) = self.settings.read_suite()?;
+        let (fixtures, suite) = self.settings.read_suite()?;
         let contract = crate::goals::contract_digest(&self.settings.management()?.registry)?;
         let configuration = self.settings.configuration_digest()?;
         let tx = self
@@ -568,6 +612,10 @@ impl Improvements {
                 .as_deref()
                 .ok_or("The comparison is incomplete or out of date")?,
         )?;
+        let required = replay::required(&tx, revision, &fixtures)?;
+        if !required.is_empty() && report["required_replays"] != json!(required) {
+            return Err("Run the comparison with the linked failure replays".into());
+        }
         if report["eligible"] != true {
             return Err(
                 "Promotion requires every candidate check to pass and at least one improvement"
