@@ -1,5 +1,6 @@
 //! Local workspace server for Rexy.
 
+mod access;
 mod activity;
 mod app;
 mod auth;
@@ -10,6 +11,7 @@ mod edits;
 mod extensions;
 mod goals;
 mod improvements;
+mod mode;
 mod models;
 mod sandbox;
 mod shares;
@@ -91,6 +93,10 @@ fn resolve_startup(args: config::Args) -> Result<Option<config::Config>, Failure
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep ownership and shutdown of both worker handles in one lifecycle"
+)]
 fn serve_workspace(
     mut config: config::Config,
     transport: broker::Transport,
@@ -121,14 +127,25 @@ fn serve_workspace(
     let stop = Arc::new(AtomicBool::new(false));
     let command_worker = commands.worker(workspace.clone(), stop.clone())?;
     let worker_stop = stop.clone();
+    let access = Arc::new(access::Access::new(
+        stop.clone(),
+        config.workspace_path.clone(),
+        config.info.sandbox.https_grants,
+    ));
+    let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
         .spawn(move || {
-            let mut gateway =
-                worker_gateway(&config.database, &workspace, enabled, &worker_extensions)
-                    .map_err(|error| error.to_string())?;
+            let mut gateway = worker_gateway(
+                &config.database,
+                &workspace,
+                enabled,
+                &worker_extensions,
+                &worker_access,
+            )
+            .map_err(|error| error.to_string())?;
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
                 match worker.run_next_configured_gateway(
@@ -179,6 +196,7 @@ fn serve_workspace(
             memory,
             identity: memory_scope,
             files: workspace_files,
+            access,
             extensions,
             shares,
             models,
@@ -266,11 +284,13 @@ fn worker_gateway(
     workspace: &Arc<workspace::Workspace>,
     enabled: bool,
     extensions: &extensions::Registry,
+    access: &Arc<access::Access>,
 ) -> Result<Gateway<'static>, Failure> {
     let mut gateway = Gateway::new();
-    commands::register_worker(&mut gateway, database, workspace.clone(), enabled)?;
+    commands::register_worker(&mut gateway, database, workspace.clone(), enabled, access)?;
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
+    access::register(&mut gateway, access)?;
     gateway.register_turn_tool(harness_runtime::gateway::SavedToolResult)?;
     extensions.register(&mut gateway)?;
     Ok(gateway)
@@ -335,6 +355,7 @@ fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     pins.push(harness_runtime::gateway::SAVED_TOOL_RESULT);
     pins.extend(commands::PINS);
     pins.extend(edits::PINS);
+    pins.extend(access::PINS);
     pins
 }
 

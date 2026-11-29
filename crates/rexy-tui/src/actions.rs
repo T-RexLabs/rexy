@@ -4,6 +4,7 @@ use rexy_protocol::Call;
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
     Models,
+    Mode,
     Sessions,
     NewSession,
     VerifyFile,
@@ -72,6 +73,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         action: Action::FileChecks,
         name: "goals",
         description: "View saved workspace file checks",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::Mode,
+        name: "mode",
+        description: "Switch between Work and Plan",
         arguments: None,
     },
     Builtin {
@@ -260,6 +267,7 @@ pub(crate) struct Entry {
 impl From<&Builtin> for Entry {
     fn from(builtin: &Builtin) -> Self {
         let (title, group, shortcut) = match builtin.action {
+            Action::Mode => ("Switch mode", "Session", None),
             Action::Models => ("Switch model", "Session", Some("Ctrl+L")),
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
             Action::DraftImprovement => ("Draft improvement", "Review", None),

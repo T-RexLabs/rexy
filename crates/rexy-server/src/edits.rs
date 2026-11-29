@@ -5,7 +5,7 @@ mod store;
 
 use crate::workspace::{self, Apply, Image, Patch, Workspace};
 use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
-use rexy_protocol::EditSummary;
+use rexy_protocol::{EditState, EditSummary};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -56,6 +56,43 @@ impl Edits {
 
     pub(crate) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
         self.ledger.list(session)
+    }
+
+    pub(crate) fn publish_output(
+        &self,
+        session: &str,
+        action: &str,
+        patch: &Patch,
+    ) -> Result<EditState, crate::Failure> {
+        let id = self
+            .ledger
+            .request(action, session, patch)?
+            .ok_or("Edit request limit")?;
+        let edit = self
+            .ledger
+            .get(session, id)?
+            .ok_or("Missing output record")?;
+        self.decide(session, id, &edit.digest, true)?;
+        Ok(self
+            .ledger
+            .get(session, id)?
+            .ok_or("Missing output record")?
+            .state)
+    }
+
+    pub(crate) fn applied_diff(
+        &self,
+        session: &str,
+        action: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        let Some(id) = self.ledger.find_action(action)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .ledger
+            .get(session, id)?
+            .filter(|edit| edit.state == EditState::Applied)
+            .map(|edit| diff(&edit.patch)))
     }
 
     pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {
@@ -196,6 +233,17 @@ pub(crate) fn stage_edit(
     Ok(format!("{:x}", binding.finalize()))
 }
 
+pub(crate) fn validate_replacement(arguments: &Value) -> Result<(), &'static str> {
+    replace::Arguments::parse(arguments).map(|_| ())
+}
+
+pub(crate) fn replacement_patch(
+    workspace: &Workspace,
+    arguments: &Value,
+) -> Result<Patch, &'static str> {
+    replace::Arguments::parse(arguments)?.patch(workspace)
+}
+
 pub(crate) fn register(
     gateway: &mut Gateway<'_>,
     database: &Path,
@@ -203,8 +251,7 @@ pub(crate) fn register(
 ) -> Result<(), crate::Failure> {
     for capability in PINS {
         gateway.register_turn_tool(Propose {
-            ledger: Ledger::open(&store::path(database))?,
-            workspace: workspace.clone(),
+            edits: Edits::open(database, workspace.clone())?,
             capability,
         })?;
     }
@@ -216,6 +263,8 @@ pub(crate) fn register(
 struct Arguments {
     path: String,
     content: Option<String>,
+    revision: Option<String>,
+    preview: Option<bool>,
 }
 
 impl Arguments {
@@ -239,14 +288,14 @@ impl Arguments {
 }
 
 struct Propose {
-    ledger: Ledger,
-    workspace: Arc<Workspace>,
+    edits: Edits,
     capability: Capability<'static>,
 }
 
 impl Propose {
     fn prepare(&self, context: &TurnContext<'_>, arguments: &Value) -> Result<i64, &'static str> {
         if let Some(id) = self
+            .edits
             .ledger
             .find_action(context.action_id)
             .map_err(|_| "edit_storage")?
@@ -254,11 +303,12 @@ impl Propose {
             return Ok(id);
         }
         let patch = if self.capability == REPLACE_PIN {
-            replace::Arguments::parse(arguments)?.patch(&self.workspace)?
+            replace::Arguments::parse(arguments)?.patch(&self.edits.workspace)?
         } else {
             self.whole_file_patch(arguments)?
         };
-        self.ledger
+        self.edits
+            .ledger
             .request(context.action_id, context.session, &patch)
             .map_err(|_| "edit_storage")?
             .ok_or("edit_request_limit")
@@ -267,9 +317,16 @@ impl Propose {
     fn whole_file_patch(&self, arguments: &Value) -> Result<Patch, &'static str> {
         let args = Arguments::parse(arguments)?;
         let before = self
+            .edits
             .workspace
             .image(&args.path)
             .map_err(|_| "edit_file_unavailable")?;
+        let revision = before
+            .as_ref()
+            .map(|file| workspace::text_revision(&file.text));
+        if args.preview == Some(false) && args.revision != revision {
+            return Err("edit_revision_changed");
+        }
         let executable = before.as_ref().is_some_and(|file| file.executable);
         let after = args.content.map(|text| Image { text, executable });
         if before == after {
@@ -283,34 +340,61 @@ impl Propose {
     }
 }
 
+impl Propose {
+    fn outcome(&self, session: &str, id: i64) -> Outcome {
+        match self.edits.ledger.get(session, id) {
+            Ok(Some(edit)) => match edit.state {
+                EditState::Pending => pending(id),
+                EditState::Applied => Outcome::Succeeded(json!({
+                    "edit_id": id, "state": "applied", "path": edit.patch.path,
+                    "approval_required": false,
+                })),
+                EditState::Stale => Outcome::Failed("edit_revision_changed"),
+                EditState::Rejected => Outcome::Failed("edit_rejected"),
+                EditState::Applying | EditState::Interrupted => {
+                    Outcome::Unknown("edit_interrupted")
+                }
+            },
+            Ok(None) => Outcome::Failed("edit_unavailable"),
+            Err(_) => Outcome::Unknown("edit_storage"),
+        }
+    }
+}
+
 impl TurnTool for Propose {
+    fn available_for(&self, store: &harness_store::Store, session: &str) -> bool {
+        crate::mode::writable(store, session)
+    }
+
     fn capability(&self) -> Capability<'_> {
         self.capability
     }
 
     fn description(&self) -> &'static str {
         if self.capability == REPLACE_PIN {
-            return "Propose a reviewed replacement of one exact passage in an existing UTF-8 file. Read the relevant excerpt and pass its revision, the exact expected text and the replacement. Use an empty replacement to remove the passage. Files may be up to 256 KiB, with 16 KiB combined expected and replacement text. Returns an edit_id for review or sandboxed command preview. Changes require operator approval.";
+            return "Replace one exact passage in an existing UTF-8 workspace file. Read the relevant excerpt and pass its revision, exact expected text and replacement. Set preview to false to apply now, or true for a requested preview. Files may be up to 256 KiB, with 16 KiB combined expected and replacement text.";
         }
-        "Propose a reviewed whole-file change to a UTF-8 file up to 16 KiB. Supply the complete replacement text, or explicit null to delete. Prefer workspace.replace for a local change when available. Changes require operator approval. To test a proposed edit first, request a workspace.command with the returned edit_id."
+        "Create, replace, or delete a UTF-8 workspace file up to 16 KiB. Pass full content or null to delete, and the revision from workspace.read for an existing file. Set preview to false to apply now, or true for a requested preview. Prefer workspace.replace for a local change."
     }
 
     fn argument_schema(&self) -> Value {
         if self.capability == REPLACE_PIN {
             return json!({
                 "type":"object","additionalProperties":false,
-                "required":["path","revision","expected_text","replacement"],
+                "required":["path","revision","expected_text","replacement","preview"],
                 "properties": {
                     "path":{"type":"string"},
                     "revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                     "expected_text":{"type":"string","minLength":1},
-                    "replacement":{"type":"string"}
+                    "replacement":{"type":"string"},
+                    "preview":{"type":"boolean"}
                 }
             });
         }
         json!({
-            "type":"object", "additionalProperties":false, "required":["path","content"],
-            "properties":{"path":{"type":"string"}, "content":{"type":["string","null"]}}
+            "type":"object", "additionalProperties":false, "required":["path","content","preview"],
+            "properties":{"path":{"type":"string"}, "content":{"type":["string","null"]},
+                          "revision":{"type":["string","null"]}, "preview":{"type":"boolean"}}
         })
     }
 
@@ -323,15 +407,38 @@ impl TurnTool for Propose {
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
-        match self.prepare(context, arguments) {
-            Ok(id) => pending(id),
-            Err(error) => Outcome::Failed(error),
+        if arguments.get("preview").and_then(Value::as_bool) == Some(false)
+            && !arguments["path"]
+                .as_str()
+                .is_some_and(workspace::automatic_write_path)
+        {
+            return Outcome::Failed("edit_path_protected");
         }
+        let id = match self.prepare(context, arguments) {
+            Ok(id) => id,
+            Err(error) => return Outcome::Failed(error),
+        };
+        // Calls saved before Work mode was introduced retain review semantics.
+        if arguments.get("preview").and_then(Value::as_bool) == Some(false)
+            && !context.pause_requested()
+        {
+            let Ok(Some(edit)) = self.edits.ledger.get(context.session, id) else {
+                return Outcome::Unknown("edit_storage");
+            };
+            if self
+                .edits
+                .decide(context.session, id, &edit.digest, true)
+                .is_err()
+            {
+                return Outcome::Unknown("edit_interrupted");
+            }
+        }
+        self.outcome(context.session, id)
     }
 
     fn reconcile(&mut self, context: &TurnContext<'_>) -> Option<Outcome> {
-        match self.ledger.find_action(context.action_id) {
-            Ok(Some(id)) => Some(pending(id)),
+        match self.edits.ledger.find_action(context.action_id) {
+            Ok(Some(id)) => Some(self.outcome(context.session, id)),
             Ok(None) => Some(Outcome::Failed("edit_request_interrupted")),
             Err(_) => None,
         }

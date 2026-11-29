@@ -301,6 +301,14 @@ The check uses a temporary project and a local test listener. It checks access t
 
 On installed Windows, run `powershell -NoProfile -File ./scripts/check-windows-sandbox.ps1` from a Visual Studio developer shell. It builds Rexy and the launcher, requires the native sandbox check to pass, and runs the command approval, detached broker, and terminal client tests in offline mode.
 
+## Workspace modes
+
+New sessions start in **Work**. Rexy applies ordinary workspace edits and displays the diff in the conversation. Type `/mode` or select **Switch mode** in the command palette to switch between Work and **Plan**. Plan allows inspection and read-only sandboxed commands. Switch back to Work to make changes.
+
+Ask for a preview to stage a diff. Press F3 to review staged edits. An edit that was pending before an upgrade still needs approval.
+
+When Rexy requests access outside the workspace, press F7 to see the operation and exact target. Press A to allow it once or D to deny it. Supported commands can receive a read-only copy of an approved input at `/workspace/.rexy-input`. Commands start with network access off. On Linux, a qualified HTTPS relay can grant one command GET access to an approved host and port. The command uses `curl --unix-socket /tmp/rexy-https.sock http://localhost/PATH`. Linux commands can also declare text files to publish on success. Mac and Windows commands have a read-only project snapshot and private scratch.
+
 ## Command approvals
 
 When the native sandbox is ready, Rexy can request a command. Press F2, select the request, and press Enter. The review shows the exact arguments in order, the working directory, the sandbox policy, and the snapshot digest. Press A to approve or R to reject. Press X to cancel an approved or running command.

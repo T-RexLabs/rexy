@@ -292,11 +292,14 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
 
     let text = message.text.trim();
     let proposal = if let Some(replace) = text.strip_prefix(":replace ") {
-        let Ok(arguments) = serde_json::from_str::<serde_json::Value>(replace) else {
+        let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(replace) else {
             return model::Content::Reply {
                 text: "Use :replace followed by a JSON object with path, revision, expected_text and replacement.".into(),
             };
         };
+        if let Some(object) = arguments.as_object_mut() {
+            object.entry("preview").or_insert(json!(false));
+        }
         ("workspace.replace", arguments)
     } else if let Some(edit) = text.strip_prefix(":edit ") {
         let Ok(edit) = serde_json::from_str::<serde_json::Value>(edit) else {
@@ -318,6 +321,16 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
             };
         };
         ("workspace.command", json!({"argv":argv,"edit_id":id}))
+    } else if let Some(specification) = text.strip_prefix(":exec ") {
+        let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(specification) else {
+            return model::Content::Reply {
+                text: "Use :exec followed by an object with argv and optional outputs.".into(),
+            };
+        };
+        if let Some(object) = arguments.as_object_mut() {
+            object.insert("preview".into(), json!(false));
+        }
+        ("workspace.command", arguments)
     } else if let Some(argv) = text.strip_prefix(":run ") {
         let Ok(argv) = serde_json::from_str::<Vec<String>>(argv) else {
             return model::Content::Reply {
@@ -332,6 +345,15 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
             };
         };
         ("workspace.command_result", json!({"id": id}))
+    } else if let Some(path) = text.strip_prefix(":access-read ") {
+        ("external.read", json!({"path": path.trim()}))
+    } else if let Some(arguments) = text.strip_prefix(":access-replace ") {
+        let Ok(arguments) = serde_json::from_str(arguments) else {
+            return model::Content::Reply {
+                text: "Use :access-replace with an exact file, revision, and replacement.".into(),
+            };
+        };
+        ("external.replace", arguments)
     } else if let Some(path) = text.strip_prefix(":read ") {
         let path = path.trim();
         let tagged = path.strip_prefix('@').map(|reference| {
@@ -359,6 +381,14 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
         };
     };
 
+    offline_dispatch(request, message, proposal)
+}
+
+fn offline_dispatch(
+    request: &model::Request,
+    message: &model::Message,
+    proposal: (&str, serde_json::Value),
+) -> model::Content {
     if let Some(result) = request.messages.iter().rev().find(|entry| {
         entry.sequence > message.sequence
             && matches!(entry.kind.as_str(), "tool_result" | "tool_rejected")
@@ -375,6 +405,8 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
         return model::Content::Reply {
             text: if proposal.0 == "workspace.command" {
                 "Command execution is unavailable. Press F1 for details.".into()
+            } else if matches!(proposal.0, "workspace.edit" | "workspace.replace") {
+                "Plan mode blocks workspace edits. Use /mode to switch to Work.".into()
             } else {
                 "Workspace tools are unavailable.".into()
             },
@@ -419,6 +451,8 @@ fn offline_tool_reply(message: &model::Message) -> String {
     };
     if let Some(code) = result["code"].as_str() {
         let detail = match code {
+            "external_access_denied" => "Outside access was denied.",
+            "external_path_changed" => "The outside file changed before access.",
             "invalid_workspace_path" | "workspace_path_unavailable" => {
                 "That path is unavailable in this workspace."
             }
@@ -437,6 +471,12 @@ fn offline_tool_reply(message: &model::Message) -> String {
             _ => "The workspace tool rejected the request.",
         };
         return detail.into();
+    }
+    if result["state"] == "applied" && result["path"].is_string() {
+        return format!(
+            "Applied the edit to {}.",
+            result["path"].as_str().unwrap_or("the file")
+        );
     }
     if let Some(id) = result["edit_id"].as_i64() {
         return format!("Edit #{id} needs approval. Press F3 to review the diff.");
@@ -463,7 +503,7 @@ fn offline_tool_reply(message: &model::Message) -> String {
     }
     if let Some(text) = result["text"]
         .as_str()
-        .filter(|_| result["skill"].is_string())
+        .filter(|_| result["skill"].is_string() || result["revision"].is_string())
     {
         return text.into();
     }

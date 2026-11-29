@@ -1,5 +1,6 @@
 //! Durable command approval and execution for the Rexy host.
 
+mod automatic;
 mod store;
 mod tools;
 
@@ -117,8 +118,16 @@ fn register(
     path: &Path,
     workspace: Arc<Workspace>,
     enabled: bool,
+    access: &Arc<crate::access::Access>,
 ) -> Result<(), crate::Failure> {
-    gateway.register_turn_tool(tools::Propose::new(Ledger::open(path)?, workspace, enabled))?;
+    let edits = crate::edits::Edits::open(path, workspace.clone())?;
+    gateway.register_turn_tool(tools::Propose::new(
+        Ledger::open(path)?,
+        workspace,
+        enabled,
+        edits,
+        access.clone(),
+    ))?;
     gateway.register_turn_tool(tools::ResultTool::new(Ledger::open(path)?))?;
     Ok(())
 }
@@ -128,12 +137,14 @@ pub(crate) fn register_worker(
     database: &Path,
     workspace: Arc<Workspace>,
     enabled: bool,
+    access: &Arc<crate::access::Access>,
 ) -> Result<(), crate::Failure> {
     register(
         gateway,
         &database.with_extension("sqlite3-commands"),
         workspace,
         enabled,
+        access,
     )
 }
 
@@ -144,6 +155,11 @@ struct Arguments {
     #[serde(default = "root")]
     directory: String,
     edit_id: Option<i64>,
+    preview: Option<bool>,
+    #[serde(default)]
+    outputs: Vec<String>,
+    external_input: Option<String>,
+    https_origin: Option<String>,
 }
 
 fn root() -> String {
@@ -167,6 +183,23 @@ impl Arguments {
                 .chars()
                 .any(crate::review_character_is_hidden)
             || args.edit_id.is_some_and(|id| id <= 0)
+            || args.external_input.as_ref().is_some_and(|path| {
+                args.preview != Some(false)
+                    || path.len() > 512
+                    || path.chars().any(crate::review_character_is_hidden)
+                    || !Path::new(path).is_absolute()
+            })
+            || args.https_origin.as_ref().is_some_and(|origin| {
+                args.preview != Some(false)
+                    || origin.len() > 255
+                    || origin.chars().any(crate::review_character_is_hidden)
+            })
+            || args.outputs.len() > 8
+            || (!args.outputs.is_empty() && (args.preview != Some(false) || args.edit_id.is_some()))
+            || args.outputs.iter().enumerate().any(|(index, path)| {
+                !crate::workspace::automatic_write_path(path)
+                    || args.outputs[..index].contains(path)
+            })
             || (args.directory != "." && !crate::workspace::valid_path(&args.directory))
         {
             return Err("invalid_command_arguments");
@@ -257,7 +290,7 @@ fn execute(
             detail("The workspace changed. Request a new approval."),
         );
     }
-    let run = crate::sandbox::run_approved(&snapshot, command, &stopping);
+    let run = crate::sandbox::run_approved(&snapshot, command, false, &stopping);
     match run {
         Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),
         Ok((CommandState::Succeeded, output)) => ("succeeded", output),

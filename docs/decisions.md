@@ -95,3 +95,15 @@ The built guest contains a Debian toolchain. This backend runs Linux commands in
 Rexy creates a new Less Privileged AppContainer for each approved Windows command. The launcher grants access to the staged project and a private scratch directory for that profile. It constructs the child's environment from the Windows system directory and scratch paths. It checks the child's token and Job Object membership before it resumes the initial thread. [Launch an AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)
 
 The Job Object limits memory, process count, and CPU time. The Win32 launcher limits elapsed time and output. It owns the job handle and watches the broker's stdin pipe. Cancellation or EOF ends the job. The launcher removes the AppContainer profile after the job has no active processes. The Windows backend relies on AppContainer for file and network access. [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+
+## Workspace modes and one-time access
+
+Rexy stores the selected mode as a host preference for the owned session. Work is the default. Plan hides edit tools and rejects live edits, including approval of a pending diff. Changing a mode requires an unleased session. The fork transaction copies the preference.
+
+New model requests pass an explicit preview choice. Earlier edit and command intents keep their review behavior. A Work edit uses the existing edit lock, revision checks, ledger, and recovery journal. The event stream displays a bounded preview of the applied diff.
+
+Automatic commands stay under the turn lease and use the native backend. On Linux, a command can declare a limited set of files to publish from its private writable copy. Publication checks each live preimage and uses the edit ledger for per-file recovery. A command failure or interruption does not start publication. The other native backends use read-only snapshots and private scratch.
+
+An external access request belongs to one live action in one server and session. A decision consumes it once. The server checks the canonical path and file identity again before use. A restart loses pending access and reconciles the tool action as unknown. Linux and macOS commands can receive an approved filtered copy as read-only input.
+
+The Linux HTTPS relay uses a private Unix socket mounted into the sandbox after approval. It accepts bounded GET requests to one TLS origin, discards caller headers, disables redirects, and excludes local and special-use addresses. The sandbox still has a separate network namespace. Startup probes command access to the socket before advertising the capability.

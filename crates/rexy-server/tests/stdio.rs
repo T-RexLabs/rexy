@@ -1592,3 +1592,305 @@ fn workspace_file_goals_record_and_reopen_independent_verdicts() -> Result<()> {
     assert!(goal_call(&mut reopened, "other", GoalCall::Status { id }).is_err());
     Ok(())
 }
+
+#[test]
+fn workspace_mode_applies_targeted_edits_and_survives_restart() -> Result<()> {
+    use rexy_protocol::WorkspaceMode;
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let file = root.path().join("project/README.md");
+    let before = format!(
+        "Original introduction.\r\n{}",
+        "Keep this line.\r\n".repeat(1200)
+    );
+    let after = before.replacen("Original introduction.", "Updated introduction.", 1);
+    std::fs::write(&file, &before)?;
+    server.open("mode")?;
+    let switch = |mode| Call::SessionMode {
+        session: "mode".into(),
+        mode,
+    };
+    let edit = format!(
+        ":replace {}",
+        json!({
+            "path": "README.md",
+            "revision": format!("{:x}", Sha256::digest(before.as_bytes())),
+            "expected_text": "Original introduction.",
+            "replacement": "Updated introduction.",
+        })
+    );
+
+    assert_eq!(server.history("mode", 0)?.mode, Some(WorkspaceMode::Work));
+    server.call(&switch(WorkspaceMode::Plan))?;
+    server.send("mode", "plan", &edit)?;
+    let (cursor, _) = server.until("mode", 0, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Ended))
+    })?;
+    assert_eq!(std::fs::read(&file)?, before.as_bytes());
+    assert!(server.history("mode", cursor)?.edits.is_empty());
+    drop(server);
+
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("mode")?;
+    assert_eq!(
+        server.history("mode", cursor)?.mode,
+        Some(WorkspaceMode::Plan)
+    );
+    server.call(&switch(WorkspaceMode::Work))?;
+    server.send("mode", "work", &edit)?;
+    let (_, events) = server.until("mode", cursor, |page, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Ended))
+            && page
+                .edits
+                .iter()
+                .any(|edit| edit.state == rexy_protocol::EditState::Applied)
+    })?;
+    assert_eq!(std::fs::read(&file)?, after.as_bytes());
+    assert!(events.iter().any(|event| {
+        event
+            .edit_diff
+            .as_ref()
+            .is_some_and(|diff| diff.contains("+Updated introduction."))
+    }));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn outside_read_requires_one_decision_for_the_exact_session_and_file() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().canonicalize()?.join("outside.txt");
+    std::fs::write(&file, "outside file fixture")?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("owner")?;
+    server.open("other")?;
+    let prompt = format!(":access-read {}", file.display());
+    server.send("owner", "denied", &prompt)?;
+    let (cursor, _) = server.until("owner", 0, |page, _| page.access.is_some())?;
+    let request = server
+        .history("owner", cursor)?
+        .access
+        .ok_or("Missing access request")?;
+    assert_eq!(Path::new(&request.path), file);
+    assert!(server.history("other", 0)?.access.is_none());
+    let decide = |session: &str, approve| Call::AccessDecide {
+        session: session.into(),
+        id: request.id.clone(),
+        approve,
+    };
+    assert!(server.call(&decide("other", true)).is_err());
+    server.call(&decide("owner", false))?;
+    assert!(server.call(&decide("owner", true)).is_err());
+    let (cursor, events) = server.until("owner", cursor, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Ended))
+    })?;
+    assert!(events.iter().any(|event| matches!(&event.item,
+        EventItem::Assistant { text } if text == "Outside access was denied."
+    )));
+
+    server.send("owner", "allowed", &prompt)?;
+    let (cursor, _) = server.until("owner", cursor, |page, _| page.access.is_some())?;
+    let next = server
+        .history("owner", cursor)?
+        .access
+        .ok_or("Missing second request")?;
+    assert_ne!(request.id, next.id);
+    assert!(server.call(&decide("owner", true)).is_err());
+    server.call(&Call::AccessDecide {
+        session: "owner".into(),
+        id: next.id,
+        approve: true,
+    })?;
+    let (_, events) = server.until("owner", cursor, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Ended))
+    })?;
+    assert!(events.iter().any(|event| matches!(&event.item,
+        EventItem::Tool { name, outcome: ToolOutcome::Succeeded } if name == "external.read"
+    )));
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_read_only(
+) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let info = server.call(&Call::Initialize { version: VERSION })?;
+    if !info["commands_unavailable"].is_null() {
+        if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
+            return Err(format!("native sandbox unavailable: {info}").into());
+        }
+        return Ok(());
+    }
+    server.open("automatic")?;
+    server.send("automatic", "execute", &format!(":exec {}", json!({
+        "argv": ["/bin/sh", "-c", "if touch no-write 2>/dev/null; then exit 3; fi; printf 'sandboxed result'"]
+    })))?;
+    let (_, _) = server.until("automatic", 0, |page, _| {
+        page.commands
+            .iter()
+            .any(|command| command.state == rexy_protocol::CommandState::Succeeded)
+    })?;
+    assert!(!root.path().join("project/no-write").exists());
+    let page = server.history("automatic", 0)?;
+    assert_eq!(page.commands.len(), 1);
+    let output = server.call(&Call::CommandOutput {
+        session: "automatic".into(),
+        id: page.commands[0].id,
+    })?;
+    assert_eq!(output["stdout"], "sandboxed result");
+    let outside = root.path().canonicalize()?.join("input.txt");
+    std::fs::write(&outside, "approved input")?;
+    let cursor = page.through;
+    server.send("automatic", "read-input", &format!(":exec {}", json!({
+        "argv": ["/bin/sh", "-c", "cat /workspace/.rexy-input/input.txt; test ! -w /workspace/.rexy-input/input.txt"],
+        "external_input": outside,
+    })))?;
+    let (cursor, _) = server.until("automatic", cursor, |page, _| page.access.is_some())?;
+    let access = server
+        .history("automatic", cursor)?
+        .access
+        .ok_or("Missing command input request")?;
+    assert_eq!(Path::new(&access.path), outside);
+    server.call(&Call::AccessDecide {
+        session: "automatic".into(),
+        id: access.id,
+        approve: true,
+    })?;
+    server.until("automatic", cursor, |page, _| {
+        page.commands.iter().any(|command| {
+            command.id != 1 && command.state == rexy_protocol::CommandState::Succeeded
+        })
+    })?;
+    let page = server.history("automatic", cursor)?;
+    let command = page
+        .commands
+        .iter()
+        .find(|command| command.id != 1)
+        .ok_or("Missing command")?;
+    let output = server.call(&Call::CommandOutput {
+        session: "automatic".into(),
+        id: command.id,
+    })?;
+    assert_eq!(output["stdout"], "approved input");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn outside_edit_refuses_a_replaced_file_after_approval() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let file = root.path().canonicalize()?.join("outside.txt");
+    std::fs::write(&file, "old text")?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("owner")?;
+    let prompt = format!(
+        ":access-replace {}",
+        json!({
+            "path": file, "revision": format!("{:x}", Sha256::digest(b"old text")),
+            "expected_text": "old text", "replacement": "new text",
+        })
+    );
+    server.send("owner", "edit", &prompt)?;
+    let (cursor, _) = server.until("owner", 0, |page, _| page.access.is_some())?;
+    let request = server
+        .history("owner", cursor)?
+        .access
+        .ok_or("Missing edit request")?;
+    assert_eq!(request.replacement.as_deref(), Some("new text"));
+    let relocated = file.with_extension("original");
+    std::fs::rename(&file, &relocated)?;
+    std::fs::write(&file, "old text")?;
+    server.call(&Call::AccessDecide {
+        session: "owner".into(),
+        id: request.id,
+        approve: true,
+    })?;
+    let (cursor, events) = server.until("owner", cursor, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Ended))
+    })?;
+    assert!(events.iter().any(|event| matches!(&event.item,
+        EventItem::Assistant { text } if text == "The outside file changed before access."
+    )));
+    assert_eq!(std::fs::read_to_string(&file)?, "old text");
+    assert_eq!(std::fs::read_to_string(&relocated)?, "old text");
+
+    server.send("owner", "retry", &prompt)?;
+    let (cursor, _) = server.until("owner", cursor, |page, _| page.access.is_some())?;
+    let request = server
+        .history("owner", cursor)?
+        .access
+        .ok_or("Missing fresh request")?;
+    server.call(&Call::AccessDecide {
+        session: "owner".into(),
+        id: request.id,
+        approve: true,
+    })?;
+    server.until("owner", cursor, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Ended))
+    })?;
+    assert_eq!(std::fs::read_to_string(file)?, "new text");
+    assert_eq!(std::fs::read_to_string(relocated)?, "old text");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_publishes_only_declared_outputs_on_success() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let info = server.call(&Call::Initialize { version: VERSION })?;
+    if info["sandbox"]["output_publication"] != true {
+        if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
+            return Err(format!("native output publication unavailable: {info}").into());
+        }
+        return Ok(());
+    }
+    server.open("publish")?;
+    let output = root.path().join("project/result.txt");
+    std::fs::write(&output, "original")?;
+    let command = |tail: &str| {
+        format!(
+            ":exec {}",
+            json!({
+                "argv": ["/bin/sh", "-c", format!("printf result > result.txt; touch undeclared; {tail}")],
+                "outputs": ["result.txt"],
+            })
+        )
+    };
+    server.send("publish", "failed", &command("exit 1"))?;
+    let (cursor, _) = server.until("publish", 0, |page, events| {
+        page.commands
+            .iter()
+            .any(|command| command.state == rexy_protocol::CommandState::Failed)
+            && events
+                .iter()
+                .any(|event| matches!(event.item, EventItem::Ended))
+    })?;
+    assert_eq!(std::fs::read_to_string(&output)?, "original");
+    server.send("publish", "succeeded", &command("exit 0"))?;
+    server.until("publish", cursor, |page, _| {
+        page.commands
+            .iter()
+            .any(|command| command.state == rexy_protocol::CommandState::Succeeded)
+    })?;
+    assert_eq!(std::fs::read_to_string(output)?, "result");
+    assert!(!root.path().join("project/undeclared").exists());
+    Ok(())
+}

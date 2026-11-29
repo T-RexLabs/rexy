@@ -25,12 +25,43 @@ impl Snapshot {
         &self.path
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn relay_socket(&self) -> std::path::PathBuf {
+        self._root.path().join("https.sock")
+    }
+
+    pub(crate) fn external_input(&self) -> std::path::PathBuf {
+        self.path.join(".rexy-input")
+    }
+
     pub(crate) fn stamp(&self) -> &str {
         &self.stamp
     }
 }
 
 impl Workspace {
+    pub(crate) fn copy_external_input(
+        &self,
+        name: Option<&str>,
+        snapshot: &Snapshot,
+        stop: &impl Fn() -> bool,
+    ) -> io::Result<()> {
+        let destination = snapshot.external_input();
+        fs::create_dir(&destination)?;
+        let mut staging = Staging {
+            entries: 0,
+            bytes: 0,
+            manifest: BTreeMap::new(),
+            stop,
+        };
+        if let Some(name) = name {
+            staging.file(&self.root, name, &destination.join(name))?;
+        } else {
+            staging.directory(&self.root, ".", &destination)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn stage(&self, stop: &impl Fn() -> bool) -> io::Result<Snapshot> {
         let mut staging_directory = tempfile::Builder::new();
         staging_directory.prefix("rexy-stage-");

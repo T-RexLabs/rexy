@@ -77,6 +77,65 @@ fn probe() -> io::Result<RunOutput> {
     )
 }
 
+pub(super) fn relay_ready() -> bool {
+    let verify = || -> io::Result<bool> {
+        if !trusted_system_file(Path::new("/usr/bin/curl")) {
+            return Ok(false);
+        }
+        let directory = tempfile::tempdir()?;
+        let snapshot = workspace::Workspace::open(directory.path())?.stage(&|| false)?;
+        let listener = std::os::unix::net::UnixListener::bind(snapshot.relay_socket())?;
+        listener.set_nonblocking(true)?;
+        let worker = thread::spawn(move || -> io::Result<()> {
+            use std::io::{Read as _, Write as _};
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+                        stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+                        let mut request = [0; 1024];
+                        if stream.read(&mut request)? == 0 {
+                            return Err(io::Error::other("Empty relay probe"));
+                        }
+                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture")?;
+                        return Ok(());
+                    }
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        thread::park_timeout(Duration::from_millis(20));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        });
+        let output = execute(
+            &snapshot,
+            ".",
+            &[
+                "/usr/bin/curl",
+                "--max-time",
+                "2",
+                "-fsS",
+                "--unix-socket",
+                super::relay::GUEST_SOCKET,
+                "http://localhost/",
+            ],
+            Duration::from_secs(3),
+            false,
+            &|| false,
+        );
+        let observed = worker.join().is_ok_and(|result| result.is_ok());
+        Ok(
+            observed
+                && output.is_ok_and(|output| output.is_success() && output.stdout == "fixture"),
+        )
+    };
+    verify().unwrap_or(false)
+}
+
 pub(super) fn execute(
     snapshot: &Snapshot,
     directory: &str,
@@ -186,6 +245,20 @@ fn launcher(snapshot: &Snapshot, cwd: &Path, argv: &[&str], writable: bool) -> C
         .arg(if writable { "--bind" } else { "--ro-bind" })
         .arg(snapshot.path())
         .arg("/workspace");
+    let input = snapshot.external_input();
+    if input.is_dir() {
+        command
+            .arg("--ro-bind")
+            .arg(input)
+            .arg("/workspace/.rexy-input");
+    }
+    let relay = snapshot.relay_socket();
+    if relay.exists() {
+        command
+            .arg("--ro-bind")
+            .arg(relay)
+            .arg(super::relay::GUEST_SOCKET);
+    }
     command
         .args(["--remount-ro", "/", "--chdir"])
         .arg(cwd)

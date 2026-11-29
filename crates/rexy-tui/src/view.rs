@@ -7,7 +7,7 @@ use crate::{
 };
 use chrono::{DateTime, Local, NaiveDate};
 use ratatui::{
-    layout::{Alignment, Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
@@ -127,6 +127,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
             activity_padding,
         );
         let focused = dialog_rows == 0
+            && app.access_review.is_none()
             && app.references.is_none()
             && !matches!(app.phase, Phase::Connecting | Phase::Disconnected);
         editor.draw(frame, app, composer, editor_rows, focused);
@@ -134,12 +135,67 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
             suggestions.draw(frame, inline);
         }
     }
+    draw_overlays(frame, app, status, scene, dialog_rows);
+}
+
+fn draw_overlays(frame: &mut Frame, app: &App, status: Rect, scene: Rect, dialog_rows: usize) {
     if app.references.is_none() {
         footer(frame, app, inset_row(status));
     }
     if dialog_rows > 0 {
         draw_dialog(frame, app, scene, dialog_rows);
     }
+    if let Some((request, (_, scroll))) = app.access.as_ref().zip(app.access_review.as_ref()) {
+        draw_access_review(frame, scene, request, *scroll);
+    }
+}
+
+fn draw_access_review(
+    frame: &mut Frame,
+    scene: Rect,
+    request: &rexy_protocol::AccessRequest,
+    scroll: u16,
+) {
+    let height = scene.height.saturating_sub(2).min(20);
+    let area = Rect {
+        y: scene.y + (scene.height - height) / 2,
+        height,
+        ..centered(scene, 98)
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::default().style(Style::new().bg(MENU_BG)), area);
+    let [title, content, keys] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(area.inner(Margin {
+        horizontal: 2,
+        vertical: 1,
+    }));
+    frame.render_widget(
+        Paragraph::new("Allow outside access once?").style(Style::new().fg(ACCENT)),
+        title,
+    );
+    let mut text = format!("{}\n{}\n", request.operation, request.path);
+    if let Some((before, after)) = request
+        .expected_text
+        .as_ref()
+        .zip(request.replacement.as_ref())
+    {
+        use std::fmt::Write as _;
+        let _ = write!(text, "\nReplace\n{before}\n\nWith\n{after}");
+    }
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
+        content,
+    );
+    frame.render_widget(
+        Paragraph::new("A Allow once   D Deny   Esc Back").style(muted()),
+        keys,
+    );
 }
 
 fn render_activity(frame: &mut Frame, label: &str, phase: &Phase, area: Rect, padding: u16) {
@@ -1603,14 +1659,30 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     } else {
         ""
     };
-    let reserved = action.width() + 2 * usize::from(!action.is_empty());
+    let mode = match app.workspace_mode {
+        Some(rexy_protocol::WorkspaceMode::Work) => "Work",
+        Some(rexy_protocol::WorkspaceMode::Plan) => "Plan",
+        None => "",
+    };
+    let reserved = action.width()
+        + 2 * usize::from(!action.is_empty())
+        + mode.width()
+        + 2 * usize::from(!mode.is_empty());
     let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
     let identity = model_label(model, provider, width.saturating_sub(reserved));
-    let action = Line::styled(action, Style::new().fg(SURFACE_MUTED));
+    let mut context = Line::styled(mode, Style::new().fg(ACCENT));
+    if !action.is_empty() {
+        if !mode.is_empty() {
+            context.spans.push(Span::raw("  "));
+        }
+        context
+            .spans
+            .push(Span::styled(action, Style::new().fg(SURFACE_MUTED)));
+    }
 
     let (mut left, right) = match app.ui.model_alignment {
-        ModelAlignment::Left => (identity, action),
-        ModelAlignment::Right => (action, identity),
+        ModelAlignment::Left => (identity, context),
+        ModelAlignment::Right => (context, identity),
     };
     let padding = width.saturating_sub(left.width() + right.width());
     left.spans.push(Span::raw(" ".repeat(padding)));
@@ -1631,6 +1703,9 @@ fn activity_status(app: &App) -> Cow<'_, str> {
 }
 
 fn current_work(app: &App) -> Cow<'_, str> {
+    if app.access.is_some() {
+        return "Outside access requested · F7 Review".into();
+    }
     if app.sending_prompt() {
         return "Sending prompt…".into();
     }
@@ -2739,6 +2814,9 @@ mod tests {
             commands_unavailable: Some(reason.clone()),
             sandbox: rexy_protocol::SandboxInfo {
                 backend: "Bubblewrap".into(),
+                output_publication: false,
+                external_inputs: false,
+                https_grants: false,
                 unavailable: Some(reason),
             },
         });

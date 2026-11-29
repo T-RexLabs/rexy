@@ -1,0 +1,156 @@
+use super::{detail, Arguments, Ledger};
+use crate::{
+    edits::Edits,
+    sandbox,
+    workspace::{Patch, Snapshot, Workspace},
+};
+use harness_runtime::gateway::{Outcome, TurnContext};
+use rexy_protocol::{CommandOutput, CommandState, EditState};
+use serde_json::json;
+use std::{
+    cell::Cell,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub(super) fn run(
+    ledger: &mut Ledger,
+    edits: &Edits,
+    workspace: &Arc<Workspace>,
+    context: &TurnContext<'_>,
+    args: &Arguments,
+    snapshot: &Snapshot,
+    access: &crate::access::Access,
+) -> Result<Outcome, crate::Failure> {
+    let mut publication = Publication::prepare(workspace, snapshot, &args.outputs)?;
+    let id = ledger
+        .request(context.action_id, context.session, args, snapshot.stamp())?
+        .ok_or("Command request limit")?;
+    let Some(command) = ledger.claim_automatic(id)? else {
+        return result(ledger, context.session, id);
+    };
+
+    let next = Cell::new(Instant::now());
+    let cancelled = Cell::new(false);
+    let stopping = || {
+        let now = Instant::now();
+        if now >= next.get() {
+            next.set(now + Duration::from_millis(25));
+            cancelled.set(context.pause_requested() || ledger.cancelled(id).unwrap_or(true));
+        }
+        access.stopping() || cancelled.get() || crate::now_ms() >= context.deadline_ms
+    };
+    let (state, mut output) =
+        match sandbox::run_approved(snapshot, &command, !args.outputs.is_empty(), &stopping) {
+            Ok((CommandState::Succeeded, output)) if !stopping() => ("succeeded", output),
+            Ok((CommandState::Cancelled | CommandState::Succeeded, _)) => (
+                "cancelled",
+                detail("The command stopped before publication."),
+            ),
+            Ok((_, output)) => ("failed", output),
+            Err(error) => {
+                eprintln!("Rexy automatic command: {error}");
+                (
+                    "failed",
+                    detail("The native sandbox could not start the command."),
+                )
+            }
+        };
+
+    let mut state = state;
+    if state == "succeeded" && !args.outputs.is_empty() {
+        let published = publication.publish(edits, workspace, snapshot, context, &stopping);
+        output.detail = match published {
+            Ok(()) => "Command completed and declared outputs were checked.".into(),
+            Err(error) => {
+                state = "failed";
+                eprintln!("Rexy command output publication: {error}");
+                "Command completed but output publication stopped. See applied edit records for files already published.".into()
+            }
+        };
+    }
+    ledger.finish(id, state, &output)?;
+    result(ledger, context.session, id)
+}
+
+pub(super) fn result(ledger: &Ledger, session: &str, id: i64) -> Result<Outcome, crate::Failure> {
+    let Some(command) = ledger.get(session, id)? else {
+        return Ok(Outcome::Failed("command_unavailable"));
+    };
+    if command.state == CommandState::Interrupted {
+        return Ok(Outcome::Unknown("command_interrupted"));
+    }
+    Ok(Outcome::Succeeded(json!({
+        "command_id": id, "state": command.state, "approval_required": false,
+        "output": ledger.output(session, id)?.as_ref().map(output_summary),
+    })))
+}
+
+fn output_summary(output: &CommandOutput) -> serde_json::Value {
+    json!({
+        "exit_code": output.exit_code, "detail": output.detail,
+        "stdout": output.stdout.chars().take(2000).collect::<String>(),
+        "stderr": output.stderr.chars().take(2000).collect::<String>(),
+    })
+}
+
+struct Publication(Vec<Patch>);
+
+impl Publication {
+    fn prepare(
+        workspace: &Workspace,
+        snapshot: &Snapshot,
+        paths: &[String],
+    ) -> Result<Self, crate::Failure> {
+        let staged = Workspace::open(snapshot.path())?;
+        let mut patches = Vec::with_capacity(paths.len());
+        for path in paths {
+            let before = staged.replacement_image(path)?;
+            if before != workspace.replacement_image(path)? {
+                return Err("The command output changed while staging.".into());
+            }
+            patches.push(Patch {
+                path: path.clone(),
+                before,
+                after: None,
+            });
+        }
+        Ok(Self(patches))
+    }
+
+    fn publish(
+        &mut self,
+        edits: &Edits,
+        workspace: &Workspace,
+        snapshot: &Snapshot,
+        context: &TurnContext<'_>,
+        stopping: &impl Fn() -> bool,
+    ) -> Result<(), crate::Failure> {
+        let staged = Workspace::open(snapshot.path())?;
+        for patch in &mut self.0 {
+            let mut after = staged
+                .replacement_image(&patch.path)?
+                .ok_or("Declared output is missing")?;
+            after.executable = patch
+                .before
+                .as_ref()
+                .is_some_and(|before| before.executable);
+            patch.after = Some(after);
+            if workspace.replacement_image(&patch.path)? != patch.before {
+                return Err("A declared output changed in the live workspace".into());
+            }
+        }
+        for (index, patch) in self.0.iter().enumerate() {
+            if stopping() {
+                return Err("Publication stopped".into());
+            }
+            if patch.before != patch.after {
+                let action = format!("{}/output/{index}", context.action_id);
+                if edits.publish_output(context.session, &action, patch)? != EditState::Applied {
+                    return Err("The declared output could not be applied".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}

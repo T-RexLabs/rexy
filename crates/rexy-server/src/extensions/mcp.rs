@@ -335,6 +335,11 @@ impl TurnTool for RemoteTool {
         }
     }
 
+    fn available_for(&self, store: &harness_store::Store, session: &str) -> bool {
+        // A remote hint cannot enforce read-only behavior in Plan mode.
+        crate::mode::writable(store, session)
+    }
+
     fn description(&self) -> &'static str {
         "Call a workspace-authorized read-only MCP tool."
     }

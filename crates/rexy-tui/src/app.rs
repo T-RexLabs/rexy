@@ -63,6 +63,9 @@ pub(crate) struct App {
     pub(crate) slash: Option<usize>,
     pub(crate) models: Option<models::Picker>,
     pub(crate) current_model: Option<String>,
+    pub(crate) access: Option<rexy_protocol::AccessRequest>,
+    pub(crate) access_review: Option<(String, u16)>,
+    pub(crate) workspace_mode: Option<rexy_protocol::WorkspaceMode>,
     pub(crate) references: Option<references::Picker>,
     pub(crate) switch: Option<Switch>,
     reference_target: Option<Target>,
@@ -283,6 +286,9 @@ impl App {
             slash: None,
             models: None,
             current_model: None,
+            workspace_mode: None,
+            access: None,
+            access_review: None,
             references: None,
             switch: None,
             reference_target: None,
@@ -508,18 +514,16 @@ impl App {
                     }
                 }
             }
-            Call::ModelSelect { session, model } => {
-                self.model_select_reply(&session, model, &result);
+            call @ (Call::AccessDecide { .. }
+            | Call::SessionMode { .. }
+            | Call::ModelSelect { .. }) => {
+                self.session_policy_reply(call, result, connection)?;
             }
             Call::Send { .. } => self.send_reply(&result, connection)?,
             call @ (Call::SessionQueue { .. } | Call::QueueRevise { .. }) => {
                 self.queue_reply(call, result, connection)?;
             }
-            Call::Events { .. } => {
-                self.unanswered.remove(&Unanswered::History);
-                let page: EventPage = serde_json::from_value(result)?;
-                self.events(page, connection)?;
-            }
+            Call::Events { .. } => self.history_reply(result, connection)?,
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
             | Call::EditDecide { .. }
@@ -766,6 +770,32 @@ impl App {
         }
     }
 
+    fn history_reply(&mut self, result: Value, connection: &Connection) -> io::Result<()> {
+        self.unanswered.remove(&Unanswered::History);
+        self.events(serde_json::from_value(result)?, connection)
+    }
+
+    fn session_policy_reply(
+        &mut self,
+        call: Call,
+        result: Value,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        match call {
+            Call::AccessDecide { .. } => self.refresh(connection)?,
+            Call::SessionMode { session, .. } => {
+                if self.session.as_ref() == Some(&session) {
+                    self.workspace_mode = Some(serde_json::from_value(result)?);
+                }
+            }
+            Call::ModelSelect { session, model } => {
+                self.model_select_reply(&session, model, &result);
+            }
+            _ => return Err(io::Error::other("Unexpected session policy reply")),
+        }
+        Ok(())
+    }
+
     fn review_reply(
         &mut self,
         call: Call,
@@ -880,6 +910,9 @@ impl App {
         self.draft = None;
         self.commands = CommandPanel::default();
         self.edits = Edits::default();
+        self.workspace_mode = None;
+        self.access = None;
+        self.access_review = None;
         self.activity.reset();
         self.scroll = 0;
         self.paused = false;
@@ -1083,9 +1116,34 @@ impl App {
         }
     }
 
-    fn events(&mut self, page: EventPage, connection: &Connection) -> io::Result<()> {
+    fn add_edit_diff(&mut self, diff: Option<String>, sequence: i64, anchor: i64) {
+        if let Some(diff) = diff {
+            self.transcript.push(Line::message(
+                sequence,
+                anchor,
+                LineKind::Assistant,
+                format!("**Applied edit**\n\n```diff\n{diff}\n```"),
+                MessageMetadata::default(),
+            ));
+        }
+    }
+
+    fn update_workspace_policy(&mut self, page: &mut EventPage) {
+        self.workspace_mode = page.mode;
+        self.access = page.access.take();
+        if self
+            .access_review
+            .as_ref()
+            .is_some_and(|(id, _)| self.access.as_ref().is_none_or(|request| &request.id != id))
+        {
+            self.access_review = None;
+        }
+        self.title = page.title.take();
+    }
+
+    fn events(&mut self, mut page: EventPage, connection: &Connection) -> io::Result<()> {
+        self.update_workspace_policy(&mut page);
         self.current_model = page.model;
-        self.title = page.title;
         if !page.more {
             self.activity.observe_edits(&page.edits);
             self.improvement_suggestion = page.improvement_suggestion;
@@ -1123,6 +1181,7 @@ impl App {
                 at_ms: event.at_ms,
                 generation: event.generation,
             };
+            self.add_edit_diff(event.edit_diff, sequence, anchor);
             match event.item {
                 EventItem::User { message_id, text } => {
                     self.observe_sent_draft(&message_id);
@@ -1270,6 +1329,9 @@ impl App {
         if self.phase == Phase::Disconnected {
             return Ok(false);
         }
+        if self.access_key(key, connection)? {
+            return Ok(false);
+        }
         if composer::is_word_erase(key) {
             self.erase_active_word();
             return Ok(false);
@@ -1348,6 +1410,35 @@ impl App {
         }
         if key.code == KeyCode::Esc && !self.has_surface() {
             self.palette = self.return_palette.take();
+        }
+        Ok(false)
+    }
+
+    fn access_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
+        if key.code == KeyCode::F(7) && self.access_review.is_none() {
+            self.access_review = self.access.as_ref().map(|request| (request.id.clone(), 0));
+            return Ok(true);
+        }
+        if let Some((id, scroll)) = &mut self.access_review {
+            match key.code {
+                KeyCode::Esc | KeyCode::F(7) => self.access_review = None,
+                KeyCode::Up => *scroll = scroll.saturating_sub(1),
+                KeyCode::Down => *scroll = scroll.saturating_add(1),
+                KeyCode::PageUp => *scroll = scroll.saturating_sub(8),
+                KeyCode::PageDown => *scroll = scroll.saturating_add(8),
+                KeyCode::Char('a' | 'A' | 'd' | 'D') if key.modifiers.is_empty() => {
+                    if let Some(session) = self.session.clone() {
+                        connection.send(Call::AccessDecide {
+                            session,
+                            id: id.clone(),
+                            approve: matches!(key.code, KeyCode::Char('a' | 'A')),
+                        })?;
+                        self.access_review = None;
+                    }
+                }
+                _ => {}
+            }
+            return Ok(true);
         }
         Ok(false)
     }
@@ -2079,6 +2170,17 @@ impl App {
         Ok(())
     }
 
+    fn switch_mode(&self, connection: &Connection) -> io::Result<()> {
+        if let Some((session, mode)) = self.session.clone().zip(self.workspace_mode) {
+            let mode = match mode {
+                rexy_protocol::WorkspaceMode::Work => rexy_protocol::WorkspaceMode::Plan,
+                rexy_protocol::WorkspaceMode::Plan => rexy_protocol::WorkspaceMode::Work,
+            };
+            connection.send(Call::SessionMode { session, mode })?;
+        }
+        Ok(())
+    }
+
     fn run_builtin(
         &mut self,
         name: &str,
@@ -2095,6 +2197,7 @@ impl App {
         self.status = None;
         match command.action {
             Action::Models => self.show_models(connection)?,
+            Action::Mode => self.switch_mode(connection)?,
             Action::History => self.show_search(),
             Action::Queue => self.show_queue(connection)?,
             Action::Context => {

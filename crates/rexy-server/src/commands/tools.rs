@@ -1,4 +1,4 @@
-use super::{Arguments, Ledger, PINS};
+use super::{automatic, Arguments, Ledger, PINS};
 use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
 use serde::Deserialize;
@@ -13,14 +13,24 @@ pub(super) struct Propose {
     ledger: Ledger,
     workspace: Arc<Workspace>,
     enabled: bool,
+    edits: crate::edits::Edits,
+    access: Arc<crate::access::Access>,
 }
 
 impl Propose {
-    pub(super) fn new(ledger: Ledger, workspace: Arc<Workspace>, enabled: bool) -> Self {
+    pub(super) fn new(
+        ledger: Ledger,
+        workspace: Arc<Workspace>,
+        enabled: bool,
+        edits: crate::edits::Edits,
+        access: Arc<crate::access::Access>,
+    ) -> Self {
         Self {
             ledger,
             workspace,
             enabled,
+            edits,
+            access,
         }
     }
 
@@ -28,7 +38,7 @@ impl Propose {
         &mut self,
         context: &TurnContext<'_>,
         arguments: &Value,
-    ) -> Result<i64, &'static str> {
+    ) -> Result<Outcome, &'static str> {
         if !self.enabled {
             return Err("workspace_command_unavailable");
         }
@@ -37,9 +47,19 @@ impl Propose {
             .find_action(context.action_id)
             .map_err(|_| "command_storage")?
         {
-            return Ok(id);
+            return Ok(self.outcome(context.session, id));
         }
         let args = Arguments::parse(arguments)?;
+        let work = crate::mode::writable(context.store(), context.session);
+        if !work && (args.edit_id.is_some() || !args.outputs.is_empty()) {
+            return Err("workspace_write_requires_work");
+        }
+        if args.https_origin.is_some() && !self.access.https_grants {
+            return Err("workspace_https_unavailable");
+        }
+        if !args.outputs.is_empty() && !crate::sandbox::OUTPUT_PUBLICATION_SUPPORTED {
+            return Err("workspace_output_publication_unavailable");
+        }
         let started = Instant::now();
         let next = Cell::new(started);
         let paused = Cell::new(false);
@@ -59,6 +79,38 @@ impl Propose {
         if args.directory != "." && !snapshot.path().join(&args.directory).is_dir() {
             return Err("command_directory_unavailable");
         }
+        if args.preview == Some(false) {
+            if args.edit_id.is_some() {
+                return Err("command_preview_required");
+            }
+            if let Some(path) = &args.external_input {
+                self.access
+                    .command_input(context, std::path::Path::new(path), &snapshot)?;
+            }
+            #[cfg(target_os = "linux")]
+            let _relay = args
+                .https_origin
+                .as_deref()
+                .map(|requested| {
+                    let origin =
+                        crate::sandbox::relay::origin(requested).ok_or("invalid_https_origin")?;
+                    self.access.command_https(context, origin, &snapshot)
+                })
+                .transpose()?;
+            return automatic::run(
+                &mut self.ledger,
+                &self.edits,
+                &self.workspace,
+                context,
+                &args,
+                &snapshot,
+                &self.access,
+            )
+            .map_err(|error| {
+                eprintln!("Rexy automatic command: {error}");
+                "automatic_command_unavailable"
+            });
+        }
         let binding = crate::edits::stage_edit(
             self.ledger.database(),
             context.session,
@@ -70,6 +122,19 @@ impl Propose {
             .request(context.action_id, context.session, &args, &binding)
             .map_err(|_| "command_storage")?
             .ok_or("command_request_limit")
+            .map(pending)
+    }
+
+    fn outcome(&self, session: &str, id: i64) -> Outcome {
+        match self.ledger.get(session, id) {
+            Ok(Some(command)) if command.policy == crate::sandbox::AUTOMATIC_POLICY => {
+                automatic::result(&self.ledger, session, id)
+                    .unwrap_or(Outcome::Unknown("command_storage"))
+            }
+            Ok(Some(_)) => pending(id),
+            Ok(None) => Outcome::Failed("command_unavailable"),
+            Err(_) => Outcome::Unknown("command_storage"),
+        }
     }
 }
 
@@ -83,18 +148,38 @@ impl TurnTool for Propose {
     }
 
     fn description(&self) -> &'static str {
-        "Request approval to run one command. Give the executable and each argument as separate array items. The command has a read-only workspace and no network. It runs only after the operator approves. Provide edit_id to run against that pending edit in the staged copy."
+        "Run a command in a private native sandbox with network off. Pass an argv array and preview=false to run now. If the platform supports output publication, list workspace-relative text files in outputs to publish after a successful run in Work mode. Omit outputs for a read-only workspace. On supported platforms, set external_input to an absolute file or directory to request a read-only copy mounted at /workspace/.rexy-input for this command. Set preview=true and pass edit_id only to review a command against a pending edit."
     }
 
     fn argument_schema(&self) -> Value {
-        json!({
-            "type":"object", "additionalProperties":false, "required":["argv"],
+        let mut schema = json!({
+            "type":"object", "additionalProperties":false, "required":["argv","preview"],
             "properties":{
                 "argv":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"}},
                 "directory":{"type":"string","description":"Workspace-relative directory, or . for the root."},
+                "preview":{"type":"boolean"},
+                "outputs":{"type":"array","maxItems":8,"items":{"type":"string"}},
+                "external_input":{"type":"string"},
                 "edit_id":{"type":"integer","minimum":1,"description":"Edit to apply only to the staged copy before running."}
             }
-        })
+        });
+        if self.access.https_grants {
+            schema["properties"]["https_origin"] = json!({
+                "type":"string",
+                "description":"Exact HTTPS origin for one approved command. Fetch with curl --unix-socket /tmp/rexy-https.sock http://localhost/PATH. GET only."
+            });
+        }
+        if !crate::sandbox::EXTERNAL_INPUT_SUPPORTED {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.remove("external_input");
+            }
+        }
+        if !crate::sandbox::OUTPUT_PUBLICATION_SUPPORTED {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.remove("outputs");
+            }
+        }
+        schema
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
@@ -103,14 +188,17 @@ impl TurnTool for Propose {
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
         match self.request(context, arguments) {
-            Ok(id) => pending(id),
+            Ok(outcome) => outcome,
             Err(error) => Outcome::Failed(error),
         }
     }
 
     fn reconcile(&mut self, context: &TurnContext<'_>) -> Option<Outcome> {
         match self.ledger.find_action(context.action_id) {
-            Ok(Some(id)) => Some(pending(id)),
+            Ok(Some(id)) => {
+                self.ledger.interrupt_automatic(id).ok()?;
+                Some(self.outcome(context.session, id))
+            }
             Ok(None) => Some(Outcome::Failed("command_request_interrupted")),
             Err(_) => None,
         }

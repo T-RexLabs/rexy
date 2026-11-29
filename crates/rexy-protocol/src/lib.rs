@@ -53,6 +53,28 @@ pub struct ModelChoices {
     pub notice: Option<String>,
 }
 
+/// Workspace access for a Rexy session.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    /// Apply changes inside the workspace.
+    #[default]
+    Work,
+    /// Inspect and plan with a read-only workspace.
+    Plan,
+}
+
+impl WorkspaceMode {
+    /// Returns the stable mode name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Plan => "plan",
+        }
+    }
+}
+
 /// One client request. IDs correlate replies within a connection.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -181,6 +203,24 @@ pub enum Call {
         session: String,
         /// Exact provider model identifier.
         model: String,
+    },
+    /// Select the access mode for a session between active turns.
+    #[serde(rename = "session.mode")]
+    SessionMode {
+        /// Session owned in this workspace.
+        session: String,
+        /// Requested server access mode.
+        mode: WorkspaceMode,
+    },
+    /// Decide on a one-time access request from the active turn.
+    #[serde(rename = "access.decide")]
+    AccessDecide {
+        /// Session that requested access.
+        session: String,
+        /// Exact request ID displayed by the server.
+        id: String,
+        /// Whether to grant access once.
+        approve: bool,
     },
     /// Admit a user message once by its stable ID.
     #[serde(rename = "session.send")]
@@ -451,13 +491,45 @@ pub struct ServerInfo {
 pub struct SandboxInfo {
     /// Platform backend name.
     pub backend: String,
+    /// Whether commands can publish declared files.
+    #[serde(default)]
+    pub output_publication: bool,
+    /// Whether commands can receive one-time external input.
+    #[serde(default)]
+    pub external_inputs: bool,
+    /// Whether commands can request one-time HTTPS access.
+    #[serde(default)]
+    pub https_grants: bool,
     /// Reason the backend could not be enabled, if any.
     pub unavailable: Option<String>,
+}
+
+/// A one-use request for access outside the workspace.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AccessRequest {
+    /// Opaque ID for this action.
+    pub id: String,
+    /// Operation shown to the operator.
+    pub operation: String,
+    /// Canonical target.
+    pub path: String,
+    /// Required revision for an edit.
+    pub revision: Option<String>,
+    /// Text expected by a replacement.
+    pub expected_text: Option<String>,
+    /// Proposed replacement.
+    pub replacement: Option<String>,
 }
 
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Access awaiting an operator decision in this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<AccessRequest>,
+    /// Effective access mode reported by the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<WorkspaceMode>,
     /// Most recent pending improvement suggestion in the current workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub improvement_suggestion: Option<i64>,
@@ -624,6 +696,9 @@ pub struct Event {
     /// Measurements for a completed model reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<Generation>,
+    /// Bounded diff for an applied workspace edit, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_diff: Option<String>,
     /// The UI-relevant part of this event.
     #[serde(flatten)]
     pub item: EventItem,

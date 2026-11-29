@@ -10,6 +10,8 @@ pub(super) struct Arguments {
     revision: String,
     expected_text: String,
     replacement: String,
+    #[serde(rename = "preview")]
+    _preview: Option<bool>,
 }
 
 impl Arguments {

@@ -99,7 +99,53 @@ pub(crate) struct Excerpt {
     pub(crate) text: String,
 }
 
+pub(crate) type ExternalIdentity = [(u64, u64); 2];
+
 impl Workspace {
+    pub(crate) fn external_file(path: &Path) -> io::Result<(Self, String, ExternalIdentity)> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing external parent"))?;
+        let (workspace, parent_id) = Self::external_directory(parent)?;
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .filter(|name| automatic_write_path(name))
+            .ok_or_else(|| io::Error::other("File is protected"))?;
+        require_visible_name(&workspace.root, name, &|| false)
+            .map_err(|_| io::Error::other("External file is unavailable"))?;
+        let metadata = workspace.root.symlink_metadata(name)?;
+        check_regular(&metadata).map_err(|_| io::Error::other("External file is unavailable"))?;
+        Ok((
+            workspace,
+            name.into(),
+            [parent_id, (metadata.dev(), metadata.ino())],
+        ))
+    }
+
+    pub(crate) fn external_directory(path: &Path) -> io::Result<(Self, (u64, u64))> {
+        let mut components = path.components();
+        if components.next() != Some(std::path::Component::RootDir)
+            || path.canonicalize()?.as_os_str() != path.as_os_str()
+        {
+            return Err(io::Error::other("External path must be canonical"));
+        }
+        let mut directory = Dir::open_ambient_dir("/", ambient_authority())?;
+        for part in components {
+            let part = part
+                .as_os_str()
+                .to_str()
+                .filter(|part| {
+                    automatic_write_path(part) && !matches!(*part, "dev" | "proc" | "sys")
+                })
+                .ok_or_else(|| io::Error::other("External directory is protected"))?;
+            directory = open_directory(&directory, part)
+                .map_err(|_| io::Error::other("External directory is unavailable"))?;
+        }
+        let metadata = directory.dir_metadata()?;
+        Ok((Self { root: directory }, (metadata.dev(), metadata.ino())))
+    }
+
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         if path.parent().is_none() {
             return Err(io::Error::new(
@@ -355,6 +401,13 @@ pub(crate) fn valid_path(path: &str) -> bool {
         && path.split('/').all(allowed_name)
 }
 
+pub(crate) fn automatic_write_path(path: &str) -> bool {
+    valid_path(path)
+        && !path
+            .split('/')
+            .any(|part| matches!(part.to_ascii_lowercase().as_str(), ".agents" | ".rexy"))
+}
+
 fn allowed_name(name: &str) -> bool {
     if name.is_empty()
         || name.ends_with(['.', ' '])
@@ -388,6 +441,7 @@ fn allowed_name(name: &str) -> bool {
             | ".docker"
             | ".git"
             | ".git-credentials"
+            | ".rexy-input"
             | ".gnupg"
             | ".kube"
             | ".netrc"

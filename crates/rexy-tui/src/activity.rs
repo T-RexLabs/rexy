@@ -98,8 +98,8 @@ impl Activity {
             WorkStep::Tool { name } => match name.as_str() {
                 "workspace.list" | "workspace.read" => "Reading workspace".into(),
                 "workspace.search" => "Searching workspace".into(),
-                "workspace.edit" => "Preparing edit review".into(),
-                "workspace.command" => "Preparing command review".into(),
+                "workspace.edit" | "workspace.replace" => "Working on edit".into(),
+                "workspace.command" => "Running command".into(),
                 "workspace.command_result" => "Reading command result".into(),
                 _ => format!("Running {name}"),
             },

@@ -64,6 +64,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) memory: MemoryStore,
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
+    pub(crate) access: Arc<crate::access::Access>,
     pub(crate) extensions: Arc<Registry>,
     pub(crate) shares: Shares,
     pub(crate) models: models::State,
@@ -274,6 +275,39 @@ impl Server {
                 workspace,
                 enabled,
             } => self.memory_share(&key, &workspace, enabled),
+            call @ (Call::AccessDecide { .. }
+            | Call::SessionMode { .. }
+            | Call::ModelSelect { .. }) => self.session_policy(call),
+            Call::Initialize { .. } | Call::ModelCatalog { .. } => {
+                Err(rpc_error(-32600, "Invalid session method"))
+            }
+        }
+    }
+
+    fn session_policy(&mut self, call: Call) -> Result<Value, RemoteError> {
+        match call {
+            Call::AccessDecide {
+                session,
+                id,
+                approve,
+            } => {
+                self.require_owner(&session)?;
+                if self.workspace.access.decide(&session, &id, approve) {
+                    Ok(json!({"accepted": true}))
+                } else {
+                    Err(rpc_error(-32007, "The access request has ended."))
+                }
+            }
+            Call::SessionMode { session, mode } => {
+                crate::mode::set(&mut self.store, &session, mode).map_err(|error| match error {
+                    Error::RetryBusy => rpc_error(
+                        -32006,
+                        "Finish or pause the current turn before switching modes.",
+                    ),
+                    _ => store_error(&error),
+                })?;
+                encode(mode)
+            }
             Call::ModelSelect { session, model } => {
                 self.require_owner(&session)?;
                 let (changed, retry) =
@@ -282,9 +316,7 @@ impl Server {
                         .select(&mut self.store, &session, &model)?;
                 Ok(json!({ "model": model, "changed": changed, "retry": retry }))
             }
-            Call::Initialize { .. } | Call::ModelCatalog { .. } => {
-                Err(rpc_error(-32600, "Invalid session method"))
-            }
+            _ => Err(rpc_error(-32600, "Invalid session policy method")),
         }
     }
 
@@ -333,6 +365,9 @@ impl Server {
                 approve,
             } => {
                 self.require_owner(&session)?;
+                if approve && !crate::mode::writable(&self.store, &session) {
+                    return Err(rpc_error(-32006, "Switch to Work mode to apply an edit."));
+                }
                 let accepted = self
                     .edits
                     .decide(&session, id, &digest, approve)
@@ -708,6 +743,14 @@ impl Server {
 
     fn improve(&mut self, session: &str, request: ImprovementCall) -> Result<Value, RemoteError> {
         self.require_owner(session)?;
+        if matches!(request, ImprovementCall::Promote { .. })
+            && !crate::mode::writable(&self.store, session)
+        {
+            return Err(rpc_error(
+                -32006,
+                "Switch to Work mode to promote an improvement.",
+            ));
+        }
         if !self.workspace.local_improvement_review {
             return Err(rpc_error(
                 -32002,
@@ -950,6 +993,10 @@ impl Server {
             .conversation_view(session, after, through)
             .map_err(|error| store_error(&error))?;
         encode(EventPage {
+            access: self.workspace.access.pending(session),
+            mode: Some(
+                crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?,
+            ),
             improvement_suggestion: if self.workspace.local_improvement_review && !more {
                 self.commands
                     .pending_suggestion()
@@ -1028,6 +1075,7 @@ impl Server {
         event: &harness_store::Event,
     ) -> Result<Option<Event>, RemoteError> {
         let mut generation = None;
+        let mut edit_diff = None;
         let item = match event.kind {
             EventKind::Message | EventKind::ModelOutput => {
                 let Some((message, output_tokens)) = self.stored_message(event, session)? else {
@@ -1076,6 +1124,23 @@ impl Server {
                     ActionState::Unknown => ToolOutcome::Unknown,
                     ActionState::Dispatched => return Ok(None),
                 };
+                if matches!(name.as_str(), "workspace.edit" | "workspace.replace") {
+                    edit_diff = self
+                        .edits
+                        .applied_diff(session, id)
+                        .map_err(|error| edit_error(&error))?
+                        .map(|diff| {
+                            let mut end = diff.len().min(4096);
+                            while !diff.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            let mut preview = display_text(&diff[..end]);
+                            if end < diff.len() {
+                                preview.push_str("\n… Open F3 for the full diff.");
+                            }
+                            preview
+                        });
+                }
                 EventItem::Tool { name, outcome }
             }
             EventKind::RunStarted => EventItem::Started,
@@ -1103,6 +1168,7 @@ impl Server {
             sequence: event.sequence,
             at_ms: Some(at_ms),
             generation,
+            edit_diff,
             item,
         }))
     }

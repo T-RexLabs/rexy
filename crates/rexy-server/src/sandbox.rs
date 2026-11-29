@@ -8,6 +8,8 @@ mod macos;
 mod output;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod process;
+#[cfg(target_os = "linux")]
+pub(crate) mod relay;
 #[cfg(windows)]
 mod windows;
 #[cfg(any(windows, test))]
@@ -29,32 +31,26 @@ pub(crate) const POLICY: &str = "Native sandbox unavailable";
 
 pub(crate) fn status() -> SandboxInfo {
     #[cfg(target_os = "linux")]
-    {
-        SandboxInfo {
-            backend: "Bubblewrap".into(),
-            unavailable: linux::readiness().err(),
-        }
-    }
+    let (backend, unavailable) = ("Bubblewrap", linux::readiness().err());
     #[cfg(target_os = "macos")]
-    {
-        SandboxInfo {
-            backend: "Apple Virtualization".into(),
-            unavailable: macos::readiness().err(),
-        }
-    }
+    let (backend, unavailable) = ("Apple Virtualization", macos::readiness().err());
     #[cfg(windows)]
-    {
-        SandboxInfo {
-            backend: "Windows AppContainer".into(),
-            unavailable: windows::readiness().err(),
-        }
-    }
+    let (backend, unavailable) = ("Windows AppContainer", windows::readiness().err());
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    {
-        SandboxInfo {
-            backend: std::env::consts::OS.into(),
-            unavailable: Some("A native backend is unavailable on this platform.".into()),
-        }
+    let (backend, unavailable) = (
+        std::env::consts::OS,
+        Some("A native backend is unavailable on this platform.".into()),
+    );
+    #[cfg(target_os = "linux")]
+    let https_grants = unavailable.is_none() && linux::relay_ready();
+    #[cfg(not(target_os = "linux"))]
+    let https_grants = false;
+    SandboxInfo {
+        backend: backend.into(),
+        output_publication: unavailable.is_none() && OUTPUT_PUBLICATION_SUPPORTED,
+        external_inputs: unavailable.is_none() && EXTERNAL_INPUT_SUPPORTED,
+        https_grants,
+        unavailable,
     }
 }
 
@@ -119,11 +115,23 @@ fn qualify(sandbox: &SandboxInfo, checks: &mut Vec<&'static str>) -> io::Result<
 
 pub(crate) const COMMAND_EXIT_ERROR: &str = "Command exited with an error.";
 
+pub(crate) const EXTERNAL_INPUT_SUPPORTED: bool =
+    cfg!(any(target_os = "linux", target_os = "macos"));
+pub(crate) const OUTPUT_PUBLICATION_SUPPORTED: bool = cfg!(target_os = "linux");
+pub(crate) const AUTOMATIC_POLICY: &str = "Native sandbox v2 · isolated workspace · network off";
+
 pub(crate) fn run_approved(
     snapshot: &crate::workspace::Snapshot,
     command: &rexy_protocol::CommandSummary,
+    writable: bool,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
+    if writable && !OUTPUT_PUBLICATION_SUPPORTED {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Command output publication unavailable",
+        ));
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         use output::Termination;
@@ -136,7 +144,7 @@ pub(crate) fn run_approved(
             &command.directory,
             &argv,
             Duration::from_secs(120),
-            false,
+            writable,
             stopping,
         )?;
         #[cfg(any(target_os = "macos", windows))]
