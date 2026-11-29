@@ -29,15 +29,17 @@ button:active:not(:disabled) { transform: scale(.97); }
   display: flex; justify-content: space-between; align-items: center; gap: 10px;
   min-height: 72px; padding: 12px clamp(16px, 4vw, 56px);
 }
-.brand { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; color: var(--text); font-size: 1rem; font-weight: 650; }
-.brand-mark { display: grid; width: 30px; height: 30px; place-items: center; background: var(--primary); color: white; border-radius: 9px; }
+.brand { display: inline-flex; border-radius: 9px; }
+.brand-mark { display: grid; width: 30px; height: 30px; place-items: center; background: var(--primary); border-radius: 9px; }
+.brand-mark img { display: block; width: 76%; height: 76%; object-fit: contain; }
 .topbar nav, .examples, .row-actions, .filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .nav-item, .quiet { border: 0; background: transparent; border-radius: 9px; padding: 8px 12px; color: var(--muted); }
 .nav-item:hover, .quiet:hover { background: var(--surface-subtle); color: var(--text); }
 #activity-count { margin-left: 3px; color: var(--accent); background: var(--fill); padding: 2px 6px; border-radius: 8px; font-size: .72rem; }
 .workspace { max-width: 880px; margin: 0 auto; padding: clamp(24px, 15vh, 156px) 18px 64px; }
 .start { max-width: 680px; margin: 0 auto; }
-h1 { text-align: center; font-size: clamp(2rem, 5vw, 3.1rem); font-weight: 670; letter-spacing: -.055em; margin: 0 0 25px; line-height: 1.1; }
+h1 { display: flex; align-items: center; justify-content: center; gap: .27em; font-size: clamp(2rem, 5vw, 3.1rem); font-weight: 670; letter-spacing: -.055em; margin: 0 0 25px; line-height: 1.1; }
+h1 .brand-mark { width: 1.05em; height: 1.05em; border-radius: .28em; }
 h2, h3, p { margin: 0; }
 h2 { font-size: 1.15rem; letter-spacing: -.025em; }
 h3 { font-size: .96rem; }

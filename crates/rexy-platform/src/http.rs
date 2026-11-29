@@ -80,6 +80,15 @@ pub fn router(app: Shared) -> Router {
                 )
             }),
         )
+        .route(
+            "/t-rex-white.svg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../web/t-rex-white.svg"),
+                )
+            }),
+        )
         .route("/draft", post(draft))
         .route("/chat", post(chat))
         .route("/book", post(book))
