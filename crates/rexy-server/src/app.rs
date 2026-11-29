@@ -1054,15 +1054,13 @@ impl Server {
             } else {
                 None
             },
-            activity: Some(rexy_protocol::ActivityPage {
-                work: if paused || more {
-                    None
-                } else {
-                    crate::activity::current(&self.store, session, draft.is_some())?
-                },
+            activity: Some(crate::activity::page(
+                &self.store,
+                session,
+                (!paused && !more).then_some(draft.is_some()),
                 records,
                 tool_calls,
-            }),
+            )?),
             fallback_title,
             title,
             conversation: Some(rexy_protocol::Conversation {
@@ -1217,6 +1215,7 @@ impl Server {
             sequence: event.sequence,
             at_ms: Some(at_ms),
             generation,
+            turn_elapsed_ms: crate::activity::elapsed(&self.store, session, event, &item)?,
             edit_diff,
             item,
         }))

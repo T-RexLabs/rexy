@@ -2,31 +2,78 @@ use crate::app::{rpc_error, store_error};
 use harness_runtime::model;
 use harness_store::{Event, EventKind, Store};
 use rexy_protocol::{
-    ActivityItem, ActivityRecord, EventItem, RemoteError, ToolCallActivity, ToolOutcome, WorkStep,
+    ActivityItem, ActivityPage, ActivityRecord, EventItem, RemoteError, ToolCallActivity,
+    ToolOutcome, WorkStep,
 };
 use serde_json::Value;
 
 const OUTPUT_BYTES: u32 = 65_536;
 
-pub(crate) fn current(
+pub(crate) fn page(
+    store: &Store,
+    session: &str,
+    streaming: Option<bool>,
+    records: Vec<ActivityRecord>,
+    tool_calls: Vec<ToolCallActivity>,
+) -> Result<ActivityPage, RemoteError> {
+    let (work, work_started_at_ms) = match streaming {
+        Some(streaming) => current(store, session, streaming)?,
+        None => (None, None),
+    };
+    Ok(ActivityPage {
+        work,
+        work_started_at_ms,
+        records,
+        tool_calls,
+    })
+}
+
+fn current(
     store: &Store,
     session: &str,
     streaming: bool,
-) -> Result<Option<WorkStep>, RemoteError> {
+) -> Result<(Option<WorkStep>, Option<i64>), RemoteError> {
     let work = store
         .active_work(session, crate::now_ms())
         .map_err(|error| store_error(&error))?;
-    Ok(work.map(|work| {
-        if let Some(name) = work.tool {
-            WorkStep::Tool { name }
-        } else if streaming && work.awaiting_model {
-            WorkStep::WritingReply
-        } else if work.awaiting_model {
-            WorkStep::WaitingForModel
-        } else {
-            WorkStep::Preparing
+    let Some(work) = work else {
+        return Ok((None, None));
+    };
+    let step = if let Some(name) = work.tool {
+        WorkStep::Tool {
+            name,
+            id: work.tool_id,
         }
-    }))
+    } else if streaming && work.awaiting_model {
+        WorkStep::WritingReply
+    } else if work.awaiting_model {
+        WorkStep::WaitingForModel
+    } else {
+        WorkStep::Preparing
+    };
+    let started = store
+        .turn_started_at(session, i64::MAX)
+        .map_err(|error| store_error(&error))?;
+    Ok((Some(step), started))
+}
+
+pub(crate) fn elapsed(
+    store: &Store,
+    session: &str,
+    event: &Event,
+    item: &EventItem,
+) -> Result<Option<u64>, RemoteError> {
+    let reply = event.kind == EventKind::ModelOutput && matches!(item, EventItem::Assistant { .. });
+    let paused = matches!(item, EventItem::Suspended { reason } if reason == "user_paused");
+    if !reply && !paused {
+        return Ok(None);
+    }
+    let started = store
+        .turn_started_at(session, event.sequence)
+        .map_err(|error| store_error(&error))?;
+    Ok(started
+        .and_then(|start| event.at_ms.checked_sub(start))
+        .and_then(|elapsed| u64::try_from(elapsed).ok()))
 }
 
 pub(crate) fn project(

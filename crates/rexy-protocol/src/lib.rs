@@ -633,6 +633,9 @@ pub struct ContextRecord {
 pub struct ActivityPage {
     /// Current observable work, if any.
     pub work: Option<WorkStep>,
+    /// When the active turn began model work, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_started_at_ms: Option<i64>,
     /// Completed activity in the page's sequence range.
     pub records: Vec<ActivityRecord>,
     /// Tool dispatches recorded in the page's sequence range.
@@ -669,6 +672,9 @@ pub enum WorkStep {
     Tool {
         /// Tool's registered name.
         name: String,
+        /// Recorded dispatch ID, used to find its display label.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
 }
 
@@ -734,6 +740,9 @@ pub struct Event {
     /// Measurements for a completed model reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<Generation>,
+    /// Wall time from the first model input to the reply or pause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_elapsed_ms: Option<u64>,
     /// Bounded diff for an applied workspace edit, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_diff: Option<String>,

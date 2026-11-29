@@ -124,6 +124,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+N or Ctrl+P | Move to the next or previous item in the active list. The arrow keys also work. |
 | Ctrl+L | Open the model picker. |
 | Ctrl+T | Open activity for the current session. |
+| Alt+T | Expand or collapse the last visible tool group in the transcript. |
 | Ctrl+F | Search messages in the current conversation. |
 | Ctrl+G | Open queued prompts from the composer. |
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
@@ -156,7 +157,11 @@ When a reply is in progress, Enter queues the next prompt. Press Ctrl+G or run `
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
-The transcript shows recent calls and their results while Rexy works. The line above the composer shows when Rexy waits for the model or writes a reply. After Rexy saves the reply, the tool rows collapse into a summary. The reply footer shows the number of dispatched calls, including failures and unknown outcomes. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain outcomes stay visible. Review requests remain available with F2 or F3.
+The line above the composer shows what Rexy is doing, with the tool target when available. It shows elapsed time from the first recorded model input. The timer continues across model and tool steps and includes time spent paused when a turn resumes. Waiting for approval or a paused turn has a static status and shows the relevant shortcut.
+
+The transcript shows recent calls and their results while Rexy works. In Summary mode the calls collapse into one row when Rexy saves the reply. Click a tool group or press Alt+T to expand or collapse the last visible group. The reply footer shows elapsed time and the number of dispatched calls, including failures and unknown outcomes. Provider output speed uses the measured provider call duration. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain outcomes stay visible. Review requests remain available with F2 or F3.
+
+If you scroll back while Rexy works, the transcript keeps your position and shows a hint when a reply arrives below. Press Ctrl+End to follow the latest reply.
 
 Press Ctrl+T or run `/activity` to inspect turns in the current session. Select a turn and press Enter to expand or collapse its tool activity. Use Page Up or Page Down to select a call in the details, then press O to read its recorded output. Press Esc to return to Activity. The Activity view is available in Hidden mode. Use `/extra-activity` or **Toggle activity notices** to show or hide notices in the conversation. These notices distinguish saved memory, memory added to model context, and applied file changes.
 

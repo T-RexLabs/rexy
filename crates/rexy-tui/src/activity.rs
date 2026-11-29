@@ -46,6 +46,8 @@ pub(crate) struct Activity {
     pub(crate) tool_events: usize,
     expanded: BTreeMap<i64, bool>,
     work: Option<WorkStep>,
+    pub(crate) started_at_ms: Option<i64>,
+    pub(crate) paused_elapsed_ms: Option<u64>,
     applied: Option<BTreeSet<i64>>,
 }
 
@@ -68,6 +70,8 @@ impl Activity {
             tool_events: 0,
             expanded: BTreeMap::new(),
             work: None,
+            started_at_ms: None,
+            paused_elapsed_ms: None,
             applied: None,
         }
     }
@@ -78,6 +82,7 @@ impl Activity {
 
     pub(crate) fn ingest(&mut self, page: ActivityPage, after: i64, through: i64) {
         self.work = page.work;
+        self.started_at_ms = page.work_started_at_ms;
         for call in page.tool_calls {
             if (after < call.sequence && call.sequence <= through)
                 && (0 < call.turn && call.turn <= call.sequence)
@@ -121,19 +126,23 @@ impl Activity {
         }
     }
 
-    pub(crate) fn work_label(&self) -> Option<String> {
+    pub(crate) fn work_label(&self, provider: Option<&str>) -> Option<String> {
         Some(match self.work.as_ref()? {
             WorkStep::Preparing => "Preparing next step".into(),
-            WorkStep::WaitingForModel => "Waiting for model".into(),
+            WorkStep::WaitingForModel => provider.filter(|name| !name.is_empty()).map_or_else(
+                || "Waiting for model".into(),
+                |name| format!("Waiting for {name}"),
+            ),
             WorkStep::WritingReply => "Writing reply".into(),
-            WorkStep::Tool { name } => match name.as_str() {
-                "workspace.list" | "workspace.read" => "Reading workspace".into(),
-                "workspace.search" => "Searching workspace".into(),
-                "workspace.edit" | "workspace.replace" => "Working on edit".into(),
-                "workspace.command" => "Running command".into(),
-                "workspace.command_result" => "Reading command result".into(),
-                _ => format!("Running {name}"),
-            },
+            WorkStep::Tool { name, id } => id
+                .as_ref()
+                .and_then(|id| {
+                    self.records.values().rev().find_map(|record| match record {
+                        Record::Dispatch(call) if &call.id == id => call.label.clone(),
+                        _ => None,
+                    })
+                })
+                .unwrap_or_else(|| active_tool_label(name)),
         })
     }
 
@@ -245,15 +254,22 @@ impl Activity {
                 .filter(|tool| tool.has_issue())
                 .map(Tool::detail)
                 .collect()
-        } else if self.is_expanded(turn.id) {
-            turn.tools.iter().map(Tool::detail).collect()
-        } else if turn.reply.is_none() && !self.expanded.contains_key(&turn.id) {
+        } else if turn.reply.is_none()
+            && !self.is_expanded(turn.id)
+            && !self.expanded.contains_key(&turn.id)
+        {
             turn.recent()
         } else if let Some(summary) = turn.tool_summary() {
-            vec![Detail::text(
-                format!("▸ {summary} · Ctrl+T for details"),
+            let expanded = self.is_expanded(turn.id);
+            let marker = if expanded { "▾" } else { "▸" };
+            let mut lines = vec![Detail::text(
+                format!("{marker} {summary} · Alt+T Toggle"),
                 summary_tone(&turn.tools),
-            )]
+            )];
+            if expanded {
+                lines.extend(turn.tools.iter().map(Tool::detail));
+            }
+            lines
         } else {
             Vec::new()
         };
@@ -265,6 +281,10 @@ impl Activity {
             );
         }
         lines
+    }
+
+    pub(crate) fn can_toggle(&self, turn: &Turn<'_>) -> bool {
+        self.tools != ToolVisibility::Hidden && !turn.tools.is_empty()
     }
 }
 
@@ -486,6 +506,17 @@ fn tool_label(name: &str) -> &str {
         "workspace.command_result" => "Read command outcome",
         "session.tool_result" => "Retrieved saved tool result",
         _ => name,
+    }
+}
+
+fn active_tool_label(name: &str) -> String {
+    match name {
+        "workspace.list" | "workspace.read" => "Reading workspace".into(),
+        "workspace.search" => "Searching workspace".into(),
+        "workspace.edit" | "workspace.replace" => "Working on edit".into(),
+        "workspace.command" => "Running command".into(),
+        "workspace.command_result" => "Reading command result".into(),
+        _ => format!("Running {name}"),
     }
 }
 

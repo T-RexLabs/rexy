@@ -9,6 +9,8 @@ use rusqlite::{params, OptionalExtension};
 pub struct ActiveWork {
     /// A tool dispatched by the active run which has yet to report its result.
     pub tool: Option<String>,
+    /// ID of the dispatched tool, when one is active.
+    pub tool_id: Option<String>,
     /// Whether a recorded model request still has no response.
     pub awaiting_model: bool,
 }
@@ -23,21 +25,52 @@ impl Store {
             .connection
             .query_row(
                 "SELECT
-               (SELECT a.tool FROM actions a
-                WHERE a.session_id = r.session_id AND a.dispatched_run_id = r.id
-                  AND a.state = 'dispatched'
-                ORDER BY a.rowid DESC LIMIT 1),
+               tool.tool, tool.id,
                EXISTS(SELECT 1 FROM model_turns WHERE session_id = r.session_id
                       AND handled = 0 AND output_sequence IS NULL)
              FROM runs r
+             LEFT JOIN actions tool ON tool.id = (
+                SELECT a.id FROM actions a
+                WHERE a.session_id = r.session_id AND a.dispatched_run_id = r.id
+                  AND a.state = 'dispatched'
+                ORDER BY a.rowid DESC LIMIT 1
+             )
              WHERE r.session_id = ?1 AND r.status = 'leased' AND r.expires_at_ms > ?2",
                 params![session, now_ms],
                 |row| {
                     Ok(ActiveWork {
                         tool: row.get(0)?,
-                        awaiting_model: row.get(1)?,
+                        tool_id: row.get(1)?,
+                        awaiting_model: row.get(2)?,
                     })
                 },
+            )
+            .optional()?)
+    }
+
+    /// Reads when model work first began after the previous settled reply.
+    ///
+    /// Pass the reply or suspension sequence for historical work, or `i64::MAX`
+    /// for current work. A resumed turn retains the original model input time.
+    ///
+    /// # Errors
+    /// Returns an error if the turn history cannot be read.
+    pub fn turn_started_at(&self, session: &str, before: i64) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT e.at_ms FROM model_turns input
+             JOIN events e ON e.session_id = input.session_id AND e.sequence = input.input_sequence
+             WHERE input.session_id = ?1 AND input.input_sequence < ?2
+               AND input.input_sequence > COALESCE((
+                   SELECT output_sequence FROM model_turns
+                   WHERE session_id = ?1 AND output_sequence < ?2
+                     AND handled = 1 AND followup = 0 AND suppressed = 0
+                   ORDER BY output_sequence DESC LIMIT 1
+               ), 0)
+             ORDER BY input.input_sequence LIMIT 1",
+                params![session, before],
+                |row| row.get(0),
             )
             .optional()?)
     }

@@ -13,6 +13,7 @@ use crate::{
     sessions::{self, Picker},
     theme::MarkdownColors,
     ui::{State, Ui},
+    view::Viewport,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rexy_protocol::{
@@ -47,6 +48,8 @@ pub(crate) struct App {
     pub(crate) error: Option<String>,
     pub(crate) scroll: usize,
     pub(crate) scroll_through: i64,
+    pub(crate) scroll_height: Option<u16>,
+    pub(crate) viewport: Viewport,
     pub(crate) jump: Option<Jump>,
     pub(crate) search: Option<Search>,
     pub(crate) context: Option<Context>,
@@ -155,6 +158,7 @@ impl Draft {
 pub(crate) struct MessageMetadata {
     pub(crate) at_ms: Option<i64>,
     pub(crate) generation: Option<Generation>,
+    pub(crate) turn_elapsed_ms: Option<u64>,
 }
 
 impl Line {
@@ -232,6 +236,8 @@ impl App {
             phase: Phase::Connecting,
             error: None,
             scroll: 0,
+            scroll_height: None,
+            viewport: Viewport::default(),
             scroll_through: 0,
             jump: None,
             search: None,
@@ -899,6 +905,8 @@ impl App {
         self.models = None;
         self.cursor = 0;
         self.scroll_through = 0;
+        self.scroll_height = None;
+        self.viewport = Viewport::default();
         self.jump = None;
         self.search = None;
         self.context = None;
@@ -1178,50 +1186,7 @@ impl App {
                     })
                 })
                 .unwrap_or(sequence);
-            let metadata = MessageMetadata {
-                at_ms: event.at_ms,
-                generation: event.generation,
-            };
-            self.add_edit_diff(event.edit_diff, sequence, anchor);
-            match event.item {
-                EventItem::User { message_id, text } => {
-                    self.observe_sent_draft(&message_id);
-                    self.transcript.push(Line::message(
-                        sequence,
-                        anchor,
-                        LineKind::User,
-                        text,
-                        metadata,
-                    ));
-                }
-                EventItem::Assistant { text } => {
-                    self.activity.observe_reply(sequence, anchor);
-                    self.transcript.push(Line::message(
-                        sequence,
-                        anchor,
-                        LineKind::Assistant,
-                        text,
-                        metadata,
-                    ));
-                }
-                EventItem::Tool { name, outcome } => {
-                    if !detailed {
-                        self.activity.legacy_tool(sequence, name, outcome);
-                    }
-                }
-                EventItem::Started => self.phase = Phase::Running,
-                EventItem::Ended if matches!(self.phase, Phase::Running | Phase::Pausing) => {
-                    self.phase = Phase::Ready;
-                }
-                EventItem::Ended => {}
-                EventItem::Suspended { reason } if reason == "user_paused" => {
-                    self.phase = Phase::Paused;
-                }
-                EventItem::Suspended { reason } if reason == "shutdown_requested" => {
-                    self.phase = Phase::Queued;
-                }
-                EventItem::Suspended { reason } => self.phase = Phase::Stopped(reason),
-            }
+            self.append_event(event, anchor, detailed);
         }
         self.cursor = page.through;
         self.paused = page.paused;
@@ -1242,6 +1207,59 @@ impl App {
             self.phase = Phase::Ready;
         }
         Ok(())
+    }
+
+    fn append_event(&mut self, event: rexy_protocol::Event, anchor: i64, detailed: bool) {
+        let sequence = event.sequence;
+        let metadata = MessageMetadata {
+            at_ms: event.at_ms,
+            generation: event.generation,
+            turn_elapsed_ms: event.turn_elapsed_ms,
+        };
+        self.add_edit_diff(event.edit_diff, sequence, anchor);
+        match event.item {
+            EventItem::User { message_id, text } => {
+                self.observe_sent_draft(&message_id);
+                self.transcript.push(Line::message(
+                    sequence,
+                    anchor,
+                    LineKind::User,
+                    text,
+                    metadata,
+                ));
+            }
+            EventItem::Assistant { text } => {
+                self.activity.observe_reply(sequence, anchor);
+                self.transcript.push(Line::message(
+                    sequence,
+                    anchor,
+                    LineKind::Assistant,
+                    text,
+                    metadata,
+                ));
+            }
+            EventItem::Tool { name, outcome } => {
+                if !detailed {
+                    self.activity.legacy_tool(sequence, name, outcome);
+                }
+            }
+            EventItem::Started => {
+                self.activity.paused_elapsed_ms = None;
+                self.phase = Phase::Running;
+            }
+            EventItem::Ended if matches!(self.phase, Phase::Running | Phase::Pausing) => {
+                self.phase = Phase::Ready;
+            }
+            EventItem::Ended => {}
+            EventItem::Suspended { reason } if reason == "user_paused" => {
+                self.activity.paused_elapsed_ms = event.turn_elapsed_ms;
+                self.phase = Phase::Paused;
+            }
+            EventItem::Suspended { reason } if reason == "shutdown_requested" => {
+                self.phase = Phase::Queued;
+            }
+            EventItem::Suspended { reason } => self.phase = Phase::Stopped(reason),
+        }
     }
 
     fn update_draft(&mut self, text: Option<String>) {
@@ -1653,7 +1671,7 @@ impl App {
         Ok(())
     }
 
-    fn has_surface(&self) -> bool {
+    pub(crate) fn has_surface(&self) -> bool {
         self.session_editor.is_some()
             || self.picker.is_some()
             || self.search.is_some()
@@ -1827,6 +1845,9 @@ impl App {
     }
 
     fn jump_to(&mut self, sequence: i64) {
+        if self.jump.is_none() && self.scroll == 0 {
+            self.scroll_height = self.viewport.height;
+        }
         self.jump = Some(Jump {
             sequence,
             offset: 0,
@@ -1867,6 +1888,34 @@ impl App {
         self.scroll = 0;
     }
 
+    pub(crate) fn latest_hint(&self) -> Option<&'static str> {
+        if (self.scroll == 0 && self.jump.is_none()) || self.has_surface() {
+            return None;
+        }
+        let new_reply = self
+            .transcript
+            .iter()
+            .rev()
+            .take_while(|line| line.sequence > self.scroll_through)
+            .any(|line| line.kind == LineKind::Assistant);
+        if new_reply {
+            Some("New reply · Ctrl+End Latest")
+        } else {
+            self.draft
+                .as_ref()
+                .map(|_| "Reply streaming · Ctrl+End Latest")
+        }
+    }
+
+    pub(crate) fn click_activity(&mut self, column: u16, row: u16) {
+        if self.has_surface() || self.access_review.is_some() {
+            return;
+        }
+        if let Some(turn) = self.viewport.activity_at(column, row) {
+            self.activity.toggle_turn(turn);
+        }
+    }
+
     pub(crate) fn scroll_wheel(&mut self, down: bool) {
         if self.session.is_some() && !self.has_surface() && self.access_review.is_none() {
             self.scroll_transcript(down, 3);
@@ -1882,6 +1931,7 @@ impl App {
         } else {
             if self.scroll == 0 {
                 self.scroll_through = self.cursor;
+                self.scroll_height = self.viewport.height;
             }
             self.scroll = self.scroll.saturating_add(rows);
         }
@@ -2591,6 +2641,11 @@ impl App {
             }
             KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::ALT => {
                 self.navigate_turn(key.code == KeyCode::Down);
+            }
+            KeyCode::Char('t') if key.modifiers == KeyModifiers::ALT => {
+                if let Some(turn) = self.viewport.last_activity() {
+                    self.activity.toggle_turn(turn);
+                }
             }
             KeyCode::PageUp => self.scroll_transcript(false, 8),
             KeyCode::PageDown => self.scroll_transcript(true, 8),

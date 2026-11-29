@@ -17,7 +17,7 @@ use ratatui::{
     Frame,
 };
 use rexy_protocol::CommandState;
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt::Write as _};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -41,12 +41,37 @@ const INLINE_MENU_WIDTH: u16 = 92;
 const MENU_PADDING: u16 = 2;
 const INLINE_MENU_CHROME: u16 = 2;
 const DIALOG_CHROME: u16 = 3;
+const WORK_FRAMES: [char; 8] = ['⠋', '⠙', '⠸', '⠴', '⠦', '⠇', '⠏', '⠹'];
 
-pub(crate) fn draw(frame: &mut Frame, app: &App) {
+#[derive(Default)]
+pub(crate) struct Viewport {
+    pub(crate) height: Option<u16>,
+    activity: Vec<(Rect, i64)>,
+}
+
+impl Viewport {
+    pub(crate) fn last_activity(&self) -> Option<i64> {
+        self.activity.last().map(|(_, turn)| *turn)
+    }
+
+    pub(crate) fn activity_at(&self, column: u16, row: u16) -> Option<i64> {
+        let (_, turn) = self.activity.iter().find(|(area, _)| {
+            (area.x..area.right()).contains(&column) && (area.y..area.bottom()).contains(&row)
+        })?;
+        Some(*turn)
+    }
+}
+
+pub(crate) fn draw(frame: &mut Frame, app: &App) -> Viewport {
+    draw_at(frame, app, chrono::Utc::now().timestamp_millis())
+}
+
+fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
+    let mut viewport = Viewport::default();
     let outer = frame.area();
     if outer.width < 12 || outer.height < 6 {
         frame.render_widget(Paragraph::new("Enlarge terminal"), outer);
-        return;
+        return viewport;
     }
     let auxiliary =
         app.edits.visible || app.commands.visible || app.show_workspace || app.result.is_some();
@@ -71,11 +96,11 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else {
         editor_rows + 1 + 2 * u16::from(area.height >= 18)
     };
-    let activity = activity_status(app);
+    let activity = activity_status(app, now_ms);
     let available = area
         .height
         .saturating_sub(header_rows + composer_rows + status_rows);
-    let show_activity = composer_rows > 0 && !activity.is_empty();
+    let show_activity = composer_rows > 0 && !activity.label.is_empty();
     let activity_padding = u16::from(show_activity && available >= 6);
     let activity_rows =
         u16::from(show_activity || (composer_rows > 0 && area.height >= 18)) + 2 * activity_padding;
@@ -117,10 +142,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     } else if let Some(result) = &app.result {
         result_view(frame, result, body);
     } else {
-        match &app.ui.panel {
+        viewport = match &app.ui.panel {
             Some(panel) => panel_view(frame, app, panel, body),
             None => transcript_view(frame, app, body),
-        }
+        };
         render_activity(
             frame,
             &activity,
@@ -138,6 +163,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         }
     }
     draw_overlays(frame, app, status, scene, dialog_rows);
+    viewport
 }
 
 fn draw_overlays(frame: &mut Frame, app: &App, status: Rect, scene: Rect, dialog_rows: usize) {
@@ -200,18 +226,60 @@ fn draw_access_review(
     );
 }
 
-fn render_activity(frame: &mut Frame, label: &str, style: Style, area: Rect, padding: u16) {
+fn render_activity(
+    frame: &mut Frame,
+    status: &WorkStatus<'_>,
+    style: Style,
+    area: Rect,
+    padding: u16,
+) {
     let area = inset_row(area);
-    if label.is_empty() || area.is_empty() {
+    if status.label.is_empty() || area.is_empty() {
         return;
     }
-    let label = trim_menu_text(label, usize::from(area.width));
-    let row = Rect {
-        y: area.y + padding,
-        height: 1,
-        ..area
+    let width = usize::from(area.width);
+    let action = if status.label.width() + status.action.width() + 3 <= width {
+        status.action
+    } else {
+        status.shortcut
     };
-    frame.render_widget(Paragraph::new(label).style(style), row);
+    let show_action = !action.is_empty()
+        && width >= action.width() + 8
+        && !(status.shortcut.starts_with("Ctrl+") && width < 22);
+    let action_width = if show_action { action.width() + 3 } else { 0 };
+    let left_width = width - action_width;
+    let marker = status
+        .marker
+        .map(|mark| format!("{mark} "))
+        .unwrap_or_default();
+    let details = status.details();
+    let details = if marker.width() + details.width() + 10 <= left_width {
+        details
+    } else {
+        String::new()
+    };
+    let label = trim_menu_text(
+        &status.label,
+        left_width.saturating_sub(marker.width() + details.width()),
+    );
+    let mut row = Line::from(vec![
+        Span::styled(marker, style),
+        Span::styled(label, style),
+        Span::styled(details, muted()),
+    ]);
+    if show_action {
+        row.spans
+            .push(Span::raw(" ".repeat(width - row.width() - action.width())));
+        row.spans.push(Span::styled(action, muted()));
+    }
+    frame.render_widget(
+        Paragraph::new(row),
+        Rect {
+            y: area.y + padding,
+            height: 1,
+            ..area
+        },
+    );
 }
 
 fn modal_rows(app: &App, scene: Rect) -> usize {
@@ -806,9 +874,13 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
     menu.paint(frame, lines, &hint);
 }
 
-fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
+fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) -> Viewport {
+    let viewport;
     let panel_area = match panel.placement {
-        Placement::Replace => area,
+        Placement::Replace => {
+            viewport = Viewport::default();
+            area
+        }
         Placement::Top | Placement::Bottom if area.height >= 8 => {
             let height = u16::try_from(panel.lines.len() + 2)
                 .unwrap_or_default()
@@ -819,7 +891,7 @@ fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
                 y: area.y + if bottom { 0 } else { height },
                 ..area
             };
-            transcript_view(frame, app, rect);
+            viewport = transcript_view(frame, app, rect);
             Rect {
                 height,
                 y: if bottom { rect.bottom() } else { area.y },
@@ -834,17 +906,14 @@ fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
                 x: area.x + if right { 0 } else { width },
                 ..area
             };
-            transcript_view(frame, app, rect);
+            viewport = transcript_view(frame, app, rect);
             Rect {
                 width,
                 x: if right { rect.right() } else { area.x },
                 ..area
             }
         }
-        _ => {
-            transcript_view(frame, app, area);
-            return;
-        }
+        _ => return transcript_view(frame, app, area),
     };
     let title = single_line(&panel.title);
     let lines: Vec<_> = panel
@@ -859,6 +928,7 @@ fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
             .wrap(Wrap { trim: false }),
         panel_area,
     );
+    viewport
 }
 
 fn single_line(text: &str) -> String {
@@ -899,16 +969,25 @@ fn header_view(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
+fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
+    let mut viewport = Viewport {
+        height: Some(area.height),
+        ..Viewport::default()
+    };
     if area.is_empty() {
-        return;
+        return viewport;
     }
-    let available = transcript_blocks(app, area);
+    let height = if app.scroll == 0 && app.jump.is_none() {
+        area.height
+    } else {
+        app.scroll_height.unwrap_or(area.height)
+    };
+    let available = transcript_blocks(app, Rect { height, ..area });
     let blocks: Vec<_> = if app.jump.is_some() {
         available.collect()
     } else {
         // Layout starts at the newest end. Older blocks cannot change the visible rows.
-        let mut needed = app.scroll.saturating_add(usize::from(area.height) + 1);
+        let mut needed = app.scroll.saturating_add(usize::from(height) + 1);
         let mut tail = Vec::new();
         for (sequence, block) in available.rev() {
             needed = needed.saturating_sub(block.height() + 1);
@@ -922,14 +1001,14 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
     };
     if blocks.is_empty() {
         empty_transcript(frame, app, area);
-        return;
+        return viewport;
     }
     let total = blocks
         .iter()
         .map(|(_, block)| block.height() + 1)
         .sum::<usize>()
         .saturating_sub(1);
-    let bottom = total.saturating_sub(usize::from(area.height));
+    let bottom = total.saturating_sub(usize::from(height));
     let mut skip = if let Some(jump) = &app.jump {
         let start = blocks
             .iter()
@@ -955,15 +1034,14 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
                 .jump
                 .as_ref()
                 .is_some_and(|jump| jump.sequence == sequence);
-            block.draw(
-                frame,
-                Rect {
-                    height: shown,
-                    ..remaining
-                },
-                skip,
-                selected,
-            );
+            let visible = Rect {
+                height: shown,
+                ..remaining
+            };
+            if block.toggle_activity {
+                viewport.activity.push((inset_row(visible), sequence));
+            }
+            block.draw(frame, visible, skip, selected);
         }
         let used = shown.saturating_add(1).min(remaining.height);
         remaining.y += used;
@@ -973,6 +1051,7 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) {
             break;
         }
     }
+    viewport
 }
 
 fn empty_transcript(frame: &mut Frame, app: &App, area: Rect) {
@@ -1006,6 +1085,7 @@ struct TranscriptBlock {
     width: u16,
     padding: usize,
     user: Option<UserAlignment>,
+    toggle_activity: bool,
 }
 
 impl TranscriptBlock {
@@ -1034,11 +1114,37 @@ impl TranscriptBlock {
             width,
             padding,
             user,
+            toggle_activity: false,
         }
     }
 
     fn height(&self) -> usize {
         self.rows + self.padding * 2
+    }
+
+    fn message(
+        entry: &crate::app::Line,
+        area: Rect,
+        ui: &Ui,
+        tool_count: Option<usize>,
+        today: NaiveDate,
+    ) -> Self {
+        let mut lines = if let Some(markdown) = entry.markdown(ui.theme.markdown) {
+            let width = usize::from(transcript_width(entry.kind, area, ui.max_width));
+            markdown.lines(width)
+        } else if entry.kind == LineKind::Tool {
+            tool_rows(&entry.text)
+        } else {
+            text_rows(&entry.text)
+        };
+        if let Some(details) = message_details(entry.metadata, today, tool_count, ui.theme.metadata)
+        {
+            if entry.kind == LineKind::Assistant && !lines.is_empty() && area.height >= 6 {
+                lines.push(Line::default());
+            }
+            lines.push(details);
+        }
+        Self::new(lines, entry.kind, area, ui)
     }
 
     fn draw(self, frame: &mut Frame, area: Rect, skip: usize, selected: bool) {
@@ -1086,6 +1192,9 @@ fn message_details(
 ) -> Option<Line<'static>> {
     let mut parts = Vec::new();
     parts.extend(message_time(metadata, today));
+    if let Some(elapsed) = metadata.turn_elapsed_ms {
+        parts.push(format!("{} elapsed", elapsed_label(elapsed)));
+    }
     if let Some(generation) = metadata.generation {
         parts.push(format!("{} output tokens", generation.output_tokens));
         let speed = if let Some(duration) = generation.duration_ms.filter(|ms| *ms > 0) {
@@ -1132,7 +1241,7 @@ fn tool_rows(text: &str) -> Vec<Line<'static>> {
 
 enum TranscriptEntry<'a> {
     Message(&'a crate::app::Line),
-    Activity(Vec<Detail>),
+    Activity(Vec<Detail>, bool),
 }
 
 fn transcript_blocks(
@@ -1176,41 +1285,29 @@ fn transcript_blocks(
         }
         let lines = app.activity.transcript(turn);
         if !lines.is_empty() {
-            messages.push((turn.anchor, turn.id, TranscriptEntry::Activity(lines)));
+            messages.push((
+                turn.anchor,
+                turn.id,
+                TranscriptEntry::Activity(lines, app.activity.can_toggle(turn)),
+            ));
         }
     }
     // Keep the activity after all user messages delivered for this reply.
     messages.sort_by_key(|(anchor, sequence, _)| (*anchor, (*sequence).max(*anchor)));
     let blocks = messages.into_iter().map(move |(_, sequence, item)| {
-        let (kind, lines) = match item {
+        let block = match item {
             TranscriptEntry::Message(entry) => {
-                let mut lines = if let Some(markdown) = entry.markdown(app.ui.theme.markdown) {
-                    markdown.lines(width)
-                } else if matches!(entry.kind, LineKind::Tool) {
-                    tool_rows(&entry.text)
-                } else {
-                    text_rows(&entry.text)
-                };
                 let tool_count = tool_counts.get(&sequence).copied();
-                if let Some(details) =
-                    message_details(entry.metadata, today, tool_count, app.ui.theme.metadata)
-                {
-                    if matches!(entry.kind, LineKind::Assistant)
-                        && !lines.is_empty()
-                        && area.height >= 6
-                    {
-                        lines.push(Line::default());
-                    }
-                    lines.push(details);
-                }
-                (entry.kind, lines)
+                TranscriptBlock::message(entry, area, &app.ui, tool_count, today)
             }
-            TranscriptEntry::Activity(details) => (
-                LineKind::Tool,
-                activity_rows(details, &app.ui.theme.activity),
-            ),
+            TranscriptEntry::Activity(details, toggle) => {
+                let lines = activity_rows(details, &app.ui.theme.activity);
+                let mut block = TranscriptBlock::new(lines, LineKind::Tool, area, &app.ui);
+                block.toggle_activity = toggle;
+                block
+            }
         };
-        (sequence, TranscriptBlock::new(lines, kind, area, &app.ui))
+        (sequence, block)
     });
     let draft = app
         .draft
@@ -1613,16 +1710,34 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         "F2 Review command"
     } else if app.edits.pending() {
         "F3 Review edit"
-    } else if matches!(app.phase, Phase::Paused | Phase::Stopped(_)) {
+    } else if area.width < 22 && matches!(app.phase, Phase::Running | Phase::Queued) {
+        "Ctrl+C Pause"
+    } else if area.width < 22 && app.phase == Phase::Paused {
+        "Ctrl+R Resume"
+    } else if matches!(app.phase, Phase::Running | Phase::Pausing | Phase::Paused) {
+        "Ctrl+P Commands"
+    } else if matches!(app.phase, Phase::Stopped(_)) {
         "Ctrl+R Resume  Ctrl+P Commands"
-    } else if matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing) {
-        "Ctrl+C Pause  Ctrl+P Commands"
     } else if area.width < 58 {
         "Ctrl+P Menu  Ctrl+S Sessions  Ctrl+L Model"
     } else {
         "Ctrl+P Commands  Ctrl+S Sessions  Ctrl+L Model"
     };
-    frame.render_widget(Paragraph::new(shortcuts).style(muted()), hints);
+    let hint = app.latest_hint();
+    let width = usize::from(hints.width);
+    let hints_text = if let Some(latest) = hint {
+        if shortcuts.width() + latest.width() + 3 <= width {
+            let spaces = " ".repeat(width - shortcuts.width() - latest.width());
+            format!("{shortcuts}{spaces}{latest}").into()
+        } else if latest.width() <= width {
+            Cow::Borrowed(latest)
+        } else {
+            Cow::Borrowed("Ctrl+End Latest")
+        }
+    } else {
+        Cow::Borrowed(shortcuts)
+    };
+    frame.render_widget(Paragraph::new(hints_text).style(muted()), hints);
     if let Some((text, style)) = feedback(app) {
         frame.render_widget(
             Paragraph::new(clean(text.lines().next().unwrap_or_default())).style(style),
@@ -1779,33 +1894,100 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     frame.render_widget(Paragraph::new(left), area);
 }
 
-fn activity_status(app: &App) -> Cow<'_, str> {
-    let work = current_work(app);
-    let waiting = app.conversation.as_ref().map_or(0, |view| view.waiting);
-    if waiting == 0 {
-        work
-    } else if work.is_empty() {
-        Cow::Owned(format!("{waiting} queued"))
-    } else {
-        Cow::Owned(format!("{waiting} queued · {work}"))
+#[derive(Default)]
+struct WorkStatus<'a> {
+    label: Cow<'a, str>,
+    marker: Option<char>,
+    elapsed_ms: Option<u64>,
+    paused: bool,
+    queued: usize,
+    shortcut: &'static str,
+    action: &'static str,
+}
+
+impl WorkStatus<'_> {
+    fn details(&self) -> String {
+        let mut details = String::new();
+        if let Some(elapsed) = self.elapsed_ms {
+            let duration = elapsed_label(elapsed);
+            details = if self.paused {
+                format!(" after {duration}")
+            } else {
+                format!(" · {duration}")
+            };
+        }
+        if self.queued != 0 {
+            let _ = write!(details, " · {} queued", self.queued);
+        }
+        details
     }
 }
 
-fn current_work(app: &App) -> Cow<'_, str> {
+fn elapsed_label(ms: u64) -> String {
+    let seconds = ms / 1000;
+    match seconds {
+        0 => "<1s".into(),
+        1..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
+    let (label, shortcut, action) = current_work(app);
+    let queued = app.conversation.as_ref().map_or(0, |view| view.waiting);
+    if label.is_empty() && queued != 0 {
+        return WorkStatus {
+            label: format!("{queued} queued").into(),
+            ..WorkStatus::default()
+        };
+    }
+    let running = matches!(app.phase, Phase::Running)
+        && app.access.is_none()
+        && !app.replaying
+        && !app.sending_prompt()
+        && app.submission != crate::app::Submission::Acknowledged;
+    let paused = shortcut == "Ctrl+R" && app.phase == Phase::Paused;
+    let elapsed_ms = if running {
+        app.activity
+            .started_at_ms
+            .and_then(|start| now_ms.checked_sub(start))
+            .and_then(|elapsed| u64::try_from(elapsed).ok())
+    } else if paused {
+        app.activity.paused_elapsed_ms
+    } else {
+        None
+    };
+    let marker = running.then(|| {
+        let step = (now_ms / 120).rem_euclid(8);
+        WORK_FRAMES[usize::try_from(step).unwrap_or_default()]
+    });
+    WorkStatus {
+        label,
+        marker,
+        elapsed_ms,
+        paused,
+        queued,
+        shortcut,
+        action,
+    }
+}
+
+fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static str) {
     if app.access.is_some() {
-        return "Outside access requested · F7 Review".into();
+        return ("Outside access requested".into(), "F7", "F7 Review");
     }
     if app.sending_prompt() {
-        return "Sending prompt…".into();
+        return ("Sending prompt…".into(), "", "");
     }
     if app.submission == crate::app::Submission::Acknowledged {
-        return "Prompt queued".into();
+        return ("Prompt queued".into(), "", "");
     }
     if app.replaying {
-        return "Restoring history…".into();
+        return ("Restoring history…".into(), "", "");
     }
     match app.phase {
-        Phase::Ready if app.edits.applying() => "Applying edit".into(),
+        Phase::Ready if app.edits.applying() => ("Applying edit".into(), "", ""),
         Phase::Ready
             if app
                 .commands
@@ -1813,18 +1995,24 @@ fn current_work(app: &App) -> Cow<'_, str> {
                 .iter()
                 .any(|command| command.state == CommandState::Running) =>
         {
-            "Running approved command".into()
+            ("Running approved command".into(), "F2", "F2 View command")
         }
-        Phase::Ready if app.edits.pending() => "Edit staged · Press F3 to review and apply".into(),
+        Phase::Ready if app.edits.pending() => ("Edit staged".into(), "F3", "F3 Review edit"),
         Phase::Ready if app.improvement_suggestion.is_some() => {
-            "Improvement suggested · F6 Review".into()
+            ("Improvement suggested".into(), "F6", "F6 Review")
         }
-        Phase::Ready => "".into(),
-        Phase::Running => app.activity.work_label().map_or_else(
-            || app.phase.label().into(),
-            |label| single_line(&label).into(),
-        ),
-        _ => app.phase.label().into(),
+        Phase::Ready => ("".into(), "", ""),
+        Phase::Running => {
+            let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
+            let label = app
+                .activity
+                .work_label(provider)
+                .map_or_else(|| "Working".into(), |label| single_line(&label).into());
+            (label, "Ctrl+C", "Ctrl+C Pause")
+        }
+        Phase::Queued => ("Queued".into(), "Ctrl+C", "Ctrl+C Pause"),
+        Phase::Paused => ("Paused".into(), "Ctrl+R", "Ctrl+R Resume"),
+        _ => (app.phase.label().into(), "", ""),
     }
 }
 
@@ -1886,8 +2074,14 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     fn screen(app: &App, width: u16, height: u16) -> io::Result<String> {
+        screen_at(app, width, height, chrono::Utc::now().timestamp_millis())
+    }
+
+    fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
-        terminal.draw(|frame| draw(frame, app))?;
+        terminal.draw(|frame| {
+            draw_at(frame, app, now_ms);
+        })?;
         let buffer = terminal.backend().buffer();
         Ok(buffer
             .content
@@ -1899,6 +2093,60 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n"))
+    }
+
+    #[test]
+    fn work_row_uses_one_timer_and_stops_animating_during_pause() -> io::Result<()> {
+        use rexy_protocol::{ActivityPage, WorkStep};
+
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Running;
+        let mut phase = |step, now_ms| {
+            app.activity.ingest(
+                ActivityPage {
+                    work: Some(step),
+                    work_started_at_ms: Some(1000),
+                    records: Vec::new(),
+                    tool_calls: Vec::new(),
+                },
+                0,
+                0,
+            );
+            screen_at(&app, 76, 22, now_ms)
+        };
+        let waiting = phase(WorkStep::WaitingForModel, 3200)?;
+        let streaming = phase(WorkStep::WritingReply, 5320)?;
+        let row = |display: &str, label: &str| {
+            display
+                .lines()
+                .find(|line| line.contains(label))
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        let waiting_row = row(&waiting, "Waiting for model");
+        let reply_row = row(&streaming, "Writing reply");
+        assert!(
+            waiting_row.contains("Waiting for model · 2s") && waiting_row.ends_with("Ctrl+C Pause"),
+            "{waiting}"
+        );
+        assert!(
+            reply_row.contains("Writing reply · 4s") && reply_row.ends_with("Ctrl+C Pause"),
+            "{streaming}"
+        );
+        assert_ne!(waiting_row.chars().next(), reply_row.chars().next());
+
+        app.phase = Phase::Paused;
+        app.activity.paused_elapsed_ms = Some(4500);
+        let paused = screen_at(&app, 76, 22, 20000)?;
+        assert_eq!(paused, screen_at(&app, 76, 22, 30000)?);
+        let paused_row = row(&paused, "Paused after 4s");
+        assert!(
+            paused_row.starts_with("Paused after 4s") && paused_row.ends_with("Ctrl+R Resume"),
+            "{paused}"
+        );
+        assert!(!paused.contains("Ctrl+C Pause"), "{paused}");
+        Ok(())
     }
 
     use std::io;
@@ -1933,6 +2181,7 @@ mod tests {
                     output_tokens: 15,
                     duration_ms: Some(500),
                 }),
+                ..MessageMetadata::default()
             },
         ));
         app.activity
@@ -1947,7 +2196,9 @@ mod tests {
         ));
 
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
-        terminal.draw(|frame| draw(frame, &app))?;
+        terminal.draw(|frame| {
+            draw(frame, &app);
+        })?;
         let buffer = terminal.backend().buffer();
         for (label, color) in [
             ("Saved heading", Color::Rgb(202, 135, 240)),
@@ -2027,7 +2278,9 @@ mod tests {
         );
 
         let mut terminal = Terminal::new(TestBackend::new(212, 64))?;
-        terminal.draw(|frame| draw(frame, &app))?;
+        terminal.draw(|frame| {
+            draw(frame, &app);
+        })?;
         let buffer = terminal.backend().buffer();
         let rows: Vec<_> = buffer
             .content
@@ -2084,7 +2337,9 @@ mod tests {
                 let mut search = crate::history::Search::new(14, 14);
                 search.insert(query);
                 app.search = Some(search);
-                terminal.draw(|frame| draw(frame, &app))?;
+                terminal.draw(|frame| {
+                    draw(frame, &app);
+                })?;
                 let cursor = terminal.get_cursor_position()?;
                 let bounds: Vec<_> = terminal
                     .backend()
@@ -2445,6 +2700,7 @@ mod tests {
         app.activity.ingest(
             ActivityPage {
                 work: Some(WorkStep::WaitingForModel),
+                work_started_at_ms: None,
                 records,
                 tool_calls: Vec::new(),
             },
@@ -2529,12 +2785,16 @@ mod tests {
                 {"sequence": 2, "kind": "started"}
             ],
             "activity": {
-                "work": {"step": "tool", "name": "workspace.read"}, "records": [],
+                "work": {"step": "tool", "name": "workspace.read", "id": "a"}, "records": [],
                 "tool_calls": [{"sequence": 3, "turn": 1, "id": "a", "name": "workspace.read", "label": "Read notes.txt"}]
             }
         });
         page(&mut app, 0, first.clone())?;
-        assert!(screen(&app, 100, 24)?.contains("Read notes.txt · Result pending"));
+        let dispatch = screen(&app, 100, 24)?;
+        assert!(dispatch.contains("Read notes.txt · Result pending"));
+        assert!(dispatch
+            .lines()
+            .any(|row| row.contains("Read notes.txt") && row.contains("Ctrl+C Pause")));
 
         let second = json!({
             "through": 7, "more": false, "paused": false, "commands": [], "edits": [],
@@ -2563,7 +2823,7 @@ mod tests {
         let reply = json!({
             "through": 9, "more": false, "paused": false, "commands": [], "edits": [],
             "events": [
-                {"sequence": 8, "at_ms": 1_712_329_620_000_i64, "kind": "assistant", "text": "I found the marker.", "generation": {"output_tokens": 75, "duration_ms": 2500}},
+                {"sequence": 8, "at_ms": 1_712_329_620_000_i64, "kind": "assistant", "text": "I found the marker.", "turn_elapsed_ms": 8300, "generation": {"output_tokens": 75, "duration_ms": 2500}},
                 {"sequence": 9, "kind": "ended"}
             ],
             "activity": {"work": null, "records": []},
@@ -2572,7 +2832,7 @@ mod tests {
         page(&mut app, 7, reply.clone())?;
         let collapsed = screen(&app, 100, 24)?;
         assert!(
-            collapsed.contains("1 file read · 1 search · 1 failed · Ctrl+T for details"),
+            collapsed.contains("1 file read · 1 search · 1 failed · Alt+T Toggle"),
             "{collapsed}"
         );
         assert!(!collapsed.contains("Path unavailable"), "{collapsed}");
@@ -2581,7 +2841,9 @@ mod tests {
             .lines()
             .find(|line| line.contains("75 output tokens"));
         assert!(
-            footer.is_some_and(|line| line.contains("30.0") && line.contains("2 tool calls")),
+            footer.is_some_and(|line| line.contains("8s elapsed")
+                && line.contains("30.0")
+                && line.contains("2 tool calls")),
             "{collapsed}"
         );
 
@@ -2593,7 +2855,40 @@ mod tests {
         page(&mut reopened, 7, reply)?;
         assert_eq!(screen(&reopened, 100, 24)?, collapsed);
 
+        toggle_transcript_activity(&mut app, &connection)?;
         inspect_tool_output(&mut app, &connection, &calls)
+    }
+
+    fn toggle_transcript_activity(
+        app: &mut App,
+        connection: &crate::connection::Connection,
+    ) -> io::Result<()> {
+        use crate::app::Input;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 24))?;
+        let mut viewport = Viewport::default();
+        terminal.draw(|frame| viewport = draw(frame, app))?;
+        let (area, _) = *viewport
+            .activity
+            .last()
+            .ok_or_else(|| io::Error::other("tool group missing"))?;
+        app.viewport = viewport;
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::ALT)),
+            connection,
+        )?;
+        assert!(screen(app, 100, 24)?.contains("Failed: Path unavailable"));
+        terminal.draw(|frame| app.viewport = draw(frame, app))?;
+        let (expanded, _) = *app
+            .viewport
+            .activity
+            .last()
+            .ok_or_else(|| io::Error::other("expanded group missing"))?;
+        assert_eq!(area.x, expanded.x);
+        app.click_activity(expanded.x, expanded.y);
+        assert!(!screen(app, 100, 24)?.contains("Path unavailable"));
+        Ok(())
     }
 
     fn inspect_tool_output(
@@ -2771,11 +3066,38 @@ mod tests {
         assert!(latest.contains("Saved reply 100"), "{latest}");
         assert!(!latest.contains("Saved reply 050"), "{latest}");
 
+        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        terminal.draw(|frame| app.viewport = draw(frame, &app))?;
+        app.scroll_height = app.viewport.height;
         app.scroll_through = 100;
         app.scroll = 100;
         let previous = screen(&app, 80, 24)?;
         assert!(previous.contains("Saved reply 050"), "{previous}");
         assert!(!previous.contains("Saved reply 100"), "{previous}");
+
+        app.phase = Phase::Running;
+        app.transcript.push(TranscriptLine::message(
+            101,
+            101,
+            LineKind::Assistant,
+            "New saved reply".into(),
+            MessageMetadata::default(),
+        ));
+        let updated = screen(&app, 80, 24)?;
+        let first_visible_reply = |display: &str| {
+            display.lines().enumerate().find_map(|(index, row)| {
+                row.trim()
+                    .starts_with("Saved reply")
+                    .then(|| (index, row.to_owned()))
+            })
+        };
+        assert_eq!(
+            first_visible_reply(&previous),
+            first_visible_reply(&updated),
+            "{updated}"
+        );
+        assert!(updated.contains("New reply · Ctrl+End Latest"), "{updated}");
+        assert!(!updated.contains("New saved reply"), "{updated}");
         Ok(())
     }
 
@@ -2795,6 +3117,7 @@ mod tests {
                 output_tokens: 75,
                 duration_ms: Some(2500),
             }),
+            ..MessageMetadata::default()
         };
         app.transcript.push(TranscriptLine::message(
             1,
@@ -2852,6 +3175,7 @@ mod tests {
                         output_tokens: 150,
                         duration_ms,
                     }),
+                    ..MessageMetadata::default()
                 },
                 today,
                 None,
@@ -2918,7 +3242,7 @@ mod tests {
                 .ok_or_else(|| io::Error::other("missing composer surface"))?;
             assert!(start >= 4, "{display}");
             assert!(rows[start - 1].trim().is_empty(), "{display}");
-            assert_eq!(rows[start - 2].trim(), "Working", "{display}");
+            assert!(rows[start - 2].contains("Working"), "{display}");
             assert!(rows[start - 3].trim().is_empty(), "{display}");
             assert!(
                 rows[start.saturating_sub(5)..start - 3]
@@ -3091,7 +3415,13 @@ mod tests {
             state: rexy_protocol::EditState::Pending,
             detail: None,
         }]);
-        assert!(screen(&app, 64, 16)?.contains("Edit staged · Press F3 to review and apply"));
+        let display = screen(&app, 64, 16)?;
+        assert!(
+            display
+                .lines()
+                .any(|line| line.contains("Edit staged") && line.contains("F3 Review edit")),
+            "{display}"
+        );
         app.edits.open();
         app.edits.key(crossterm::event::KeyCode::Enter);
         assert!(!screen(&app, 44, 15)?.contains("A Apply"));

@@ -416,11 +416,13 @@ fn interact(
             next_refresh = Instant::now() + Duration::from_millis(200);
         }
         if Instant::now() >= next_draw {
+            let mut viewport = view::Viewport::default();
             terminal.draw(|frame| {
                 let area = frame.area();
                 app.update_ui(area.width, area.height);
-                view::draw(frame, app);
+                viewport = view::draw(frame, app);
             })?;
+            app.viewport = viewport;
             next_draw = Instant::now() + Duration::from_millis(40);
         }
         let wait = if app.sending_prompt()
@@ -466,6 +468,9 @@ fn terminal_input(event: Event, app: &mut App, connection: &mut Connection) -> i
             match mouse.kind {
                 MouseEventKind::ScrollUp => app.scroll_wheel(false),
                 MouseEventKind::ScrollDown => app.scroll_wheel(true),
+                MouseEventKind::Down(event::MouseButton::Left) => {
+                    app.click_activity(mouse.column, mouse.row);
+                }
                 _ => {}
             }
             Ok(false)
