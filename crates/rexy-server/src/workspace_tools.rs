@@ -1,4 +1,4 @@
-use crate::workspace::{self, Page, Workspace};
+use crate::workspace::{self, Page, ReadPage, ReadPosition, ReadRange, Workspace};
 use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -64,7 +64,7 @@ impl TurnTool for Adapter {
         match self.kind {
             Kind::List => "List files and subdirectories in one workspace directory.",
             Kind::Read => {
-                "Read a UTF-8 workspace file. For a user reference such as @src/main.rs or @\"path with spaces\", pass the relative path without @ or quotes. Returns paths, line numbers, and text."
+                "Read a UTF-8 workspace file using a relative path without @ or quotes. Continue a partial result with the returned next.first, next.offset, and revision. Offset is a UTF-8 byte position within the first line."
             }
             Kind::Search => {
                 "Search UTF-8 files in a workspace directory for a literal, case-sensitive string."
@@ -83,7 +83,9 @@ impl TurnTool for Adapter {
                 "properties":{
                     "path":{"type":"string","description":"Workspace-relative file path."},
                     "first":{"type":"integer","minimum":1,"default":1},
-                    "count":{"type":"integer","minimum":1,"maximum":40,"default":12}
+                    "count":{"type":"integer","minimum":1,"maximum":40,"default":12},
+                    "offset":{"type":"integer","minimum":0,"default":0},
+                    "revision":{"type":"string","description":"Revision returned by the previous page."}
                 },
                 "required":["path"],"additionalProperties":false,
             }),
@@ -117,10 +119,9 @@ impl TurnTool for Adapter {
         };
         let result = match arguments {
             Arguments::List { path } => self.workspace.list(&path, &stop).and_then(fit),
-            Arguments::Read { path, first, count } => self
-                .workspace
-                .read(&path, first, count, &stop)
-                .and_then(fit),
+            Arguments::Read { path, range } => {
+                self.workspace.read(&path, &range, &stop).and_then(fit_read)
+            }
             Arguments::Search { path, query } => {
                 self.workspace.search(&path, &query, &stop).and_then(fit)
             }
@@ -156,8 +157,14 @@ impl Kind {
                 }
                 Ok(Arguments::Read {
                     path: input.path,
-                    first: input.first,
-                    count: input.count,
+                    range: ReadRange {
+                        start: ReadPosition {
+                            first: input.first,
+                            offset: input.offset,
+                        },
+                        count: input.count,
+                        revision: input.revision,
+                    },
                 })
             }
             Self::Search => {
@@ -199,6 +206,9 @@ struct Read {
     first: usize,
     #[serde(default = "read_count")]
     count: usize,
+    #[serde(default)]
+    offset: usize,
+    revision: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -216,18 +226,28 @@ fn read_count() -> usize {
 }
 
 enum Arguments {
-    List {
-        path: String,
-    },
-    Read {
-        path: String,
-        first: usize,
-        count: usize,
-    },
-    Search {
-        path: String,
-        query: String,
-    },
+    List { path: String },
+    Read { path: String, range: ReadRange },
+    Search { path: String, query: String },
+}
+
+fn fit_read(mut page: ReadPage) -> Result<Value, workspace::Error> {
+    loop {
+        let bytes = serde_json::to_vec(&page).map_err(|_| workspace::Error::Unavailable)?;
+        if bytes.len() <= OUTPUT_BYTES {
+            return serde_json::from_slice(&bytes).map_err(|_| workspace::Error::Unavailable);
+        }
+        // A single fragment always fits. Stop if the page cannot advance.
+        if page.items.len() <= 1 {
+            return Err(workspace::Error::Unavailable);
+        }
+        let omitted = page.items.pop().ok_or(workspace::Error::Unavailable)?;
+        page.next = Some(ReadPosition {
+            first: omitted.line,
+            offset: 0,
+        });
+        page.truncated = true;
+    }
 }
 
 fn fit<T: Serialize>(mut page: Page<T>) -> Result<Value, workspace::Error> {
@@ -238,5 +258,83 @@ fn fit<T: Serialize>(mut page: Page<T>) -> Result<Value, workspace::Error> {
         }
         page.items.pop();
         page.truncated = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_cursor_recovers_utf8_and_resumes_after_the_output_cap(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("notes.txt");
+        let long = format!("{}é{}", "a".repeat(319), "b".repeat(500));
+        let quoted_line = "\"".repeat(200) + "\n";
+        let source = format!("{long}\n{}", quoted_line.repeat(20));
+        std::fs::write(&path, &source)?;
+        let adapter = Workspace::open(root.path())?;
+        let mut position = ReadPosition {
+            first: 1,
+            offset: 0,
+        };
+        let mut expected_revision = None;
+        let mut lines = std::collections::BTreeMap::<usize, String>::new();
+        for _ in 0..16 {
+            let page = adapter
+                .read(
+                    "notes.txt",
+                    &ReadRange {
+                        start: position,
+                        count: 40,
+                        revision: expected_revision.clone(),
+                    },
+                    &|| false,
+                )
+                .and_then(fit_read)
+                .map_err(workspace::Error::code)?;
+            for item in page["items"].as_array().ok_or("missing lines")? {
+                let line = usize::try_from(item["line"].as_u64().ok_or("missing line")?)?;
+                lines
+                    .entry(line)
+                    .or_default()
+                    .push_str(item["text"].as_str().ok_or("missing text")?);
+            }
+            if page["next"].is_null() {
+                break;
+            }
+            position = ReadPosition {
+                first: usize::try_from(page["next"]["first"].as_u64().ok_or("missing first")?)?,
+                offset: usize::try_from(page["next"]["offset"].as_u64().ok_or("missing offset")?)?,
+            };
+            if expected_revision.is_none() {
+                assert_eq!(position.offset, 319);
+            }
+            expected_revision = Some(
+                page["revision"]
+                    .as_str()
+                    .ok_or("missing revision")?
+                    .to_owned(),
+            );
+        }
+        assert_eq!(
+            lines.values().map(String::as_str).collect::<Vec<_>>(),
+            source.lines().collect::<Vec<_>>()
+        );
+        std::fs::write(&path, "replacement")?;
+        assert!(matches!(
+            adapter.read(
+                "notes.txt",
+                &ReadRange {
+                    start: position,
+                    count: 1,
+                    revision: expected_revision
+                },
+                &|| false
+            ),
+            Err(workspace::Error::ReadChanged)
+        ));
+        Ok(())
     }
 }

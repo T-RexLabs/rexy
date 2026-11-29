@@ -276,6 +276,7 @@ fn tool_label(name: &str, outcome: ToolOutcome) -> String {
         "workspace.command" => "Requested command approval",
         "workspace.edit" => "Proposed workspace edit",
         "workspace.command_result" => "Read command outcome",
+        "session.tool_result" => "Retrieved saved tool result",
         _ => name,
     };
     match outcome {

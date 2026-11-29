@@ -14,7 +14,7 @@ pub struct TurnContext<'a> {
     pub actor: &'a str,
     /// Worker deadline in Unix milliseconds.
     pub deadline_ms: i64,
-    store: &'a Store,
+    pub(super) store: &'a Store,
 }
 
 impl TurnContext<'_> {

@@ -40,6 +40,8 @@ pub(crate) enum Error {
     FileTooLarge,
     NotText,
     Interrupted,
+    InvalidReadOffset,
+    ReadChanged,
 }
 
 impl Error {
@@ -50,6 +52,8 @@ impl Error {
             Self::FileTooLarge => "workspace_file_too_large",
             Self::NotText => "workspace_file_not_text",
             Self::Interrupted => "workspace_read_interrupted",
+            Self::InvalidReadOffset => "invalid_workspace_read_offset",
+            Self::ReadChanged => "workspace_read_changed",
         }
     }
 }
@@ -58,6 +62,26 @@ impl Error {
 pub(crate) struct Page<T> {
     pub(crate) items: Vec<T>,
     pub(crate) truncated: bool,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct ReadPosition {
+    pub(crate) first: usize,
+    pub(crate) offset: usize,
+}
+
+pub(crate) struct ReadRange {
+    pub(crate) start: ReadPosition,
+    pub(crate) count: usize,
+    pub(crate) revision: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ReadPage {
+    pub(crate) items: Vec<Excerpt>,
+    pub(crate) truncated: bool,
+    pub(crate) next: Option<ReadPosition>,
+    pub(crate) revision: String,
 }
 
 #[derive(Serialize)]
@@ -148,31 +172,70 @@ impl Workspace {
     pub(crate) fn read(
         &self,
         path: &str,
-        first: usize,
-        count: usize,
+        range: &ReadRange,
         stop: &impl Fn() -> bool,
-    ) -> Result<Page<Excerpt>, Error> {
+    ) -> Result<ReadPage, Error> {
+        use sha2::{Digest, Sha256};
+
         let (parent, name) = split_file(path)?;
         let directory = self.directory(parent, stop)?;
         require_visible_name(&directory, name, stop)?;
         let text = read_text(&directory, name, stop)?;
+        let revision = format!("{:x}", Sha256::digest(text.as_bytes()));
+        if range
+            .revision
+            .as_ref()
+            .is_some_and(|expected| expected != &revision)
+        {
+            return Err(Error::ReadChanged);
+        }
+        let ReadPosition { first, offset } = range.start;
         let mut lines = text.lines().enumerate().skip(first.saturating_sub(1));
         let mut items = Vec::new();
-        let mut truncated = false;
-        for (number, line) in lines.by_ref().take(count.min(MAX_READ_LINES)) {
+        for (number, line) in lines.by_ref().take(range.count.min(MAX_READ_LINES)) {
             if stop() {
                 return Err(Error::Interrupted);
             }
-            let (text, clipped) = excerpt(line, 0);
-            truncated |= clipped;
+            let line_number = number + 1;
+            let start = if line_number == first { offset } else { 0 };
+            if !line.is_char_boundary(start) {
+                return Err(Error::InvalidReadOffset);
+            }
+            let mut end = (start + MAX_LINE_BYTES).min(line.len());
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
             items.push(Excerpt {
                 path: path.into(),
-                line: number + 1,
-                text,
+                line: line_number,
+                text: line[start..end].to_owned(),
             });
+            if end < line.len() {
+                let next = Some(ReadPosition {
+                    first: line_number,
+                    offset: end,
+                });
+                return Ok(ReadPage {
+                    items,
+                    truncated: true,
+                    next,
+                    revision,
+                });
+            }
         }
-        truncated |= lines.next().is_some();
-        Ok(Page { items, truncated })
+        if offset != 0 && items.is_empty() {
+            return Err(Error::InvalidReadOffset);
+        }
+        let next = lines.next().map(|(number, _)| ReadPosition {
+            first: number + 1,
+            offset: 0,
+        });
+        Ok(ReadPage {
+            items,
+            truncated: next.is_some(),
+            next,
+            revision,
+        })
     }
 
     pub(crate) fn search(
@@ -552,7 +615,18 @@ mod tests {
         let workspace = Workspace::open(&project)?;
         for alias in ["shared/file", "download.txt", "copy.txt"] {
             assert!(matches!(
-                workspace.read(alias, 1, 1, &|| false),
+                workspace.read(
+                    alias,
+                    &ReadRange {
+                        start: ReadPosition {
+                            first: 1,
+                            offset: 0
+                        },
+                        count: 1,
+                        revision: None,
+                    },
+                    &|| false
+                ),
                 Err(Error::Unavailable)
             ));
         }

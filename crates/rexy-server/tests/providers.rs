@@ -353,12 +353,20 @@ fn wait_for_reply(
     call: &mut impl FnMut(&str, Value) -> Result<Value, Failure>,
     expected: &str,
 ) -> Result<Value, Failure> {
+    wait_for_session_message(call, "shared", expected)
+}
+
+fn wait_for_session_message(
+    call: &mut impl FnMut(&str, Value) -> Result<Value, Failure>,
+    session: &str,
+    expected: &str,
+) -> Result<Value, Failure> {
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut cursor = 0;
     loop {
         let page = call(
             "session.events",
-            json!({"session": "shared", "after": cursor}),
+            json!({"session": session, "after": cursor}),
         )?;
         let matched = page["events"].as_array().is_some_and(|events| {
             events.iter().any(|event| {
@@ -861,14 +869,15 @@ fn tool_budget_handles_large_batches_and_resumes_from_an_explicit_limit() -> Res
 }
 
 #[test]
-fn a_short_followup_keeps_the_plan_and_stages_the_requested_edit() -> Result<(), Failure> {
+fn a_short_followup_reuses_saved_findings_to_stage_an_edit() -> Result<(), Failure> {
     const REQUEST: &str = "Inspect the notes and plan a change to draft.txt.";
-    const PLAN: &str = "Replace the entire contents of draft.txt with reviewed plan.";
+    const PLAN: &str = "Replace draft.txt with the heading from initial.txt.";
     const FOLLOWUP: &str = "Make the changes and let me review them.";
     const REPLY: &str = "The edit is ready for review.";
     let root = tempfile::tempdir()?;
     let draft = root.path().join("draft.txt");
     fs::write(&draft, "original\n")?;
+    fs::write(root.path().join("initial.txt"), "Reviewed heading 969\n")?;
     fs::write(root.path().join("notes.txt"), "fixture note ".repeat(150))?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
@@ -880,45 +889,43 @@ fn a_short_followup_keeps_the_plan_and_stages_the_requested_edit() -> Result<(),
     let fixture = thread::spawn(move || -> Result<(), Failure> {
         let read = json!({"name":"workspace.read","arguments":{"path":"notes.txt"}});
         let (connection, _, _) = read_provider_request(&listener)?;
-        let inspect = json!({"finish":"turn_tools","calls":vec![read.clone(); 36]});
+        let mut calls = vec![json!({"name":"workspace.read","arguments":{"path":"initial.txt"}})];
+        calls.extend(vec![read; 35]);
+        let inspect = json!({"finish":"turn_tools","calls":calls});
         write_openai_stream(connection, "openai-fixture", &inspect.to_string())?;
         let (connection, _, _) = read_provider_request(&listener)?;
         let plan = json!({"finish":"reply","text":PLAN});
         write_openai_stream(connection, "openai-fixture", &plan.to_string())?;
 
-        for inspect_again in [true, false] {
-            let (connection, _, body) = read_provider_request(&listener)?;
-            let projection: Value = serde_json::from_str(
-                body["messages"][1]["content"]
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        let texts = projection["messages"]
+            .as_array()
+            .ok_or("missing messages")?;
+        assert!([REQUEST, PLAN, FOLLOWUP]
+            .iter()
+            .all(|&expected| texts.iter().any(|item| {
+                item["text"]
                     .as_str()
-                    .ok_or("Missing projected context")?,
-            )?;
-            let messages = projection["messages"]
-                .as_array()
-                .ok_or("Missing messages")?;
-            let contains = |expected: &str| {
-                messages.iter().any(|item| {
-                    item["text"]
-                        .as_str()
-                        .is_some_and(|text| text.contains(expected))
-                })
-            };
-            if ![REQUEST, PLAN, FOLLOWUP].into_iter().all(contains) {
-                let missing =
-                    json!({"finish":"reply","text":"The earlier request or plan is missing."});
-                write_openai_stream(connection, "openai-fixture", &missing.to_string())?;
-                return Ok(());
-            }
-            let calls = if inspect_again {
-                vec![read.clone(); 12]
-            } else {
-                vec![
-                    json!({"name":"workspace.edit","arguments":{"path":"draft.txt","content":"reviewed plan\n"}}),
-                ]
-            };
-            let content = json!({"finish":"turn_tools","calls":calls});
-            write_openai_stream(connection, "openai-fixture", &content.to_string())?;
-        }
+                    .is_some_and(|text| text.contains(expected))
+            })));
+        assert!(!projection.to_string().contains("Reviewed heading 969"));
+        let reference = history_reference(&projection, "initial.txt")?;
+        let retrieval = json!({"finish":"turn_tools","calls":[
+            {"name":"session.tool_result","arguments":{"sequence":reference}}
+        ]});
+        write_openai_stream(connection, "openai-fixture", &retrieval.to_string())?;
+
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        let result = saved_result(&projection, reference)?;
+        let heading = result["items"][0]["text"]
+            .as_str()
+            .ok_or("missing recovered heading")?;
+        let edit = json!({"finish":"turn_tools","calls":[
+            {"name":"workspace.edit","arguments":{"path":"draft.txt","content":format!("{heading}\n")}}
+        ]});
+        write_openai_stream(connection, "openai-fixture", &edit.to_string())?;
         let (connection, _, _) = read_provider_request(&listener)?;
         let reply = json!({"finish":"reply","text":REPLY});
         write_openai_stream(connection, "openai-fixture", &reply.to_string())
@@ -945,11 +952,217 @@ fn a_short_followup_keeps_the_plan_and_stages_the_requested_edit() -> Result<(),
     let page = wait_for_reply(&mut call, REPLY)?;
     assert_eq!(page["edits"][0]["state"], "pending");
     assert_eq!(page["edits"][0]["path"], "draft.txt");
+    let diff = call(
+        "edit.diff",
+        json!({"session":"shared","id":page["edits"][0]["id"]}),
+    )?;
+    assert!(diff
+        .as_str()
+        .is_some_and(|text| text.contains("+Reviewed heading 969")));
     assert_eq!(fs::read_to_string(draft)?, "original\n");
     fixture
         .join()
         .map_err(|_| "Provider fixture worker failed")??;
     Ok(())
+}
+
+fn model_projection(body: &Value) -> Result<Value, Failure> {
+    let text = body["messages"][1]["content"]
+        .as_str()
+        .ok_or("Missing model projection")?;
+    Ok(serde_json::from_str(text)?)
+}
+
+fn history_reference(projection: &Value, expected: &str) -> Result<i64, Failure> {
+    let messages = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?;
+    let index = messages
+        .iter()
+        .find(|item| item["kind"] == "tool_history")
+        .and_then(|item| item["text"].as_str())
+        .ok_or("Missing saved tool history")?;
+    let line = index
+        .lines()
+        .find(|line| line.contains(expected))
+        .ok_or("Missing tool reference")?;
+    Ok(line
+        .split_whitespace()
+        .next()
+        .ok_or("Missing tool sequence")?
+        .parse()?)
+}
+
+fn saved_result(projection: &Value, reference: i64) -> Result<Value, Failure> {
+    let page = saved_result_page(projection, reference)?;
+    assert!(page["next_offset"].is_null());
+    Ok(serde_json::from_str(
+        page["text"].as_str().ok_or("Missing result text")?,
+    )?)
+}
+
+fn saved_result_page(projection: &Value, reference: i64) -> Result<Value, Failure> {
+    let messages = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?;
+    for item in messages
+        .iter()
+        .rev()
+        .filter(|item| item["kind"] == "tool_result")
+    {
+        let Some(text) = item["text"].as_str() else {
+            continue;
+        };
+        let Ok(result) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        if result["historical"] == true && result["sequence"] == reference {
+            return Ok(result);
+        }
+    }
+    Err("Missing retrieved result".into())
+}
+
+#[test]
+fn connected_service_findings_can_be_reused_without_another_remote_call() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let connector = TcpListener::bind(("127.0.0.1", 0))?;
+    connector.set_nonblocking(true)?;
+    let provider = TcpListener::bind(("127.0.0.1", 0))?;
+    provider.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    let mut lua = settings("openai", "chat/completions", provider.local_addr()?.port());
+    assert_eq!(lua.pop(), Some('}'));
+    write!(lua, ", extensions = {{ mcp = {{ inventory = {{ url = \"http://127.0.0.1:{}/mcp\", tools = {{\"lookup\"}} }} }} }} }}", connector.local_addr()?.port())?;
+    fs::write(&config, lua)?;
+    let remote = thread::spawn(move || inventory_connector(&connector));
+    let model = thread::spawn(move || inventory_workflow(&provider));
+
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"check","text":"Check stock for FLT-91."}),
+    )?;
+    wait_for_reply(&mut call, "Inventory checked.")?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"use","text":"What quantity was available at that check?"}),
+    )?;
+    wait_for_reply(&mut call, "Saved check found 13 filters.")?;
+    call("session.open", json!({"session":"other"}))?;
+    call(
+        "session.send",
+        json!({"session":"other","message_id":"isolate","text":"Try the saved reference."}),
+    )?;
+    wait_for_session_message(&mut call, "other", "Saved result unavailable.")?;
+    model.join().map_err(|_| "Model fixture worker failed")??;
+    remote
+        .join()
+        .map_err(|_| "Connector fixture worker failed")??;
+    Ok(())
+}
+
+fn inventory_workflow(provider: &TcpListener) -> Result<(), Failure> {
+    let (connection, _, body) = read_provider_request(provider)?;
+    let projection = model_projection(&body)?;
+    let name = projection["turn_tools"]
+        .as_array()
+        .ok_or("Missing tools")?
+        .iter()
+        .filter_map(|item| item["name"].as_str())
+        .find(|name| name.starts_with("mcp.inventory.lookup."))
+        .ok_or("Missing inventory tool")?;
+    let lookup =
+        json!({"finish":"turn_tools","calls":[{"name":name,"arguments":{"sku":"FLT-91"}}]});
+    write_openai_stream(connection, "openai-fixture", &lookup.to_string())?;
+    let (connection, _, _) = read_provider_request(provider)?;
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        r#"{"finish":"reply","text":"Inventory checked."}"#,
+    )?;
+
+    let (connection, _, body) = read_provider_request(provider)?;
+    let reference = history_reference(&model_projection(&body)?, "FLT-91")?;
+    let lookup = json!({"finish":"turn_tools","calls":[
+        {"name":"session.tool_result","arguments":{"sequence":reference}}
+    ]});
+    write_openai_stream(connection, "openai-fixture", &lookup.to_string())?;
+    let (connection, _, body) = read_provider_request(provider)?;
+    let first = saved_result_page(&model_projection(&body)?, reference)?;
+    let offset = first["next_offset"]
+        .as_u64()
+        .ok_or("Missing saved result cursor")?;
+    let continuation = json!({"finish":"turn_tools","calls":[
+        {"name":"session.tool_result","arguments":{"sequence":reference,"offset":offset}}
+    ]});
+    write_openai_stream(connection, "openai-fixture", &continuation.to_string())?;
+    let (connection, _, body) = read_provider_request(provider)?;
+    let last = saved_result_page(&model_projection(&body)?, reference)?;
+    assert!(last["next_offset"].is_null());
+    let full = first["text"]
+        .as_str()
+        .ok_or("Missing first page")?
+        .to_owned()
+        + last["text"].as_str().ok_or("Missing final page")?;
+    let data: Value = serde_json::from_str(&full)?;
+    assert_eq!(data["content"][0]["text"], inventory_result());
+    let reply = json!({"finish":"reply","text":"Saved check found 13 filters."});
+    write_openai_stream(connection, "openai-fixture", &reply.to_string())?;
+
+    let (connection, _, body) = read_provider_request(provider)?;
+    assert!(history_reference(&model_projection(&body)?, "FLT-91").is_err());
+    write_openai_stream(connection, "openai-fixture", &lookup.to_string())?;
+    let (connection, _, body) = read_provider_request(provider)?;
+    let projection = model_projection(&body)?;
+    assert!(projection
+        .to_string()
+        .contains("saved_tool_result_unavailable"));
+    assert!(!projection.to_string().contains("13 filters"));
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        r#"{"finish":"reply","text":"Saved result unavailable."}"#,
+    )
+}
+
+fn inventory_connector(listener: &TcpListener) -> Result<(), Failure> {
+    for method in [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "tools/call",
+    ] {
+        let (mut stream, _, request) = read_provider_request(listener)?;
+        assert_eq!(request["method"], method);
+        if method == "notifications/initialized" {
+            write!(
+                stream,
+                "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            continue;
+        }
+        let result = match method {
+            "initialize" => json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+                "serverInfo":{"name":"inventory-fixture","version":"1"}}),
+            "tools/list" => json!({"tools":[{"name":"lookup","description":"Read inventory",
+                "inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}),
+            _ => {
+                assert_eq!(request["params"]["name"], "lookup");
+                assert_eq!(request["params"]["arguments"]["sku"], "FLT-91");
+                json!({"content":[{"type":"text","text":inventory_result()}]})
+            }
+        };
+        let body = json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+    }
+    Ok(())
+}
+
+fn inventory_result() -> String {
+    format!("13 filters. {}", "é".repeat(900))
 }
 
 #[test]

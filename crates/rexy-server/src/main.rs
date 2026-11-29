@@ -271,6 +271,7 @@ fn worker_gateway(
     commands::register_worker(&mut gateway, database, workspace.clone(), enabled)?;
     edits::register(&mut gateway, database, workspace.clone())?;
     workspace_tools::register(&mut gateway, workspace)?;
+    gateway.register_turn_tool(harness_runtime::gateway::SavedToolResult)?;
     extensions.register(&mut gateway)?;
     Ok(gateway)
 }
@@ -324,6 +325,7 @@ fn pin_tools(
 fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     let mut pins = extensions.pins();
     pins.extend(workspace_tools::PINS);
+    pins.push(harness_runtime::gateway::SAVED_TOOL_RESULT);
     pins.extend(commands::PINS);
     pins.push(edits::PIN);
     pins

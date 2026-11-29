@@ -10,7 +10,10 @@ use crate::{
     },
 };
 use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store};
-use projection::{add_progress, cap_history, Budget, MAX_OUTPUT_TOKENS, PROGRESS_BYTES};
+use projection::{
+    add_progress, cap_history, tool_history, Budget, HISTORY_INDEX_BYTES, MAX_OUTPUT_TOKENS,
+    PROGRESS_BYTES,
+};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use std::{
@@ -539,11 +542,28 @@ impl Run<'_, '_> {
         } else {
             PROGRESS_BYTES.min(self.history_bytes / 4)
         };
-        cap_history(
-            &mut context,
-            &conversation,
-            self.history_bytes - progress_bytes,
-        );
+        let mut remaining_history = self.history_bytes - progress_bytes;
+        let history_tool = gateway::SAVED_TOOL_RESULT;
+        let history = if turn_tools
+            .iter()
+            .any(|tool| tool.name == history_tool.name && tool.version == history_tool.version)
+        {
+            let operations = self.store.tool_observations(session, history_tool.name)?;
+            let sequence = context
+                .last()
+                .map_or(next_through, |record| record.sequence);
+            tool_history(
+                sequence,
+                &operations,
+                HISTORY_INDEX_BYTES.min(remaining_history / 3),
+            )
+        } else {
+            None
+        };
+        if let Some(index) = &history {
+            remaining_history -= index.text.len();
+        }
+        cap_history(&mut context, &conversation, remaining_history);
         let mut messages = context
             .into_iter()
             .map(|item| Message {
@@ -557,6 +577,7 @@ impl Run<'_, '_> {
             })
             .collect::<Vec<_>>();
         add_progress(&mut messages, &progress, progress_bytes);
+        messages.extend(history);
         let request = Request {
             schema: model::SCHEMA,
             session: self.lease.session().to_owned(),

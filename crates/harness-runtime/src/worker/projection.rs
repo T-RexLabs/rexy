@@ -1,10 +1,48 @@
 use crate::model::{Message, Provider, Request};
-use harness_store::ContextRecord;
+use harness_store::{ContextRecord, ToolObservation};
 use std::fmt::Write as _;
 
 pub(super) const MAX_OUTPUT_TOKENS: u32 = 4_096;
 pub(super) const PROGRESS_BYTES: usize = 2_400;
+pub(super) const HISTORY_INDEX_BYTES: usize = 3_200;
 const PROGRESS_KIND: &str = "tool_progress";
+const HISTORY_KIND: &str = "tool_history";
+
+pub(super) fn tool_history(
+    sequence: i64,
+    observations: &[ToolObservation],
+    cap: usize,
+) -> Option<Message> {
+    let heading = "Saved tool results from this session. Retrieve relevant output with session.tool_result and its sequence before repeating work. Check the live source when current state matters.\n";
+    let mut text = heading.to_owned();
+    let mut clipped = false;
+    for observation in observations {
+        let arguments = String::from_utf8_lossy(&observation.arguments);
+        let suffix = if observation.arguments_clipped {
+            "…"
+        } else {
+            ""
+        };
+        let line = format!(
+            "{} {} ({}) {}{suffix}\n",
+            observation.sequence, observation.tool, observation.state, arguments
+        );
+        if text.len() + line.len() > cap {
+            clipped = true;
+            continue;
+        }
+        text.push_str(&line);
+    }
+    (text.len() > heading.len()).then_some(Message {
+        sequence,
+        kind: HISTORY_KIND.to_owned(),
+        goal_id: None,
+        text,
+        truncated: clipped,
+        action_id: None,
+        action_state: None,
+    })
+}
 
 pub(super) struct Budget {
     pub run_tokens: u32,
@@ -46,7 +84,9 @@ impl Budget {
                         && !(message.sequence > settled && delivery(&message.kind))
                         && message.kind != "model_triage"
                 })
-                .min_by_key(|(_, message)| conversation.contains(&message.sequence))
+                .min_by_key(|(_, message)| {
+                    message.kind == HISTORY_KIND || conversation.contains(&message.sequence)
+                })
                 .map(|(index, _)| index);
             if let Some(index) = removed {
                 request.messages.remove(index);
@@ -126,7 +166,7 @@ pub(super) fn add_progress(messages: &mut Vec<Message>, progress: &[ContextRecor
         .filter(|record| {
             messages
                 .iter()
-                .all(|message| message.sequence != record.sequence)
+                .all(|message| message.kind == HISTORY_KIND || message.sequence != record.sequence)
         })
         .collect();
     let Some(first) = omitted.first() else {
