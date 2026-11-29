@@ -389,6 +389,9 @@ pub struct SessionSummary {
     /// Explicit name, if assigned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Short display label derived from delivered prompts when no title has been saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_title: Option<String>,
     /// First prompt excerpt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
@@ -547,6 +550,9 @@ pub struct EventPage {
     /// Explicit session title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Short display label derived from delivered prompts when no title has been saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_title: Option<String>,
     /// Turn and queue information for conversation rendering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<Conversation>,

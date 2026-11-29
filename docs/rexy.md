@@ -127,7 +127,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+G | Open queued prompts from the composer. |
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
 | Tab | Fill in the selected slash command. |
-| Ctrl+S | Search and open sessions in the current workspace. Use Ctrl+E in the picker to rename the highlighted session. |
+| Ctrl+S | Search and open sessions in the current workspace. Use Ctrl+E to rename the highlighted session or Ctrl+T to edit its tags. |
 | F1 | Show the workspace, model, and sandbox status. |
 | F2 | Open command requests and their results. |
 | F3 | Open proposed edits and review their diffs. |
@@ -159,7 +159,9 @@ The transcript shows recent calls and their results while Rexy works. The line a
 
 Press Ctrl+T or run `/activity` to inspect turns in the current session. Select a turn and press Enter to expand or collapse its tool activity. Use Page Up or Page Down to select a call in the details, then press O to read its recorded output. Press Esc to return to Activity. The Activity view is available in Hidden mode. Use `/extra-activity` or **Toggle activity notices** to show or hide notices in the conversation. These notices distinguish saved memory, memory added to model context, and applied file changes.
 
-Use `/tag NAME` and `/untag NAME` to label the current session. Ctrl+S shows its tags in the session picker. Each workspace stores its own tags.
+Use `/rename TITLE` to name the active session. Run `/rename` or select **Rename session** in the command palette to open the title editor. The session ID stays the same. Before you save a title, Rexy uses a short label from the first few delivered prompts. It skips greetings and marked code blocks. The picker shows a short prompt excerpt below the title.
+
+Use `/tag NAME` and `/untag NAME` to label the active session. To edit tags on any session in the picker, select it and press Ctrl+T. Type a tag name, or use the arrow keys and Tab to complete a tag from the workspace. Enter adds the tag or removes it if already assigned. Search with `tag:ux scroll` to find sessions tagged `ux` that also match `scroll`. Each workspace stores its own tags.
 
 Use `/share-session ABSOLUTE_DIRECTORY` to send a read-only snapshot of the current conversation to another workspace under the same state directory. The recipient runs `/shared` to get the snapshot ID, then `/read-shared ID` to read it. New messages stay in the source session. Use `/unshare-session ABSOLUTE_DIRECTORY` in the source session to revoke access. The recipient cannot resume the source session or act on its command and edit requests.
 

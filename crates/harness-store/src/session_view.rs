@@ -67,6 +67,21 @@ impl Store {
             .optional()?)
     }
 
+    /// Reads bounded excerpts of the first four delivered prompts for a display title.
+    ///
+    /// # Errors
+    /// Returns a storage error if the prompt excerpts cannot be read.
+    pub fn session_title_inputs(&self, session: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT substr(p.bytes, 1, 512) FROM deliverable_inbox i
+             JOIN payloads p ON p.digest = i.payload_digest
+             WHERE i.session_id = ?1 AND i.kind = 'message' AND i.consumed_sequence IS NOT NULL
+             ORDER BY i.ordinal LIMIT 4",
+        )?;
+        let rows = statement.query_map([session], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Saves a title on a session owned by the actor.
     ///
     /// # Errors

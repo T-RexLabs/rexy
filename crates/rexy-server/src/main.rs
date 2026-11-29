@@ -14,6 +14,7 @@ mod improvements;
 mod mode;
 mod models;
 mod sandbox;
+mod session_title;
 mod shares;
 mod workspace;
 mod workspace_tools;

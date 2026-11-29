@@ -10,6 +10,7 @@ use crate::{
     keys, models,
     queue::{Action as QueueAction, Queue},
     references::{self, Target},
+    sessions::{self, Picker},
     theme::MarkdownColors,
     ui::{State, Ui},
 };
@@ -51,6 +52,7 @@ pub(crate) struct App {
     pub(crate) context: Option<Context>,
     pub(crate) queue: Option<Queue>,
     pub(crate) title: Option<String>,
+    pub(crate) fallback_title: Option<String>,
     pub(crate) conversation: Option<rexy_protocol::Conversation>,
     pub(crate) result: Option<ResultView>,
     pub(crate) status: Option<String>,
@@ -60,6 +62,7 @@ pub(crate) struct App {
     return_result: Option<ResultView>,
     session_drafts: BTreeMap<String, SessionDraft>,
     pub(crate) picker: Option<Picker>,
+    pub(crate) session_editor: Option<sessions::Editor>,
     pub(crate) palette: Option<Palette>,
     pub(crate) slash: Option<usize>,
     pub(crate) models: Option<models::Picker>,
@@ -96,7 +99,7 @@ enum Unanswered {
     History,
     Open,
     List,
-    Rename,
+    SessionEdit,
     ModelCatalog,
     ModelSelect,
 }
@@ -120,45 +123,6 @@ pub(crate) struct ResultView {
     pub(crate) scroll: u16,
     pub(crate) shares: Vec<rexy_protocol::SessionShare>,
     pub(crate) suggestion: Option<crate::improvements::SuggestionReview>,
-}
-
-#[derive(Default)]
-pub(crate) struct Picker {
-    pub(crate) sessions: Vec<SessionSummary>,
-    pub(crate) position: usize,
-    pub(crate) query: String,
-    pub(crate) rename: Option<(String, Composer)>,
-}
-
-impl Picker {
-    pub(crate) fn matches(&self) -> Vec<&SessionSummary> {
-        let query = self.query.trim().to_lowercase();
-        self.sessions
-            .iter()
-            .filter(|item| {
-                [
-                    Some(item.session.as_str()),
-                    item.title.as_deref(),
-                    item.preview.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .chain(item.tags.iter().map(String::as_str))
-                .any(|text| text.to_lowercase().contains(&query))
-            })
-            .collect()
-    }
-
-    fn insert(&mut self, text: &str) {
-        if let Some((_, draft)) = &mut self.rename {
-            let mut input = String::new();
-            actions::filter_text(&mut input, text, 160_usize.saturating_sub(draft.text.len()));
-            draft.insert(&input);
-        } else {
-            actions::filter_text(&mut self.query, text, 160);
-            self.position = 0;
-        }
-    }
 }
 
 pub(crate) enum Switch {
@@ -277,12 +241,14 @@ impl App {
             return_palette: None,
             return_result: None,
             title: None,
+            fallback_title: None,
             conversation: None,
             result: None,
             status: None,
             submission: Submission::Idle,
             session_drafts: BTreeMap::new(),
             picker: None,
+            session_editor: None,
             palette: None,
             slash: None,
             models: None,
@@ -336,6 +302,7 @@ impl App {
         self.activity.output_request = None;
         self.show_workspace = false;
         self.picker = None;
+        self.session_editor = None;
         self.palette = None;
         self.slash = None;
         self.models = None;
@@ -418,8 +385,8 @@ impl App {
                     Call::List | Call::SessionCatalog => {
                         self.unanswered.remove(&Unanswered::List);
                     }
-                    Call::SessionRename { .. } => {
-                        self.unanswered.remove(&Unanswered::Rename);
+                    Call::SessionRename { .. } | Call::SessionTag { .. } => {
+                        self.unanswered.remove(&Unanswered::SessionEdit);
                     }
                     Call::SessionQueue { session } | Call::QueueRevise { session, .. }
                         if self.session.as_ref() == Some(&session) =>
@@ -480,6 +447,7 @@ impl App {
                         session,
                         tags: Vec::new(),
                         title: None,
+                        fallback_title: None,
                         preview: None,
                         activity_ms: None,
                     })
@@ -494,10 +462,7 @@ impl App {
                 tag,
                 enabled,
             } => {
-                if self.session.as_ref() == Some(&session) && result["changed"] == true {
-                    let action = if enabled { "Added" } else { "Removed" };
-                    self.local_notice(format!("{action} session tag {tag}."));
-                }
+                self.tag_reply(&session, &tag, enabled, result["changed"] == true);
             }
             Call::ExtensionCatalog => {
                 let entries: Vec<rexy_protocol::Extension> = serde_json::from_value(result)?;
@@ -741,23 +706,45 @@ impl App {
     }
 
     fn rename_reply(&mut self, session: &str, result: &Value) {
-        self.unanswered.remove(&Unanswered::Rename);
+        self.unanswered.remove(&Unanswered::SessionEdit);
         let title = result["title"].as_str();
         if self.session.as_deref() == Some(session) {
             self.title = title.map(str::to_owned);
         }
         if let Some(picker) = &mut self.picker {
-            if let Some(item) = picker
-                .sessions
-                .iter_mut()
-                .find(|item| item.session == session)
-            {
-                item.title = title.map(str::to_owned);
+            picker.update(session, |item| item.title = title.map(str::to_owned));
+        }
+        if self
+            .session_editor
+            .as_ref()
+            .is_some_and(|editor| editor.session == session && editor.tags.is_none())
+        {
+            self.session_editor = None;
+            if self.picker.is_none() {
+                self.return_palette = None;
             }
-            picker.rename = None;
-            picker.position = picker
-                .position
-                .min(picker.matches().len().saturating_sub(1));
+        }
+        self.error = None;
+        self.local_notice("Session renamed.".into());
+    }
+
+    fn tag_reply(&mut self, session: &str, tag: &str, enabled: bool, changed: bool) {
+        self.unanswered.remove(&Unanswered::SessionEdit);
+        if let Some(picker) = &mut self.picker {
+            picker.update(session, |item| {
+                sessions::update_tags(&mut item.tags, tag, enabled);
+            });
+        }
+        if let Some(editor) = self
+            .session_editor
+            .as_mut()
+            .filter(|editor| editor.session == session)
+        {
+            editor.tag_saved(tag, enabled);
+        }
+        if self.session.as_deref() == Some(session) && changed {
+            let action = if enabled { "Added" } else { "Removed" };
+            self.local_notice(format!("{action} session tag {tag}."));
         }
         self.error = None;
     }
@@ -901,6 +888,8 @@ impl App {
         self.session = Some(session);
         self.refresh_slash();
         self.title = None;
+        self.fallback_title = None;
+        self.session_editor = None;
         self.conversation = None;
         self.result = None;
         self.return_result = None;
@@ -1027,6 +1016,7 @@ impl App {
         if target.prefix != prefix
             || Target::at(&self.composer.text, self.composer.cursor).as_ref() != Some(&target)
             || self.picker.is_some()
+            || self.session_editor.is_some()
             || self.palette.is_some()
             || self.search.is_some()
             || self.context.is_some()
@@ -1149,6 +1139,7 @@ impl App {
             self.access_review = None;
         }
         self.title = page.title.take();
+        self.fallback_title = page.fallback_title.take();
     }
 
     fn events(&mut self, mut page: EventPage, connection: &Connection) -> io::Result<()> {
@@ -1302,11 +1293,19 @@ impl App {
                 }
                 Ok(false)
             }
+            Input::Paste(text) if self.session_editor.is_some() => {
+                if let Some(editor) = self
+                    .session_editor
+                    .as_mut()
+                    .filter(|_| !self.unanswered.contains(&Unanswered::SessionEdit))
+                {
+                    editor.insert(&text);
+                }
+                Ok(false)
+            }
             Input::Paste(text) if self.picker.is_some() => {
                 if let Some(picker) = &mut self.picker {
-                    if !self.unanswered.contains(&Unanswered::Rename) {
-                        picker.insert(&text);
-                    }
+                    picker.insert(&text);
                 }
                 Ok(false)
             }
@@ -1388,6 +1387,8 @@ impl App {
             if matches!(key.code, KeyCode::Esc | KeyCode::F(1)) {
                 self.show_workspace = false;
             }
+        } else if self.session_editor.is_some() {
+            self.session_editor_key(key, connection)?;
         } else if self.picker.is_some() {
             self.picker_key(key, connection)?;
         } else if self.result.is_some() {
@@ -1486,15 +1487,15 @@ impl App {
         {
             return;
         }
-        if let Some(picker) = &mut self.picker {
-            if let Some((_, title)) = &mut picker.rename {
-                if !self.unanswered.contains(&Unanswered::Rename) {
-                    title.erase_word();
-                }
-            } else {
-                composer::erase_word(&mut picker.query);
-                picker.position = 0;
+        if let Some(editor) = &mut self.session_editor {
+            if !self.unanswered.contains(&Unanswered::SessionEdit) {
+                editor.erase_word();
             }
+            return;
+        }
+        if let Some(picker) = &mut self.picker {
+            composer::erase_word(&mut picker.query);
+            picker.position = 0;
             return;
         }
         if self.result.is_some() || self.context.is_some() {
@@ -1653,7 +1654,8 @@ impl App {
     }
 
     fn has_surface(&self) -> bool {
-        self.picker.is_some()
+        self.session_editor.is_some()
+            || self.picker.is_some()
             || self.search.is_some()
             || self.context.is_some()
             || self.queue.is_some()
@@ -2264,6 +2266,7 @@ impl App {
             }
             Action::Sessions => self.request_session_catalog(connection)?,
             Action::NewSession => self.new_session(connection)?,
+            Action::RenameSession => return self.rename_active(arguments, connection),
             Action::Improvements | Action::DraftImprovement => {
                 return self.improvements("", connection)
             }
@@ -2282,18 +2285,11 @@ impl App {
                 return self.run_share(command.action, arguments, connection);
             }
             Action::Tag | Action::Untag => {
-                let Some(session) = self.session.clone() else {
-                    return Ok(false);
-                };
-                if arguments.is_empty() {
-                    self.error = Some(format!("Use /{} NAME", command.name));
-                    return Ok(false);
-                }
-                connection.send(Call::SessionTag {
-                    session,
-                    tag: arguments.into(),
-                    enabled: matches!(command.action, Action::Tag),
-                })?;
+                return self.tag_active(
+                    arguments,
+                    matches!(command.action, Action::Tag),
+                    connection,
+                )
             }
 
             Action::Activity => {
@@ -2420,50 +2416,107 @@ impl App {
         self.open(format!("session-{}", identifier(5)?), connection)
     }
 
+    fn tag_active(
+        &mut self,
+        tag: &str,
+        enabled: bool,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let Some(session) = self.session.clone() else {
+            return Ok(false);
+        };
+        if self.unanswered.contains(&Unanswered::SessionEdit) {
+            return Ok(false);
+        }
+        if tag.is_empty() {
+            let command = if enabled { "tag" } else { "untag" };
+            self.error = Some(format!("Use /{command} NAME"));
+            return Ok(false);
+        }
+        self.send_session_edit(
+            Call::SessionTag {
+                session,
+                tag: tag.into(),
+                enabled,
+            },
+            connection,
+        )?;
+        Ok(true)
+    }
+
+    fn rename_active(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
+        let Some(session) = self.session.clone() else {
+            return Ok(false);
+        };
+        if self.unanswered.contains(&Unanswered::SessionEdit) {
+            return Ok(false);
+        }
+        let text = if arguments.is_empty() {
+            self.title.clone().unwrap_or_default()
+        } else {
+            arguments.into()
+        };
+        self.session_editor = Some(sessions::Editor::rename(session, text));
+        if !arguments.is_empty() {
+            self.submit_session_edit(connection)?;
+        }
+        Ok(true)
+    }
+
+    fn session_editor_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        if self.unanswered.contains(&Unanswered::SessionEdit) {
+            return Ok(());
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.session_editor = None;
+                self.error = None;
+            }
+            KeyCode::Enter => self.submit_session_edit(connection)?,
+            _ => {
+                if let Some(editor) = &mut self.session_editor {
+                    editor.key(key);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn submit_session_edit(&mut self, connection: &Connection) -> io::Result<()> {
+        if let Some(call) = self
+            .session_editor
+            .as_ref()
+            .and_then(sessions::Editor::request)
+        {
+            self.send_session_edit(call, connection)?;
+        }
+        Ok(())
+    }
+
+    fn send_session_edit(&mut self, call: Call, connection: &Connection) -> io::Result<()> {
+        if !self.unanswered.contains(&Unanswered::SessionEdit) {
+            connection.send(call)?;
+            self.unanswered.insert(Unanswered::SessionEdit);
+            self.error = None;
+        }
+        Ok(())
+    }
+
     fn picker_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         let Some(picker) = &mut self.picker else {
             return Ok(());
         };
-        if let Some((session, title)) = &mut picker.rename {
-            if self.unanswered.contains(&Unanswered::Rename) {
-                return Ok(());
-            }
-            match key.code {
-                KeyCode::Esc => {
-                    picker.rename = None;
-                    self.error = None;
-                }
-                KeyCode::Enter if !title.text.trim().is_empty() => {
-                    connection.send(Call::SessionRename {
-                        session: session.clone(),
-                        title: title.text.clone(),
-                    })?;
-                    self.unanswered.insert(Unanswered::Rename);
-                }
-                KeyCode::Backspace => title.backspace(),
-                KeyCode::Delete => title.delete(),
-                KeyCode::Home => title.home(),
-                KeyCode::End => title.end(),
-                KeyCode::Left => title.left(),
-                KeyCode::Right => title.right(),
-                KeyCode::Char(ch)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    picker.insert(ch.encode_utf8(&mut [0; 4]));
-                }
-                _ => {}
-            }
-            return Ok(());
-        }
         let selected = picker.matches().get(picker.position).copied();
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if key.code == KeyCode::Char('e') {
-                if let Some(item) = selected {
-                    let text = item.title.clone().unwrap_or_default();
-                    picker.rename = Some((item.session.clone(), Composer::at_end(text)));
-                }
+        if key.modifiers == KeyModifiers::CONTROL {
+            if let Some(item) = selected {
+                self.session_editor = match key.code {
+                    KeyCode::Char('e') => Some(sessions::Editor::rename(
+                        item.session.clone(),
+                        item.title.clone().unwrap_or_default(),
+                    )),
+                    KeyCode::Char('t') => Some(picker.tag_editor(item)),
+                    _ => None,
+                };
             }
             return Ok(());
         }
@@ -2688,6 +2741,63 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_command_preserves_the_session_and_picker_tag_edits_apply_on_reply() -> io::Result<()>
+    {
+        let (connection, requests) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("active".into());
+        app.phase = Phase::Ready;
+        app.composer = Composer::at_end("/rename Release notes".into());
+        let key = |app: &mut App, code, modifiers| {
+            app.input(Input::Key(KeyEvent::new(code, modifiers)), &connection)
+        };
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE)?;
+        let rename = requests.try_recv().map_err(io::Error::other)?;
+        assert!(
+            matches!(&rename, Call::SessionRename { session, title } if session == "active" && title == "Release notes")
+        );
+        app.notice(
+            Notice::Reply(rename, serde_json::json!({"title": "Release notes"})),
+            &connection,
+        )?;
+        assert_eq!(app.title.as_deref(), Some("Release notes"));
+        assert_eq!(app.session.as_deref(), Some("active"));
+        assert!(app.session_editor.is_none());
+
+        app.picker = Some(Picker {
+            sessions: serde_json::from_value(serde_json::json!([
+                {"session": "active", "title": "Release notes", "tags": []},
+                {"session": "another", "tags": ["release"]}
+            ]))?,
+            ..Picker::default()
+        });
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL)?;
+        app.input(Input::Paste("rel".into()), &connection)?;
+        for enabled in [true, false] {
+            key(&mut app, KeyCode::Tab, KeyModifiers::NONE)?;
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE)?;
+            let tag_edit = requests.try_recv().map_err(io::Error::other)?;
+            assert!(
+                matches!(&tag_edit, Call::SessionTag { session, tag, enabled: proposed }
+                if session == "active" && tag == "release" && *proposed == enabled)
+            );
+            app.notice(
+                Notice::Reply(tag_edit, serde_json::json!({"changed": true})),
+                &connection,
+            )?;
+            let picker = app
+                .picker
+                .as_ref()
+                .ok_or_else(|| io::Error::other("picker closed"))?;
+            assert_eq!(picker.sessions[0].tags.contains(&"release".into()), enabled);
+        }
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE)?;
+        assert!(app.picker.is_some());
+        assert!(app.session_editor.is_none());
+        Ok(())
+    }
 
     #[test]
     fn new_session_from_the_palette_keeps_the_previous_session_draft() -> io::Result<()> {

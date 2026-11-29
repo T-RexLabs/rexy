@@ -403,18 +403,48 @@ impl Server {
             .store
             .session_tags(ACTOR)
             .map_err(|error| store_error(&error))?;
-        encode(
-            sessions
-                .into_iter()
-                .map(|session| SessionSummary {
+        let catalog = sessions
+            .into_iter()
+            .map(|session| {
+                let fallback_title = self.fallback_title(&session.id, session.title.as_deref())?;
+                Ok(SessionSummary {
                     tags: tags.remove(&session.id).unwrap_or_default(),
                     session: session.id,
                     title: session.title,
+                    fallback_title,
                     preview: session.preview.map(|bytes| excerpt(&bytes)),
                     activity_ms: session.activity_ms,
                 })
-                .collect::<Vec<_>>(),
-        )
+            })
+            .collect::<Result<Vec<_>, RemoteError>>()?;
+        encode(catalog)
+    }
+
+    fn fallback_title(
+        &self,
+        session: &str,
+        saved: Option<&str>,
+    ) -> Result<Option<String>, RemoteError> {
+        if saved.is_some() {
+            return Ok(None);
+        }
+        let inputs = self
+            .store
+            .session_title_inputs(session)
+            .map_err(|error| store_error(&error))?;
+        Ok(crate::session_title::fallback(&inputs))
+    }
+
+    fn read_session_titles(
+        &self,
+        session: &str,
+    ) -> Result<(Option<String>, Option<String>), RemoteError> {
+        let saved = self
+            .store
+            .session_title(session)
+            .map_err(|error| store_error(&error))?;
+        let fallback = self.fallback_title(session, saved.as_deref())?;
+        Ok((saved, fallback))
     }
 
     fn session_tag(
@@ -427,7 +457,16 @@ impl Server {
         let changed = self
             .store
             .set_session_tag(ACTOR, session, tag, enabled)
-            .map_err(|error| store_error(&error))?;
+            .map_err(|error| match error {
+                Error::InvalidInput("session tag") => rpc_error(
+                    -32602,
+                    "Use up to 48 letters, digits, dots, underscores, or hyphens.",
+                ),
+                Error::InvalidInput("session tag limit") => {
+                    rpc_error(-32602, "A session can have up to 16 tags.")
+                }
+                _ => store_error(&error),
+            })?;
         Ok(json!({"changed": changed}))
     }
 
@@ -1002,6 +1041,7 @@ impl Server {
             .store
             .conversation_view(session, after, through)
             .map_err(|error| store_error(&error))?;
+        let (title, fallback_title) = self.read_session_titles(session)?;
         encode(EventPage {
             access: self.workspace.access.pending(session),
             mode: Some(
@@ -1023,10 +1063,8 @@ impl Server {
                 records,
                 tool_calls,
             }),
-            title: self
-                .store
-                .session_title(session)
-                .map_err(|error| store_error(&error))?,
+            fallback_title,
+            title,
             conversation: Some(rexy_protocol::Conversation {
                 source_through: conversation.source_through,
                 replies: conversation.replies,

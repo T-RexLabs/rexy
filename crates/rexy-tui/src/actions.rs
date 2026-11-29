@@ -7,6 +7,7 @@ pub(crate) enum Action {
     Mode,
     Sessions,
     NewSession,
+    RenameSession,
     VerifyFile,
     Improvements,
     DraftImprovement,
@@ -103,6 +104,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         action: Action::NewSession,
         name: "new-session",
         description: "Start a session in this workspace",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::RenameSession,
+        name: "rename",
+        description: "Rename the current session",
         arguments: None,
     },
     Builtin {
@@ -275,6 +282,7 @@ impl From<&Builtin> for Entry {
             Action::VerifyFile => ("Verify workspace file", "Review", None),
             Action::FileChecks => ("File checks", "Review", None),
             Action::NewSession => ("New session", "Session", Some("Ctrl+N")),
+            Action::RenameSession => ("Rename session", "Session", None),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
             Action::Context => ("Inspect model context", "Session", None),
             Action::Queue => ("Manage queued prompts", "Session", Some("Ctrl+G")),

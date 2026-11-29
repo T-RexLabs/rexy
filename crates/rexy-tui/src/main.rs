@@ -16,6 +16,7 @@ mod markdown;
 mod models;
 mod queue;
 mod references;
+mod sessions;
 mod setup;
 mod theme;
 mod ui;

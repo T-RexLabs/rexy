@@ -387,6 +387,46 @@ fn catalog_names_and_conversation_boundaries_survive_reopen() -> Result<()> {
 }
 
 #[test]
+fn unnamed_sessions_use_the_same_short_label_in_the_catalog_and_history() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("main")?;
+    server.send("main", "greeting", "Hello!")?;
+    let (through, _) = server.until("main", 0, |_, events| ended(events))?;
+    assert!(server.history("main", 0)?.fallback_title.is_none());
+
+    server.send(
+        "main",
+        "subject",
+        "```text\nPasted terminal output with a long first line\n```\n\nCould you please fix session picker scrolling? Here are the details.",
+    )?;
+    server.until("main", through, |_, events| ended(events))?;
+    let page = server.history("main", 0)?;
+    assert!(page.title.is_none());
+    assert_eq!(
+        page.fallback_title.as_deref(),
+        Some("fix session picker scrolling")
+    );
+    let catalog = server.call(&Call::SessionCatalog)?;
+    assert_eq!(catalog[0]["fallback_title"], "fix session picker scrolling");
+    assert_eq!(catalog[0]["preview"], "Hello!");
+
+    server.call(&Call::SessionRename {
+        session: "main".into(),
+        title: "Session picker UX".into(),
+    })?;
+    drop(server);
+    let mut reopened = Server::start(root.path(), 0)?;
+    let page = reopened.history("main", 0)?;
+    assert_eq!(page.title.as_deref(), Some("Session picker UX"));
+    assert!(page.fallback_title.is_none());
+    let catalog = reopened.call(&Call::SessionCatalog)?;
+    assert_eq!(catalog[0]["title"], "Session picker UX");
+    assert_eq!(catalog[0]["session"], "main");
+    Ok(())
+}
+
+#[test]
 fn history_reports_current_work_and_replays_memory_activity() -> Result<()> {
     let root = tempfile::tempdir()?;
     let config = root.path().join("init.lua");

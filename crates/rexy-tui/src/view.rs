@@ -1,9 +1,10 @@
 use crate::{
     actions::{self, Palette},
     activity::{Detail, Tone},
-    app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase, Picker},
+    app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase},
     composer::{Composer, WrapLayout},
     models::Picker as ModelPicker,
+    sessions::{self, Picker},
     theme::ActivityColors,
     ui::{ModelAlignment, Panel, Placement, Ui, UserAlignment},
 };
@@ -232,12 +233,13 @@ fn modal_rows(app: &App, scene: Rect) -> usize {
                 + input
                 + 4
         }
+    } else if let Some(editor) = &app.session_editor {
+        let tags = editor.tags.as_ref().map_or(0, |tags| {
+            tags.choices(&editor.input.text).len().min(limit) + 1
+        });
+        input + 4 + tags
     } else if let Some(picker) = &app.picker {
-        if picker.rename.is_some() {
-            input + 4
-        } else {
-            picker.sessions.len().clamp(1, limit / 2) * 2 + input + 3
-        }
+        picker.sessions.len().clamp(1, limit / 2) * 2 + input + 3
     } else if let Some(position) = app.activity.position {
         let turns = app.activity.turns(i64::MAX);
         let details = turns
@@ -277,6 +279,8 @@ fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
         palette_view(frame, app, palette, menu);
     } else if let Some(picker) = &app.models {
         model_view(frame, app, picker, menu);
+    } else if let Some(editor) = &app.session_editor {
+        session_editor_view(frame, editor, app, menu);
     } else if let Some(picker) = &app.picker {
         picker_view(frame, picker, app, menu);
     } else if let Some(position) = app.activity.position {
@@ -867,17 +871,7 @@ fn header_view(frame: &mut Frame, app: &App, area: Rect) {
             .rsplit(['/', '\\'])
             .find(|part| !part.is_empty())
     });
-    let title = app
-        .title
-        .as_deref()
-        .or_else(|| {
-            app.transcript.iter().find_map(|line| {
-                matches!(line.kind, LineKind::User)
-                    .then(|| line.text.lines().find(|part| !part.trim().is_empty()))
-                    .flatten()
-            })
-        })
-        .unwrap_or("Untitled session");
+    let title = sessions::title(app.title.as_deref(), app.fallback_title.as_deref());
     if area.is_empty() {
         return;
     }
@@ -1345,25 +1339,6 @@ fn workspace_label(path: &str) -> Cow<'_, str> {
 
 fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
     let matches = picker.matches();
-    if let Some((_, draft)) = &picker.rename {
-        let lines = app
-            .error
-            .as_ref()
-            .map(|error| Line::styled(clean(error), Style::new().fg(Color::LightRed)))
-            .into_iter()
-            .collect();
-        let mut input = dialog::Input::new(&draft.text, "Session title");
-        input.cursor = draft.cursor;
-        search_menu(
-            frame,
-            menu,
-            "Rename session",
-            &input,
-            lines,
-            "Enter Save  Esc Back",
-        );
-        return;
-    }
     let width = menu.width();
     let rows = menu.rows().saturating_sub(menu.search_rows() + 1) / 2;
     let offset = (picker.position + 1).saturating_sub(rows);
@@ -1386,18 +1361,73 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
     }
     let action = if matches.is_empty() {
         ""
+    } else if width < 56 {
+        "Enter Open  ^E Rename  ^T Tags"
     } else {
-        "Enter Open  Ctrl+E Rename"
+        "Enter Open  Ctrl+E Rename  Ctrl+T Tags"
     };
     let hint = list_hint(matches.len(), picker.position, rows, action);
     search_menu(
         frame,
         menu,
         "Sessions",
-        &dialog::Input::new(&picker.query, "Search this workspace"),
+        &dialog::Input::new(&picker.query, "Search or use tag:NAME"),
         lines,
         &hint,
     );
+}
+
+fn session_editor_view(frame: &mut Frame, editor: &sessions::Editor, app: &App, menu: Menu) {
+    let mut lines: Vec<_> = app
+        .error
+        .as_ref()
+        .map(|error| {
+            Line::styled(
+                trim_menu_text(&single_line(error), menu.width()),
+                Style::new().fg(Color::LightRed),
+            )
+        })
+        .into_iter()
+        .collect();
+    let (title, placeholder, hint) = if let Some(tags) = &editor.tags {
+        let assigned = if tags.assigned.is_empty() {
+            "No tags".to_owned()
+        } else {
+            tags.assigned
+                .iter()
+                .map(|tag| format!("#{tag}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        lines.push(Line::styled(
+            trim_menu_text(&assigned, menu.width()),
+            muted(),
+        ));
+        let rows = menu.rows().saturating_sub(menu.search_rows() + lines.len());
+        lines.extend(menu_entries(
+            tags.choices(&editor.input.text).into_iter().map(|tag| {
+                let action = if tags.assigned.iter().any(|assigned| assigned == tag) {
+                    "Remove"
+                } else {
+                    "Add"
+                };
+                (format!("#{tag}"), action.into())
+            }),
+            tags.position,
+            rows,
+            menu.width(),
+        ));
+        (
+            "Edit session tags",
+            "Tag name",
+            "↑↓ Select  Tab Complete  Enter Add/Remove  Esc Back",
+        )
+    } else {
+        ("Rename session", "Session title", "Enter Save  Esc Back")
+    };
+    let mut input = dialog::Input::new(&editor.input.text, placeholder);
+    input.cursor = editor.input.cursor;
+    search_menu(frame, menu, title, &input, lines, hint);
 }
 
 fn session_row(
@@ -1406,11 +1436,7 @@ fn session_row(
     width: usize,
     focused: bool,
 ) -> [Line<'static>; 2] {
-    let title = item
-        .title
-        .as_deref()
-        .or(item.preview.as_deref())
-        .unwrap_or("Untitled session");
+    let title = sessions::display_title(item);
     let active = current == Some(&item.session);
     let mut context = if active {
         vec!["Open".to_owned()]
@@ -1421,8 +1447,8 @@ fn session_row(
         context.push(relative_activity(time));
     }
     context.extend(item.tags.iter().map(|tag| format!("#{tag}")));
-    if let Some(preview) = item.preview.as_ref().filter(|_| item.title.is_some()) {
-        context.push(single_line(preview));
+    if let Some(preview) = item.preview.as_deref().filter(|preview| *preview != title) {
+        context.push(trim_menu_text(&single_line(preview), 80));
     }
     let detail = if context.is_empty() {
         "Empty session".into()
@@ -2964,6 +2990,7 @@ mod tests {
             sessions: vec![rexy_protocol::SessionSummary {
                 session: "active".into(),
                 title: Some("Review release notes with the team".into()),
+                fallback_title: None,
                 preview: Some("First prompt preview".into()),
                 activity_ms: None,
                 tags: Vec::new(),
@@ -3039,6 +3066,7 @@ mod tests {
                 session: "main".into(),
                 tags: vec!["review".into()],
                 title: Some("Review the changes".into()),
+                fallback_title: None,
                 preview: None,
                 activity_ms: None,
             }],
