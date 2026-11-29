@@ -1,0 +1,664 @@
+use crate::{
+    auth::{self, Credentials},
+    capabilities::{self, Card, Draft, DRAFTS, EVENTS},
+    data::{self, Input, Investigation, Job, Plan, Policy},
+    decision::{Decider, Prediction},
+    digest, feedback, now,
+    sources::{Delivery, Effect, Event, Sources},
+    Result,
+};
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{
+        sse::{Event as SseEvent, KeepAlive, Sse},
+        Html, IntoResponse, Response,
+    },
+    routing::{get, post, put},
+    Json, Router,
+};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    convert::Infallible,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+pub struct App {
+    pub state: PathBuf,
+    pub address: SocketAddr,
+    pub sources: Sources,
+    pub credentials: Credentials,
+    pub decider: Option<Decider>,
+    pub responses: bool,
+    pub stopping: Arc<AtomicBool>,
+    pub drafts: Arc<tokio::sync::Semaphore>,
+}
+
+impl App {
+    fn db(&self) -> Result<Connection> {
+        data::open(&self.state.join("connected.sqlite"))
+    }
+    fn origin(&self) -> String {
+        format!("http://{}", self.address)
+    }
+}
+
+type Shared = Arc<App>;
+type Api<T> = std::result::Result<T, ApiError>;
+
+pub fn router(app: Shared) -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css")],
+                    include_str!("../web/style.css"),
+                )
+            }),
+        )
+        .route("/draft", post(draft))
+        .route("/chat", post(chat))
+        .route("/book", post(book))
+        .route("/investigate", post(investigate))
+        .route("/activity", get(activity))
+        .route("/activity/{key}", get(receipt))
+        .route("/activity/{key}/{action}", post(action))
+        .route("/updates", get(updates))
+        .route("/settings", get(settings).put(change_settings))
+        .route("/events", post(event_api))
+        .route("/hooks/fixture", post(webhook))
+        .route("/demo/{name}", post(demo))
+        .route("/schedules/{key}", put(schedule).delete(remove_schedule))
+        .route("/feedback", post(feedback))
+        .route("/preferences/{key}", put(preference))
+        .layer(DefaultBodyLimit::max(16_384))
+        .layer(middleware::from_fn_with_state(Arc::clone(&app), local_host))
+        .layer(middleware::map_response(headers))
+        .with_state(app)
+}
+
+#[derive(Debug)]
+struct ApiError(StatusCode, &'static str);
+const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "Check the request fields.");
+const DENIED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Request authority could not be confirmed.",
+);
+const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "This item is unavailable.");
+const CONFLICT: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "This request has changed. Refresh and try again.",
+);
+const UNAVAILABLE: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Connected sources are unavailable. Try again.",
+);
+
+impl From<Box<dyn std::error::Error + Send + Sync>> for ApiError {
+    fn from(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        if error.is::<data::Collision>() {
+            return CONFLICT;
+        }
+        if error.is::<crate::sources::SourceError>() {
+            return UNAVAILABLE;
+        }
+        eprintln!("Platform request: {error}");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The request could not be saved or read.",
+        )
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::from(Box::new(value) as Box<dyn std::error::Error + Send + Sync>)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error":self.1}))).into_response()
+    }
+}
+
+async fn local_host(State(app): State<Shared>, request: Request, next: Next) -> Api<Response> {
+    let address = app.address.to_string();
+    let local = format!("localhost:{}", app.address.port());
+    let host = field(request.headers(), header::HOST);
+    if host != Some(address.as_str()) && host != Some(local.as_str()) {
+        return Err(DENIED);
+    }
+    Ok(next.run(request).await)
+}
+
+async fn headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static(
+        "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    ));
+    response
+}
+
+fn field(headers: &HeaderMap, name: impl axum::http::header::AsHeaderName) -> Option<&str> {
+    headers.get(name)?.to_str().ok()
+}
+
+fn local_write(headers: &HeaderMap) -> Api<()> {
+    let host = field(headers, header::HOST);
+    let origin = field(headers, header::ORIGIN).and_then(|origin| origin.strip_prefix("http://"));
+    if host.is_some() && host == origin && !headers.contains_key(header::AUTHORIZATION) {
+        Ok(())
+    } else {
+        Err(DENIED)
+    }
+}
+
+fn machine(headers: &HeaderMap, app: &App) -> Api<()> {
+    let token =
+        field(headers, header::AUTHORIZATION).and_then(|value| value.strip_prefix("Bearer "));
+    if token.is_some_and(|token| app.credentials.api_allowed(token)) {
+        Ok(())
+    } else {
+        Err(DENIED)
+    }
+}
+
+fn key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 100
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
+async fn blocking<T: Send + 'static>(run: impl FnOnce() -> Api<T> + Send + 'static) -> Api<T> {
+    tokio::task::spawn_blocking(run)
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Request interrupted."))?
+}
+
+#[derive(Serialize)]
+struct Preview {
+    revision: u32,
+    card: Option<Card>,
+    capability: Option<&'static str>,
+    candidates: Vec<&'static str>,
+    decision: Option<Prediction>,
+    refine: bool,
+    run: Option<Job>,
+}
+
+async fn draft(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Draft>,
+) -> Api<Json<Preview>> {
+    local_write(&headers)?;
+    if !key(&input.id)
+        || input.text.len() > 2000
+        || input
+            .capability
+            .as_ref()
+            .is_some_and(|id| !DRAFTS.iter().any(|cap| cap.id == id))
+    {
+        return Err(INVALID);
+    }
+    let permit = Arc::clone(&app.drafts)
+        .try_acquire_owned()
+        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "Draft preview is busy."))?;
+    blocking(move || {
+        let _permit = permit;
+        preview(&app, &input).map(Json)
+    })
+    .await
+}
+
+fn preview(app: &App, input: &Draft) -> Api<Preview> {
+    let db = app.db()?;
+    let revision = db.query_row("INSERT INTO draft_heads VALUES (?1,?2)
+        ON CONFLICT(draft) DO UPDATE SET revision=max(revision,excluded.revision) RETURNING revision",
+        params![input.id,input.revision],|row| row.get::<_,u32>(0))?;
+    if input.revision < revision {
+        return Err(CONFLICT);
+    }
+    let ranked = feedback::accepted(&db)?;
+    let route = capabilities::route_draft(input, &app.sources, app.decider.as_ref(), &ranked)?;
+    let mut db = db;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let head = tx.query_row(
+        "SELECT revision FROM draft_heads WHERE draft=?1",
+        [&input.id],
+        |row| row.get::<_, u32>(0),
+    )?;
+    if input.revision != head {
+        return Err(CONFLICT);
+    }
+    feedback::show(&tx, &input.id, input.revision, &route)?;
+    let policy = data::policy(&tx)?;
+    let mut run = None;
+    let refine = !input.refine
+        && input.capability.is_none()
+        && !input.text.trim().is_empty()
+        && app.decider.as_ref().is_some_and(Decider::accepts_drafts);
+    if policy.auto_investigate && input.capability.is_none() && !refine {
+        if let Some(Card::Investigation {
+            scope: Some(scope),
+            sources,
+        }) = &route.card
+        {
+            if sources.iter().all(|source| source.fresh)
+                && (route
+                    .prediction
+                    .as_ref()
+                    .is_none_or(|prediction| prediction.choice() == route.chosen))
+            {
+                run = Some(queue_investigation(&tx, &input.id, scope, &policy, true)?);
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(Preview {
+        revision: input.revision,
+        card: route.card,
+        capability: route.chosen,
+        candidates: route.candidates,
+        decision: route.prediction,
+        refine,
+        run,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Chat {
+    id: String,
+    text: String,
+}
+
+async fn chat(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Chat>,
+) -> Api<(StatusCode, Json<Job>)> {
+    local_write(&headers)?;
+    if !key(&input.id) || input.text.trim().is_empty() || input.text.len() > 2000 {
+        return Err(INVALID);
+    }
+    let job = data::enqueue(
+        &app.db()?,
+        &format!("chat-{}", input.id),
+        "chat.respond",
+        "Chat",
+        Input::Chat(input.text.trim()),
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Booking {
+    id: String,
+    person: String,
+    slot: String,
+}
+
+async fn book(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Booking>,
+) -> Api<(StatusCode, Json<Job>)> {
+    local_write(&headers)?;
+    if !key(&input.id) || !key(&input.person) || !key(&input.slot) {
+        return Err(INVALID);
+    }
+    let db = app.db()?;
+    let mut plan = Plan::new(
+        "confirmed",
+        &data::policy(&db)?,
+        "Book the selected attendee and time.",
+    )?;
+    plan.effects.push(Effect::Book {
+        person: input.person,
+        slot: input.slot,
+    });
+    let job = data::enqueue(
+        &db,
+        &format!("booking-{}", input.id),
+        "calendar.book",
+        "Meeting booking",
+        Input::Plan(&plan),
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    id: String,
+    scope: Investigation,
+}
+
+async fn investigate(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Start>,
+) -> Api<(StatusCode, Json<Job>)> {
+    local_write(&headers)?;
+    if !key(&input.id) || input.scope.services.len() > 8 {
+        return Err(INVALID);
+    }
+    blocking(move || {
+        if !capabilities::authorize_scope(&app.sources, &input.scope)? {
+            return Err(DENIED);
+        }
+        let db = app.db()?;
+        let job = queue_investigation(&db, &input.id, &input.scope, &data::policy(&db)?, false)?;
+        Ok((StatusCode::ACCEPTED, Json(job)))
+    })
+    .await
+}
+
+fn queue_investigation(
+    db: &Connection,
+    id: &str,
+    scope: &Investigation,
+    policy: &Policy,
+    automatic: bool,
+) -> Api<Job> {
+    let identity = digest(&serde_json::to_vec(&(id, scope)).map_err(|error| {
+        ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+    })?);
+    let job_key = format!("investigation-{identity}");
+    if let Some(saved) = data::job(db, &job_key)? {
+        return Ok(saved);
+    }
+    let mut plan = Plan::new(
+        if automatic { "automatic" } else { "confirmed" },
+        policy,
+        "Read current telemetry for this team only.",
+    )?;
+    plan.investigation = Some(scope.clone());
+    let job = data::enqueue(
+        db,
+        &job_key,
+        "telemetry.investigate",
+        "Rexy investigation",
+        Input::Plan(&plan),
+    )?;
+    Ok(job)
+}
+
+async fn activity(State(app): State<Shared>) -> Api<Json<Vec<Job>>> {
+    Ok(Json(data::jobs(&app.db()?)?))
+}
+
+async fn receipt(State(app): State<Shared>, Path(id): Path<String>) -> Api<Json<Job>> {
+    Ok(Json(data::job(&app.db()?, &id)?.ok_or(MISSING)?))
+}
+
+async fn action(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path((id, action)): Path<(String, String)>,
+) -> Api<Json<Job>> {
+    local_write(&headers)?;
+    let result = change_action(&app, &id, &action)?;
+    if result.status == "stopping" {
+        let directory = app.state.clone();
+        let job_key = result.key.clone();
+        blocking(move || {
+            let mut store = harness_store::Store::open(directory.join("connected-harness.sqlite"))
+                .map_err(|error| {
+                    ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+                })?;
+            store
+                .request_worker_pause(&job_key, now())
+                .map_err(|error| {
+                    ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+                })?;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(Json(result))
+}
+
+fn change_action(app: &App, id: &str, action: &str) -> Api<Job> {
+    let mut db = app.db()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let job = data::job(&tx, id)?.ok_or(MISSING)?;
+    let changed = match action {
+        "confirm" => data::transition(&tx, id, "needs_confirmation", "confirmed")?,
+        "stop" if matches!(job.status.as_str(), "running" | "starting") => {
+            data::transition(&tx, id, &job.status, "stopping")?
+        }
+        "stop"
+            if job
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.investigation.is_some())
+                && matches!(job.status.as_str(), "queued" | "confirmed") =>
+        {
+            data::transition(&tx, id, &job.status, "stopped")?
+        }
+        "retry" if job.status == "needs_review" => {
+            let count = tx.execute(
+                "UPDATE effect_results SET state='checking' WHERE job=?1 AND state='unconfirmed'",
+                [id],
+            )?;
+            count > 0 && data::transition(&tx, id, "needs_review", "confirmed")?
+        }
+        _ => false,
+    };
+    if !changed {
+        return Err(CONFLICT);
+    }
+    let result = data::job(&tx, id)?.ok_or(MISSING)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+async fn updates(
+    State(app): State<Shared>,
+) -> Sse<impl futures_util::Stream<Item = std::result::Result<SseEvent, Infallible>>> {
+    let stream =
+        futures_util::stream::unfold((app, String::new()), |(app, mut previous)| async move {
+            while !app.stopping.load(Ordering::Relaxed) {
+                let values = app
+                    .db()
+                    .and_then(|db| data::jobs(&db))
+                    .and_then(|jobs| Ok(serde_json::to_string(&jobs)?));
+                if let Ok(current) = values {
+                    if current != previous {
+                        previous.clone_from(&current);
+                        return Some((Ok(SseEvent::default().data(current)), (app, previous)));
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            None
+        });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn accept(app: &App, source: &str, input: &Delivery) -> Api<(StatusCode, Json<Job>)> {
+    if !key(&input.id) {
+        return Err(INVALID);
+    }
+    let route = EVENTS
+        .iter()
+        .find(|route| route.event == input.event.kind())
+        .ok_or(INVALID)?;
+    let job = data::enqueue(
+        &app.db()?,
+        &format!("{source}-{}", input.id),
+        route.id,
+        route.title,
+        Input::Event(&input.event),
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn webhook(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Api<(StatusCode, Json<Job>)> {
+    let signature = field(&headers, "x-rexy-signature").ok_or(DENIED)?;
+    if !auth::verifies(app.credentials.webhook(), signature, &body) {
+        return Err(DENIED);
+    }
+    let input = serde_json::from_slice(&body).map_err(|_| INVALID)?;
+    accept(&app, "fixture", &input)
+}
+
+async fn event_api(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Delivery>,
+) -> Api<(StatusCode, Json<Job>)> {
+    machine(&headers, &app)?;
+    accept(&app, "api", &input)
+}
+
+async fn demo(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Api<(StatusCode, Json<Job>)> {
+    local_write(&headers)?;
+    blocking(move || {
+        let event = app.sources.scenario(&name)?;
+        let body = serde_json::to_string(&event).map_err(|_| INVALID)?;
+        let signature = auth::sign(app.credentials.webhook(), body.as_bytes())?;
+        let response = ureq::post(&format!("{}/hooks/fixture", app.origin()))
+            .timeout(Duration::from_secs(2))
+            .set("X-Rexy-Signature", &signature)
+            .set("Content-Type", "application/json")
+            .send_string(&body)
+            .map_err(|_| UNAVAILABLE)?;
+        let job: Value =
+            serde_json::from_reader(response.into_reader()).map_err(|_| UNAVAILABLE)?;
+        let id = job.get("key").and_then(Value::as_str).ok_or(UNAVAILABLE)?;
+        Ok((
+            StatusCode::ACCEPTED,
+            Json(data::job(&app.db()?, id)?.ok_or(MISSING)?),
+        ))
+    })
+    .await
+}
+
+async fn settings(State(app): State<Shared>) -> Api<Json<Value>> {
+    let db = app.db()?;
+    Ok(Json(
+        json!({"policy":data::policy(&db)?,"preferences":feedback::preferences(&db)?,
+        "responses":app.responses,"decisions":app.decider.is_some(),
+        "remote_drafts":app.decider.as_ref().is_some_and(Decider::accepts_drafts)}),
+    ))
+}
+
+async fn change_settings(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(policy): Json<Policy>,
+) -> Api<Json<Policy>> {
+    local_write(&headers)?;
+    data::set_policy(&app.db()?, &policy)?;
+    Ok(Json(policy))
+}
+
+async fn feedback(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<feedback::Signal>,
+) -> Api<StatusCode> {
+    local_write(&headers)?;
+    if !feedback::signal(&mut app.db()?, &input)? {
+        return Err(INVALID);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn preference(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(edit): Json<feedback::Edit>,
+) -> Api<StatusCode> {
+    local_write(&headers)?;
+    if !feedback::edit(&app.db()?, &id, &edit)? {
+        return Err(CONFLICT);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schedule {
+    event: Event,
+    interval_seconds: u32,
+}
+
+async fn schedule(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<Schedule>,
+) -> Api<StatusCode> {
+    machine(&headers, &app)?;
+    if !key(&id) || !(5..=86_400).contains(&input.interval_seconds) {
+        return Err(INVALID);
+    }
+    let db = app.db()?;
+    let next_due = now() + i64::from(input.interval_seconds) * 1000;
+    let event = serde_json::to_string(&input.event).map_err(|_| INVALID)?;
+    db.execute("INSERT INTO schedules VALUES (?1,?2,?3,?4)
+        ON CONFLICT(key) DO UPDATE SET event=excluded.event,interval_seconds=excluded.interval_seconds,next_due=excluded.next_due",
+        params![id,event,input.interval_seconds,next_due])?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_schedule(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<StatusCode> {
+    machine(&headers, &app)?;
+    app.db()?
+        .execute("DELETE FROM schedules WHERE key=?1", [&id])?;
+    Ok(StatusCode::NO_CONTENT)
+}

@@ -1,0 +1,66 @@
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS jobs (
+  key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  capability TEXT NOT NULL,
+  version TEXT NOT NULL,
+  title TEXT NOT NULL,
+  input TEXT,
+  plan TEXT,
+  status TEXT NOT NULL CHECK(status IN ('received','queued','confirmed','starting','running','needs_confirmation','needs_review','ignored','linked','stopping','stopped','completed','failed')),
+  detail TEXT NOT NULL DEFAULT '',
+  proofs TEXT NOT NULL DEFAULT '[]',
+  sources TEXT NOT NULL DEFAULT '[]',
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status,created);
+CREATE TABLE IF NOT EXISTS effect_results (
+  job TEXT NOT NULL REFERENCES jobs(key),
+  position INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','checking','confirmed','failed','unconfirmed')),
+  detail TEXT NOT NULL,
+  proof TEXT,
+  PRIMARY KEY(job,position)
+);
+CREATE TABLE IF NOT EXISTS settings (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  auto_rsvp INTEGER NOT NULL,
+  auto_investigate INTEGER NOT NULL,
+  notification TEXT NOT NULL
+);
+INSERT OR IGNORE INTO settings VALUES (1,1,0,'start_page');
+CREATE TABLE IF NOT EXISTS shown (
+  draft TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  candidates TEXT NOT NULL,
+  chosen TEXT,
+  PRIMARY KEY(draft,revision)
+);
+CREATE TABLE IF NOT EXISTS feedback (
+  draft TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  value TEXT NOT NULL,
+  observed INTEGER NOT NULL,
+  PRIMARY KEY(draft,revision,kind)
+);
+CREATE TABLE IF NOT EXISTS preferences (
+  capability TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  label TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS schedules (
+  key TEXT PRIMARY KEY,
+  event TEXT NOT NULL,
+  interval_seconds INTEGER NOT NULL,
+  next_due INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS investigations (
+  correlation TEXT PRIMARY KEY,
+  job TEXT NOT NULL REFERENCES jobs(key)
+);
+CREATE TABLE IF NOT EXISTS draft_heads (
+  draft TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL
+);

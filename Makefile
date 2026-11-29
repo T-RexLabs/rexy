@@ -1,4 +1,4 @@
-.PHONY: help build install uninstall tui tui-smoke doctor check macos-sandbox windows-sandbox
+.PHONY: help build install uninstall tui tui-smoke platform-dev doctor check macos-sandbox windows-sandbox
 
 export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
 target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
@@ -15,6 +15,7 @@ help:
 		'  make uninstall Remove Rexy and its server from the install directory.' \
 		'  make tui     Open Rexy or set up a provider.' \
 		'  make tui-smoke  Try Rexy in a temporary offline workspace.' \
+		'  make platform-dev  Build and run the local platform.' \
 		'  make doctor  Check the local harness database.' \
 		'  make macos-sandbox  Build the native macOS command runner.' \
 		'  make windows-sandbox  Build the native Windows command runner.' \
@@ -51,6 +52,20 @@ tui-smoke: build
 	printf '%s\n' 'Try hello or :read sample.txt. Press Ctrl+Q to quit.'; \
 	TMPDIR="$$fixture" "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" --offline --offline-delay-ms 1200 \
 		--workspace "$$fixture/project" --state-dir "$$fixture/state" --session smoke
+
+export PLATFORM_OFFLINE ?= 0
+export REMOTE_DRAFTS ?= 0
+export PLATFORM_STATE ?= rexy-platform-state
+export PLATFORM_PORT ?= 8787
+export SEED ?= 42
+
+platform-dev:
+	cargo build --locked -p rexy-platform --bin rexy-platform
+	@set -eu; \
+	set -- serve --dev --port "$$PLATFORM_PORT" --seed "$$SEED"; \
+	if [ "$$PLATFORM_OFFLINE" = 1 ]; then set -- "$$@" --offline; \
+	elif [ "$$REMOTE_DRAFTS" = 1 ]; then set -- "$$@" --remote-drafts; fi; \
+	exec "$$REXY_BUILD_BIN_DIR/rexy-platform$(exe_suffix)" --state "$$PLATFORM_STATE" "$$@"
 
 doctor: build
 	"$$REXY_BUILD_BIN_DIR/harness-cli$(exe_suffix)" doctor

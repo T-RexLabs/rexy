@@ -1,0 +1,416 @@
+use crate::{
+    data::{Investigation, Notification, Plan, Policy},
+    decision::{Decider, Prediction},
+    sources::{
+        Effect, Event, Invite, Person, Presentation, Query, Rsvp, Scope, Signal, Slot, Sources,
+    },
+    Result,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    pub id: String,
+    pub revision: u32,
+    pub text: String,
+    pub attendee: Option<String>,
+    pub capability: Option<String>,
+    #[serde(default)]
+    pub refine: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Card {
+    Meeting {
+        people: Vec<Person>,
+        attendee: Option<Person>,
+        slots: Vec<Slot>,
+    },
+    Presentations {
+        documents: Vec<Presentation>,
+        sender: Option<Person>,
+    },
+    Investigation {
+        scope: Option<Investigation>,
+        sources: Vec<Signal>,
+    },
+}
+
+pub struct DraftCapability {
+    pub id: &'static str,
+    pub description: &'static str,
+    matches: fn(&str) -> bool,
+    prepare: fn(&Draft, &str, &Sources) -> Result<Card>,
+}
+
+pub const DRAFTS: &[DraftCapability] = &[
+    DraftCapability {
+        id: "calendar.availability",
+        description: "Find a person and available dates for a meeting.",
+        matches: |text| word(text, "meeting"),
+        prepare: meeting,
+    },
+    DraftCapability {
+        id: "telemetry.investigate",
+        description: "Investigate application errors, outages, or latency.",
+        matches: |text| {
+            ["errors", "outage", "latency"]
+                .iter()
+                .any(|item| word(text, item))
+        },
+        prepare: telemetry,
+    },
+    DraftCapability {
+        id: "documents.find",
+        description: "Find a presentation that someone sent or shared.",
+        matches: |text| word(text, "presentation") || word(text, "presentations"),
+        prepare: documents,
+    },
+];
+
+pub struct DraftRoute {
+    pub candidates: Vec<&'static str>,
+    pub chosen: Option<&'static str>,
+    pub prediction: Option<Prediction>,
+    pub card: Option<Card>,
+}
+
+pub fn route_draft(
+    draft: &Draft,
+    sources: &Sources,
+    decider: Option<&Decider>,
+    preferences: &[String],
+) -> Result<DraftRoute> {
+    let text = draft.text.to_lowercase();
+    let mut eligible: Vec<_> = DRAFTS
+        .iter()
+        .filter(|entry| (entry.matches)(&text))
+        .collect();
+    eligible.sort_by_key(|entry| !preferences.iter().any(|id| id == entry.id));
+    let explicit = DRAFTS
+        .iter()
+        .find(|entry| draft.capability.as_deref() == Some(entry.id));
+    let prediction = if explicit.is_some() || !draft.refine || text.trim().is_empty() {
+        None
+    } else {
+        decider
+            .filter(|provider| provider.accepts_drafts())
+            .map(|provider| {
+                let mut choices: Vec<_> = DRAFTS
+                    .iter()
+                    .map(|entry| (entry.id, entry.description))
+                    .collect();
+                choices.push(("other", "The draft has no clear connected capability yet."));
+                provider.predict(
+                    &draft.text,
+                    "Choose the capability that would best help with this unfinished draft.",
+                    &choices,
+                )
+            })
+    };
+    let preferred = eligible
+        .iter()
+        .copied()
+        .find(|entry| preferences.iter().any(|id| id == entry.id));
+    let model = prediction
+        .as_ref()
+        .and_then(Prediction::choice)
+        .and_then(|id| DRAFTS.iter().find(|entry| entry.id == id));
+    let chosen = explicit
+        .or(preferred)
+        .or(model)
+        .or_else(|| eligible.first().copied());
+    let card = chosen
+        .map(|entry| (entry.prepare)(draft, &text, sources))
+        .transpose()?;
+    Ok(DraftRoute {
+        candidates: eligible.iter().map(|entry| entry.id).collect(),
+        chosen: chosen.map(|entry| entry.id),
+        prediction,
+        card,
+    })
+}
+
+fn word(text: &str, expected: &str) -> bool {
+    text.split(|char: char| !char.is_alphanumeric())
+        .any(|value| value == expected)
+}
+
+fn suffix<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let (_, value) = text.rsplit_once(marker)?;
+    let value = value.trim_matches(|char: char| !char.is_alphanumeric());
+    (!value.is_empty()).then_some(value)
+}
+
+fn meeting(draft: &Draft, text: &str, sources: &Sources) -> Result<Card> {
+    let people: Vec<Person> = suffix(text, " with ").map_or_else(
+        || Ok(Vec::new()),
+        |name| {
+            sources.read(&Query::People {
+                name: name.to_owned(),
+            })
+        },
+    )?;
+    let attendee = draft
+        .attendee
+        .as_deref()
+        .and_then(|id| people.iter().find(|person| person.id == id))
+        .or_else(|| (people.len() == 1).then(|| &people[0]))
+        .cloned();
+    let slots = sources.read(&Query::Availability {
+        person: attendee.as_ref().map(|person| person.id.clone()),
+    })?;
+    Ok(Card::Meeting {
+        people,
+        attendee,
+        slots,
+    })
+}
+
+fn documents(_draft: &Draft, text: &str, sources: &Sources) -> Result<Card> {
+    let sender_query = suffix(text, " sent by ")
+        .or_else(|| suffix(text, " from "))
+        .or_else(|| suffix(text, " sent by"))
+        .or_else(|| suffix(text, " by "));
+    let sender = sender_query
+        .map(|name| {
+            sources.read::<Vec<Person>>(&Query::People {
+                name: name.to_owned(),
+            })
+        })
+        .transpose()?
+        .and_then(|people| (people.len() == 1).then(|| people[0].clone()));
+    let documents = if sender_query.is_some() && sender.is_none() {
+        Vec::new()
+    } else {
+        sources.read(&Query::Presentations {
+            sender: sender.as_ref().map(|person| person.id.clone()),
+        })?
+    };
+    Ok(Card::Presentations { documents, sender })
+}
+
+fn telemetry(_draft: &Draft, text: &str, sources: &Sources) -> Result<Card> {
+    let environment = ["production", "staging"]
+        .into_iter()
+        .find(|value| word(text, value));
+    let Some(environment) = environment else {
+        return Ok(Card::Investigation {
+            scope: None,
+            sources: Vec::new(),
+        });
+    };
+    let team: Scope = sources.read(&Query::Scope)?;
+    let matching: Vec<_> = team
+        .services
+        .iter()
+        .filter(|service| word(text, service))
+        .cloned()
+        .collect();
+    let scope = Investigation {
+        team: team.team,
+        services: if matching.is_empty() {
+            team.services
+        } else {
+            matching
+        },
+        environment: environment.to_owned(),
+    };
+    Ok(Card::Investigation {
+        sources: read_signals(sources, &scope)?,
+        scope: Some(scope),
+    })
+}
+
+pub fn read_signals(sources: &Sources, scope: &Investigation) -> Result<Vec<Signal>> {
+    scope
+        .services
+        .iter()
+        .map(|service| {
+            let signal: Signal = sources.read(&Query::Signal {
+                service: service.clone(),
+                environment: scope.environment.clone(),
+            })?;
+            if signal.service != *service || signal.environment != scope.environment {
+                return Err("Source does not match the investigation scope".into());
+            }
+            Ok(signal)
+        })
+        .collect()
+}
+
+pub fn authorize_scope(sources: &Sources, scope: &Investigation) -> Result<bool> {
+    let current: Scope = sources.read(&Query::Scope)?;
+    Ok(current.team == scope.team
+        && !scope.services.is_empty()
+        && scope
+            .services
+            .iter()
+            .all(|service| current.services.contains(service))
+        && ["production", "staging"].contains(&scope.environment.as_str()))
+}
+
+type EventPlanner = fn(&Sources, &Policy, &Event, Option<&Decider>) -> Result<Plan>;
+
+pub struct EventCapability {
+    pub event: &'static str,
+    pub id: &'static str,
+    pub title: &'static str,
+    pub prepare: EventPlanner,
+}
+
+pub const EVENTS: &[EventCapability] = &[
+    EventCapability {
+        event: "calendar.conflict",
+        id: "calendar.resolve_conflict",
+        title: "Calendar conflict",
+        prepare: calendar,
+    },
+    EventCapability {
+        event: "alert.latency",
+        id: "telemetry.triage",
+        title: "Latency alert",
+        prepare: latency,
+    },
+];
+
+fn calendar(
+    sources: &Sources,
+    policy: &Policy,
+    event: &Event,
+    decider: Option<&Decider>,
+) -> Result<Plan> {
+    let Event::CalendarConflict { invites } = event else {
+        return Err("Unsupported calendar event".into());
+    };
+    if invites.len() != 2 || invites[0] == invites[1] {
+        return Plan::new(
+            "review",
+            policy,
+            "Two distinct, overlapping invitations are required.",
+        );
+    }
+    let items: Vec<Invite> = sources.read(&Query::Invites {
+        ids: invites.clone(),
+    })?;
+    let routine = items
+        .iter()
+        .find(|item| item.recorded && item.recurring && !item.stakeholder);
+    let stakeholder = items.iter().find(|item| item.stakeholder);
+    let (Some(routine), Some(stakeholder)) = (routine, stakeholder) else {
+        return Plan::new(
+            "review",
+            policy,
+            "The calendar sources do not establish priority.",
+        );
+    };
+    if routine.slot != stakeholder.slot {
+        return Plan::new("ignore", policy, "The current calendar shows no overlap.");
+    }
+    let predicted = decider.map(|provider| provider.predict(
+        "Two overlapping invitations. One is a recorded recurring internal meeting. The other is a stakeholder meeting.",
+        "Choose the route for this conflict. Use review if the available facts are insufficient.",
+        &[("prioritize","Tentative for the internal meeting and accept the stakeholder meeting."),("other","Review the conflict.")],
+    ));
+    let automatic = policy.auto_rsvp
+        && predicted
+            .as_ref()
+            .is_none_or(|answer| answer.choice() == Some("prioritize"));
+    let mut plan = Plan::new(
+        if automatic { "automatic" } else { "confirm" },
+        policy,
+        "Mark the recorded internal meetup tentative. Accept the stakeholder review.",
+    )?;
+    for (invite, response) in [(routine, Rsvp::Tentative), (stakeholder, Rsvp::Accepted)] {
+        if invite.current_response.as_ref() != Some(&response) {
+            plan.effects.push(Effect::Respond {
+                invite: invite.id.clone(),
+                revision: invite.revision,
+                response,
+            });
+        }
+    }
+    if plan.effects.is_empty() {
+        "ignore".clone_into(&mut plan.decision);
+        "The calendar already has the intended responses.".clone_into(&mut plan.detail);
+    }
+    plan.prediction = predicted;
+    Ok(plan)
+}
+
+fn latency(
+    sources: &Sources,
+    policy: &Policy,
+    event: &Event,
+    decider: Option<&Decider>,
+) -> Result<Plan> {
+    let Event::LatencyAlert {
+        service,
+        environment,
+    } = event
+    else {
+        return Err("Unsupported latency event".into());
+    };
+    let team: Scope = sources.read(&Query::Scope)?;
+    let scope = Investigation {
+        team: team.team,
+        services: vec![service.clone()],
+        environment: environment.clone(),
+    };
+    if !authorize_scope(sources, &scope)? {
+        return Plan::new(
+            "review",
+            policy,
+            "The affected service is outside the connected team scope.",
+        );
+    }
+    let signals = read_signals(sources, &scope)?;
+    let signal = &signals[0];
+    let predicted = decider.filter(|_| signal.fresh).map(|provider| provider.predict(
+        &format!("Current connected source reports recovery: {}. {}",signal.recovered,signal.summary),
+        "Choose suppress for a recovered spike. Choose investigate for sustained latency. Use other when unclear.",
+        &[("suppress","The signal recovered."),("investigate","The signal is still above baseline."),("other","Insufficient information.")],
+    ));
+    let mut plan = if !signal.fresh {
+        Plan::new("review", policy, "Current source data is incomplete.")?
+    } else if signal.recovered
+        && predicted
+            .as_ref()
+            .is_none_or(|answer| answer.choice() == Some("suppress"))
+    {
+        Plan::new(
+            "ignore",
+            policy,
+            "The spike recovered. No investigation was started.",
+        )?
+    } else if signal.recovered {
+        Plan::new(
+            "review",
+            policy,
+            "Review the alert. The source shows recovery and routing was uncertain.",
+        )?
+    } else {
+        let automatic = policy.auto_investigate
+            && predicted
+                .as_ref()
+                .is_none_or(|answer| answer.choice() == Some("investigate"));
+        let mut plan = Plan::new(
+            if automatic { "automatic" } else { "confirm" },
+            policy,
+            "Latency remains above baseline.",
+        )?;
+        plan.investigation = Some(scope);
+        if matches!(policy.notification, Notification::MockChannel) {
+            plan.effects.push(Effect::Notify {
+                destination: "mock-channel".to_owned(),
+                message: signal.summary.clone(),
+            });
+        }
+        plan
+    };
+    plan.sources = signals;
+    plan.prediction = predicted;
+    Ok(plan)
+}

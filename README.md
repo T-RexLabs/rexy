@@ -18,6 +18,10 @@ Run `make tui` to open Rexy. The first launch offers provider setup and an offli
 
 Run `make install` to put `rexy` and `rexy-server` in `~/.local/bin`, then run `rexy` from your terminal. Use `make uninstall` to remove the two executables. [Installation options](docs/rexy.md#install-and-uninstall)
 
+## Run Rexy Platform
+
+Use the [platform guide](crates/rexy-platform/README.md) to start the local chat and search page, try connected events, and inspect results and proof.
+
 ## Integrate with an application
 
 | Surface | Responsibility |

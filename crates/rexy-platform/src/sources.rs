@@ -1,0 +1,256 @@
+use crate::Result;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{io::Read as _, time::Duration};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub team: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Slot {
+    pub id: String,
+    pub date: String,
+    pub time: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Invite {
+    pub id: String,
+    pub title: String,
+    pub slot: String,
+    pub revision: u32,
+    pub recorded: bool,
+    pub recurring: bool,
+    pub stakeholder: bool,
+    pub current_response: Option<Rsvp>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Presentation {
+    pub id: String,
+    pub title: String,
+    pub shared_by: String,
+    pub source: String,
+    pub last_opened: Option<String>,
+    pub last_modified: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Signal {
+    pub service: String,
+    pub environment: String,
+    pub revision: String,
+    pub fresh: bool,
+    pub recovered: bool,
+    pub summary: String,
+    pub references: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Scope {
+    pub team: String,
+    pub services: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Event {
+    CalendarConflict {
+        invites: Vec<String>,
+    },
+    LatencyAlert {
+        service: String,
+        environment: String,
+    },
+}
+
+impl Event {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::CalendarConflict { .. } => "calendar.conflict",
+            Self::LatencyAlert { .. } => "alert.latency",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery {
+    pub id: String,
+    pub event: Event,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rsvp {
+    Tentative,
+    Accepted,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Effect {
+    Book {
+        person: String,
+        slot: String,
+    },
+    Respond {
+        invite: String,
+        revision: u32,
+        response: Rsvp,
+    },
+    Notify {
+        destination: String,
+        message: String,
+    },
+}
+
+impl Effect {
+    pub fn capability(&self) -> &'static str {
+        match self {
+            Self::Book { .. } => "calendar.book",
+            Self::Respond { .. } => "calendar.respond",
+            Self::Notify { .. } => "notification.deliver",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Apply {
+    pub id: String,
+    pub effect: Effect,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Proof {
+    pub action_id: String,
+    pub target: String,
+    pub revision: String,
+    pub reference: String,
+    pub description: String,
+    pub effect: Effect,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Query {
+    People {
+        name: String,
+    },
+    Availability {
+        person: Option<String>,
+    },
+    Invites {
+        ids: Vec<String>,
+    },
+    Presentations {
+        sender: Option<String>,
+    },
+    Scope,
+    Signal {
+        service: String,
+        environment: String,
+    },
+}
+
+#[derive(Clone)]
+pub struct Sources {
+    origin: String,
+    token: String,
+    client: ureq::Agent,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    #[error("Connected source rejected the request ({0})")]
+    Rejected(u16),
+    #[error("Connected source is unavailable")]
+    Unavailable,
+    #[error("Connected source returned an invalid response")]
+    Invalid,
+}
+
+impl Sources {
+    pub fn new(origin: String, token: String) -> Self {
+        Self {
+            origin,
+            token,
+            client: ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout(Duration::from_secs(2))
+                .build(),
+        }
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, input: &Query) -> Result<T> {
+        Ok(self.post("/v1/query", input)?)
+    }
+
+    pub fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
+        self.post("/v1/actions", input)
+    }
+
+    pub fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
+        let path = format!("{}/v1/actions/{action}", self.origin);
+        match self
+            .client
+            .get(&path)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .call()
+        {
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            result => decode(result).map(Some),
+        }
+    }
+
+    pub fn scenario(&self, name: &str) -> Result<Delivery> {
+        Ok(self.post(
+            "/v1/scenario",
+            &Scenario {
+                name: name.to_owned(),
+            },
+        )?)
+    }
+
+    fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        input: &impl Serialize,
+    ) -> std::result::Result<T, SourceError> {
+        let body = serde_json::to_string(input).map_err(|_| SourceError::Invalid)?;
+        decode(
+            self.client
+                .post(&format!("{}{path}", self.origin))
+                .set("Authorization", &format!("Bearer {}", self.token))
+                .set("Content-Type", "application/json")
+                .send_string(&body),
+        )
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Scenario {
+    pub name: String,
+}
+
+fn decode<T: DeserializeOwned>(
+    response: std::result::Result<ureq::Response, ureq::Error>,
+) -> std::result::Result<T, SourceError> {
+    let response = response.map_err(|error| match error {
+        ureq::Error::Status(status, _) if status < 500 => SourceError::Rejected(status),
+        _ => SourceError::Unavailable,
+    })?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(262_145)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SourceError::Unavailable)?;
+    if bytes.len() > 262_144 {
+        return Err(SourceError::Invalid);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| SourceError::Invalid)
+}

@@ -1,0 +1,478 @@
+'use strict';
+
+const prompt = document.querySelector('#prompt');
+const status = document.querySelector('#status');
+const context = document.querySelector('#context');
+const examples = document.querySelector('#examples');
+const drawer = document.querySelector('#drawer');
+const content = document.querySelector('#drawer-content');
+const drawerStatus = document.querySelector('#drawer-status');
+const count = document.querySelector('#activity-count');
+const send = document.querySelector('#send');
+
+const names = {
+  'calendar.availability': 'Calendar',
+  'documents.find': 'Presentations',
+  'telemetry.investigate': 'Investigation',
+};
+
+let intent = newIntent();
+let revision = 0;
+let timer;
+let request;
+let selection;
+let attendee;
+let slot;
+let card;
+let lastType;
+let presentedText;
+let activeView;
+let jobs = [];
+let currentJob;
+let dismissed;
+
+function newIntent() {
+  return crypto.randomUUID();
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(text, callback, className = 'secondary') {
+  const node = element('button', text, className);
+  node.type = 'button';
+  node.addEventListener('click', callback);
+  return node;
+}
+
+async function api(path, { method = 'GET', body, signal } = {}) {
+  const options = { method, signal };
+  if (body !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  if (response.status === 204) return null;
+  const value = await response.json();
+  if (!response.ok) throw new Error(value.error || 'The request could not be completed.');
+  return value;
+}
+
+function report(message = '') {
+  const surface = drawer.open ? drawerStatus : status;
+  surface.textContent = message;
+}
+
+function updatePrompt() {
+  report();
+  selection = undefined;
+  attendee = undefined;
+  slot = undefined;
+  dismissed = undefined;
+  if (currentJob && !card?.card) {
+    currentJob = undefined;
+    renderCard();
+  }
+  send.disabled = !prompt.value.trim();
+  prompt.style.height = 'auto';
+  prompt.style.height = prompt.scrollHeight + 'px';
+  preview();
+}
+
+function preview(refine = false) {
+  clearTimeout(timer);
+  request?.abort();
+  const next = ++revision;
+  const text = prompt.value;
+  timer = setTimeout(async () => {
+    const call = new AbortController();
+    request = call;
+    try {
+      const result = await api('/draft', {
+        method: 'POST', signal: call.signal,
+        body: { id: intent, revision: next, text, attendee, capability: selection, refine },
+      });
+      if (next !== revision || next === dismissed || result.revision !== next) return;
+      const changed = card?.capability !== result.capability;
+      const first = card === undefined;
+      card = result;
+      presentedText = text;
+      if (result.run) currentJob = result.run.key;
+      renderCard();
+      if ((changed || first) && result.card) observe('open');
+      if (result.refine && !attendee) preview(true);
+    } catch (error) {
+      if (error.name !== 'AbortError' && next === revision) report(error.message);
+    }
+  }, refine ? 300 : 150);
+}
+
+function observe(kind, capability = card?.capability) {
+  if (!capability || !card) return;
+  const values = { draft: intent, revision: card.revision, kind, capability };
+  api('/feedback', { method: 'POST', body: values }).catch(() => {});
+}
+
+function renderCard() {
+  const previousFocus = context.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+  context.replaceChildren();
+  context.hidden = !card?.card && !currentJob;
+  examples.hidden = Boolean(card?.card || currentJob);
+  if (card?.card) {
+    const type = card.card.type;
+    const panel = element('article', undefined, type === lastType ? 'card' : 'card enter');
+    lastType = type;
+    panel.append(element('h2', names[card.capability]));
+    if (type === 'meeting') renderMeeting(panel, card.card);
+    if (type === 'presentations') renderPresentations(panel, card.card);
+    if (type === 'investigation') renderInvestigation(panel, card.card);
+    const alternatives = card.candidates.filter(id => id !== card.capability);
+    if (alternatives.length) {
+      const choices = element('div', undefined, 'filters');
+      for (const id of alternatives) {
+        choices.append(button(names[id], () => {
+          observe('correct', id);
+          selection = id;
+          preview();
+        }));
+      }
+      panel.append(choices);
+    }
+    context.append(panel);
+  } else {
+    lastType = undefined;
+  }
+  if (currentJob) {
+    const job = jobs.find(item => item.key === currentJob);
+    if (job) context.append(activityItem(job));
+    else context.append(element('p', 'Rexy is starting…', 'status'));
+  }
+  if (previousFocus) {
+    Array.from(context.querySelectorAll('[data-focus]'))
+      .find(node => node.dataset.focus === previousFocus)?.focus({ preventScroll: true });
+  }
+}
+
+function choices(label) {
+  const fieldset = element('fieldset');
+  const options = element('div', undefined, 'filters');
+  fieldset.append(element('legend', label), options);
+  return [fieldset, options];
+}
+
+function option(name, id, selected, tag, callback) {
+  const item = button(name, callback, tag);
+  item.dataset.focus = id;
+  item.setAttribute('aria-pressed', String(selected));
+  return item;
+}
+
+function renderMeeting(panel, meeting) {
+  if (meeting.people.length) {
+    const [people, options] = choices('Attendee');
+    for (const person of meeting.people) {
+      options.append(option(person.name + ' · ' + person.team, person.id, meeting.attendee?.id === person.id, 'person', () => {
+        attendee = person.id;
+        slot = undefined;
+        preview();
+      }));
+    }
+    panel.append(people);
+  } else {
+    panel.append(element('p', 'Type a name after “with” to find an attendee.', 'meta'));
+  }
+  const dates = new Map();
+  for (const time of meeting.slots) {
+    if (!dates.has(time.date)) dates.set(time.date, []);
+    dates.get(time.date).push(time);
+  }
+  for (const [date, times] of dates) {
+    const title = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(date));
+    const [group, options] = choices(title);
+    for (const time of times) {
+      options.append(option(time.time, time.id, slot === time.id, 'slot', () => {
+        slot = time.id;
+        renderCard();
+      }));
+    }
+    panel.append(group);
+  }
+  if (!meeting.slots.length) panel.append(element('p', 'No times are available.', 'meta'));
+  const booking = button('Book meeting', async () => {
+    if (prompt.value !== presentedText || selection && card.capability !== selection) return;
+    if (await perform('/book', { id: intent, person: meeting.attendee.id, slot })) resetComposer();
+  }, 'primary');
+  booking.dataset.focus = 'book';
+  booking.disabled = !slot || !meeting.attendee;
+  panel.append(booking);
+}
+
+function renderPresentations(panel, result) {
+  if (result.sender) panel.append(element('p', 'Shared by ' + result.sender.name, 'meta'));
+  if (!result.documents.length) panel.append(element('p', 'No matching presentations.', 'meta'));
+  const list = element('ul', undefined, 'list');
+  for (const document of result.documents) {
+    const item = element('li');
+    item.append(element('h3', document.title));
+    const activity = document.last_opened ? 'Opened ' + document.last_opened : 'Updated ' + document.last_modified;
+    item.append(element('p', document.source + ' · ' + activity, 'meta'));
+    list.append(item);
+  }
+  panel.append(list);
+}
+
+function renderInvestigation(panel, result) {
+  if (!result.scope) {
+    panel.append(element('p', 'Specify the environment to see sources.', 'meta'));
+    return;
+  }
+  const { team, services, environment } = result.scope;
+  panel.append(element('p', [team, environment, services.join(', ')].join(' · '), 'meta'));
+  renderSources(panel, result.sources);
+  const previousScope = jobs.find(job => job.key === currentJob)?.plan?.investigation;
+  if (!card.run && JSON.stringify(previousScope) !== JSON.stringify(result.scope)) {
+    const start = button('Start read-only investigation', () => {
+      if (prompt.value === presentedText) perform('/investigate', { id: intent, scope: result.scope });
+    }, 'primary');
+    start.dataset.focus = 'start';
+    panel.append(start);
+  }
+}
+
+function renderSources(panel, sources) {
+  if (!sources?.length) return;
+  const list = element('ul', undefined, 'list');
+  for (const source of sources) {
+    const item = element('li');
+    item.append(element('h3', source.service));
+    item.append(element('p', source.summary, 'meta'));
+    for (const reference of source.references) item.append(element('small', reference, 'reference'));
+    list.append(item);
+  }
+  panel.append(list);
+}
+
+async function perform(path, body) {
+  try {
+    const job = await api(path, { method: 'POST', body });
+    currentJob = job.key;
+    remember(job);
+    report();
+    return true;
+  } catch (error) {
+    report(error.message);
+    return false;
+  }
+}
+
+function remember(job) {
+  jobs = [job, ...jobs.filter(item => item.key !== job.key)];
+  renderCard();
+  updateActivity();
+}
+
+function resetComposer() {
+  clearTimeout(timer);
+  request?.abort();
+  revision++;
+  prompt.value = '';
+  prompt.style.height = '';
+  send.disabled = true;
+  selection = undefined;
+  attendee = undefined;
+  slot = undefined;
+  card = undefined;
+  intent = newIntent();
+  renderCard();
+  prompt.focus();
+}
+
+function statusLabel(state) {
+  return ({
+    received: 'Received', queued: 'Queued', confirmed: 'Queued', starting: 'Starting', running: 'Running',
+    completed: 'Complete', ignored: 'No action', linked: 'Linked',
+    needs_confirmation: 'Confirmation needed', needs_review: 'Needs review',
+    stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed',
+  })[state] || state;
+}
+
+function activityItem(job) {
+  const item = element('article', undefined, 'card');
+  item.append(element('h3', job.title));
+  item.append(element('p', statusLabel(job.status), 'meta'));
+  if (job.detail) item.append(element('p', job.detail, 'prose'));
+  renderSources(item, job.sources.length ? job.sources : job.plan?.sources);
+  for (const proof of job.proofs) {
+    item.append(element('p', proof.description, 'meta'), element('small', proof.reference, 'reference'));
+  }
+  let action;
+  if (job.status === 'needs_confirmation') {
+    const scope = job.plan?.investigation;
+    if (scope) item.append(element('p', 'Read ' + scope.services.join(', ') + ' in ' + scope.environment, 'meta'));
+    if (job.plan?.effects.some(effect => effect.type === 'notify')) {
+      item.append(element('p', 'Send a notification to the mock channel.', 'meta'));
+    }
+    action = ['confirm', 'Confirm'];
+  }
+  if (['running', 'starting', 'queued', 'confirmed'].includes(job.status) && job.plan?.investigation) action = ['stop', 'Stop'];
+  if (job.status === 'needs_review' && job.detail.includes('could not confirm the outcome')) action = ['retry', 'Check outcome again'];
+  if (action) {
+    const [route, label] = action;
+    const control = button(label, () => perform('/activity/' + job.key + '/' + route), route === 'confirm' ? 'primary' : 'secondary');
+    control.dataset.focus = job.key + '-' + route;
+    item.append(control);
+  }
+  return item;
+}
+
+function updateActivity() {
+  const unread = jobs.filter(job => job.status === 'needs_confirmation' || job.status === 'needs_review' || job.capability === 'calendar.resolve_conflict' && job.status === 'completed' || job.capability === 'telemetry.triage' && ['running', 'completed'].includes(job.status)).length;
+  count.hidden = unread === 0;
+  count.textContent = unread;
+  if (activeView !== 'Activity') return;
+  const focus = content.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+  content.replaceChildren();
+  if (!jobs.length) content.append(element('p', 'Activity will appear here.', 'meta'));
+  for (const job of jobs) content.append(activityItem(job));
+  if (focus) Array.from(content.querySelectorAll('[data-focus]')).find(node => node.dataset.focus === focus)?.focus();
+}
+
+function showDrawer(title) {
+  activeView = title;
+  document.querySelector('#drawer-title').textContent = title;
+  drawerStatus.textContent = '';
+  content.replaceChildren();
+  if (!drawer.open) drawer.showModal();
+}
+
+function checkbox(title, checked, change) {
+  const label = element('label', title);
+  const input = element('input');
+  input.type = 'checkbox';
+  input.checked = checked;
+  input.addEventListener('change', () => change(input.checked));
+  label.append(input);
+  return label;
+}
+
+async function showSettings() {
+  showDrawer('Settings');
+  try {
+    const values = await api('/settings');
+    if (activeView !== 'Settings') return;
+    const settings = element('article');
+    settings.append(element('h3', 'Automation'));
+    const save = () => api('/settings', { method: 'PUT', body: values.policy }).catch(error => report(error.message));
+    settings.append(checkbox('Reply to matching calendar conflicts', values.policy.auto_rsvp, value => { values.policy.auto_rsvp = value; save(); }));
+    settings.append(checkbox('Start read-only investigations automatically', values.policy.auto_investigate, value => { values.policy.auto_investigate = value; save(); }));
+    const label = element('label', 'Notifications');
+    const channel = element('select');
+    for (const [id, name] of [['start_page', 'Start page'], ['mock_channel', 'Mock channel and start page']]) {
+      const option = element('option', name);
+      option.value = id;
+      channel.append(option);
+    }
+    channel.value = values.policy.notification;
+    channel.addEventListener('change', () => { values.policy.notification = channel.value; save(); });
+    label.append(channel);
+    settings.append(label);
+    content.append(settings);
+    renderPreferences(values.preferences);
+    const models = element('article');
+    models.append(element('h3', 'Models'));
+    models.append(element('p', 'Responses: ' + (values.responses ? 'Connected' : 'Local fixture'), 'meta'));
+    models.append(element('p', 'Decisions: ' + (values.decisions ? (values.remote_drafts ? 'Drafts and events' : 'Events') : 'Local fixture'), 'meta'));
+    content.append(models);
+  } catch (error) {
+    content.append(element('p', error.message, 'meta'));
+  }
+}
+
+function renderPreferences(preferences) {
+  if (!preferences.length) return;
+  const panel = element('article');
+  panel.append(element('h3', 'Personal card preferences'));
+  for (const preference of preferences) {
+    const group = element('div', undefined, 'row-actions');
+    const input = element('input');
+    input.type = 'text';
+    input.maxLength = 160;
+    input.value = preference.label;
+    input.setAttribute('aria-label', names[preference.capability] + ' preference name');
+    const save = async (action) => {
+      const body = action === 'accept' ? { action, label: input.value } : { action };
+      await api('/preferences/' + preference.capability, { method: 'PUT', body });
+      showSettings();
+    };
+    group.append(input);
+    const suggested = preference.status === 'suggested';
+    group.append(
+      button(suggested ? 'Use preference' : 'Save name', () => save('accept').catch(error => report(error.message)), 'primary'),
+      button(suggested ? 'Dismiss' : 'Remove', () => save(suggested ? 'dismiss' : 'remove').catch(error => report(error.message))),
+    );
+    panel.append(group);
+  }
+  content.append(panel);
+}
+
+prompt.addEventListener('input', updatePrompt);
+prompt.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    if (!send.disabled) document.querySelector('#composer').requestSubmit();
+  }
+  if (event.key === 'Escape' && card?.card) {
+    observe('dismiss');
+    dismissed = revision;
+    card = undefined;
+    renderCard();
+  }
+});
+document.querySelector('#composer').addEventListener('submit', async event => {
+  event.preventDefault();
+  const text = prompt.value.trim();
+  if (!text) return;
+  observe('submit');
+  if (card?.card && prompt.value === presentedText) {
+    context.querySelector('button')?.focus();
+    return;
+  }
+  if (await perform('/chat', { id: intent, text })) resetComposer();
+});
+examples.addEventListener('click', event => {
+  const text = event.target.dataset.seed;
+  if (!text) return;
+  prompt.value = text;
+  prompt.focus();
+  updatePrompt();
+});
+document.querySelector('#close-drawer').addEventListener('click', () => drawer.close());
+drawer.addEventListener('close', () => { activeView = undefined; });
+document.querySelector('#activity-button').addEventListener('click', () => { showDrawer('Activity'); updateActivity(); });
+document.querySelector('#settings-button').addEventListener('click', showSettings);
+document.querySelector('#scenarios-button').addEventListener('click', () => {
+  showDrawer('Scenarios');
+  for (const [id, name] of [
+    ['conflict', 'Overlapping calendar invitations'],
+    ['recovered', 'Recovered staging latency'],
+    ['sustained', 'Sustained staging latency'],
+    ['uncertain', 'Unclear staging alert'],
+  ]) {
+    content.append(button(name, async () => {
+      showDrawer('Activity');
+      updateActivity();
+      await perform('/demo/' + id, {});
+    }));
+  }
+});
+
+const updates = new EventSource('/updates');
+updates.addEventListener('message', event => {
+  jobs = JSON.parse(event.data);
+  renderCard();
+  updateActivity();
+});
