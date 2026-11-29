@@ -26,7 +26,10 @@ use app::{App, ConnectionMode, Input, Switch};
 use clap::{Parser, Subcommand};
 use connection::{Connection, Notice};
 use crossterm::{
-    event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, MouseEventKind,
+    },
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -238,7 +241,12 @@ impl Screen {
     fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         let screen = Self;
-        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableMouseCapture
+        )?;
         Ok(screen)
     }
 }
@@ -247,6 +255,7 @@ impl Drop for Screen {
     fn drop(&mut self) {
         let _ = execute!(
             io::stdout(),
+            DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             crossterm::cursor::Show
@@ -377,6 +386,14 @@ fn terminal_input(event: Event, app: &mut App, connection: &mut Connection) -> i
         }
         Event::Key(key) => app.input(Input::Key(key), connection),
         Event::Paste(text) => app.input(Input::Paste(text), connection),
+        Event::Mouse(mouse) => {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => app.scroll_wheel(false),
+                MouseEventKind::ScrollDown => app.scroll_wheel(true),
+                _ => {}
+            }
+            Ok(false)
+        }
         _ => Ok(false),
     }
 }

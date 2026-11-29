@@ -1867,6 +1867,26 @@ impl App {
         self.scroll = 0;
     }
 
+    pub(crate) fn scroll_wheel(&mut self, down: bool) {
+        if self.session.is_some() && !self.has_surface() && self.access_review.is_none() {
+            self.scroll_transcript(down, 3);
+        }
+    }
+
+    fn scroll_transcript(&mut self, down: bool, rows: usize) {
+        if let Some(jump) = &mut self.jump {
+            let rows = isize::try_from(rows).unwrap_or(isize::MAX);
+            jump.offset = jump.offset.saturating_add(if down { rows } else { -rows });
+        } else if down {
+            self.scroll = self.scroll.saturating_sub(rows);
+        } else {
+            if self.scroll == 0 {
+                self.scroll_through = self.cursor;
+            }
+            self.scroll = self.scroll.saturating_add(rows);
+        }
+    }
+
     fn search_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         if self.unanswered.contains(&Unanswered::Open) {
             return Ok(());
@@ -2572,23 +2592,8 @@ impl App {
             KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::ALT => {
                 self.navigate_turn(key.code == KeyCode::Down);
             }
-            KeyCode::PageUp => {
-                if let Some(jump) = &mut self.jump {
-                    jump.offset = jump.offset.saturating_sub(8);
-                } else {
-                    if self.scroll == 0 {
-                        self.scroll_through = self.cursor;
-                    }
-                    self.scroll = self.scroll.saturating_add(8);
-                }
-            }
-            KeyCode::PageDown => {
-                if let Some(jump) = &mut self.jump {
-                    jump.offset = jump.offset.saturating_add(8);
-                } else {
-                    self.scroll = self.scroll.saturating_sub(8);
-                }
-            }
+            KeyCode::PageUp => self.scroll_transcript(false, 8),
+            KeyCode::PageDown => self.scroll_transcript(true, 8),
             KeyCode::Esc if self.command_draft.is_some() => self.restore_command_draft(),
             KeyCode::Esc if self.jump.is_some() => self.follow_latest(),
             _ if self.phase == Phase::Connecting => {}

@@ -115,7 +115,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Up or Down | Move between lines in a multiline prompt. |
 | Ctrl+W | Delete the previous word in the active text field. |
 | Ctrl+Z | Undo the last edit in the composer or queued-prompt editor. |
-| Page Up or Page Down | Scroll the transcript. |
+| Page Up, Page Down, or mouse wheel | Scroll the transcript. Ctrl+End returns to the latest reply. |
 | Alt+Up or Alt+Down | Jump to the previous or next user prompt. |
 | Ctrl+End | Return to the latest turn. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
