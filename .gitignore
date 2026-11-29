@@ -6,3 +6,6 @@
 .env
 .env.*
 !.env.example
+
+# tmp directories
+.research/
