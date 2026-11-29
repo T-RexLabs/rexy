@@ -23,18 +23,21 @@
         <img class="brand-mark" src="/t-rex-white.svg" alt="">
         Rexy
       </h1>
-      <form id="composer" class="composer">
-        <label class="visually-hidden" for="prompt">Ask or find something</label>
-        <textarea id="prompt" rows="1" maxlength="2000" placeholder="Ask or find something" spellcheck="false"></textarea>
-        <button type="submit" class="send" id="send" aria-label="Send" disabled>↑</button>
-      </form>
+      <div class="input-group">
+        <form id="composer" class="composer">
+          <label class="visually-hidden" for="prompt">Ask or find something</label>
+          <textarea id="prompt" rows="1" maxlength="2000" placeholder="Ask or find something" spellcheck="false"></textarea>
+          <button type="submit" class="send" id="send" aria-label="Send" disabled>↑</button>
+        </form>
+        <section id="context" aria-label="Connected suggestions" hidden></section>
+      </div>
       <p id="status" class="status" role="status" aria-live="polite"></p>
       <div class="examples" id="examples" aria-label="Examples">
         <button type="button" data-seed="I want to book a meeting with Jan">Book a meeting</button>
         <button type="button" data-seed="What’s causing all the errors in production?">Investigate errors</button>
         <button type="button" data-seed="I’m looking for a presentation sent by Mark">Find a presentation</button>
       </div>
-      <section id="context" aria-label="Connected suggestions" hidden></section>
+      <section id="job-preview" aria-label="Latest result" hidden></section>
     </section>
 
     <dialog id="drawer" aria-labelledby="drawer-title">

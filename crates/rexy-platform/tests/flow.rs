@@ -259,16 +259,95 @@ fn drafts_resolve_relative_dates_and_suggest_available_lunch_times() -> Result {
     assert_eq!(preview["card"]["week"]["start"], next_monday.to_string());
     assert_eq!(preview["card"]["attendee"]["name"], "Jan Berg");
     assert_eq!(preview["card"]["time_hint"]["period"], "lunch");
-    let thursday = &preview["card"]["week"]["days"][3];
-    let times = thursday["suggested_times"]
-        .as_array()
-        .ok_or("Missing recommended times")?;
-    let times: Vec<_> = times
-        .iter()
-        .filter_map(|slot| slot["time"].as_str())
-        .collect();
-    assert_eq!(times, ["11:30", "12:30", "13:00"]);
+    let days = &preview["card"]["week"]["days"];
+    assert_eq!(days[1]["suggested_times"][0]["time"], "12:00");
+    assert_eq!(days[1]["suggested_times"][0]["end"], "13:00");
+    assert_eq!(days[3]["suggested_times"], json!([]));
     assert_eq!(server.get("/activity")?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn repeat_standup_uses_calendar_history_and_an_explicit_interval_takes_priority() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let repeat = server.draft(
+        "repeat",
+        1,
+        "book another stand-up with Jan Lind next week on Tuesday",
+        None,
+    )?;
+    let card = &repeat["card"];
+    assert_eq!(card["kind"], "stand_up");
+    assert_eq!(card["time_hint"]["start"], "09:15");
+    assert_eq!(card["time_hint"]["end"], "09:30");
+    assert_eq!(card["time_hint"]["source"], "previous");
+    assert_eq!(card["proposed_slots"][0]["time"], "09:15");
+
+    let revised = server.draft(
+        "repeat",
+        2,
+        "book another stand-up with Jan Lind next week on Tuesday from 10:00 to 10:15",
+        None,
+    )?;
+    assert_eq!(revised["card"]["proposed_slots"][0]["time"], "10:00");
+    assert_eq!(revised["card"]["proposed_slots"][0]["end"], "10:15");
+    assert!(revised["card"]["time_hint"]["source"].is_null());
+
+    let evening = server.draft(
+        "repeat",
+        3,
+        "book an afterwork with Jan Lind next week on Friday",
+        None,
+    )?;
+    assert_eq!(evening["card"]["proposed_slots"][0]["time"], "17:00");
+    assert_eq!(evening["card"]["proposed_slots"][0]["end"], "18:00");
+    Ok(())
+}
+
+#[test]
+fn multi_day_draft_yields_a_bookable_interval_and_blocks_overlapping_bookings() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let draft = server.draft(
+        "timed",
+        1,
+        "book an event with Jan Lind next week from Tuesday through Thursday at 14:00–15:15",
+        None,
+    )?;
+    let card = &draft["card"];
+    assert_eq!(
+        card["week"]["requested_days"].as_array().map(Vec::len),
+        Some(3)
+    );
+    let slots = card["proposed_slots"]
+        .as_array()
+        .ok_or("No proposed slots")?;
+    assert_eq!(slots.len(), 3);
+    let days: Vec<_> = slots.iter().map(|slot| &slot["id"]).collect();
+    assert!(slots
+        .iter()
+        .all(|slot| slot["time"] == "14:00" && slot["end"] == "15:15"));
+    let response = server.send(
+        "POST",
+        "/book",
+        &json!({
+            "id":"timed","person":"jan-core","slots":days,"time_zone":"Europe/Stockholm",
+        }),
+        202,
+    )?;
+    let proof = server.wait(job(&response)?, "completed")?;
+    assert_eq!(proof["proofs"][0]["effect"]["slots"], json!(days));
+
+    let day = slots[0]["date"].as_str().ok_or("No date")?;
+    let overlap = server.send("POST","/book",&json!({
+        "id":"overlap","person":"jan-core","slots":[format!("{day}-1500-1600")],"time_zone":"Europe/Stockholm",
+    }),202)?;
+    assert_eq!(server.wait(job(&overlap)?, "failed")?["proofs"], json!([]));
+    let adjacent = server.send("POST","/book",&json!({
+        "id":"adjacent","person":"jan-core","slots":[format!("{day}-1515-1600")],"time_zone":"Europe/Stockholm",
+    }),202)?;
+    server.wait(job(&adjacent)?, "completed")?;
     Ok(())
 }
 

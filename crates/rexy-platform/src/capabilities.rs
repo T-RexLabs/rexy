@@ -46,9 +46,21 @@ pub const DRAFTS: &[DraftCapability] = &[
         id: "calendar.availability",
         description: "Find a person and available dates for a meeting.",
         matches: |text| {
-            ["meeting", "lunch", "lunchtime", "appointment", "offsite"]
-                .iter()
-                .any(|kind| word(text, kind))
+            [
+                "meeting",
+                "lunch",
+                "lunchtime",
+                "appointment",
+                "offsite",
+                "standup",
+                "afterwork",
+            ]
+            .iter()
+            .any(|kind| word(text, kind))
+                || text.contains("stand-up")
+                || text.contains("stand up")
+                || text.contains("after work")
+                || text.contains("after-work")
                 || (word(text, "event") && (word(text, "book") || word(text, "schedule")))
                 || (word(text, "time") && word(text, "with") && word(text, "find"))
         },

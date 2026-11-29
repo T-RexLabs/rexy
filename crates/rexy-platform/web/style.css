@@ -43,12 +43,12 @@ h1 { display: flex; align-items: center; justify-content: center; gap: .27em; fo
 h2, h3, p { margin: 0; }
 h2 { font-size: 1.15rem; letter-spacing: -.025em; }
 h3 { font-size: .96rem; }
-.composer {
-  display: flex; align-items: flex-end; gap: 12px; margin-top: 0; padding: 11px 11px 11px 19px;
-  min-height: 60px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
+.input-group {
+  overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
   box-shadow: var(--shadow); transition: border-color var(--motion), box-shadow var(--motion);
 }
-.composer:focus-within { border-color: var(--accent); }
+.input-group:focus-within { border-color: var(--accent); }
+.composer { display: flex; align-items: flex-end; gap: 12px; padding: 11px 11px 11px 19px; min-height: 60px; }
 textarea { width: 100%; min-height: 34px; max-height: 144px; resize: none; background: transparent; border: 0; padding: 7px 0 4px; line-height: 1.45; color: var(--text); }
 textarea::placeholder { color: var(--muted); }
 textarea:focus { outline: none; }
@@ -64,12 +64,14 @@ textarea:focus { outline: none; }
 .status { margin: 8px 3px 0; color: var(--muted); font-size: .82rem; }
 .status:empty { margin: 0; }
 .drawer-status:not(:empty) { margin: 12px 20px 0; }
-#context { margin-top: 12px; }
+#context { border-top: 1px solid var(--border); }
+#job-preview { margin-top: 12px; }
+.context-card { padding: 14px 16px 16px; }
 .card, .drawer-content article { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
 .card { box-shadow: var(--shadow); }
-.card.enter { animation: enter var(--motion) both; transform-origin: top; }
+.context-card.enter { animation: enter var(--motion) both; transform-origin: top; }
 @keyframes enter { from { opacity: 0; transform: translateY(-7px) scale(.99); } to { opacity: 1; transform: translateY(0) scale(1); } }
-.card > * + *, .drawer-content article > * + * { margin-top: 10px; }
+.card > * + *, .context-card > * + *, .drawer-content article > * + * { margin-top: 10px; }
 .meta { color: var(--muted); font-size: .86rem; line-height: 1.45; }
 .list { list-style: none; margin-bottom: 0; padding: 0; }
 .list > li { padding: 9px 0; border-top: 1px solid var(--border); }

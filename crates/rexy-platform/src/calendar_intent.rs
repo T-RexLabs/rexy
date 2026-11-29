@@ -1,0 +1,503 @@
+use crate::{
+    calendar::{date, monday, MAX_DAYS},
+    decision::{ChoiceQuestion, Decider},
+    sources::{CalendarInterval, CalendarKind, CalendarOccurrence, Slot},
+};
+use chrono::{Datelike as _, Days, NaiveDate, NaiveTime, Weekday};
+use serde::Serialize;
+
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Period {
+    Morning,
+    Lunch,
+    Afternoon,
+    Afterwork,
+    StandUp,
+    AllDay,
+    At,
+    Interval,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TimeHint {
+    pub period: Period,
+    start: Option<String>,
+    end: Option<String>,
+    source: Option<&'static str>,
+}
+
+impl TimeHint {
+    fn interval(period: Period, start: &str, end: &str) -> Self {
+        Self {
+            period,
+            start: Some(start.to_owned()),
+            end: Some(end.to_owned()),
+            source: None,
+        }
+    }
+
+    fn period(period: Period) -> Self {
+        Self {
+            period,
+            start: None,
+            end: None,
+            source: None,
+        }
+    }
+
+    pub fn reservation(&self) -> Option<CalendarInterval> {
+        let start = self.start.as_ref()?;
+        let end = if let Some(end) = &self.end {
+            end.clone()
+        } else {
+            let time = NaiveTime::parse_from_str(start, "%H:%M").ok()?;
+            let (end, overflow) = time.overflowing_add_signed(chrono::TimeDelta::minutes(30));
+            if overflow != 0 {
+                return None;
+            }
+            end.format("%H:%M").to_string()
+        };
+        Some(CalendarInterval {
+            start: start.clone(),
+            end,
+        })
+    }
+
+    pub fn matches(&self, slot: &Slot) -> bool {
+        if let Some(window) = self.reservation() {
+            return slot.time == window.start && slot.end.as_ref() == Some(&window.end);
+        }
+        match self.period {
+            Period::Morning => ("08:00".."12:00").contains(&slot.time.as_str()),
+            Period::Afternoon => ("13:00".."17:00").contains(&slot.time.as_str()),
+            _ => false,
+        }
+    }
+
+    fn description(&self) -> String {
+        if let Some(window) = self.reservation() {
+            return format!(
+                "{}–{}{}",
+                window.start,
+                window.end,
+                if self.source.is_some() {
+                    " from the last matching occurrence"
+                } else {
+                    ""
+                }
+            );
+        }
+        match self.period {
+            Period::Morning => "Flexible morning, 08:00–12:00".to_owned(),
+            Period::Afternoon => "Flexible afternoon, 13:00–17:00".to_owned(),
+            Period::AllDay => "All day".to_owned(),
+            _ => "No supported time".to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Dates {
+    pub days: Vec<NaiveDate>,
+    pub week: Option<NaiveDate>,
+}
+
+impl Dates {
+    fn shape(&self) -> &'static str {
+        match self.days.len() {
+            0 if self.week.is_some() => "window",
+            0 => "unspecified",
+            1 => "single",
+            _ => "multiple",
+        }
+    }
+}
+
+pub struct Timing {
+    pub dates: Dates,
+    pub time: Option<TimeHint>,
+    pub kind: Option<CalendarKind>,
+    explicit_time: bool,
+}
+
+impl Timing {
+    pub fn from_draft(text: &str, today: NaiveDate) -> Self {
+        let lower = text.to_lowercase();
+        let words: Vec<_> = tokens(&lower).collect();
+        let dates = dates(&words, today);
+        let kind = kind(&words);
+        let exact = exact_time(&words);
+        let explicit_time = exact.is_some();
+        let time = exact.or_else(|| default_time(&words, kind));
+        Self {
+            dates,
+            time,
+            kind,
+            explicit_time,
+        }
+    }
+
+    pub fn history_kind(&self, text: &str) -> Option<CalendarKind> {
+        let repeat = tokens(&text.to_lowercase()).any(|word| {
+            [
+                "another", "repeat", "same", "usual", "again", "previous", "last",
+            ]
+            .contains(&word)
+        });
+        if repeat && !self.explicit_time {
+            self.kind
+        } else {
+            None
+        }
+    }
+
+    pub fn apply_history(&mut self, history: &[CalendarOccurrence]) {
+        if self.explicit_time {
+            return;
+        }
+        if let Some(last) = history
+            .first()
+            .filter(|last| valid_span(&last.start, &last.end))
+        {
+            self.time = Some(history_hint(last));
+        }
+    }
+
+    pub fn refine(
+        &mut self,
+        provider: &Decider,
+        draft: &str,
+        today: NaiveDate,
+        zone: &str,
+        history: &[CalendarOccurrence],
+    ) {
+        let dates = date_options(today, &self.dates);
+        let times = time_options(self.time.as_ref(), history);
+        let date_choices: Vec<_> = dates
+            .iter()
+            .map(|(key, label, _)| (key.as_str(), label.as_str()))
+            .collect();
+        let time_choices: Vec<_> = times
+            .iter()
+            .map(|(key, label, _)| (*key, label.as_str()))
+            .collect();
+        let questions = [
+            ChoiceQuestion {name:"day_count", instructions:"Identify whether the user wants one date, multiple dates, a window to find a single date, or has given no date preference. Do not copy the date of a past occurrence as a new booking date.", choices: &[
+                ("single","One date"),("multiple","Multiple dates for one booking"),
+                ("window","A week to search without committing to specific dates"),("other","Unspecified or unclear"),
+            ]},
+            ChoiceQuestion {name:"dates", instructions:"Select the date, date set, date span, or search week that matches the whole request. Do not pick a date for a request without any date preference.",choices:&date_choices},
+            ChoiceQuestion {name:"time", instructions:"Extract the desired time. Prefer stated start or interval. For a repeat request, use the last matching occurrence if compatible. Lunch usually means 12:00–13:00. Use a flexible window for a time of day with no stated appointment time. Choose other for an unspecified time, and all day only if the request calls for a whole day.",choices:&time_choices},
+        ];
+        let input = serde_json::json!({
+            "message":draft,"today":today.to_string(),"time_zone":zone,
+            "parsed_dates":{"days":self.dates.days.iter().map(ToString::to_string).collect::<Vec<_>>(),"week":self.dates.week.map(|day| day.to_string())},
+            "previous_occurrences":history,
+        });
+        let Some(choices) = provider.choose_many(&input.to_string(), &questions) else {
+            return;
+        };
+        if let [Some(shape), Some(date_choice), _] = choices.as_slice() {
+            if let Some((_, _, dates)) = dates
+                .iter()
+                .find(|(key, _, dates)| key == date_choice && dates.shape() == shape)
+            {
+                if self.dates.days.is_empty()
+                    && self.dates.week.is_none_or(|week| {
+                        dates.days.iter().all(|day| monday(*day) == week)
+                            && dates.week.is_none_or(|choice| choice == week)
+                    })
+                {
+                    self.dates = dates.clone();
+                }
+            }
+        }
+        if !self.explicit_time {
+            if let [_, _, Some(time_choice)] = choices.as_slice() {
+                if let Some((_, _, Some(time))) =
+                    times.iter().find(|(key, _, _)| key == time_choice)
+                {
+                    self.time = Some(time.clone());
+                }
+            }
+        }
+    }
+}
+
+fn date_options(today: NaiveDate, parsed: &Dates) -> Vec<(String, String, Dates)> {
+    let mut options = vec![(
+        "other".to_owned(),
+        "No date preference".to_owned(),
+        Dates::default(),
+    )];
+    if parsed.shape() != "unspecified" {
+        let label = if parsed.days.is_empty() {
+            format!(
+                "Search week of {}",
+                parsed.week.map_or(String::new(), |day| day.to_string())
+            )
+        } else {
+            parsed
+                .days
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        options.push(("parsed".to_owned(), label, parsed.clone()));
+    }
+    for (label, week) in [
+        ("this_week", monday(today)),
+        ("next_week", monday(today) + Days::new(7)),
+    ] {
+        if parsed.shape() != "window" || parsed.week != Some(week) {
+            options.push((
+                label.to_owned(),
+                format!("Search week of {week}"),
+                Dates {
+                    days: Vec::new(),
+                    week: Some(week),
+                },
+            ));
+        }
+    }
+    for offset in 0..14 {
+        let day = today + Days::new(offset);
+        options.push((
+            day.to_string(),
+            format!("{} ({})", day, day.weekday()),
+            Dates {
+                days: vec![day],
+                week: None,
+            },
+        ));
+    }
+    options
+}
+
+fn time_options(
+    existing: Option<&TimeHint>,
+    history: &[CalendarOccurrence],
+) -> Vec<(&'static str, String, Option<TimeHint>)> {
+    let mut options = vec![("other", "No time specified".to_owned(), None)];
+    if let Some(hint) = existing.filter(|hint| hint.source.is_none()) {
+        options.push(("parsed", hint.description(), Some(hint.clone())));
+    }
+    if let Some(last) = history
+        .first()
+        .filter(|last| valid_span(&last.start, &last.end))
+    {
+        let hint = history_hint(last);
+        options.push(("previous", hint.description(), Some(hint)));
+    }
+    for (key, hint) in [
+        ("lunch", TimeHint::interval(Period::Lunch, "12:00", "13:00")),
+        (
+            "stand_up",
+            TimeHint::interval(Period::StandUp, "09:30", "09:45"),
+        ),
+        (
+            "afterwork",
+            TimeHint::interval(Period::Afterwork, "17:00", "18:00"),
+        ),
+        ("morning", TimeHint::period(Period::Morning)),
+        ("afternoon", TimeHint::period(Period::Afternoon)),
+        ("all_day", TimeHint::period(Period::AllDay)),
+    ] {
+        if !options
+            .iter()
+            .any(|(_, description, _)| description == &hint.description())
+        {
+            options.push((key, hint.description(), Some(hint)));
+        }
+    }
+    options
+}
+
+fn dates(words: &[&str], today: NaiveDate) -> Dates {
+    let next_week = words.windows(2).any(|pair| pair == ["next", "week"]);
+    let this_week = words.windows(2).any(|pair| pair == ["this", "week"]);
+    let week = if next_week {
+        Some(monday(today) + Days::new(7))
+    } else if this_week {
+        Some(monday(today))
+    } else {
+        None
+    };
+    let mut days: Vec<_> = words
+        .iter()
+        .enumerate()
+        .filter_map(|(index, word)| {
+            if index > 0 && words[index - 1] == "last" {
+                return None;
+            }
+            date(word).or_else(|| match *word {
+                "today" => Some(today),
+                "tomorrow" => Some(today + Days::new(1)),
+                word => weekday(word).map(|day| {
+                    if let Some(week) = week {
+                        return week + Days::new(u64::from(day.num_days_from_monday()));
+                    }
+                    let offset = day.days_since(today.weekday());
+                    today
+                        + Days::new(if offset == 0 && index > 0 && words[index - 1] == "next" {
+                            7
+                        } else {
+                            u64::from(offset)
+                        })
+                }),
+            })
+        })
+        .filter(|day| *day >= today)
+        .take(MAX_DAYS)
+        .collect();
+    if let [start, end] = days.as_slice() {
+        let span = words.contains(&"through")
+            || (words.contains(&"from") && words.contains(&"to"))
+            || (words.contains(&"between") && words.contains(&"and"));
+        if span && end >= start {
+            let count = (*end - *start).num_days();
+            if let Ok(count) = u64::try_from(count) {
+                if count < 14 {
+                    days = (0..=count)
+                        .map(|offset| *start + Days::new(offset))
+                        .collect();
+                }
+            }
+        }
+    }
+    days.sort_unstable();
+    days.dedup();
+    Dates { days, week }
+}
+
+fn exact_time(words: &[&str]) -> Option<TimeHint> {
+    if words.contains(&"all-day") || words.windows(2).any(|pair| pair == ["all", "day"]) {
+        return Some(TimeHint::period(Period::AllDay));
+    }
+    for (index, word) in words.iter().enumerate() {
+        if let Some((start, end)) = word.split_once(['-', '–', '—']) {
+            if let (Some(start), Some(end)) = (clock(start, None), clock(end, None)) {
+                if valid_span(&start, &end) {
+                    return Some(TimeHint::interval(Period::Interval, &start, &end));
+                }
+            }
+        }
+        let previous = index.checked_sub(1).and_then(|index| words.get(index));
+        let suffix = words.get(index + 1).copied();
+        if !(word.contains(':')
+            || word.ends_with("am")
+            || word.ends_with("pm")
+            || previous.is_some_and(|word| ["at", "from"].contains(word)))
+        {
+            continue;
+        }
+        let Some(start) = clock(word, suffix) else {
+            continue;
+        };
+        let boundary = index + 1 + usize::from(matches!(suffix, Some("am" | "pm")));
+        if matches!(words.get(boundary), Some(&("to" | "until" | "through"))) {
+            if let Some(end) = words
+                .get(boundary + 1)
+                .and_then(|word| clock(word, words.get(boundary + 2).copied()))
+            {
+                if valid_span(&start, &end) {
+                    return Some(TimeHint::interval(Period::Interval, &start, &end));
+                }
+            }
+            return None;
+        }
+        return Some(TimeHint {
+            period: Period::At,
+            start: Some(start),
+            end: None,
+            source: None,
+        });
+    }
+    None
+}
+
+fn clock(word: &str, suffix: Option<&str>) -> Option<String> {
+    let (digits, meridiem) = word
+        .strip_suffix("am")
+        .map(|digits| (digits, Some("am")))
+        .or_else(|| word.strip_suffix("pm").map(|digits| (digits, Some("pm"))))
+        .unwrap_or((word, suffix.filter(|value| ["am", "pm"].contains(value))));
+    let (hour, minute) = digits.split_once(':').unwrap_or((digits, "00"));
+    let mut hour = hour.parse::<u32>().ok()?;
+    let minute = minute.parse::<u32>().ok()?;
+    if let Some(meridiem) = meridiem {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12 + if meridiem == "pm" { 12 } else { 0 };
+    }
+    Some(
+        NaiveTime::from_hms_opt(hour, minute, 0)?
+            .format("%H:%M")
+            .to_string(),
+    )
+}
+
+fn valid_span(start: &str, end: &str) -> bool {
+    matches!((NaiveTime::parse_from_str(start,"%H:%M"),NaiveTime::parse_from_str(end,"%H:%M")), (Ok(start),Ok(end)) if start < end)
+}
+
+fn history_hint(last: &CalendarOccurrence) -> TimeHint {
+    let mut hint = TimeHint::interval(Period::Interval, &last.start, &last.end);
+    hint.source = Some("previous");
+    hint
+}
+
+fn kind(words: &[&str]) -> Option<CalendarKind> {
+    if words.contains(&"stand-up")
+        || words.contains(&"standup")
+        || words.windows(2).any(|pair| pair == ["stand", "up"])
+    {
+        Some(CalendarKind::StandUp)
+    } else if words
+        .iter()
+        .any(|word| ["lunch", "lunchtime", "noon"].contains(word))
+    {
+        Some(CalendarKind::Lunch)
+    } else if words.contains(&"afterwork")
+        || words.contains(&"after-work")
+        || words.windows(2).any(|pair| pair == ["after", "work"])
+    {
+        Some(CalendarKind::Afterwork)
+    } else {
+        None
+    }
+}
+
+fn default_time(words: &[&str], kind: Option<CalendarKind>) -> Option<TimeHint> {
+    match kind {
+        Some(CalendarKind::StandUp) => Some(TimeHint::interval(Period::StandUp, "09:30", "09:45")),
+        Some(CalendarKind::Lunch) => Some(TimeHint::interval(Period::Lunch, "12:00", "13:00")),
+        Some(CalendarKind::Afterwork) => {
+            Some(TimeHint::interval(Period::Afterwork, "17:00", "18:00"))
+        }
+        None if words.contains(&"morning") => Some(TimeHint::period(Period::Morning)),
+        None if words.contains(&"afternoon") => Some(TimeHint::period(Period::Afternoon)),
+        _ => None,
+    }
+}
+
+pub fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ['-', '–', '—', '\'', '’', ':'].contains(&ch)))
+        .filter(|word| !word.is_empty())
+}
+
+pub fn weekday(word: &str) -> Option<Weekday> {
+    match word {
+        "mon" | "monday" => Some(Weekday::Mon),
+        "tue" | "tuesday" => Some(Weekday::Tue),
+        "wed" | "wednesday" => Some(Weekday::Wed),
+        "thu" | "thursday" => Some(Weekday::Thu),
+        "fri" | "friday" => Some(Weekday::Fri),
+        "sat" | "saturday" => Some(Weekday::Sat),
+        "sun" | "sunday" => Some(Weekday::Sun),
+        _ => None,
+    }
+}

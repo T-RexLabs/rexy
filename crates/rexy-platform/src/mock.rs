@@ -1,8 +1,8 @@
 use crate::{
     calendar::{self, MAX_DAYS},
     sources::{
-        Apply, Delivery, Effect, Event, Invite, Person, Presentation, Proof, Query, Scenario,
-        Scope, Signal, Slot,
+        Apply, CalendarInterval, CalendarKind, CalendarOccurrence, Delivery, Effect, Event, Invite,
+        Person, Presentation, Proof, Query, Scenario, Scope, Signal, Slot,
     },
     Result,
 };
@@ -107,7 +107,11 @@ impl Mock {
                     .collect::<Vec<_>>();
                 Ok(json!(matches))
             }
-            Query::Availability { person, week } => {
+            Query::Availability {
+                person,
+                week,
+                interval,
+            } => {
                 if person
                     .as_ref()
                     .is_some_and(|id| !self.people.iter().any(|p| &p.id == id))
@@ -116,11 +120,19 @@ impl Mock {
                 }
                 let slots = if let Some(week) = week {
                     let start = calendar::date(&week).ok_or("Invalid week date")?;
-                    week_availability(&db, person.as_deref(), start)?
+                    week_availability(&db, person.as_deref(), start, interval.as_ref())?
                 } else {
                     availability(&db, person.as_deref())?
                 };
                 Ok(json!(slots))
+            }
+            Query::CalendarHistory {
+                kind,
+                before,
+                time_zone,
+            } => {
+                let before = calendar::date(&before).ok_or("Invalid history boundary")?;
+                Ok(json!(calendar_history(&db, kind, before, &time_zone)?))
             }
             Query::Invites { ids } => Ok(json!(ids
                 .iter()
@@ -220,6 +232,7 @@ fn availability(db: &Connection, person: Option<&str>) -> Result<Vec<Slot>> {
                 id: id.to_owned(),
                 date: date.to_owned(),
                 time: time.to_owned(),
+                end: None,
             });
         }
     }
@@ -237,64 +250,191 @@ const TIMES: &[(&str, &str)] = &[
     ("1530", "15:30"),
 ];
 
-fn slot_date_and_time(id: &str) -> Option<(NaiveDate, &str)> {
-    match id {
-        "mon-0930" => return Some((calendar::date("2026-11-30")?, "0930")),
-        "mon-1100" => return Some((calendar::date("2026-11-30")?, "1100")),
-        "tue-1400" => return Some((calendar::date("2026-12-01")?, "1400")),
-        _ => {}
+type Interval = (u16, u16);
+const ALL_DAY: Interval = (0, 1440);
+
+fn minutes(code: &str) -> Option<u16> {
+    let clean = code.replace(':', "");
+    let (hours, minutes) = clean.split_at_checked(2)?;
+    if minutes.len() != 2 || !clean.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
     }
-    let (date, time) = id.split_at_checked(11)?;
-    let date = calendar::date(date.strip_suffix('-')?)?;
-    (time == "all-day" || TIMES.iter().any(|(code, _)| *code == time)).then_some((date, time))
+    let (hours, minutes) = (hours.parse::<u16>().ok()?, minutes.parse::<u16>().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
 }
 
-fn reserved(db: &Connection) -> Result<Vec<(NaiveDate, String)>> {
+fn interval(start: &str, end: &str) -> Option<Interval> {
+    let result = (minutes(start)?, minutes(end)?);
+    (result.0 < result.1).then_some(result)
+}
+
+fn label(time: u16) -> String {
+    format!("{:02}:{:02}", time / 60, time % 60)
+}
+
+fn slot_date_and_time(id: &str) -> Option<(NaiveDate, Interval)> {
+    let (day, time) = match id {
+        "mon-0930" => ("2026-11-30", "0930"),
+        "mon-1100" => ("2026-11-30", "1100"),
+        "tue-1400" => ("2026-12-01", "1400"),
+        _ => {
+            let (day, time) = id.split_at_checked(11)?;
+            (day.strip_suffix('-')?, time)
+        }
+    };
+    let day = calendar::date(day)?;
+    let range = if time == "all-day" {
+        ALL_DAY
+    } else if let Some((start, end)) = time.split_once('-') {
+        interval(start, end)?
+    } else {
+        if !TIMES.iter().any(|(code, _)| *code == time) {
+            return None;
+        }
+        let start = minutes(time)?;
+        (start, start + 30)
+    };
+    Some((day, range))
+}
+
+fn reserved(db: &Connection) -> Result<Vec<(NaiveDate, Interval)>> {
     let mut query = db.prepare("SELECT id FROM slots")?;
     let rows = query.query_map([], |row| row.get::<_, String>(0))?;
     let booked = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(booked
         .iter()
-        .filter_map(|id| slot_date_and_time(id).map(|(date, time)| (date, time.to_owned())))
+        .filter_map(|id| slot_date_and_time(id))
         .collect())
 }
 
-fn free(date: NaiveDate, time: &str, person: Option<&str>, booked: &[(NaiveDate, String)]) -> bool {
-    let day = date.weekday();
-    let busy = match (day, person) {
-        (Weekday::Mon, Some("jan-core")) => Some("1100"),
-        (Weekday::Mon, Some("jan-design")) => Some("0930"),
-        (Weekday::Thu, Some("jan-design")) => Some("1200"),
-        (Weekday::Wed, _) => Some("1230"),
-        _ => None,
-    };
-    if busy.is_some_and(|busy| time == "all-day" || time == busy) {
-        return false;
-    }
-    if time != "all-day" && matches!(day, Weekday::Sat | Weekday::Sun) {
-        return false;
-    }
-    !booked.iter().any(|(reserved, period)| {
-        *reserved == date && (time == "all-day" || period == "all-day" || period == time)
-    })
+fn overlaps(first: Interval, second: Interval) -> bool {
+    first.0 < second.1 && second.0 < first.1
 }
 
-fn week_availability(db: &Connection, person: Option<&str>, start: NaiveDate) -> Result<Vec<Slot>> {
+fn free(
+    date: NaiveDate,
+    time: Interval,
+    person: Option<&str>,
+    booked: &[(NaiveDate, Interval)],
+) -> bool {
+    let day = date.weekday();
+    let busy = match (day, person) {
+        (Weekday::Mon, Some("jan-core")) => Some((660, 690)),
+        (Weekday::Mon, Some("jan-design")) => Some((570, 600)),
+        (Weekday::Thu, Some("jan-design")) => Some((720, 750)),
+        (Weekday::Wed, _) => Some((750, 780)),
+        _ => None,
+    };
+    if busy.is_some_and(|busy| overlaps(time, busy)) {
+        return false;
+    }
+    if time != ALL_DAY && matches!(day, Weekday::Sat | Weekday::Sun) {
+        return false;
+    }
+    !booked
+        .iter()
+        .any(|(day, window)| *day == date && overlaps(time, *window))
+}
+
+fn week_availability(
+    db: &Connection,
+    person: Option<&str>,
+    start: NaiveDate,
+    preferred: Option<&CalendarInterval>,
+) -> Result<Vec<Slot>> {
     let booked = reserved(db)?;
+    let preferred = preferred
+        .map(|span| interval(&span.start, &span.end).ok_or("Invalid preferred interval"))
+        .transpose()?;
     let mut slots = Vec::new();
     for offset in 0..7 {
         let day = start + Days::new(offset);
+        let mut day_slots = Vec::new();
         for &(code, time) in TIMES.iter().chain([&("all-day", "all-day")]) {
-            if free(day, code, person, &booked) {
-                slots.push(Slot {
-                    id: format!("{day}-{code}"),
+            let id = format!("{day}-{code}");
+            let (_, mut range) = slot_date_and_time(&id).ok_or("Invalid fixture slot")?;
+            if let Some((from, to)) = preferred.filter(|_| range != ALL_DAY) {
+                range.1 = range.0 + to - from;
+                if range.1 < 1440 && free(day, range, person, &booked) {
+                    day_slots.push(interval_slot(day, range));
+                }
+            } else if free(day, range, person, &booked) {
+                day_slots.push(Slot {
+                    id,
                     date: day.to_string(),
                     time: time.to_owned(),
+                    end: None,
                 });
             }
         }
+        if let Some(range) = preferred.filter(|range| free(day, *range, person, &booked)) {
+            let requested = interval_slot(day, range);
+            if !day_slots.iter().any(|slot| slot.id == requested.id) {
+                day_slots.push(requested);
+            }
+        }
+        day_slots.sort_unstable_by(|a, b| a.time.cmp(&b.time));
+        slots.extend(day_slots);
     }
     Ok(slots)
+}
+
+fn interval_slot(day: NaiveDate, (from, to): Interval) -> Slot {
+    let time = label(from);
+    let end = label(to);
+    let id = format!("{day}-{}-{}", time.replace(':', ""), end.replace(':', ""));
+    Slot {
+        id,
+        date: day.to_string(),
+        time,
+        end: Some(end),
+    }
+}
+
+fn calendar_history(
+    db: &Connection,
+    kind: CalendarKind,
+    before: NaiveDate,
+    zone: &str,
+) -> Result<Vec<CalendarOccurrence>> {
+    let mut statement = db.prepare("SELECT body FROM effects ORDER BY rowid DESC LIMIT 128")?;
+    let mut rows = statement.query([])?;
+    let mut occurrences = Vec::new();
+    while let Some(row) = rows.next()? {
+        let saved: String = row.get(0)?;
+        if let Effect::BookEvent {
+            kind: Some(category),
+            slots,
+            time_zone,
+            ..
+        } = serde_json::from_str(&saved)?
+        {
+            if category != kind || time_zone != zone {
+                continue;
+            }
+            occurrences.extend(slots.iter().filter_map(|id| {
+                let (day, (start, end)) = slot_date_and_time(id)?;
+                (day < before && (start, end) != ALL_DAY).then(|| CalendarOccurrence {
+                    date: day.to_string(),
+                    start: label(start),
+                    end: label(end),
+                })
+            }));
+        }
+    }
+    if occurrences.is_empty() && kind == CalendarKind::StandUp {
+        for offset in [1, 2] {
+            let date = before - Days::new(offset);
+            occurrences.push(CalendarOccurrence {
+                date: date.to_string(),
+                start: "09:15".to_owned(),
+                end: "09:30".to_owned(),
+            });
+        }
+    }
+    occurrences.sort_by(|a, b| b.date.cmp(&a.date));
+    occurrences.truncate(5);
+    Ok(occurrences)
 }
 
 fn reserve_event(db: &Connection, person: &str, slots: &[String], action: &str) -> Result<()> {
@@ -502,6 +642,7 @@ impl Mock {
                 person,
                 slots,
                 time_zone,
+                ..
             } => {
                 if !self.people.iter().any(|item| &item.id == person)
                     || !calendar::valid_zone(time_zone)

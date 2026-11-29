@@ -11,6 +11,7 @@ pub struct Decider {
     credential: String,
     drafts: bool,
     client: ureq::Agent,
+    endpoint: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -34,6 +35,7 @@ impl Decider {
             model,
             credential,
             drafts,
+            endpoint: ENDPOINT.to_owned(),
             client: ureq::AgentBuilder::new()
                 .redirects(0)
                 .timeout(Duration::from_secs(3))
@@ -46,7 +48,7 @@ impl Decider {
     }
 
     pub fn predict(&self, input: &str, instructions: &str, choices: &[(&str, &str)]) -> Prediction {
-        self.predict_at(ENDPOINT, input, instructions, choices)
+        self.predict_at(&self.endpoint, input, instructions, choices)
     }
 
     fn predict_at(
@@ -71,6 +73,21 @@ impl Decider {
         }
     }
 
+    pub fn choose_many(
+        &self,
+        input: &str,
+        questions: &[ChoiceQuestion<'_>],
+    ) -> Option<Vec<Option<String>>> {
+        let reply = self.request(&self.endpoint, input, questions).ok()?;
+        select_answers(&reply, questions).ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_fixture(mut self, endpoint: String) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+
     fn choice(
         &self,
         endpoint: &str,
@@ -78,13 +95,28 @@ impl Decider {
         instructions: &str,
         choices: &[(&str, &str)],
     ) -> Result<Option<String>, ()> {
-        let choices_json = choices
-            .iter()
-            .map(|(value, description)| json!({"value": value, "description": description}))
-            .collect::<Vec<_>>();
-        let body = json!({"model":self.model, "input":input, "questions":[{
-            "name":"route", "type":"choice", "instructions":instructions, "choices":choices_json
-        }]});
+        let questions = [ChoiceQuestion {
+            name: "route",
+            instructions,
+            choices,
+        }];
+        let reply = self.request(endpoint, input, &questions)?;
+        Ok(select_answers(&reply, &questions)?.pop().flatten())
+    }
+
+    fn request(
+        &self,
+        endpoint: &str,
+        input: &str,
+        questions: &[ChoiceQuestion<'_>],
+    ) -> Result<Vec<u8>, ()> {
+        let questions: Vec<_> = questions.iter().map(|question| {
+            let choices: Vec<_> = question.choices.iter()
+                .map(|(value, description)| json!({"value": value, "description": description}))
+                .collect();
+            json!({"name": question.name, "type": "choice", "instructions": question.instructions, "choices": choices})
+        }).collect();
+        let body = json!({"model":self.model, "input":input, "questions":questions});
         let response = self
             .client
             .post(endpoint)
@@ -101,18 +133,24 @@ impl Decider {
         if bytes.len() > 65_536 {
             return Err(());
         }
-        select_answer(&bytes, choices)
+        Ok(bytes)
     }
+}
+
+pub struct ChoiceQuestion<'a> {
+    pub name: &'a str,
+    pub instructions: &'a str,
+    pub choices: &'a [(&'a str, &'a str)],
 }
 
 #[derive(Deserialize)]
 struct Reply {
-    answers: [Answer; 1],
+    answers: Vec<Answer>,
 }
 
 #[derive(Deserialize)]
 struct Answer {
-    name: String,
+    name: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     choice: Option<String>,
@@ -125,11 +163,27 @@ struct Probability {
     probability: f64,
 }
 
-fn select_answer(bytes: &[u8], choices: &[(&str, &str)]) -> Result<Option<String>, ()> {
-    let Reply { answers: [answer] } = serde_json::from_slice(bytes).map_err(|_| ())?;
-    if answer.name != "route" {
+fn select_answers(
+    bytes: &[u8],
+    questions: &[ChoiceQuestion<'_>],
+) -> Result<Vec<Option<String>>, ()> {
+    let Reply { answers } = serde_json::from_slice(bytes).map_err(|_| ())?;
+    if answers.len() != questions.len() {
         return Err(());
     }
+    answers
+        .into_iter()
+        .zip(questions)
+        .map(|(answer, question)| {
+            if answer.name.as_deref() != Some(question.name) {
+                return Err(());
+            }
+            select_answer(answer, question.choices)
+        })
+        .collect()
+}
+
+fn select_answer(answer: Answer, choices: &[(&str, &str)]) -> Result<Option<String>, ()> {
     if answer.kind == "refusal" {
         return Ok(None);
     }
@@ -169,7 +223,16 @@ fn select_answer(bytes: &[u8], choices: &[(&str, &str)]) -> Result<Option<String
 
 #[cfg(test)]
 mod tests {
-    use super::select_answer;
+    use super::{select_answers, ChoiceQuestion};
+
+    fn select_answer(bytes: &[u8], choices: &[(&str, &str)]) -> Result<Option<String>, ()> {
+        let questions = [ChoiceQuestion {
+            name: "route",
+            instructions: "",
+            choices,
+        }];
+        Ok(select_answers(bytes, &questions)?.pop().flatten())
+    }
 
     const EVENTS: &[(&str, &str)] = &[
         ("summarize", "Summarize the signal."),
@@ -177,8 +240,9 @@ mod tests {
         ("other", "The signal is ambiguous."),
     ];
 
-    #[test]
-    fn decision_response_routes_a_draft_to_a_registered_capability() -> crate::Result<()> {
+    fn fixture(
+        respond: impl FnOnce(serde_json::Value) -> crate::Result<serde_json::Value> + Send + 'static,
+    ) -> crate::Result<(String, std::thread::JoinHandle<crate::Result<()>>)> {
         use std::{
             io::{BufRead, BufReader, Read, Write},
             net::TcpListener,
@@ -186,7 +250,7 @@ mod tests {
         };
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let url = format!("http://{}/v1/decisions", listener.local_addr()?);
-        let fixture = thread::spawn(move || -> crate::Result<()> {
+        let handle = thread::spawn(move || -> crate::Result<()> {
             let (mut socket, _) = listener.accept()?;
             socket.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
             let mut reader = BufReader::new(&socket);
@@ -210,16 +274,80 @@ mod tests {
             let mut bytes = vec![0; size];
             reader.read_exact(&mut bytes)?;
             let request: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let reply = serde_json::to_string(&respond(request)?)?;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())?;
+            Ok(())
+        });
+        Ok((url, handle))
+    }
+
+    fn answer(question: &serde_json::Value, selected: &str) -> crate::Result<serde_json::Value> {
+        let choices = question["choices"].as_array().ok_or("Missing choices")?;
+        assert!(choices.iter().any(|choice| choice["value"] == selected));
+        let alternatives = u32::try_from(choices.len() - 1)?;
+        let probabilities:Vec<_> = choices.iter().map(|choice| {
+            serde_json::json!({"value":choice["value"],"probability":if choice["value"] == selected {0.97} else {0.03/f64::from(alternatives)}})
+        }).collect();
+        Ok(
+            serde_json::json!({"name":question["name"],"type":"choice","choice":selected,"probabilities":probabilities}),
+        )
+    }
+
+    #[test]
+    fn one_decision_request_interprets_dates_and_uses_a_prior_occurrence() -> crate::Result<()> {
+        use crate::{calendar::date, calendar_intent::Timing, sources::CalendarOccurrence};
+        let message = "Book another stand-up with Jan Lind toward the end of this week";
+        let (url, fixture) = fixture(move |request| {
+            let input: serde_json::Value =
+                serde_json::from_str(request["input"].as_str().ok_or("No context")?)?;
+            assert_eq!(input["message"], message);
+            assert_eq!(input["today"], "2026-11-30");
+            assert_eq!(input["time_zone"], "Europe/Stockholm");
+            assert_eq!(input["previous_occurrences"][0]["start"], "09:15");
+            let questions = request["questions"].as_array().ok_or("No questions")?;
+            assert_eq!(questions.len(), 3);
+            assert_eq!(questions[0]["name"], "day_count");
+            assert_eq!(questions[1]["name"], "dates");
+            assert_eq!(questions[2]["name"], "time");
+            Ok(
+                serde_json::json!({"answers":[answer(&questions[0],"single")?,answer(&questions[1],"2026-12-04")?,answer(&questions[2],"previous")?]}),
+            )
+        })?;
+        let provider =
+            super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true)
+                .at_fixture(url);
+        let today = date("2026-11-30").ok_or("Invalid fixture date")?;
+        let history = [CalendarOccurrence {
+            date: "2026-11-27".to_owned(),
+            start: "09:15".to_owned(),
+            end: "09:30".to_owned(),
+        }];
+        let mut timing = Timing::from_draft(message, today);
+        timing.refine(&provider, message, today, "Europe/Stockholm", &history);
+        assert_eq!(timing.dates.days.first().copied(), date("2026-12-04"));
+        let time = serde_json::to_value(timing.time)?;
+        assert_eq!(time["start"], "09:15");
+        assert_eq!(time["end"], "09:30");
+        assert_eq!(time["source"], "previous");
+        fixture
+            .join()
+            .map_err(|_| "Decision fixture terminated")??;
+        Ok(())
+    }
+
+    #[test]
+    fn decision_response_routes_a_draft_to_a_registered_capability() -> crate::Result<()> {
+        let (url, fixture) = fixture(|request| {
             assert_eq!(request["model"], "fixture");
             assert_eq!(request["input"], "I need some time with Jan");
             assert_eq!(
                 request["questions"][0]["choices"][2]["value"],
                 "calendar.availability"
             );
-            let reply = r#"{"answers":[{"name":"route","type":"choice","choice":"calendar.availability","probabilities":[{"value":"documents.find","probability":0.04},{"value":"telemetry.investigate","probability":0.04},{"value":"calendar.availability","probability":0.9},{"value":"other","probability":0.02}]}]}"#;
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())?;
-            Ok(())
-        });
+            Ok(
+                serde_json::json!({"answers":[answer(&request["questions"][0], "calendar.availability")?]}),
+            )
+        })?;
         let draft = "I need some time with Jan";
         let decider =
             super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true);

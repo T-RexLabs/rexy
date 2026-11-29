@@ -280,7 +280,7 @@ fn preview(app: &App, input: &Draft) -> Api<Preview> {
     let policy = data::policy(&tx)?;
     let mut run = None;
     let refine = !input.refine
-        && input.capability.is_none()
+        && (input.capability.is_none() || route.chosen == Some("calendar.availability"))
         && !input.text.trim().is_empty()
         && app.decider.as_ref().is_some_and(Decider::accepts_drafts);
     if policy.auto_investigate && input.capability.is_none() && !refine {
@@ -345,6 +345,7 @@ struct Booking {
     slot: Option<String>,
     slots: Option<Vec<String>>,
     time_zone: Option<String>,
+    kind: Option<crate::sources::CalendarKind>,
 }
 
 impl Booking {
@@ -353,7 +354,7 @@ impl Booking {
             return Err(INVALID);
         }
         let effect = match (self.slot, self.slots, self.time_zone) {
-            (Some(slot), None, None) if key(&slot) => Effect::Book {
+            (Some(slot), None, None) if key(&slot) && self.kind.is_none() => Effect::Book {
                 person: self.person,
                 slot,
             },
@@ -371,6 +372,7 @@ impl Booking {
                     person: self.person,
                     slots,
                     time_zone,
+                    kind: self.kind,
                 }
             }
             _ => return Err(INVALID),

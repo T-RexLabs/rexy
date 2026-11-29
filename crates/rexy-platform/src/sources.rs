@@ -14,6 +14,29 @@ pub struct Slot {
     pub id: String,
     pub date: String,
     pub time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarKind {
+    StandUp,
+    Lunch,
+    Afterwork,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CalendarOccurrence {
+    pub date: String,
+    pub start: String,
+    pub end: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CalendarInterval {
+    pub start: String,
+    pub end: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -101,6 +124,8 @@ pub enum Effect {
         person: String,
         slots: Vec<String>,
         time_zone: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<CalendarKind>,
     },
     Respond {
         invite: String,
@@ -149,6 +174,12 @@ pub enum Query {
     Availability {
         person: Option<String>,
         week: Option<String>,
+        interval: Option<CalendarInterval>,
+    },
+    CalendarHistory {
+        kind: CalendarKind,
+        before: String,
+        time_zone: String,
     },
     Invites {
         ids: Vec<String>,

@@ -3,6 +3,7 @@
 const prompt = document.querySelector('#prompt');
 const status = document.querySelector('#status');
 const context = document.querySelector('#context');
+const jobPreview = document.querySelector('#job-preview');
 const examples = document.querySelector('#examples');
 const drawer = document.querySelector('#drawer');
 const content = document.querySelector('#drawer-content');
@@ -11,7 +12,7 @@ const count = document.querySelector('#activity-count');
 const send = document.querySelector('#send');
 
 const names = {
-  'calendar.availability': 'Calendar',
+  'calendar.availability': 'Book a meeting',
   'documents.find': 'Presentations',
   'telemetry.investigate': 'Investigation',
 };
@@ -104,7 +105,7 @@ function preview(refine = false) {
       if (result.card?.type === 'meeting') updateCalendar(result.card);
       renderCard();
       if ((changed || first) && result.card) observe('open');
-      if (result.refine && !attendee) preview(true);
+      if (result.refine && !attendee && !calendar.week) preview(true);
     } catch (error) {
       if (error.name !== 'AbortError' && next === revision) report(error.message);
     }
@@ -118,15 +119,19 @@ function observe(kind, capability = card?.capability) {
 }
 
 function renderCard() {
-  const previousFocus = context.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+  const focus = document.activeElement;
+  const previousFocus = context.contains(focus) || jobPreview.contains(focus) ? focus.dataset.focus : undefined;
   context.replaceChildren();
-  context.hidden = !card?.card && !currentJob;
+  jobPreview.replaceChildren();
+  context.hidden = !card?.card;
+  jobPreview.hidden = !currentJob;
   examples.hidden = Boolean(card?.card || currentJob);
   if (card?.card) {
     const type = card.card.type;
-    const panel = element('article', undefined, type === lastType ? 'card' : 'card enter');
+    const panel = element('article', undefined, type === lastType ? 'context-card' : 'context-card enter');
     lastType = type;
-    panel.append(element('h2', names[card.capability]));
+    if (type === 'meeting') panel.setAttribute('aria-label', 'Booking options');
+    else panel.append(element('h2', names[card.capability]));
     if (type === 'meeting') renderMeeting(panel, card.card);
     if (type === 'presentations') renderPresentations(panel, card.card);
     if (type === 'investigation') renderInvestigation(panel, card.card);
@@ -148,11 +153,11 @@ function renderCard() {
   }
   if (currentJob) {
     const job = jobs.find(item => item.key === currentJob);
-    if (job) context.append(activityItem(job));
-    else context.append(element('p', 'Rexy is starting…', 'status'));
+    if (job) jobPreview.append(activityItem(job));
+    else jobPreview.append(element('p', 'Rexy is starting…', 'status'));
   }
   if (previousFocus) {
-    Array.from(context.querySelectorAll('[data-focus]'))
+    [...context.querySelectorAll('[data-focus]'), ...jobPreview.querySelectorAll('[data-focus]')]
       .find(node => node.dataset.focus === previousFocus)?.focus({ preventScroll: true });
   }
 }
@@ -197,22 +202,31 @@ function preferredTimes(day, hint) {
 
 function updateCalendar(meeting) {
   if (attendee && attendee !== meeting.attendee?.id) attendee = undefined;
-  if (!calendar.initialized) calendar.allDay = meeting.time_hint?.period === 'all_day';
-  const requested = meeting.week.requested_day;
-  if (!calendar.initialized || !calendar.edited && requested && requested !== calendar.suggested) {
-    const suggested = meeting.week.days.find(day => day.date === requested);
+  const requested = meeting.week.requested_days;
+  const signature = JSON.stringify([requested, meeting.time_hint]);
+  if (!calendar.initialized || !calendar.edited && signature !== calendar.suggested) {
+    calendar.allDay = meeting.time_hint?.period === 'all_day';
     const firstAvailable = meeting.week.days.find(day => calendar.allDay ? day.all_day : preferredTimes(day, meeting.time_hint).length);
-    const initial = suggested || firstAvailable;
-    if (initial) calendar.days = new Map([[initial.date, calendar.allDay ? initial.all_day : undefined]]);
+    const initial = requested.length ? requested : firstAvailable ? [firstAvailable.date] : [];
+    calendar.days = new Map(initial.map(date => [date, undefined]));
     calendar.initialized = true;
-    calendar.suggested = requested;
+    calendar.suggested = signature;
   }
-  for (const day of meeting.week.days) {
-    if (!calendar.days.has(day.date)) continue;
-    const selected = calendar.days.get(day.date);
-    if (calendar.allDay) calendar.days.set(day.date, day.all_day);
-    else if (!day.times.some(slot => slot.id === selected)) calendar.days.set(day.date, undefined);
+  const proposed = new Map(meeting.proposed_slots.map(slot => [slot.date, slot.id]));
+  for (const [date, selected] of calendar.days) {
+    const day = meeting.week.days.find(day => day.date === date);
+    if (calendar.allDay) {
+      if (day) calendar.days.set(date, day.all_day);
+      else if (proposed.has(date)) calendar.days.set(date, proposed.get(date));
+    } else if (day && !day.times.some(slot => slot.id === selected)) {
+      const preferred = preferredTimes(day, meeting.time_hint);
+      const timed = preferred.length === 1 && preferred[0].end ? preferred[0].id : undefined;
+      calendar.days.set(date, proposed.get(date) || timed);
+    } else if (!day && !selected && proposed.has(date)) {
+      calendar.days.set(date, proposed.get(date));
+    }
   }
+
 }
 
 function renderAttendees(panel, meeting) {
@@ -281,6 +295,14 @@ function renderWeek(panel, meeting) {
   panel.append(days);
 }
 
+function slotLabel(slot) {
+  return slot.end ? slot.time + '–' + slot.end : slot.time;
+}
+
+function savedSlotLabel(id) {
+  return id.slice(11).split('-').map(time => time.replace(/^(..)(..)$/, '$1:$2')).join('–');
+}
+
 function renderTimes(panel, meeting) {
   const tools = element('div', undefined, 'calendar-tools');
   tools.append(option('All day', 'all-day', calendar.allDay, 'slot', () => {
@@ -297,6 +319,9 @@ function renderTimes(panel, meeting) {
       renderCard();
     }));
   }
+  if (meeting.time_hint?.source === 'previous') {
+    tools.append(element('span', 'From the last occurrence', 'meta'));
+  }
   panel.append(tools);
   const selected = Array.from(calendar.days.entries()).sort(([a], [b]) => a.localeCompare(b));
   for (const [date, value] of selected) {
@@ -304,19 +329,19 @@ function renderTimes(panel, meeting) {
     const day = meeting.week.days.find(day => day.date === date);
     const [group, options] = choices(label);
     if (calendar.allDay || !day) {
-      const label = value ? (calendar.allDay ? 'All day' : value.slice(-4).replace(/(..)(..)$/, '$1:$2')) : 'Choose a time';
+      const label = value ? (calendar.allDay ? 'All day' : savedSlotLabel(value)) : 'Choose a time';
       options.append(element('span', calendar.allDay && !value ? 'Unavailable' : label, 'meta'));
     } else {
       for (const time of preferredTimes(day, meeting.time_hint)) {
-        options.append(option(time.time, time.id, value === time.id, 'slot', () => {
+        options.append(option(slotLabel(time), time.id, value === time.id, 'slot', () => {
           calendar.edited = true;
           calendar.days.set(date, time.id);
           renderCard();
         }));
       }
-      if (!options.childNodes.length) options.append(element('span', 'No times match.', 'meta'));
+      if (!options.childNodes.length) options.append(element('span', 'Requested time unavailable.', 'meta'));
       if (value && !preferredTimes(day, meeting.time_hint).some(time => time.id === value)) {
-        options.append(element('span', 'Selected ' + day.times.find(time => time.id === value)?.time, 'meta'));
+        options.append(element('span', 'Selected ' + savedSlotLabel(value), 'meta'));
       }
     }
     const remove = button('Remove', () => {
@@ -342,7 +367,7 @@ function renderMeeting(panel, meeting) {
   const booking = button(slots.length > 1 ? 'Book ' + slots.length + ' days' : 'Book meeting', async () => {
     if (prompt.value !== presentedText || attendee && attendee !== meeting.attendee?.id) return;
     if (await perform('/book', {
-      id: intent, person: meeting.attendee.id, slots, time_zone: calendarContext().time_zone,
+      id: intent, person: meeting.attendee.id, slots, time_zone: calendarContext().time_zone, kind: meeting.kind,
     })) resetComposer();
   }, 'primary');
   booking.dataset.focus = 'book';
