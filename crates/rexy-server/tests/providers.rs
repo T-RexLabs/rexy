@@ -1081,6 +1081,110 @@ fn work_state(projection: &Value) -> Result<Value, Failure> {
     Ok(serde_json::from_str(note)?)
 }
 
+const BASELINE_PLAN: &str = "The baseline must pass before making the change.";
+const REVIEW_REQUEST: &str = "make the changes and then let me review them";
+const BASELINE_BLOCKER: &str = "Please provide a passing baseline before I propose the edit.";
+
+#[test]
+fn model_deadline_resume_sends_a_smaller_request_without_repeating_tools() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let line = format!("{}\n", "fixture line ".repeat(15));
+    fs::write(root.path().join("note.txt"), line.repeat(10))?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    let mut lua = settings("openai", "chat/completions", listener.local_addr()?.port());
+    assert_eq!(lua.pop(), Some('}'));
+    fs::write(
+        &config,
+        format!("{lua}, worker = {{ model_timeout_ms = 1500 }} }}"),
+    )?;
+    let fixture = thread::spawn(move || run_deadline_fixture(&listener));
+    {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", json!({"session":"shared"}))?;
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"plan","text":"Plan a change."}),
+        )?;
+        wait_for_reply(&mut call, BASELINE_PLAN)?;
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"review","text":REVIEW_REQUEST}),
+        )?;
+        let stopped = wait_for_reply(&mut call, "provider_deadline")?;
+        wait_for_idle(
+            &mut call,
+            stopped["through"].as_i64().ok_or("Missing event cursor")?,
+        )?;
+    }
+    fs::write(
+        &config,
+        format!("{lua}, worker = {{ model_timeout_ms = 5000 }} }}"),
+    )?;
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    assert_eq!(
+        call("session.resume", json!({"session":"shared"}))?["accepted"],
+        true
+    );
+    let resumed = wait_for_reply(&mut call, BASELINE_BLOCKER)?;
+    assert_eq!(resumed["edits"], json!([]));
+    assert!(resumed["events"].as_array().is_some_and(|events| {
+        let last_stop = events
+            .iter()
+            .rposition(|event| event["kind"] == "suspended");
+        let after_stop = last_stop.map_or(events.as_slice(), |index| &events[index + 1..]);
+        after_stop.iter().all(|event| event["kind"] != "tool")
+    }));
+    fixture
+        .join()
+        .map_err(|_| "Model deadline fixture failed")??;
+    Ok(())
+}
+
+fn run_deadline_fixture(listener: &TcpListener) -> Result<(), Failure> {
+    let (connection, _, _) = read_provider_request(listener)?;
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":BASELINE_PLAN}).to_string(),
+    )?;
+    let (connection, _, _) = read_provider_request(listener)?;
+    let read = json!({"name":"workspace.read","arguments":{"path":"note.txt"}});
+    write_openai_stream(connection, "openai-fixture", &json!({
+        "finish":"work", "progress":{"objective":"Prepare a reviewable change","next_step":"Obtain the baseline result"},
+        "calls":vec![read; 12]
+    }).to_string())?;
+
+    let (mut unanswered, _, original) = read_provider_request(listener)?;
+    unanswered.set_nonblocking(false)?;
+    unanswered.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // Withhold all headers until the client closes the timed-out request.
+    assert_eq!(unanswered.read(&mut [0])?, 0);
+    let (connection, _, retry) = read_provider_request(listener)?;
+    let original = model_projection(&original)?;
+    let retry = model_projection(&retry)?;
+    assert!(retry.to_string().len() < original.to_string().len() * 3 / 4);
+    assert!(retry.to_string().contains(BASELINE_PLAN));
+    assert!(retry.to_string().contains(REVIEW_REQUEST));
+    assert_eq!(
+        work_state(&retry)?["progress"]["next_step"],
+        "Obtain the baseline result"
+    );
+    assert!(retry["messages"].as_array().is_some_and(|items| items
+        .iter()
+        .any(|item| item["kind"] == "model_deadline_retry")));
+
+    // A reply slower than the initial deadline should complete after resume.
+    thread::sleep(Duration::from_millis(1_750));
+    write_openai_stream(connection, "openai-fixture", &json!({
+        "finish":"waiting", "text":BASELINE_BLOCKER,"prerequisite":"A passing baseline","missing_tool":"workspace.command"
+    }).to_string())
+}
+
 fn history_reference(projection: &Value, expected: &str) -> Result<i64, Failure> {
     let messages = projection["messages"]
         .as_array()

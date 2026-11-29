@@ -134,6 +134,7 @@ pub struct Worker {
     limits: Limits,
     history_bytes: usize,
     context_tokens: Option<NonZeroU32>,
+    model_timeout_ms: Option<NonZeroU32>,
     continuous: bool,
 }
 
@@ -158,6 +159,7 @@ impl Worker {
             limits,
             history_bytes: usize::MAX,
             context_tokens: None,
+            model_timeout_ms: None,
             continuous: false,
         })
     }
@@ -183,6 +185,14 @@ impl Worker {
     #[must_use]
     pub fn with_continuous_context(mut self) -> Self {
         self.continuous = true;
+        self
+    }
+
+    /// Sets the per-call model deadline in continuous mode.
+    /// Bounded activations, tool calls, and recovery keep their existing deadlines.
+    #[must_use]
+    pub fn with_model_timeout(mut self, millis: Option<NonZeroU32>) -> Self {
+        self.model_timeout_ms = millis;
         self
     }
 
@@ -388,6 +398,9 @@ impl Worker {
             limits: self.limits,
             history_bytes: self.history_bytes,
             context_tokens: self.context_tokens.map(NonZeroU32::get),
+            model_timeout_ms: self
+                .model_timeout_ms
+                .map_or(self.limits.duration_ms, NonZeroU32::get),
             continuous: self.continuous,
             turns_left: self.limits.model_calls,
             tokens_left: self.limits.tokens,
@@ -434,6 +447,7 @@ struct Run<'a, 'tool> {
     limits: Limits,
     history_bytes: usize,
     context_tokens: Option<u32>,
+    model_timeout_ms: u32,
     continuous: bool,
     turns_left: u32,
     tokens_left: u32,
@@ -468,7 +482,7 @@ impl Run<'_, '_> {
             if let Some(reason) = self.stop_requested()? {
                 return self.suspend(reason);
             }
-            self.renew_operation()?;
+            self.renew_operation(self.limits.duration_ms)?;
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
             self.store.import_inbox(&self.lease, (self.clock)())?;
@@ -509,10 +523,10 @@ impl Run<'_, '_> {
         }
     }
 
-    fn renew_operation(&mut self) -> Result<(), Error> {
+    fn renew_operation(&mut self, millis: u32) -> Result<(), Error> {
         if self.continuous {
             let now = (self.clock)();
-            let duration = i64::from(self.limits.duration_ms);
+            let duration = i64::from(millis);
             self.deadline = now.checked_add(duration).ok_or(Error::Limits)?;
             self.store.renew(&self.lease, now, duration + 5_000)?;
         }
@@ -884,7 +898,7 @@ impl Run<'_, '_> {
         if request.selection != selection {
             return self.retry_with_selected_model(turn.input_sequence, request, selection);
         }
-        if self.add_work_state_to_saved_request(&mut request)? {
+        if self.refresh_saved_request(turn.input_sequence, &mut request)? {
             let Some(payload) = encode(&request)? else {
                 return Ok(Step::Stop("projection_size_limit"));
             };
@@ -916,7 +930,7 @@ impl Run<'_, '_> {
             return Ok(Step::Stop("provider_selection_changed"));
         }
         request.selection = selection;
-        self.add_work_state_to_saved_request(&mut request)?;
+        self.refresh_saved_request(input, &mut request)?;
         if !self.continuous {
             if let Err(reason) = self.budget().check_replay(self.provider, &request) {
                 return Ok(Step::Stop(reason));
@@ -939,20 +953,28 @@ impl Run<'_, '_> {
         self.call_model(sequence, &request)
     }
 
-    fn add_work_state_to_saved_request(&self, request: &mut Request) -> Result<bool, Error> {
-        if !self.continuous
-            || request
-                .messages
-                .iter()
-                .any(|item| item.kind == work::WORK_STATE)
-        {
+    fn refresh_saved_request(&self, input: i64, request: &mut Request) -> Result<bool, Error> {
+        if !self.continuous {
             return Ok(false);
         }
-        let state = self.work_state(request)?;
-        // Save the revised input under a new sequence before sending it. The
-        // original input and all completed outputs stay in the event log.
-        request.messages.insert(0, state);
-        Ok(true)
+        let missing_state = !request
+            .messages
+            .iter()
+            .any(|item| item.kind == work::WORK_STATE);
+        if missing_state {
+            let state = self.work_state(request)?;
+            request.messages.insert(0, state);
+        }
+        let timed_out = self
+            .store
+            .model_request_timed_out(self.lease.session(), input)?;
+        let reduced = timed_out
+            && conversation::reduce_timed_out_request(
+                self.provider,
+                request,
+                self.context_window(),
+            )?;
+        Ok(missing_state || reduced)
     }
 
     fn stop_requested(&self) -> Result<Option<&'static str>, Error> {
@@ -997,7 +1019,7 @@ impl Run<'_, '_> {
     }
 
     fn complete_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
-        self.renew_operation()?;
+        self.renew_operation(self.model_timeout_ms)?;
         let remaining = self.deadline.saturating_sub((self.clock)());
         let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
         if millis == 0 {
@@ -1174,7 +1196,7 @@ impl Run<'_, '_> {
             if self.store.tool_rejected(self.lease.session(), &id)? {
                 continue;
             }
-            self.renew_operation()?;
+            self.renew_operation(self.limits.duration_ms)?;
             if (self.clock)() >= self.deadline {
                 return Ok(Some("time_limit"));
             }

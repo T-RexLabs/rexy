@@ -571,6 +571,8 @@ fn context_record(app: &App, record: &ContextRecord, width: u16, focused: bool) 
         ("", "Working notes and prerequisites".into())
     } else if record.kind == "context_overflow_retry" {
         ("", "Retried with reduced context".into())
+    } else if record.kind == "model_deadline_retry" {
+        ("", "Reduced context after model timeout".into())
     } else if let Some(message) = app.context_message(record) {
         (message_role(message), first_line(&message.text))
     } else {

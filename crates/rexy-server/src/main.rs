@@ -312,7 +312,12 @@ fn worker_for(
     Ok(if run_budget_ms.is_some() {
         worker.with_history_byte_limit(16 * 1024)
     } else {
-        worker.with_continuous_context()
+        let model_timeout = settings
+            .model_timeout_ms
+            .or(std::num::NonZeroU32::new(120_000));
+        worker
+            .with_continuous_context()
+            .with_model_timeout(model_timeout)
     })
 }
 

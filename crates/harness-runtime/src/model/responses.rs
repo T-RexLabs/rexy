@@ -295,6 +295,42 @@ mod tests {
     use crate::model::Content;
 
     #[test]
+    fn chatgpt_plan_returns_a_deadline_when_the_provider_does_not_start_streaming(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::{net::TcpListener, sync::mpsc, thread};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+        let (release, hold) = mpsc::channel();
+        let fixture = thread::spawn(move || {
+            let _connection = listener.accept()?;
+            hold.recv_timeout(Duration::from_secs(3))
+                .map_err(std::io::Error::other)
+        });
+        let mut provider = ChatGpt::configured("fixture-model".into(), "registration", "", |_| {
+            Ok("synthetic-access".into())
+        })?;
+        let request = Request {
+            schema: SCHEMA,
+            session: "fixture".into(),
+            selection: provider.selection(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            turn_tools: Vec::new(),
+            memory: Vec::new(),
+            max_output_tokens: 48,
+        };
+        let response =
+            provider.stream(&endpoint, &request, Duration::from_millis(200), &mut |_| {});
+        release.send(())?;
+        fixture
+            .join()
+            .map_err(|_| "Response deadline fixture panicked")??;
+        assert!(response.is_err_and(|error| error.code == "provider_deadline"));
+        Ok(())
+    }
+
+    #[test]
     fn chatgpt_plan_completes_without_api_key_or_response_content_type(
     ) -> Result<(), Box<dyn std::error::Error>> {
         use std::{

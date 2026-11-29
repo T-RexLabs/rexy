@@ -472,6 +472,23 @@ impl Store {
         )?)
     }
 
+    /// Checks whether the latest suspension since an unanswered input was a model deadline.
+    /// # Errors
+    /// Returns an error if storage cannot read the suspension.
+    pub fn model_request_timed_out(&self, session: &str, input: i64) -> Result<bool, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT p.bytes = ?3 FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'run_suspended'
+             ORDER BY e.sequence DESC LIMIT 1",
+                params![session, input, b"provider_deadline".as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     /// Reads bounded excerpts from the first and most recent tool outcomes
     /// after the last settled turn. Source sequences refer to full saved results.
     ///

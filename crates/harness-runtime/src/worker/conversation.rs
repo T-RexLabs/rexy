@@ -10,6 +10,7 @@ const PAGE: u32 = 128;
 const DEFAULT_WINDOW: u32 = 32_768;
 const SUMMARY: &str = "context_summary";
 pub(super) const OVERFLOW_RETRY: &str = "context_overflow_retry";
+const DEADLINE_RETRY: &str = "model_deadline_retry";
 
 #[derive(Deserialize, Serialize)]
 struct Checkpoint {
@@ -236,6 +237,54 @@ fn estimate(provider: &dyn Provider, request: &Request) -> u32 {
 
 pub(super) fn fits_window(provider: &dyn Provider, request: &Request, window: u32) -> bool {
     estimate(provider, request).saturating_add(request.max_output_tokens) <= window
+}
+
+pub(super) fn reduce_timed_out_request(
+    provider: &dyn Provider,
+    request: &mut Request,
+    window: u32,
+) -> Result<bool, Error> {
+    if request
+        .messages
+        .iter()
+        .any(|message| message.kind == DEADLINE_RETRY)
+    {
+        return Ok(false);
+    }
+    let protected: Vec<_> = request
+        .messages
+        .iter()
+        .filter(|message| {
+            matches!(
+                message.kind.as_str(),
+                "request"
+                    | "message"
+                    | "model_output"
+                    | "timer"
+                    | "goal_retry"
+                    | "child_result"
+                    | "model_triage"
+            )
+        })
+        .map(|message| message.sequence)
+        .collect();
+    let mut reduced = request.clone();
+    if !matches!(
+        compact(provider, &mut reduced, window, &protected, true),
+        Ok(true)
+    ) {
+        return Ok(false);
+    }
+    reduced.messages.push(note(
+        0,
+        DEADLINE_RETRY,
+        "The preceding model call timed out. This retry retains the user's instructions, earlier replies, and working notes. Consult saved outcomes when needed.",
+    ));
+    if serde_json::to_vec(&reduced)?.len() >= serde_json::to_vec(request)?.len() {
+        return Ok(false);
+    }
+    *request = reduced;
+    Ok(true)
 }
 
 fn compact(
