@@ -9,6 +9,7 @@ use chrono::{Datelike as _, Days, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DAYS: usize = 14;
+pub const WEEKS_AHEAD: u64 = 8;
 const WEEK: u64 = 7;
 
 #[derive(Deserialize)]
@@ -44,6 +45,7 @@ pub struct Meeting {
     people: Vec<Person>,
     attendee: Option<Person>,
     name: Option<String>,
+    personal_only: bool,
     week: WeekView,
     time_hint: Option<TimeHint>,
     kind: Option<CalendarKind>,
@@ -72,6 +74,7 @@ pub fn meeting(
         timing.refine(provider, &draft.text, today, &time_zone, &history);
     }
     let name = attendee_name(&draft.text);
+    let personal_only = !tokens(&draft.text).any(|word| word.eq_ignore_ascii_case("with"));
     let people: Vec<Person> = if let Some(name) = &name {
         sources.read(&Query::People { name: name.clone() })?
     } else {
@@ -83,7 +86,14 @@ pub fn meeting(
         .or_else(|| (people.len() == 1).then(|| &people[0]))
         .cloned();
     let earliest = monday(today);
-    let latest = earliest + Days::new(56);
+    let latest = timing
+        .dates
+        .days
+        .iter()
+        .copied()
+        .map(monday)
+        .chain(timing.dates.week)
+        .fold(earliest + Days::new(WEEKS_AHEAD * 7), NaiveDate::max);
     let requested: Vec<_> = timing
         .dates
         .days
@@ -129,6 +139,7 @@ pub fn meeting(
         people,
         attendee,
         name,
+        personal_only,
         week,
         time_hint: timing.time,
         kind: timing.kind,

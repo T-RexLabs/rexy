@@ -644,7 +644,8 @@ impl Mock {
                 time_zone,
                 ..
             } => {
-                if !self.people.iter().any(|item| &item.id == person)
+                let personal = person == crate::sources::CALENDAR_OWNER;
+                if (!personal && !self.people.iter().any(|item| &item.id == person))
                     || !calendar::valid_zone(time_zone)
                 {
                     return Err("Attendee or calendar time zone unavailable".into());
@@ -654,7 +655,12 @@ impl Mock {
                     format!("meeting-{}-{}", self.seed, input.id),
                     "1".to_owned(),
                     format!(
-                        "Invitation booked for {} {}",
+                        "{} booked for {} {}",
+                        if personal {
+                            "Calendar event"
+                        } else {
+                            "Invitation"
+                        },
                         slots.len(),
                         if slots.len() == 1 { "day" } else { "days" }
                     ),

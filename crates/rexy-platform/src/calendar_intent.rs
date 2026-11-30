@@ -101,6 +101,7 @@ impl TimeHint {
 pub struct Dates {
     pub days: Vec<NaiveDate>,
     pub week: Option<NaiveDate>,
+    flexible_week: bool,
 }
 
 impl Dates {
@@ -187,15 +188,15 @@ impl Timing {
                 ("single","One date"),("multiple","Multiple dates for one booking"),
                 ("window","A week to search without committing to specific dates"),("other","Unspecified or unclear"),
             ]},
-            ChoiceQuestion {name:"dates", instructions:"Select the date, date set, date span, or search week that matches the whole request. Do not pick a date for a request without any date preference.",choices:&date_choices},
+            ChoiceQuestion {name:"dates", instructions:"Select the date, date set, date span, or search week that matches the request. A relative week without a named day is a search week. Do not select a specific date for an approximate week or for a request without a date preference.",choices:&date_choices},
             ChoiceQuestion {name:"time", instructions:"Extract the desired time. Prefer stated start or interval. For a repeat request, use the last matching occurrence if compatible. Lunch usually means 12:00–13:00. Use a flexible window for a time of day with no stated appointment time. Choose other for an unspecified time, and all day only if the request calls for a whole day.",choices:&time_choices},
         ];
         let input = serde_json::json!({
             "message":draft,"today":today.to_string(),"time_zone":zone,
-            "parsed_dates":{"days":self.dates.days.iter().map(ToString::to_string).collect::<Vec<_>>(),"week":self.dates.week.map(|day| day.to_string())},
+            "parsed_dates":{"days":self.dates.days.iter().map(ToString::to_string).collect::<Vec<_>>(),"week":self.dates.week.map(|day| day.to_string()),"flexible_week":self.dates.flexible_week},
             "previous_occurrences":history,
         });
-        let Some(choices) = provider.choose_many(&input.to_string(), &questions) else {
+        let Some(choices) = provider.choose_many(&input, &questions) else {
             return;
         };
         if let [Some(shape), Some(date_choice), _] = choices.as_slice() {
@@ -247,31 +248,34 @@ fn date_options(today: NaiveDate, parsed: &Dates) -> Vec<(String, String, Dates)
         };
         options.push(("parsed".to_owned(), label, parsed.clone()));
     }
-    for (label, week) in [
-        ("this_week", monday(today)),
-        ("next_week", monday(today) + Days::new(7)),
-    ] {
-        if parsed.shape() != "window" || parsed.week != Some(week) {
+    if parsed.days.is_empty() && parsed.week.is_none() {
+        for offset in 0..=crate::calendar::WEEKS_AHEAD {
+            let week = monday(today) + Days::new(offset * 7);
             options.push((
-                label.to_owned(),
+                format!("week_of_{week}"),
                 format!("Search week of {week}"),
                 Dates {
-                    days: Vec::new(),
                     week: Some(week),
+                    ..Dates::default()
                 },
             ));
         }
     }
-    for offset in 0..14 {
-        let day = today + Days::new(offset);
-        options.push((
-            day.to_string(),
-            format!("{} ({})", day, day.weekday()),
-            Dates {
-                days: vec![day],
-                week: None,
-            },
-        ));
+    if parsed.days.is_empty() && !parsed.flexible_week {
+        let first = parsed.week.map_or(today, |week| week.max(today));
+        let end = parsed
+            .week
+            .map_or(today + Days::new(14), |week| week + Days::new(7));
+        for day in first.iter_days().take_while(|day| *day < end) {
+            options.push((
+                day.to_string(),
+                format!("{} ({})", day, day.weekday()),
+                Dates {
+                    days: vec![day],
+                    ..Dates::default()
+                },
+            ));
+        }
     }
     options
 }
@@ -316,11 +320,17 @@ fn time_options(
 }
 
 fn dates(words: &[&str], today: NaiveDate) -> Dates {
-    let next_week = words.windows(2).any(|pair| pair == ["next", "week"]);
-    let this_week = words.windows(2).any(|pair| pair == ["this", "week"]);
-    let week = if next_week {
+    let relative = relative_date(words, today);
+    let week = if let Some(relative) = &relative {
+        relative.week
+    } else if words
+        .windows(3)
+        .any(|pair| pair == ["week", "after", "next"])
+    {
+        Some(monday(today) + Days::new(14))
+    } else if words.windows(2).any(|pair| pair == ["next", "week"]) {
         Some(monday(today) + Days::new(7))
-    } else if this_week {
+    } else if words.windows(2).any(|pair| pair == ["this", "week"]) {
         Some(monday(today))
     } else {
         None
@@ -367,9 +377,83 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
             }
         }
     }
+    if days.is_empty() {
+        if let Some(relative) = relative {
+            return relative;
+        }
+    }
     days.sort_unstable();
     days.dedup();
-    Dates { days, week }
+    Dates {
+        days,
+        week,
+        flexible_week: false,
+    }
+}
+
+fn relative_date(words: &[&str], today: NaiveDate) -> Option<Dates> {
+    for (index, word) in words.iter().enumerate() {
+        if !["in", "about", "around", "roughly", "approximately"].contains(word) {
+            continue;
+        }
+        let tail = &words[index + 1..];
+        let qualifier_count = tail
+            .iter()
+            .take_while(|token| ["about", "around", "roughly", "approximately"].contains(token))
+            .count();
+        let approximate = *word != "in" || qualifier_count > 0;
+        let tail = &tail[qualifier_count..];
+        let (quantity, unit) = match tail {
+            ["fortnight", ..] | ["a", "fortnight", ..] => (2, "weeks"),
+            [count, unit, ..] => {
+                let Some(quantity) = day_quantity(count) else {
+                    continue;
+                };
+                (quantity, *unit)
+            }
+            _ => continue,
+        };
+        let (offset, window) = match unit {
+            "week" | "weeks" => (quantity.checked_mul(7)?, true),
+            "day" | "days" => (quantity, approximate),
+            _ => continue,
+        };
+        if offset > 366 {
+            continue;
+        }
+        let day = today.checked_add_days(Days::new(offset))?;
+        return if window {
+            Some(Dates {
+                week: Some(monday(day)),
+                flexible_week: true,
+                ..Dates::default()
+            })
+        } else {
+            Some(Dates {
+                days: vec![day],
+                ..Dates::default()
+            })
+        };
+    }
+    None
+}
+
+fn day_quantity(word: &str) -> Option<u64> {
+    match word {
+        "a" | "one" => Some(1),
+        "two" => Some(2),
+        "three" => Some(3),
+        "four" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "seven" => Some(7),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        "ten" => Some(10),
+        "eleven" => Some(11),
+        "twelve" => Some(12),
+        _ => word.parse().ok(),
+    }
 }
 
 fn exact_time(words: &[&str]) -> Option<TimeHint> {

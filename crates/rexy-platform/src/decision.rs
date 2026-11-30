@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{io::Read, time::Duration};
 
 const ENDPOINT: &str = "https://api.openai.com/v1/decisions";
@@ -75,10 +75,11 @@ impl Decider {
 
     pub fn choose_many(
         &self,
-        input: &str,
+        context: &Value,
         questions: &[ChoiceQuestion<'_>],
     ) -> Option<Vec<Option<String>>> {
-        let reply = self.request(&self.endpoint, input, questions).ok()?;
+        let input = json!([{"type":"input_json","data":context}]);
+        let reply = self.request(&self.endpoint, &input, questions).ok()?;
         select_answers(&reply, questions).ok()
     }
 
@@ -100,14 +101,14 @@ impl Decider {
             instructions,
             choices,
         }];
-        let reply = self.request(endpoint, input, &questions)?;
+        let reply = self.request(endpoint, &json!(input), &questions)?;
         Ok(select_answers(&reply, &questions)?.pop().flatten())
     }
 
     fn request(
         &self,
         endpoint: &str,
-        input: &str,
+        input: &Value,
         questions: &[ChoiceQuestion<'_>],
     ) -> Result<Vec<u8>, ()> {
         let questions: Vec<_> = questions.iter().map(|question| {
@@ -298,8 +299,8 @@ mod tests {
         use crate::{calendar::date, calendar_intent::Timing, sources::CalendarOccurrence};
         let message = "Book another stand-up with Jan Lind toward the end of this week";
         let (url, fixture) = fixture(move |request| {
-            let input: serde_json::Value =
-                serde_json::from_str(request["input"].as_str().ok_or("No context")?)?;
+            assert_eq!(request["input"][0]["type"], "input_json");
+            let input = &request["input"][0]["data"];
             assert_eq!(input["message"], message);
             assert_eq!(input["today"], "2026-11-30");
             assert_eq!(input["time_zone"], "Europe/Stockholm");
@@ -329,6 +330,41 @@ mod tests {
         assert_eq!(time["start"], "09:15");
         assert_eq!(time["end"], "09:30");
         assert_eq!(time["source"], "previous");
+        fixture
+            .join()
+            .map_err(|_| "Decision fixture terminated")??;
+        Ok(())
+    }
+
+    #[test]
+    fn approximate_relative_week_is_an_available_decision_without_an_invented_day(
+    ) -> crate::Result<()> {
+        use crate::{calendar::date, calendar_intent::Timing};
+        let message = "let's book a lunch and learn event in about two weeks";
+        let (url, fixture) = fixture(move |request| {
+            let input = &request["input"][0]["data"];
+            assert_eq!(input["message"], message);
+            assert_eq!(input["parsed_dates"]["week"], "2026-12-14");
+            assert_eq!(input["parsed_dates"]["days"], serde_json::json!([]));
+            assert_eq!(input["parsed_dates"]["flexible_week"], true);
+            let questions = request["questions"].as_array().ok_or("No questions")?;
+            let date_options = questions[1]["choices"]
+                .as_array()
+                .ok_or("No date choices")?;
+            assert_eq!(date_options.len(), 2);
+            assert_eq!(date_options[1]["description"], "Search week of 2026-12-14");
+            Ok(
+                serde_json::json!({"answers":[answer(&questions[0],"window")?,answer(&questions[1],"parsed")?,answer(&questions[2],"parsed")?]}),
+            )
+        })?;
+        let provider =
+            super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true)
+                .at_fixture(url);
+        let today = date("2026-11-30").ok_or("Invalid fixture date")?;
+        let mut timing = Timing::from_draft(message, today);
+        timing.refine(&provider, message, today, "Europe/Stockholm", &[]);
+        assert_eq!(timing.dates.week, date("2026-12-14"));
+        assert!(timing.dates.days.is_empty());
         fixture
             .join()
             .map_err(|_| "Decision fixture terminated")??;

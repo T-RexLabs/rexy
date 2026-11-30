@@ -203,7 +203,7 @@ function preferredTimes(day, hint) {
 function updateCalendar(meeting) {
   if (attendee && attendee !== meeting.attendee?.id) attendee = undefined;
   const requested = meeting.week.requested_days;
-  const signature = JSON.stringify([requested, meeting.time_hint]);
+  const signature = JSON.stringify([meeting.week.start, requested, meeting.time_hint]);
   if (!calendar.initialized || !calendar.edited && signature !== calendar.suggested) {
     calendar.allDay = meeting.time_hint?.period === 'all_day';
     const firstAvailable = meeting.week.days.find(day => calendar.allDay ? day.all_day : preferredTimes(day, meeting.time_hint).length);
@@ -240,8 +240,8 @@ function renderAttendees(panel, meeting) {
       }));
     }
     panel.append(people);
-  } else {
-    const hint = meeting.name ? 'No attendee matches “' + meeting.name + '”.' : 'Add “with” and an attendee name.';
+  } else if (!meeting.personal_only) {
+    const hint = meeting.name ? 'No attendee matches “' + meeting.name + '”.' : 'Enter an attendee name.';
     panel.append(element('p', hint, 'meta'));
   }
 }
@@ -249,10 +249,13 @@ function renderAttendees(panel, meeting) {
 function renderWeek(panel, meeting) {
   const { week } = meeting;
   const controls = element('div', undefined, 'calendar-controls');
-  const first = dateLabel(week.start, { month: 'long', year: 'numeric' });
   const lastDate = week.days.at(-1).date;
-  const last = dateLabel(lastDate, { month: 'long', year: 'numeric' });
-  controls.append(element('h3', first === last ? first : first + ' – ' + last));
+  const spansYears = week.start.slice(0, 4) !== lastDate.slice(0, 4);
+  const first = dateLabel(week.start, spansYears
+    ? { day: 'numeric', month: 'short', year: 'numeric' }
+    : { day: 'numeric', month: 'short' });
+  const last = dateLabel(lastDate, { day: 'numeric', month: 'short', year: 'numeric' });
+  controls.append(element('h3', first + ' – ' + last));
   const navigation = element('div', undefined, 'calendar-nav');
   for (const [direction, label, glyph, limit] of [
     [-1, 'Previous week', '‹', week.earliest_week], [1, 'Next week', '›', week.latest_week],
@@ -364,15 +367,16 @@ function renderMeeting(panel, meeting) {
   const slots = Array.from(calendar.days.values()).filter(Boolean);
   const footer = element('div', undefined, 'calendar-controls calendar-footer');
   footer.append(element('span', meeting.week.time_zone, 'meta'));
-  const booking = button(slots.length > 1 ? 'Book ' + slots.length + ' days' : 'Book meeting', async () => {
+  const label = meeting.personal_only ? 'Book on my calendar' : slots.length > 1 ? 'Book ' + slots.length + ' days' : 'Book meeting';
+  const booking = button(label, async () => {
     if (prompt.value !== presentedText || attendee && attendee !== meeting.attendee?.id) return;
     if (await perform('/book', {
-      id: intent, person: meeting.attendee.id, slots, time_zone: calendarContext().time_zone, kind: meeting.kind,
+      id: intent, person: meeting.attendee?.id, slots, time_zone: calendarContext().time_zone, kind: meeting.kind,
     })) resetComposer();
   }, 'primary');
   booking.dataset.focus = 'book';
   booking.disabled = slots.length === 0 || slots.length !== calendar.days.size || slots.length > 14
-    || !meeting.attendee || Boolean(attendee && attendee !== meeting.attendee.id);
+    || !meeting.personal_only && !meeting.attendee || Boolean(attendee && attendee !== meeting.attendee?.id);
   footer.append(booking);
   panel.append(footer);
 }

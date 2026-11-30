@@ -341,7 +341,7 @@ async fn chat(
 #[serde(deny_unknown_fields)]
 struct Booking {
     id: String,
-    person: String,
+    person: Option<String>,
     slot: Option<String>,
     slots: Option<Vec<String>>,
     time_zone: Option<String>,
@@ -350,12 +350,12 @@ struct Booking {
 
 impl Booking {
     fn effect(self) -> Api<(String, Effect)> {
-        if !key(&self.id) || !key(&self.person) {
+        if !key(&self.id) || self.person.as_deref().is_some_and(|person| !key(person)) {
             return Err(INVALID);
         }
         let effect = match (self.slot, self.slots, self.time_zone) {
             (Some(slot), None, None) if key(&slot) && self.kind.is_none() => Effect::Book {
-                person: self.person,
+                person: self.person.ok_or(INVALID)?,
                 slot,
             },
             (None, Some(mut slots), Some(time_zone))
@@ -369,7 +369,9 @@ impl Booking {
                     return Err(INVALID);
                 }
                 Effect::BookEvent {
-                    person: self.person,
+                    person: self
+                        .person
+                        .unwrap_or_else(|| crate::sources::CALENDAR_OWNER.to_owned()),
                     slots,
                     time_zone,
                     kind: self.kind,

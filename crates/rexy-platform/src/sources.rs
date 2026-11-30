@@ -2,6 +2,8 @@ use crate::Result;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{io::Read as _, time::Duration};
 
+pub const CALENDAR_OWNER: &str = "calendar-owner";
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Person {
     pub id: String,

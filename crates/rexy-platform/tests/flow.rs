@@ -268,6 +268,46 @@ fn drafts_resolve_relative_dates_and_suggest_available_lunch_times() -> Result {
 }
 
 #[test]
+fn approximate_lunch_and_learn_opens_the_target_week_and_can_use_own_calendar() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let text = "let's book a lunch and learn event in about two weeks";
+    let draft = server.draft("two-weeks", 1, text, None)?;
+    let card = &draft["card"];
+    let today = Local::now().date_naive();
+    let monday = today - Days::new(u64::from(today.weekday().num_days_from_monday()));
+    assert_eq!(card["week"]["start"], (monday + Days::new(14)).to_string());
+    assert_eq!(card["week"]["requested_days"], json!([]));
+    assert_eq!(card["personal_only"], true);
+    assert!(card["attendee"].is_null());
+    let days = card["week"]["days"].as_array().ok_or("No days")?;
+    let slot = days
+        .iter()
+        .find_map(|day| day["suggested_times"][0]["id"].as_str())
+        .ok_or("No lunch time")?;
+    assert!(slot.ends_with("-1200-1300"));
+    assert_eq!(server.get("/activity")?, json!([]));
+
+    let booking = server.send(
+        "POST",
+        "/book",
+        &json!({
+            "id":"personal","slots":[slot],"time_zone":"Europe/Stockholm","kind":"lunch",
+        }),
+        202,
+    )?;
+    let booking = server.wait(job(&booking)?, "completed")?;
+    let proof = &booking["proofs"][0];
+    assert_eq!(proof["effect"]["person"], "calendar-owner");
+    assert_eq!(proof["effect"]["slots"], json!([slot]));
+    assert_eq!(proof["description"], "Calendar event booked for 1 day");
+
+    let unfinished = server.draft("two-weeks", 2, &format!("{text} with"), None)?;
+    assert_eq!(unfinished["card"]["personal_only"], false);
+    Ok(())
+}
+
+#[test]
 fn repeat_standup_uses_calendar_history_and_an_explicit_interval_takes_priority() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;

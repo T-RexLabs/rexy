@@ -22,9 +22,9 @@ Open the URL in the terminal. The default address is `http://127.0.0.1:8787`. No
 
 The calendar shows one week at a time. Select more than one date to book an event over several days. Choose a time for each date or turn on **All day**. Rexy checks all selected dates before it books the event.
 
-In a draft, `next Thursday` means the next Thursday after today. `Next week` starts on Monday. `Lunch` suggests 12:00–13:00. **Show all times** shows other openings. A request for another stand-up can reuse the time of the last matching occurrence. A stated time takes priority.
+In a draft, `next Thursday` means the next Thursday after today. `Next week` starts on Monday. `In about two weeks` opens the week around the target date. You can book an event on your own calendar by leaving the attendee out. `Lunch` suggests 12:00–13:00. **Show all times** shows other openings. A request for another stand-up can reuse the time of the last matching occurrence. A stated time takes priority.
 
-With remote draft refinement enabled, Rexy sends the draft, local date and time zone, and relevant past occurrences to Decisions in one calendar request. The request asks for the date pattern, dates, and time. Rexy checks the full interval against calendar availability before you confirm.
+With remote draft refinement enabled, Rexy sends the draft, local date and time zone, and relevant past occurrences as structured JSON to Decisions in one calendar request. Decisions selects among the calendar options Rexy supplies. The request asks for the date pattern, dates, and time. Rexy checks the full interval against calendar availability before you confirm.
 
 The JSON event and scheduling APIs use machine credentials in `connected-credentials.json` within the private state directory. Keep the host on loopback. The start page uses the local operator identity and accepts writes only from the same origin.
 
