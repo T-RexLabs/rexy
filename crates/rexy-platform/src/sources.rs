@@ -172,6 +172,8 @@ pub struct Proof {
 pub enum Query {
     People {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<String>,
     },
     Availability {
         person: Option<String>,

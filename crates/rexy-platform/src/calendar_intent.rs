@@ -25,6 +25,8 @@ pub struct TimeHint {
     start: Option<String>,
     end: Option<String>,
     source: Option<&'static str>,
+    #[serde(skip)]
+    flexible_lunch: bool,
 }
 
 impl TimeHint {
@@ -34,6 +36,7 @@ impl TimeHint {
             start: Some(start.to_owned()),
             end: Some(end.to_owned()),
             source: None,
+            flexible_lunch: false,
         }
     }
 
@@ -43,6 +46,7 @@ impl TimeHint {
             start: None,
             end: None,
             source: None,
+            flexible_lunch: false,
         }
     }
 
@@ -64,15 +68,25 @@ impl TimeHint {
         })
     }
 
-    pub fn matches(&self, slot: &Slot) -> bool {
+    pub fn match_rank(&self, slot: &Slot) -> Option<u8> {
         if let Some(window) = self.reservation() {
-            return slot.time == window.start && slot.end.as_ref() == Some(&window.end);
+            if slot.time == window.start && slot.end.as_ref() == Some(&window.end) {
+                return Some(0);
+            }
+            return (self.flexible_lunch
+                && matches!(
+                    (slot.time.as_str(), slot.end.as_deref()),
+                    ("11:30", Some("12:30")) | ("12:30", Some("13:30"))
+                ))
+            .then_some(1);
         }
         match self.period {
             Period::Morning => ("08:00".."12:00").contains(&slot.time.as_str()),
             Period::Afternoon => ("13:00".."17:00").contains(&slot.time.as_str()),
+            Period::AllDay => slot.time == "all-day",
             _ => false,
         }
+        .then_some(0)
     }
 
     fn description(&self) -> String {
@@ -342,6 +356,10 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
             if index > 0 && words[index - 1] == "last" {
                 return None;
             }
+            if let Some((month, day)) = holiday(&words[index..]) {
+                let year = today.year() + i32::from((month, day) < (today.month(), today.day()));
+                return NaiveDate::from_ymd_opt(year, month, day);
+            }
             date(word).or_else(|| match *word {
                 "today" => Some(today),
                 "tomorrow" => Some(today + Days::new(1)),
@@ -388,6 +406,16 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
         days,
         week,
         flexible_week: false,
+    }
+}
+
+pub fn holiday(words: &[&str]) -> Option<(u32, u32)> {
+    match words {
+        ["christmas", "eve", ..] => Some((12, 24)),
+        ["christmas", "day", ..] => Some((12, 25)),
+        ["new", "year's" | "year’s" | "years", "eve", ..] => Some((12, 31)),
+        ["new", "year's" | "year’s" | "years", "day", ..] => Some((1, 1)),
+        _ => None,
     }
 }
 
@@ -497,6 +525,7 @@ fn exact_time(words: &[&str]) -> Option<TimeHint> {
             start: Some(start),
             end: None,
             source: None,
+            flexible_lunch: false,
         });
     }
     None
@@ -558,7 +587,14 @@ fn kind(words: &[&str]) -> Option<CalendarKind> {
 fn default_time(words: &[&str], kind: Option<CalendarKind>) -> Option<TimeHint> {
     match kind {
         Some(CalendarKind::StandUp) => Some(TimeHint::interval(Period::StandUp, "09:30", "09:45")),
-        Some(CalendarKind::Lunch) => Some(TimeHint::interval(Period::Lunch, "12:00", "13:00")),
+        Some(CalendarKind::Lunch) => {
+            let mut hint = TimeHint::interval(Period::Lunch, "12:00", "13:00");
+            hint.flexible_lunch = words.windows(2).any(|pair| {
+                ["around", "about", "near"].contains(&pair[0])
+                    && ["lunch", "lunchtime", "noon"].contains(&pair[1])
+            });
+            Some(hint)
+        }
         Some(CalendarKind::Afterwork) => {
             Some(TimeHint::interval(Period::Afterwork, "17:00", "18:00"))
         }

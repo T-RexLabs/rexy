@@ -97,12 +97,17 @@ impl Mock {
     fn read(&self, query: Query) -> Result<Value> {
         let db = open(&self.database)?;
         match query {
-            Query::People { name } => {
+            Query::People { name, team } => {
                 let name = name.to_lowercase();
+                let team = team.map(|team| team.to_lowercase());
                 let matches = self
                     .people
                     .iter()
                     .filter(|person| person.name.to_lowercase().starts_with(&name))
+                    .filter(|person| {
+                        team.as_ref()
+                            .is_none_or(|team| person.team.to_lowercase().starts_with(team))
+                    })
                     .take(8)
                     .collect::<Vec<_>>();
                 Ok(json!(matches))

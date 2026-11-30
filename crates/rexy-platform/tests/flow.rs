@@ -268,6 +268,65 @@ fn drafts_resolve_relative_dates_and_suggest_available_lunch_times() -> Result {
 }
 
 #[test]
+fn christmas_eve_draft_resolves_the_date_team_and_lunch_window() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let today = Local::now().date_naive();
+    let eve = chrono::NaiveDate::from_ymd_opt(today.year(), 12, 24).ok_or("Invalid date")?;
+    let eve = if eve < today {
+        eve.with_year(today.year() + 1).ok_or("Invalid date")?
+    } else {
+        eve
+    };
+    let preview = server.draft(
+        "holiday",
+        1,
+        "I want to book a meeting with Jan from design around lunch at christmas eve",
+        None,
+    )?;
+    let card = &preview["card"];
+    assert_eq!(card["week"]["requested_day"], eve.to_string());
+    assert_eq!(card["attendee"]["id"], "jan-design");
+    assert_eq!(card["people"].as_array().map(Vec::len), Some(1));
+    assert_eq!(card["time_hint"]["start"], "12:00");
+    assert_eq!(card["time_hint"]["end"], "13:00");
+    if eve.weekday() == Weekday::Thu {
+        assert_eq!(card["proposed_slots"][0]["id"], format!("{eve}-1230-1330"));
+    }
+
+    let preview = server.draft(
+        "holiday",
+        2,
+        "Book a meeting with Jan from design around lunch next Thursday",
+        None,
+    )?;
+    let proposed = &preview["card"]["proposed_slots"][0];
+    assert_eq!(proposed["time"], "12:30");
+    assert_eq!(proposed["end"], "13:30");
+
+    let preview = server.draft(
+        "holiday",
+        3,
+        "Book a meeting with Jan from Core Services around lunch next Thursday",
+        None,
+    )?;
+    let proposed = &preview["card"]["proposed_slots"][0];
+    assert_eq!(preview["card"]["attendee"]["id"], "jan-core");
+    assert_eq!(proposed["time"], "12:00");
+    assert_eq!(proposed["end"], "13:00");
+
+    let preview = server.draft(
+        "holiday",
+        4,
+        "Book a meeting with Jan from design at 12:00 next Thursday",
+        None,
+    )?;
+    assert_eq!(preview["card"]["proposed_slots"], json!([]));
+    assert_eq!(server.get("/activity")?, json!([]));
+    Ok(())
+}
+
+#[test]
 fn approximate_lunch_and_learn_opens_the_target_week_and_can_use_own_calendar() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;

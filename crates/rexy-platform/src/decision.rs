@@ -372,6 +372,43 @@ mod tests {
     }
 
     #[test]
+    fn christmas_eve_outside_the_default_choice_window_is_available_to_decisions(
+    ) -> crate::Result<()> {
+        use crate::{calendar::date, calendar_intent::Timing};
+        let message = "I want to book a meeting with Jan from design around lunch at christmas eve";
+        let (url, fixture) = fixture(move |request| {
+            let input = &request["input"][0]["data"];
+            assert_eq!(input["message"], message);
+            assert_eq!(input["today"], "2026-11-30");
+            assert_eq!(
+                input["parsed_dates"]["days"],
+                serde_json::json!(["2026-12-24"])
+            );
+            let questions = request["questions"].as_array().ok_or("No questions")?;
+            let choices = questions[1]["choices"]
+                .as_array()
+                .ok_or("No date choices")?;
+            assert_eq!(choices[1]["description"], "2026-12-24");
+            Ok(serde_json::json!({"answers":[
+                answer(&questions[0],"single")?,
+                answer(&questions[1],"parsed")?,
+                answer(&questions[2],"parsed")?
+            ]}))
+        })?;
+        let provider =
+            super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true)
+                .at_fixture(url);
+        let today = date("2026-11-30").ok_or("Invalid fixture date")?;
+        let mut timing = Timing::from_draft(message, today);
+        timing.refine(&provider, message, today, "Europe/Stockholm", &[]);
+        assert_eq!(timing.dates.days.first().copied(), date("2026-12-24"));
+        fixture
+            .join()
+            .map_err(|_| "Decision fixture terminated")??;
+        Ok(())
+    }
+
+    #[test]
     fn decision_response_routes_a_draft_to_a_registered_capability() -> crate::Result<()> {
         let (url, fixture) = fixture(|request| {
             assert_eq!(request["model"], "fixture");

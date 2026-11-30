@@ -1,5 +1,5 @@
 use crate::{
-    calendar_intent::{tokens, weekday, Period, TimeHint, Timing},
+    calendar_intent::{holiday, tokens, weekday, Period, TimeHint, Timing},
     capabilities::{Card, Draft},
     decision::Decider,
     sources::{CalendarKind, CalendarOccurrence, Person, Query, Slot, Sources},
@@ -73,12 +73,15 @@ pub fn meeting(
     if let Some(provider) = decider.filter(|_| selected_week.is_none()) {
         timing.refine(provider, &draft.text, today, &time_zone, &history);
     }
-    let name = attendee_name(&draft.text);
     let personal_only = !tokens(&draft.text).any(|word| word.eq_ignore_ascii_case("with"));
-    let people: Vec<Person> = if let Some(name) = &name {
-        sources.read(&Query::People { name: name.clone() })?
+    let (name, people): (_, Vec<Person>) = if let Some((name, team)) = attendee_search(&draft.text)
+    {
+        let label = team
+            .as_ref()
+            .map_or_else(|| name.clone(), |team| format!("{name} from {team}"));
+        (Some(label), sources.read(&Query::People { name, team })?)
     } else {
-        Vec::new()
+        (None, Vec::new())
     };
     let attendee = people
         .iter()
@@ -204,11 +207,20 @@ fn days(
                 .iter()
                 .find(|slot| slot.date == date && slot.time == "all-day" && day >= today)
                 .map(|slot| slot.id.clone());
-            let suggested_times = times
-                .iter()
-                .filter(|slot| hint.is_none_or(|hint| hint.matches(slot)))
-                .cloned()
-                .collect();
+            let suggested_times = if let Some(hint) = hint {
+                let matches: Vec<_> = times
+                    .iter()
+                    .filter_map(|slot| hint.match_rank(slot).map(|rank| (rank, slot)))
+                    .collect();
+                let best = matches.iter().map(|(rank, _)| *rank).min();
+                matches
+                    .into_iter()
+                    .filter(|(rank, _)| Some(*rank) == best)
+                    .map(|(_, slot)| slot.clone())
+                    .collect()
+            } else {
+                times.clone()
+            };
             DateOptions {
                 date,
                 times,
@@ -219,13 +231,32 @@ fn days(
         .collect()
 }
 
-fn attendee_name(text: &str) -> Option<String> {
+fn attendee_search(text: &str) -> Option<(String, Option<String>)> {
     let lower = text.to_lowercase();
     let mut words = tokens(&lower);
     words.find(|word| *word == "with")?;
-    let name = words
-        .take_while(|word| {
+    let words: Vec<_> = words.collect();
+    let end = attendee_prefix(&words);
+    if end == 0 {
+        return None;
+    }
+    let name = words[..end.min(5)].join(" ");
+    let team = if let ["from", rest @ ..] = &words[end..] {
+        let end = attendee_prefix(rest).min(5);
+        (end > 0).then(|| rest[..end].join(" "))
+    } else {
+        None
+    };
+    Some((name, team))
+}
+
+fn attendee_prefix(words: &[&str]) -> usize {
+    words
+        .iter()
+        .enumerate()
+        .take_while(|(index, word)| {
             weekday(word).is_none()
+                && holiday(&words[*index..]).is_none()
                 && ![
                     "at",
                     "on",
@@ -257,10 +288,7 @@ fn attendee_name(text: &str) -> Option<String> {
                 .contains(word)
                 && !word.chars().next().is_some_and(|ch| ch.is_ascii_digit())
         })
-        .take(5)
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!name.is_empty()).then_some(name)
+        .count()
 }
 
 fn availability(
@@ -282,16 +310,15 @@ fn proposed(slots: &[Slot], days: &[NaiveDate], hint: Option<&TimeHint>) -> Vec<
     else {
         return Vec::new();
     };
-    slots
-        .iter()
-        .filter(|slot| {
-            date(&slot.date).is_some_and(|day| days.contains(&day))
-                && if hint.period == Period::AllDay {
-                    slot.time == "all-day"
-                } else {
-                    hint.matches(slot)
-                }
+    days.iter()
+        .filter_map(|day| {
+            let date = day.to_string();
+            slots
+                .iter()
+                .filter(|slot| slot.date == date)
+                .filter_map(|slot| hint.match_rank(slot).map(|rank| (rank, slot)))
+                .min_by_key(|(rank, _)| *rank)
+                .map(|(_, slot)| slot.clone())
         })
-        .cloned()
         .collect()
 }

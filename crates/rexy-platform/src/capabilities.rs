@@ -167,6 +167,7 @@ fn documents(_draft: &Draft, text: &str, sources: &Sources, _: Option<&Decider>)
         .map(|name| {
             sources.read::<Vec<Person>>(&Query::People {
                 name: name.to_owned(),
+                team: None,
             })
         })
         .transpose()?
