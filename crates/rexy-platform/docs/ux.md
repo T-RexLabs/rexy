@@ -13,11 +13,13 @@ The journey is desktop-first. Keep the composer and selected output reachable at
 
 ## Workspace management
 
-Workflows and Connections are workspace destinations. Keep the sidebar available, show the active workspace in the page header, and preserve a return to the conversation when the user opened a page from it. Use dialogs for focused tasks such as exploring sources.
+Home opens in Personal. The Workspaces directory opens a shared workspace's overview. The overview gives access to its discussions, workflows, activity, and connections. Keep the active context visible and give the user a direct return to Personal. If the user drafts a workflow from Personal, let them choose which shared workspace receives the unsent draft.
+
+Activity and Settings are pages within the current context. Activity keeps the list, selected receipt, and available actions in view. The profile opens Settings. Keep the sidebar available and preserve a return to the conversation when the user opened a page from it. Use dialogs for focused tasks such as exploring sources.
 
 The workflow builder shows the draft graph and the controls for the selected step. Draw lines from the definition and label each branch so the route also makes sense with a keyboard or screen reader. Show draft and published revisions together. Run history shows the selected run, the branches it took, its result, and the graph version it used.
 
-Connections shows the connector identity, repository grants, and current access state. Keep a repository's read action next to its grant. Show the result in the same workspace page.
+Connections shows the connector identity, repository grants, and current access state. Put Test read next to the repository grant and show its result below the list.
 
 ## Visual foundations
 

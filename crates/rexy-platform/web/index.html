@@ -9,30 +9,44 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
+  <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="icon-workspaces" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="icon-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="icon-connections" viewBox="0 0 24 24"><path d="m10 8 3-3a4.2 4.2 0 0 1 6 6l-3 3m-2 2-3 3a4.2 4.2 0 0 1-6-6l3-3m1 5 6-6"/></symbol>
+    <symbol id="icon-workflows" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="6" rx="1.3"/><rect x="2.5" y="15.5" width="6" height="6" rx="1.3"/><rect x="15.5" y="15.5" width="6" height="6" rx="1.3"/><path d="M12 8.5v4m-6.5 3v-3h13v3"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 6h6m4 0h6M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="12" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
+    <symbol id="icon-sidebar" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M9 5v14"/></symbol>
+    <symbol id="icon-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
+    <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="icon-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
   <aside class="platform-nav" aria-label="Rexy navigation">
     <div class="platform-nav-heading">
       <span class="nav-brand"><span class="brand-mark" aria-hidden="true"></span><span class="nav-copy">Rexy</span></span>
-      <button type="button" class="quiet nav-toggle" id="nav-toggle" aria-expanded="true" aria-controls="workspace-switch nav-content" aria-label="Collapse sidebar">‹</button>
+      <button type="button" class="quiet nav-toggle" id="nav-toggle" aria-expanded="true" aria-controls="workspace-context nav-content" aria-label="Collapse sidebar"><svg class="icon" aria-hidden="true"><use href="#icon-sidebar"/></svg></button>
     </div>
-    <div class="workspace-switch" id="workspace-switch">
-      <label class="workspace-label" for="workspace-select">Workspace</label>
-      <select id="workspace-select" aria-label="Workspace"></select>
-    </div>
+    <div class="workspace-context" id="workspace-context"><strong data-workspace-name>Personal</strong></div>
+    <a class="personal-home" href="/" id="personal-home" aria-label="Back to Personal" title="Back to Personal" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#icon-arrow-left"/></svg><span class="nav-copy">Personal</span>
+    </a>
     <nav class="nav-sections" aria-label="Sections">
       <button type="button" class="nav-entry nav-home" id="nav-home" aria-label="Home" title="Home">
-        <span class="nav-symbol" aria-hidden="true">⌂</span><span class="nav-copy">Home</span>
+        <svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span class="nav-copy">Home</span>
+      </button>
+      <button type="button" class="nav-entry" id="workspaces-button" aria-label="Workspaces" title="Workspaces">
+        <svg class="icon" aria-hidden="true"><use href="#icon-workspaces"/></svg><span class="nav-copy">Workspaces</span>
       </button>
       <button type="button" class="nav-entry" id="activity-button" aria-label="Activity" title="Activity">
-        <span class="nav-symbol" aria-hidden="true">≋</span><span class="nav-copy">Activity</span><span id="activity-count" hidden></span>
+        <svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span class="nav-copy">Activity</span><span id="activity-count" hidden></span>
       </button>
       <button type="button" class="nav-entry" id="connections-button" aria-label="Connections" title="Connections">
-        <span class="nav-symbol" aria-hidden="true">⟷</span><span class="nav-copy">Connections</span>
+        <svg class="icon" aria-hidden="true"><use href="#icon-connections"/></svg><span class="nav-copy">Connections</span>
       </button>
-      <button type="button" class="nav-entry" id="workflows-button" aria-label="Workflows" title="Workflows">
-        <span class="nav-symbol" aria-hidden="true">⑂</span><span class="nav-copy">Workflows</span>
-      </button>
-      <button type="button" class="nav-entry" id="scenarios-button" aria-label="Scenarios" title="Scenarios">
-        <span class="nav-symbol" aria-hidden="true">◇</span><span class="nav-copy">Scenarios</span>
+      <button type="button" class="nav-entry" id="workflows-button" aria-label="Workflows" title="Workflows" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#icon-workflows"/></svg><span class="nav-copy">Workflows</span>
       </button>
     </nav>
     <div class="platform-nav-content" id="nav-content">
@@ -42,13 +56,12 @@
         <p class="meta discussion-empty" id="discussion-empty" hidden>No discussions yet.</p>
       </div>
     </div>
-    <details class="nav-profile" id="nav-profile">
-      <summary class="nav-entry" aria-label="Profile" title="Profile"><span class="profile-mark" aria-hidden="true">LO</span><span class="nav-copy" id="profile-name">Local operator</span></summary>
-      <div class="profile-menu">
-        <button type="button" class="nav-entry" id="settings-button" aria-label="Settings">Settings</button>
-        <button type="button" class="nav-entry" id="sign-out" aria-label="Sign out" hidden>Sign out</button>
-      </div>
-    </details>
+    <div class="nav-profile">
+      <button type="button" class="nav-entry" id="settings-button" aria-label="Settings" title="Settings">
+        <span class="profile-mark" id="profile-mark" aria-hidden="true">LO</span><span class="nav-copy" id="profile-name">Local operator</span>
+        <svg class="icon profile-settings nav-copy" aria-hidden="true"><use href="#icon-settings"/></svg>
+      </button>
+    </div>
   </aside>
   <header class="topbar">
     <span class="work-workspace" data-workspace-name></span>
@@ -66,7 +79,7 @@
         <form id="composer" class="composer">
           <label class="visually-hidden" for="prompt">Ask or find something</label>
           <textarea id="prompt" rows="1" maxlength="2000" placeholder="Ask or find something" spellcheck="false"></textarea>
-          <button type="submit" class="send" id="send" aria-label="Send" disabled>↑</button>
+          <button type="submit" class="send" id="send" aria-label="Send" disabled><svg class="icon" aria-hidden="true"><use href="#icon-arrow-up"/></svg></button>
         </form>
         <section id="context" aria-label="Connected suggestions" hidden></section>
       </div>
@@ -96,19 +109,10 @@
       <div id="workspace-content"></div>
     </section>
 
-    <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
-      <header class="drawer-header">
-        <h2 id="drawer-title"></h2>
-        <button type="button" class="quiet" id="close-drawer" aria-label="Close">×</button>
-      </header>
-      <p id="drawer-status" class="status drawer-status" role="status" aria-live="polite"></p>
-      <div id="drawer-content" class="drawer-content"></div>
-    </dialog>
-
     <dialog id="source-explorer" class="source-explorer" aria-labelledby="source-title">
       <header class="explorer-header">
         <h2 id="source-title">Sources</h2>
-        <form method="dialog"><button class="quiet explorer-close" aria-label="Close sources">×</button></form>
+        <form method="dialog"><button class="quiet explorer-close" aria-label="Close sources"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></form>
       </header>
       <div class="explorer-tools">
         <label class="source-search">Search<input id="source-search" type="search" placeholder="Name, service, or reference" autofocus></label>
@@ -128,8 +132,8 @@
           <footer class="explorer-pages">
             <span id="source-count" class="meta" role="status"></span>
             <div class="row-actions">
-              <button type="button" id="source-prev" class="quiet" aria-label="Previous page">‹</button>
-              <button type="button" id="source-next" class="quiet" aria-label="Next page">›</button>
+              <button type="button" id="source-prev" class="quiet" aria-label="Previous page"><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg></button>
+              <button type="button" id="source-next" class="quiet" aria-label="Next page"><svg class="icon" aria-hidden="true"><use href="#icon-chevron-right"/></svg></button>
             </div>
           </footer>
         </div>

@@ -77,6 +77,15 @@ The first builder layout showed a horizontal scrollbar with the four-step workfl
 - In the desktop dark preview, an unsaved branch edit survived opening Connections and returning. The Run history tab opened by keyboard. Selecting the failed check showed its result beside the timeline and retained focus. Connections showed the result beside the repository grant.
 - In the investigation, Escape closed Sources and returned focus to its opener. New discussion focused the composer and left the existing investigation in Recent discussions.
 
+### Personal and shared workspace navigation
+
+The `f92c77a` preview exposed Workflows and Scenarios in Personal. Activity opened over Home and took the sidebar out of the accessibility tree. The candidate kept Personal as the starting page and moved shared work into the Workspaces directory. The shared overview showed its own recent discussions and a New discussion action.
+
+- In the desktop dark preview, a Personal workflow link opened the workspace directory. Entering a workflow request in Personal let the user choose Checkout Engineering. The text arrived in the shared composer before submission. Selecting Workspaces again while choosing a target restored the ordinary workspace entry.
+- Activity displayed a searchable list and a selected receipt. Searching for an absent title showed an empty state. Selecting an investigation and using Browser Back restored the Activity filter. Settings opened directly from the profile. Reverting an unsaved setting disabled Save changes again.
+- The Checkout Engineering connection showed its installation identity and repository grant. Test read displayed a successful read and the fixture failure below the grant list.
+- At 560 CSS pixels in light mode, Activity loaded by HTTP when the read-only preview could not deliver live updates. The list and receipt stacked within the page. Keyboard selection opened the second receipt. Back to Personal remained available with the sidebar collapsed. Settings controls fit at the same width.
+
 ## Open the component showcase
 
 Serve only the static web directory on loopback from the repository root.

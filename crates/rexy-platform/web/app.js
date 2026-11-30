@@ -1,6 +1,7 @@
 import { createSourceExplorer, sourceRecords } from './source-explorer.js';
 import { workflowBuilder } from './workflow-builder.js';
-import { button, element, modal, statusBadge } from './ui.js';
+import { button, element, icon, statusBadge } from './ui.js';
+import { activityPage, needsAttention, settingsPage, workspaceIndex } from './workspace-pages.js';
 
 const prompt = document.querySelector('#prompt');
 const status = document.querySelector('#status');
@@ -14,10 +15,6 @@ const exploreSources = createSourceExplorer(document.querySelector('#source-expl
 const welcome = document.querySelector('#welcome');
 const home = document.querySelector('#close-work');
 const examples = document.querySelector('#examples');
-const drawer = document.querySelector('#drawer');
-const openDrawer = modal(drawer);
-const content = document.querySelector('#drawer-content');
-const drawerStatus = document.querySelector('#drawer-status');
 const count = document.querySelector('#activity-count');
 const send = document.querySelector('#send');
 
@@ -38,8 +35,8 @@ let calendar = newCalendar();
 let card;
 let lastType;
 let presentedText;
-let activeView;
 let jobs = [];
+let jobsReady = false;
 let currentJob;
 let dismissed;
 let work;
@@ -50,7 +47,9 @@ const discussionList = document.querySelector('#discussion-list');
 const discussionEmpty = document.querySelector('#discussion-empty');
 const navHome = document.querySelector('#nav-home');
 const navToggle = document.querySelector('#nav-toggle');
-const navProfile = document.querySelector('#nav-profile');
+const navProfile = document.querySelector('#settings-button');
+const workspacesNav = document.querySelector('#workspaces-button');
+const activityNav = document.querySelector('#activity-button');
 const connectionsNav = document.querySelector('#connections-button');
 const workflowsNav = document.querySelector('#workflows-button');
 const workspacePage = document.querySelector('#workspace-page');
@@ -62,10 +61,15 @@ const workspaceWorkflows = document.querySelector('#workspace-workflows');
 const startPage = document.querySelector('.start');
 let discussionVersion = 0;
 let discussionSnapshot;
+let discussions;
 let openingDiscussion = 0;
 let draftCheck;
 let workspaceView;
 let workspaceNavigation = 0;
+let workspaceName = workspacePath ? '' : 'Personal';
+let choosingWorkspaceForDraft = false;
+let activity;
+let directory;
 
 function newIntent() {
   return crypto.randomUUID();
@@ -95,8 +99,12 @@ function discussionLink(key) {
   const url = new URL(location.href);
   url.searchParams.delete('view');
   url.searchParams.delete('workflow');
-  if (key) url.searchParams.set('discussion', key);
-  else url.searchParams.delete('discussion');
+  if (key) {
+    url.searchParams.set('discussion', key);
+  } else {
+    url.searchParams.delete('discussion');
+    if (workspacePath) url.searchParams.set('view', 'home');
+  }
   return url;
 }
 
@@ -105,10 +113,13 @@ function markDiscussion() {
     if (!workspaceView && link.dataset.key === work?.key) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (work || workspaceView) navHome.removeAttribute('aria-current');
-  else navHome.setAttribute('aria-current', 'page');
-  for (const [name, control] of [['connections', connectionsNav], ['workflows', workflowsNav]]) {
-    if (workspaceView === name) control.setAttribute('aria-current', 'page');
+  const active = workspaceView || (!work && !workspacePath ? 'home' : '');
+  const navigation = [
+    [workspacePath ? 'overview' : 'home', navHome], ['workspaces', workspacesNav], ['activity', activityNav],
+    ['connections', connectionsNav], ['workflows', workflowsNav], ['settings', navProfile],
+  ];
+  for (const [name, control] of navigation) {
+    if (active === name) control.setAttribute('aria-current', 'page');
     else control.removeAttribute('aria-current');
   }
 }
@@ -119,32 +130,38 @@ async function openDiscussion(key) {
   if (requestId === openingDiscussion) openWork(view.job);
 }
 
+function renderDiscussionLinks(list, className, entries) {
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+  list.replaceChildren(...entries.map(entry => {
+    const row = element('li');
+    const link = element('a', entry.title, className);
+    link.href = discussionLink(entry.key);
+    link.title = entry.title;
+    link.dataset.key = entry.key;
+    link.addEventListener('click', event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      openDiscussion(entry.key).catch(error => report(error.message));
+    });
+    row.append(link);
+    return row;
+  }));
+  if (focused) [...list.querySelectorAll('a')].find(link => link.dataset.key === focused)?.focus();
+}
+
 async function loadDiscussions() {
   const requestId = ++discussionVersion;
   try {
-    const discussions = await api('/discussions');
+    const entries = await api('/discussions');
     if (requestId !== discussionVersion) return;
-    const snapshot = JSON.stringify(discussions);
+    const snapshot = JSON.stringify(entries);
     if (snapshot === discussionSnapshot) return;
     discussionSnapshot = snapshot;
-    const focused = discussionList.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
-    discussionList.replaceChildren(...discussions.map(entry => {
-      const row = element('li');
-      const link = element('a', entry.title, 'discussion-link');
-      link.href = discussionLink(entry.key);
-      link.title = entry.title;
-      link.dataset.key = entry.key;
-      link.addEventListener('click', event => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        openDiscussion(entry.key).catch(error => report(error.message));
-      });
-      row.append(link);
-      return row;
-    }));
-    discussionEmpty.hidden = discussions.length > 0;
+    discussions = entries;
+    renderDiscussionLinks(discussionList, 'discussion-link', entries);
+    discussionEmpty.hidden = entries.length > 0;
+    renderWorkspaceDiscussions();
     markDiscussion();
-    if (focused) [...discussionList.querySelectorAll('a')].find(link => link.dataset.key === focused)?.focus();
   } catch (error) {
     if (requestId === discussionVersion) report(error.message);
   }
@@ -154,30 +171,23 @@ function setNavCollapsed(collapsed, remember = true) {
   document.body.classList.toggle('nav-collapsed', collapsed);
   navToggle.setAttribute('aria-expanded', String(!collapsed));
   navToggle.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
-  navToggle.textContent = collapsed ? '›' : '‹';
   document.querySelector('#nav-content').hidden = collapsed;
-  document.querySelector('#workspace-switch').hidden = collapsed;
+  document.querySelector('#workspace-context').hidden = collapsed;
   if (remember) localStorage.setItem('rexy-sidebar-collapsed', String(collapsed));
 }
 
 async function loadWorkspaces() {
-  const directory = await api('/workspaces');
-  const select = document.querySelector('#workspace-select');
-  select.replaceChildren(...directory.workspaces.map(workspace => {
-    const option = element('option', workspace.name);
-    option.value = workspace.path;
-    return option;
-  }));
-  select.value = workspacePath || '/';
-  const name = select.selectedOptions[0]?.textContent || '';
-  for (const label of document.querySelectorAll('[data-workspace-name]')) label.textContent = name;
-  document.querySelector('#profile-name').textContent = directory.profile;
-  document.querySelector('#sign-out').hidden = !directory.can_sign_out;
-  select.addEventListener('change', () => { location.assign(select.value); });
+  const values = await api('/workspaces');
+  workspaceName = values.workspaces.find(workspace => workspace.path === (workspacePath || '/'))?.name || workspaceName;
+  for (const label of document.querySelectorAll('[data-workspace-name]')) label.textContent = workspaceName;
+  document.querySelector('#profile-name').textContent = values.profile;
+  document.querySelector('#profile-mark').textContent = values.profile.split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
+  if (workspaceView === 'overview') workspaceTitle.textContent = workspaceName;
+  return values;
 }
 
 function report(message = '') {
-  const surface = drawer.open ? drawerStatus : workspaceView ? workspaceStatus : status;
+  const surface = workspaceView ? workspaceStatus : status;
   surface.textContent = message;
 }
 
@@ -392,10 +402,10 @@ function renderWeek(panel, meeting) {
   const last = dateLabel(lastDate, { day: 'numeric', month: 'short', year: 'numeric' });
   controls.append(element('h3', first + ' – ' + last));
   const navigation = element('div', undefined, 'calendar-nav');
-  for (const [direction, label, glyph, limit] of [
-    [-1, 'Previous week', '‹', week.earliest_week], [1, 'Next week', '›', week.latest_week],
+  for (const [direction, label, arrow, limit] of [
+    [-1, 'Previous week', 'chevron-left', week.earliest_week], [1, 'Next week', 'chevron-right', week.latest_week],
   ]) {
-    const move = button(glyph, () => {
+    const move = button('', () => {
       if (prompt.value !== presentedText) return;
       calendar.edited = true;
       calendar.week = shiftWeek(calendar.week || week.start, direction);
@@ -404,6 +414,7 @@ function renderWeek(panel, meeting) {
     move.setAttribute('aria-label', label);
     move.dataset.focus = label;
     move.disabled = week.start === limit;
+    move.append(icon(arrow));
     navigation.append(move);
   }
   controls.append(navigation);
@@ -714,9 +725,12 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
   openingDiscussion++;
   if (!scoped(job) && !conversational(job)) return;
   const returning = Boolean(workspaceView);
-  closeWorkspace();
+  closeWorkspace({ restoreUrl: false });
   if (work?.key === job.key) {
-    if (returning) home.focus({ preventScroll: true });
+    if (returning) {
+      history.pushState(null, '', discussionLink(job.key));
+      home.focus({ preventScroll: true });
+    }
     return;
   }
   const prior = inputGroup.getBoundingClientRect();
@@ -725,7 +739,6 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
   clearTimeout(timer);
   request?.abort();
   revision++;
-  if (drawer.open) drawer.close();
 
   const saved = workDrafts.get(job.key);
   work = {
@@ -739,7 +752,8 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
   for (const node of [welcome, context, examples, jobPreview]) node.hidden = true;
   for (const node of [home, workHistory, workPanel]) node.hidden = false;
   workPanel.hidden = conversational(job);
-  history.replaceState(null, '', discussionLink(job.key));
+  if (returning) history.pushState(null, '', discussionLink(job.key));
+  else history.replaceState(null, '', discussionLink(job.key));
   markDiscussion();
   workHistory.scrollTop = 0;
   workPanel.scrollTop = 0;
@@ -855,7 +869,7 @@ function renderChat(job, view) {
   const heading = element('header', undefined, 'conversation-heading');
   heading.append(element('h2', 'Conversation'));
   workHistory.replaceChildren(heading, thread);
-  if (job.capability === 'workflow.propose' && view?.workflow) {
+  if (workspacePath && job.capability === 'workflow.propose' && view?.workflow) {
     const workflow = view.workflow;
     const version = workflow.draft_revision;
     if (work.visibleWorkflow !== version) {
@@ -924,8 +938,7 @@ function outputLink(output, version, prefix, active) {
   const link = button(label, () => selectOutput(output, version), 'output-link');
   link.dataset.focus = prefix + '-' + version.id;
   if (active) link.setAttribute('aria-current', 'true');
-  link.prepend(element('span', '›', 'output-link-arrow'));
-  link.firstChild.setAttribute('aria-hidden', 'true');
+  link.prepend(icon('chevron-right'));
   return link;
 }
 
@@ -1252,13 +1265,9 @@ function statusLabel(state) {
   })[state] || state;
 }
 
-function activityItem(job) {
-  const item = element('article', undefined, 'card');
-  item.append(element('h3', job.title));
+function activityDetails(item, job) {
   if (job.capability === 'chat.respond' && busyStates.includes(job.status)) {
     item.append(progressIndicator(job.status === 'running' ? 'Writing the answer' : statusLabel(job.status)));
-  } else {
-    item.append(element('p', statusLabel(job.status), 'meta'));
   }
   if (job.detail) {
     if (scoped(job) && job.status === 'completed') {
@@ -1276,10 +1285,15 @@ function activityItem(job) {
     item.append(element('p', proof.description, 'meta'), element('small', proof.reference, 'reference'));
   }
   if (scoped(job)) {
-    const open = button('View investigation', () => openWork(job));
+    const open = button('View investigation', () => openWork(job), 'primary');
     open.dataset.focus = job.key + '-open';
     item.append(open);
-    return item;
+    return;
+  }
+  if (conversational(job)) {
+    const open = button('View conversation', () => openWork(job));
+    open.dataset.focus = job.key + '-open';
+    item.append(open);
   }
   let action;
   if (job.status === 'needs_confirmation') {
@@ -1295,27 +1309,15 @@ function activityItem(job) {
     control.dataset.focus = job.key + '-' + route;
     item.append(control);
   }
-  return item;
 }
 
 function updateActivity() {
-  const unread = jobs.filter(job => job.status === 'needs_confirmation' || job.status === 'needs_review' || job.capability === 'calendar.resolve_conflict' && job.status === 'completed' || job.capability === 'telemetry.triage' && ['running', 'completed'].includes(job.status)).length;
+  const unread = jobs.filter(needsAttention).length;
   count.hidden = unread === 0;
   count.textContent = unread;
-  if (activeView !== 'Activity') return;
-  const focus = content.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
-  content.replaceChildren();
-  if (!jobs.length) content.append(element('p', 'Activity will appear here.', 'meta'));
-  for (const job of jobs) content.append(activityItem(job));
-  if (focus) Array.from(content.querySelectorAll('[data-focus]')).find(node => node.dataset.focus === focus)?.focus();
-}
-
-function showDrawer(title, restoreFocus) {
-  activeView = title;
-  document.querySelector('#drawer-title').textContent = title;
-  drawerStatus.textContent = '';
-  content.replaceChildren();
-  openDrawer({ restoreFocus });
+  const attention = unread === 1 ? '1 item needs attention' : unread + ' items need attention';
+  activityNav.setAttribute('aria-label', unread ? 'Activity, ' + attention : 'Activity');
+  if (workspaceView === 'activity') activity?.update(jobs, jobsReady);
 }
 
 function reportWorkspace(message = '') {
@@ -1336,20 +1338,29 @@ function showWorkspace(view, id) {
 function renderWorkspace(view, id) {
   workspaceView = view;
   const request = ++workspaceNavigation;
-  if (drawer.open) drawer.close();
   document.body.classList.add('workspace-mode');
   startPage.hidden = true;
   workspacePage.hidden = false;
-  workspaceTitle.textContent = view === 'connections' ? 'Connections' : id ? 'Workflow builder' : 'Workflows';
+  workspacePage.dataset.view = view;
+  const titles = { connections: 'Connections', workflows: id ? 'Workflow builder' : 'Workflows',
+    activity: 'Activity', settings: 'Settings', workspaces: 'Workspaces', overview: workspaceName || 'Workspace' };
+  workspaceTitle.textContent = titles[view];
   workspaceWorkflows.hidden = view !== 'workflows' || !id;
-  workspaceReturn.hidden = !work && !new URL(location.href).searchParams.has('discussion');
+  workspaceReturn.hidden = !new URL(location.href).searchParams.has('discussion');
   workspaceContent.replaceChildren(progressIndicator('Loading ' + workspaceTitle.textContent.toLowerCase()));
   reportWorkspace();
   markDiscussion();
   window.scrollTo(0, 0);
   workspaceTitle.focus({ preventScroll: true });
-  const show = view === 'connections' ? showConnections : id ? () => workflows.open(id) : workflows.list;
-  show().catch(error => {
+  const pages = {
+    connections: showConnections,
+    workflows: id ? () => workflows.open(id) : workflows.list,
+    activity: showActivity,
+    settings: showSettings,
+    workspaces: showWorkspaceIndex,
+    overview: showWorkspaceOverview,
+  };
+  Promise.resolve().then(pages[view]).catch(error => {
     if (request !== workspaceNavigation) return;
     workspaceContent.replaceChildren();
     reportWorkspace(error.message);
@@ -1373,14 +1384,82 @@ async function syncWorkspaceLocation() {
   const { searchParams } = new URL(location.href);
   const view = searchParams.get('view');
   const discussion = searchParams.get('discussion');
-  if (view === 'workflows' || view === 'connections') {
+  if (view === 'workflows' && !workspacePath) {
+    const url = new URL(location.href);
+    url.searchParams.set('view', 'workspaces');
+    url.searchParams.delete('workflow');
+    history.replaceState(null, '', url);
+    renderWorkspace('workspaces');
+  } else if (['workspaces', 'connections', 'activity', 'settings'].includes(view) ||
+      workspacePath && ['workflows', 'overview'].includes(view)) {
     renderWorkspace(view, view === 'workflows' ? searchParams.get('workflow') : undefined);
+  } else if (workspacePath && !view && !discussion) {
+    renderWorkspace('overview');
   } else {
     closeWorkspace({ restoreUrl: false });
     if (discussion && discussion !== work?.key) await openDiscussion(discussion);
     else if (!discussion && work) closeWork();
     else (work ? home : prompt).focus({ preventScroll: true });
   }
+}
+
+function showComposer() {
+  openingDiscussion++;
+  const url = discussionLink();
+  closeWorkspace({ restoreUrl: false });
+  if (work) closeWork();
+  else {
+    if (url.href !== location.href) history.pushState(null, '', url);
+    prompt.focus({ preventScroll: true });
+  }
+}
+
+async function showActivity() {
+  activity ??= activityPage({
+    titleOf: job => job.title === 'Rexy investigation' && job.plan?.investigation?.environment
+      ? displayName(job.plan.investigation.environment) + ' investigation' : job.title,
+    statusLabel, isPending: job => busyStates.includes(job.status),
+    renderDetails: activityDetails, report: reportWorkspace,
+  });
+  workspaceContent.replaceChildren(activity.root);
+  activity.update(jobs, jobsReady);
+  if (!jobsReady) {
+    const snapshot = await api('/activity');
+    if (!jobsReady) updateJobs(snapshot);
+  }
+}
+
+async function showWorkspaceIndex() {
+  const request = workspaceNavigation;
+  const values = await directory;
+  if (request !== workspaceNavigation) return;
+  workspaceContent.replaceChildren(workspaceIndex({
+    entries: values.workspaces.filter(workspace => workspace.path !== '/'),
+    current: workspacePath,
+    workflowDraft: choosingWorkspaceForDraft ? prompt.value.trim() : '',
+  }));
+}
+
+function showWorkspaceOverview() {
+  const header = element('header', undefined, 'workspace-surface-heading');
+  header.append(element('h2', 'Recent discussions'), button('New discussion', showComposer, 'primary'));
+  const panel = element('section', undefined, 'workspace-surface overview-panel');
+  const list = element('ul', undefined, 'section-links');
+  list.id = 'workspace-discussions';
+  const empty = element('p', undefined, 'workspace-pane meta');
+  empty.id = 'workspace-discussions-empty';
+  panel.append(header, list, empty);
+  workspaceContent.replaceChildren(panel);
+  renderWorkspaceDiscussions();
+}
+
+function renderWorkspaceDiscussions() {
+  const list = workspaceContent.querySelector('#workspace-discussions');
+  if (!list) return;
+  renderDiscussionLinks(list, 'directory-row', discussions || []);
+  const empty = workspaceContent.querySelector('#workspace-discussions-empty');
+  empty.hidden = Boolean(discussions?.length);
+  empty.textContent = discussions ? 'No discussions yet.' : 'Loading discussions…';
 }
 
 async function showConnections() {
@@ -1390,7 +1469,7 @@ async function showConnections() {
 }
 
 function connectionCaption(connection) {
-  return connection.identity === 'delegated_user' ? 'Acts with your GitHub access' : 'Acts as a GitHub installation';
+  return connection.identity === 'delegated_user' ? 'Uses your GitHub account' : 'Uses the workspace’s GitHub installation';
 }
 
 function renderConnections(connection, focusedRepository) {
@@ -1406,21 +1485,19 @@ function renderConnections(connection, focusedRepository) {
   ));
   head.append(title, badges);
   card.append(head);
-  const layout = element('div', undefined, 'workspace-columns connection-layout');
   const access = element('section', undefined, 'workspace-pane connection-access');
-  access.append(element('h3', 'Repository access'));
-  const result = element('section', undefined, 'workspace-pane connection-result');
+  access.append(element('h3', 'Repository grants'), element('p', 'Permission · Read failed checks', 'meta'));
+  const result = element('section', undefined, 'workspace-pane connection-test');
+  const resultTitle = element('h3', 'Access test');
   const resultStatus = element('p', undefined, 'status');
   resultStatus.setAttribute('role', 'status');
   const resultBody = element('div');
   resultBody.setAttribute('aria-live', 'polite');
-  result.append(element('h3', 'Failed checks'), resultStatus, resultBody);
+  result.append(resultTitle, resultStatus, resultBody);
   function resetResult() {
+    result.hidden = true;
     resultStatus.textContent = '';
-    resultBody.replaceChildren(element('p',
-      connection.available ? 'Choose View failed checks on a repository.' : 'GitHub must be connected to read failed checks.',
-      'meta',
-    ));
+    resultBody.replaceChildren();
   }
   resetResult();
   const resources = element('ul', undefined, 'connection-resources');
@@ -1432,23 +1509,26 @@ function renderConnections(connection, focusedRepository) {
     const identity = element('div', undefined, 'row-actions');
     identity.append(element('strong', resource.repository),
       statusBadge(resource.active ? 'Active' : 'Paused', resource.active ? 'completed' : 'received'));
-    name.append(identity, element('span', 'Read failed checks', 'meta'));
+    name.append(identity);
     const controls = element('div', undefined, 'row-actions');
     if (resource.active && connection.available) {
-      const readChecks = button('View failed checks', async () => {
+      const readChecks = button('Test read', async () => {
         const request = ++read;
+        result.hidden = false;
+        resultTitle.textContent = 'Access test · ' + resource.repository;
         resultStatus.textContent = 'Reading ' + resource.repository + '…';
         resultBody.replaceChildren();
         try {
           const checks = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository } });
           if (request !== read || !card.isConnected) return;
-          resultStatus.textContent = '';
-          resultBody.replaceChildren(checkResult(checks));
+          resultStatus.textContent = 'Read succeeded.';
+          resultBody.replaceChildren(checks.checks.length ? checkResult(checks, 'Failed checks') :
+            element('p', 'No failed checks in this result.', 'meta'));
         } catch (error) {
           if (request === read && card.isConnected) resultStatus.textContent = error.message;
         }
       });
-      readChecks.setAttribute('aria-label', 'View failed checks for ' + resource.repository);
+      readChecks.setAttribute('aria-label', 'Test read for ' + resource.repository);
       controls.append(readChecks);
     }
     const change = button(resource.active ? 'Pause access' : 'Resume access', async () => {
@@ -1484,8 +1564,7 @@ function renderConnections(connection, focusedRepository) {
   }
   if (connection.resources.length) access.append(resources);
   else access.append(element('p', 'This workspace has no repository grants.', 'meta'));
-  layout.append(access, result);
-  card.append(layout);
+  card.append(access, result);
   workspaceContent.replaceChildren(card);
   focus?.focus({ preventScroll: true });
 }
@@ -1567,74 +1646,19 @@ const workflows = workflowBuilder({
   openWorkflow: id => showWorkspace('workflows', id),
 });
 
-function checkbox(title, checked, change) {
-  const label = element('label', title);
-  const input = element('input');
-  input.type = 'checkbox';
-  input.checked = checked;
-  input.addEventListener('change', () => change(input.checked));
-  label.append(input);
-  return label;
-}
-
 async function showSettings() {
-  showDrawer('Settings', () => navProfile.querySelector('summary'));
-  try {
-    const values = await api('/settings');
-    if (activeView !== 'Settings') return;
-    const settings = element('article');
-    settings.append(element('h3', 'Automation'));
-    const save = () => api('/settings', { method: 'PUT', body: values.policy }).catch(error => report(error.message));
-    settings.append(checkbox('Reply to matching calendar conflicts', values.policy.auto_rsvp, value => { values.policy.auto_rsvp = value; save(); }));
-    settings.append(checkbox('Start read-only investigations automatically', values.policy.auto_investigate, value => { values.policy.auto_investigate = value; save(); }));
-    const label = element('label', 'Notifications');
-    const channel = element('select');
-    for (const [id, name] of [['start_page', 'Start page'], ['mock_channel', 'Mock channel and start page']]) {
-      const option = element('option', name);
-      option.value = id;
-      channel.append(option);
-    }
-    channel.value = values.policy.notification;
-    channel.addEventListener('change', () => { values.policy.notification = channel.value; save(); });
-    label.append(channel);
-    settings.append(label);
-    content.append(settings);
-    renderPreferences(values.preferences);
-    const models = element('article');
-    models.append(element('h3', 'Models'));
-    models.append(element('p', 'Responses: ' + (values.responses ? 'Connected' : 'Local fixture'), 'meta'));
-    models.append(element('p', 'Decisions: ' + (values.decisions ? (values.remote_drafts ? 'Drafts and events' : 'Events') : 'Local fixture'), 'meta'));
-    content.append(models);
-  } catch (error) {
-    content.append(element('p', error.message, 'meta'));
-  }
-}
-
-function renderPreferences(preferences) {
-  if (!preferences.length) return;
-  const panel = element('article');
-  panel.append(element('h3', 'Personal card preferences'));
-  for (const preference of preferences) {
-    const group = element('div', undefined, 'row-actions');
-    const input = element('input');
-    input.type = 'text';
-    input.maxLength = 160;
-    input.value = preference.label;
-    input.setAttribute('aria-label', names[preference.capability] + ' preference name');
-    const save = async (action) => {
-      const body = action === 'accept' ? { action, label: input.value } : { action };
-      await api('/preferences/' + preference.capability, { method: 'PUT', body });
-      showSettings();
-    };
-    group.append(input);
-    const suggested = preference.status === 'suggested';
-    group.append(
-      button(suggested ? 'Use preference' : 'Save name', () => save('accept').catch(error => report(error.message)), 'primary'),
-      button(suggested ? 'Dismiss' : 'Remove', () => save(suggested ? 'dismiss' : 'remove').catch(error => report(error.message))),
-    );
-    panel.append(group);
-  }
-  content.append(panel);
+  const request = workspaceNavigation;
+  const [values, account] = await Promise.all([api('/settings'), directory]);
+  if (request !== workspaceNavigation) return;
+  const page = settingsPage({
+    api, values, account, names,
+    report: reportWorkspace,
+    refresh: (focus) => {
+      if (request !== workspaceNavigation) return;
+      return showSettings().then(() => focusTarget(focus, workspaceContent)?.focus()).catch(error => reportWorkspace(error.message));
+    },
+  });
+  workspaceContent.replaceChildren(page);
 }
 
 prompt.addEventListener('input', updatePrompt);
@@ -1658,8 +1682,13 @@ document.querySelector('#composer').addEventListener('submit', async event => {
     await sendFollowUp(text);
     return;
   }
-  observe('submit');
   const newWorkflow = /^(?:(?:please|can you|could you)\s+)*(?:draft|create|design|build|make|set up)\b[\s\S]*\b(?:workflow|automation)\b/i.test(text);
+  if (newWorkflow && !workspacePath) {
+    choosingWorkspaceForDraft = true;
+    showWorkspace('workspaces');
+    return;
+  }
+  observe('submit');
   if (!newWorkflow && card?.card && prompt.value === presentedText) {
     context.querySelector('button')?.focus();
     return;
@@ -1678,58 +1707,29 @@ examples.addEventListener('click', event => {
   prompt.focus();
   updatePrompt();
 });
-document.querySelector('#close-drawer').addEventListener('click', () => drawer.close());
-drawer.addEventListener('close', () => {
-  activeView = undefined;
-  if (work?.job.capability === 'workflow.propose') loadWork(work);
-});
-document.querySelector('#activity-button').addEventListener('click', () => { showDrawer('Activity'); updateActivity(); });
+activityNav.addEventListener('click', () => showWorkspace('activity'));
 connectionsNav.addEventListener('click', () => showWorkspace('connections'));
 workflowsNav.addEventListener('click', () => showWorkspace('workflows'));
+workspacesNav.addEventListener('click', () => {
+  const choosing = choosingWorkspaceForDraft;
+  choosingWorkspaceForDraft = false;
+  if (choosing && workspaceView === 'workspaces') renderWorkspace('workspaces');
+  else showWorkspace('workspaces');
+});
 workspaceWorkflows.addEventListener('click', () => showWorkspace('workflows'));
 workspaceReturn.addEventListener('click', previousConversation);
-document.querySelector('#settings-button').addEventListener('click', () => {
-  navProfile.open = false;
-  showSettings();
-});
-document.querySelector('#sign-out').addEventListener('click', async () => {
-  try {
-    await api('/operator/logout', { method: 'POST' });
-    sessionStorage.removeItem('rexy-operator');
-    location.assign('/');
-  } catch (error) {
-    report(error.message);
-  }
-});
-document.querySelector('#scenarios-button').addEventListener('click', () => {
-  showDrawer('Scenarios');
-  for (const [id, name] of [
-    ['conflict', 'Overlapping calendar invitations'],
-    ['recovered', 'Recovered staging latency'],
-    ['sustained', 'Sustained staging latency'],
-    ['uncertain', 'Unclear staging alert'],
-  ]) {
-    content.append(button(name, async () => {
-      showDrawer('Activity');
-      updateActivity();
-      await perform('/demo/' + id, {});
-    }));
-  }
-});
-
+navProfile.addEventListener('click', () => showWorkspace('settings'));
 navToggle.addEventListener('click', () => setNavCollapsed(navToggle.getAttribute('aria-expanded') === 'true'));
-navHome.addEventListener('click', () => {
-  openingDiscussion++;
-  closeWorkspace();
-  if (work) closeWork();
-  else prompt.focus();
-});
-navProfile.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && navProfile.open) {
-    navProfile.open = false;
-    navProfile.querySelector('summary').focus();
-  }
-});
+navHome.addEventListener('click', () => workspacePath ? showWorkspace('overview') : showComposer());
+
+if (workspacePath) {
+  navHome.querySelector('.nav-copy').textContent = 'Overview';
+  navHome.setAttribute('aria-label', 'Overview');
+  navHome.title = 'Overview';
+  workflowsNav.hidden = false;
+  document.querySelector('#personal-home').hidden = false;
+}
+
 const narrowNavigation = matchMedia('(max-width: 600px)');
 const sidebarPreference = localStorage.getItem('rexy-sidebar-collapsed');
 setNavCollapsed(sidebarPreference === null ? narrowNavigation.matches : sidebarPreference === 'true', false);
@@ -1737,11 +1737,22 @@ narrowNavigation.addEventListener('change', event => {
   if (localStorage.getItem('rexy-sidebar-collapsed') === null) setNavCollapsed(event.matches, false);
 });
 markDiscussion();
-loadWorkspaces().catch(error => report(error.message));
+directory = loadWorkspaces();
+directory.catch(error => report(error.message));
 loadDiscussions();
 const loadLocation = () => syncWorkspaceLocation().catch(error => report(error.message));
 window.addEventListener('popstate', loadLocation);
-if (location.search) loadLocation();
+if (location.search || workspacePath) loadLocation();
+if (workspacePath && new URL(location.href).searchParams.get('view') === 'home') {
+  const key = 'rexy-workflow-draft:' + workspacePath;
+  const draft = sessionStorage.getItem(key);
+  sessionStorage.removeItem(key);
+  if (draft) {
+    prompt.value = draft;
+    updatePrompt();
+    prompt.focus({ preventScroll: true });
+  }
+}
 
 let discussionTimer;
 function refreshHistory() {
@@ -1753,6 +1764,7 @@ function refreshHistory() {
 }
 function updateJobs(current) {
   jobs = current;
+  jobsReady = true;
   const selected = work && jobs.find(job => job.key === work.key);
   if (selected && (selected.status !== work.job.status || selected.updated !== work.job.updated)) loadWork(work);
   renderCard();
@@ -1763,7 +1775,7 @@ function updateJobs(current) {
 async function pollActivity() {
   try {
     const current = await api('/activity');
-    if (JSON.stringify(current) !== JSON.stringify(jobs)) updateJobs(current);
+    if (!jobsReady || JSON.stringify(current) !== JSON.stringify(jobs)) updateJobs(current);
   } catch (error) {
     if (error.message !== 'Sign in to Rexy.') report(error.message);
   }

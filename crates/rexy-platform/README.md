@@ -16,14 +16,12 @@ make platform-dev
 
 Open the URL in the terminal. The default address is `http://127.0.0.1:8787`. No sign-in is required. One process opens the start page and starts the seeded services on a second loopback HTTP socket. Use `PLATFORM_STATE`, `PLATFORM_PORT`, and `SEED` to select an isolated state directory, port, or seed. The default seed is 42. The same seed gives the same initial people, calendar, documents, and telemetry.
 
-Use the sidebar to switch between **Personal** and **Checkout Engineering**. These are local fixture workspaces for the same operator. Each has separate source data, settings, discussions, and machine credentials. Personal uses the existing state directory. The shared fixture uses `workspaces/checkout` below it. Open a recent discussion to return to its conversation and outputs. A discussion enters history after a harness worker claims it. Drafts that only show a suggestion stay on Home. Open the profile menu to reach **Settings**.
+Rexy opens in **Personal**. Select **Workspaces** to enter **Checkout Engineering** and see its activity, connections, and workflows. Select **Personal** in the workspace sidebar to return. Each context has separate source data, settings, discussions, and machine credentials. Personal uses the existing state directory. The shared fixture uses `workspaces/checkout` below it. Open a recent discussion to return to its conversation and outputs. A discussion enters history after a harness worker claims it. Drafts that only show a suggestion stay on Home. Select the profile at the bottom of the sidebar to open **Settings**.
 
 | Try | What happens |
 |---|---|
 | Type “I want to book a meeting” and then “ with Jan” | The calendar opens while you type. Choose Jan Lind or Jan Berg, select a time, and confirm with **Book meeting**. |
-| Run **Overlapping calendar invitations** under **Scenarios** | The seeded calendar policy marks the recorded tech meetup tentative and accepts the stakeholder review. Activity shows each confirmed response. Turn off automatic replies in Settings to review the saved plan first. |
 | Type “What’s causing all the errors” and then “ in production” | The investigation card resolves the team and services and reads current sources. Start Rexy from the card or enable automatic read-only investigations in Settings. |
-| Run **Recovered staging latency** and **Sustained staging latency** under **Scenarios** | The first alert records recovery. The second offers an investigation, or starts Rexy if enabled in Settings. Activity shows the outcome. Select the mock channel in Settings to also demonstrate delivery and proof. |
 | Type “I’m looking for a presentation” and then “ sent by Mark” | Results appear in recent activity order and filter to presentations shared by Mark. |
 
 The calendar shows one week at a time. Select more than one date to book an event over several days. Choose a time for each date or turn on **All day**. Rexy checks all selected dates before it books the event.
@@ -68,7 +66,7 @@ The platform records card opens, dismissals, corrections, and submits without st
 
 ## GitHub connections
 
-Open **Connections** to inspect the workspace's GitHub identity and its repository grants. The local fixtures let you try **View failed checks** with a delegated user in Personal and an installation in Checkout Engineering. You can also ask for failed checks from Home and select a repository from the card.
+Open **Connections** to inspect the current context's GitHub identity and repository grants. **Test read** checks access to the selected repository and shows the result below the grant list. You can also ask for failed checks from the composer and select a repository from the card.
 
 For a host-provisioned connection, create `github-connection.json` in the workspace state directory. Set `token_env` to the name of the process environment variable that holds the token. Set `repositories` to an object whose keys are `owner/repository` names and whose values are their numeric GitHub IDs. Personal also needs `user_id`, the numeric ID of the delegated GitHub user. The shared workspace expects a GitHub App installation access token. Both need repository Actions read access. Provide or rotate the tokens in the host environment before starting the service.
 
@@ -78,7 +76,7 @@ Pausing a repository blocks new reads and closes saved results from the old gran
 
 ## Workflows
 
-Ask Rexy to “Draft a workflow to summarize failed checks on branch main.” After Rexy proposes the workflow, select **Open workflow builder** in the conversation output. Select a step to edit it. Use **Test draft** to save and test the current draft, or **Publish** to make an immutable revision available.
+In **Checkout Engineering**, start a discussion and ask Rexy to “Draft a workflow to summarize failed checks on branch main.” From Personal, this request lets you choose a shared workspace and continue the draft there. After Rexy proposes the workflow, select **Open workflow builder** in the conversation output. Select a step to edit it. Use **Test draft** to save and test the current draft, or **Publish** to make an immutable revision available.
 
 Open **Run history** to run a published manual workflow, inspect previous runs, and open the exact graph version a run used. The timeline shows the branch taken and links to the saved check results, subject to current access. Each run resumes from its saved step. A draft edit cannot change the graph or grant revision pinned to a running workflow.
 

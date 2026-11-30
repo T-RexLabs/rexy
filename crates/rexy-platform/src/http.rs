@@ -78,7 +78,7 @@ fn asset(content_type: &'static str, bytes: &'static [u8]) -> MethodRouter<Share
     get(move || async move { ([(header::CONTENT_TYPE, content_type)], bytes) })
 }
 
-pub fn router(app: Shared) -> Router {
+fn browser_routes() -> Router<Shared> {
     Router::new()
         .route(
             "/",
@@ -92,8 +92,6 @@ pub fn router(app: Shared) -> Router {
             "/sign-in.js",
             asset("text/javascript", include_bytes!("../web/sign-in.js")),
         )
-        .route("/operator/login", post(login))
-        .route("/operator/logout", post(logout))
         .route(
             "/app.js",
             asset("text/javascript", include_bytes!("../web/app.js")),
@@ -101,6 +99,13 @@ pub fn router(app: Shared) -> Router {
         .route(
             "/ui.js",
             asset("text/javascript", include_bytes!("../web/ui.js")),
+        )
+        .route(
+            "/workspace-pages.js",
+            asset(
+                "text/javascript",
+                include_bytes!("../web/workspace-pages.js"),
+            ),
         )
         .route(
             "/source-explorer.js",
@@ -125,6 +130,10 @@ pub fn router(app: Shared) -> Router {
             asset("image/svg+xml", include_bytes!("../web/t-rex-white.svg")),
         )
         .route(
+            "/t-rex-mark.svg",
+            asset("image/svg+xml", include_bytes!("../web/t-rex-mark.svg")),
+        )
+        .route(
             "/field-chart.webp",
             asset("image/webp", include_bytes!("../web/field-chart.webp")),
         )
@@ -139,6 +148,12 @@ pub fn router(app: Shared) -> Router {
             "/fonts/dm-sans.ttf",
             asset("font/ttf", include_bytes!("../web/fonts/dm-sans.ttf")),
         )
+}
+
+pub fn router(app: Shared) -> Router {
+    browser_routes()
+        .route("/operator/login", post(login))
+        .route("/operator/logout", post(logout))
         .route("/draft", post(draft))
         .route("/chat", post(chat))
         .route("/book", post(book))
@@ -258,10 +273,12 @@ async fn local_host(State(app): State<Shared>, request: Request, next: Next) -> 
             | "/sign-in.js"
             | "/app.js"
             | "/ui.js"
+            | "/workspace-pages.js"
             | "/source-explorer.js"
             | "/workflow-builder.js"
             | "/style.css"
             | "/t-rex-white.svg"
+            | "/t-rex-mark.svg"
             | "/field-chart.webp"
             | "/fonts/instrument-serif.ttf"
             | "/fonts/dm-sans.ttf"

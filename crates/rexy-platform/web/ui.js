@@ -12,6 +12,17 @@ export function button(text, action, className = 'secondary') {
   return node;
 }
 
+export function icon(name) {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const image = document.createElementNS(namespace, 'svg');
+  image.setAttribute('class', 'icon');
+  image.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(namespace, 'use');
+  use.setAttribute('href', '#icon-' + name);
+  image.append(use);
+  return image;
+}
+
 export function statusBadge(label, state) {
   const badge = element('span', label, 'work-state');
   badge.dataset.state = state;

@@ -367,6 +367,13 @@ fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> 
         let module = ureq::get(&format!("{origin}{workspace}/ui.js")).call()?;
         assert_eq!(module.header("Content-Type"), Some("text/javascript"));
         assert!(module.into_string()?.contains("export function modal("));
+        let pages = ureq::get(&format!("{origin}{workspace}/workspace-pages.js")).call()?;
+        assert_eq!(pages.header("Content-Type"), Some("text/javascript"));
+        assert!(pages
+            .into_string()?
+            .contains("export function activityPage("));
+        let mark = ureq::get(&format!("{origin}{workspace}/t-rex-mark.svg")).call()?;
+        assert_eq!(mark.header("Content-Type"), Some("image/svg+xml"));
     }
     assert_eq!(
         server.request("GET", "/connections", &[], &Value::Null)?.0,
