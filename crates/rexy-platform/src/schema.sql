@@ -74,3 +74,10 @@ CREATE TABLE IF NOT EXISTS investigation_messages (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_investigation_message
   ON investigation_messages(job) WHERE active=1;
+CREATE TABLE IF NOT EXISTS investigation_replies (
+  job TEXT NOT NULL,
+  id TEXT NOT NULL,
+  reply TEXT NOT NULL,
+  PRIMARY KEY(job,id),
+  FOREIGN KEY(job,id) REFERENCES investigation_messages(job,id)
+);

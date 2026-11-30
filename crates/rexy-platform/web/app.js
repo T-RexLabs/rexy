@@ -101,7 +101,7 @@ function updatePrompt() {
 
 function sizePrompt() {
   const value = prompt.value.trim();
-  send.disabled = !value || Boolean(work && (work.job.status !== 'completed' || value === work.original || work.sending));
+  send.disabled = !value || Boolean(work && (!canFollowUp(work) || value === work.original || work.sending));
   prompt.style.height = 'auto';
   prompt.style.height = prompt.scrollHeight + 'px';
 }
@@ -519,12 +519,12 @@ function renderServiceSignals(panel, sources, records, heading = '', key = 'work
   panel.append(section);
 }
 
-function connectCitations(body, records) {
+function connectCitations(body, records, section = 'findings') {
   const citations = body.querySelectorAll('a[href^="#investigation-source-"]');
   for (const [index, link] of citations.entries()) {
     const id = Number(link.getAttribute('href').slice('#investigation-source-'.length));
     if (!records[id]) continue;
-    const focus = 'citation-' + index;
+    const focus = section + '-citation-' + index;
     link.dataset.focus = focus;
     link.setAttribute('aria-haspopup', 'dialog');
     link.addEventListener('click', event => {
@@ -651,6 +651,11 @@ function closeWork() {
 
 const busyStates = ['received', 'queued', 'confirmed', 'starting', 'running', 'stopping'];
 
+function canFollowUp(current) {
+  return !busyStates.includes(current.job.status)
+    && (current.job.status === 'completed' || Boolean(current.view?.can_follow_up));
+}
+
 async function loadWork(current) {
   clearTimeout(current.timer);
   current.controller?.abort();
@@ -664,6 +669,7 @@ async function loadWork(current) {
       current.snapshot = serialized;
       current.view = view;
       current.job = view.job;
+      if (view.messages.some(message => message.id === current.pending?.id)) current.pending = undefined;
       renderWork();
       sizePrompt();
     }
@@ -689,22 +695,29 @@ function renderWork() {
   services.setAttribute('aria-label', 'Services in scope');
   for (const service of scope.services) services.append(element('li', displayName(service)));
   workHistory.append(services);
-  if (view?.messages.length) {
-    const thread = element('ul', undefined, 'work-messages');
-    thread.setAttribute('aria-label', 'Follow-ups');
-    for (const message of view.messages) thread.append(element('li', message.text, 'prose'));
-    workHistory.append(thread);
+  const messages = view?.messages.slice() || [];
+  if (work.pending && !messages.some(message => message.id === work.pending.id)) messages.push(work.pending);
+  const following = Boolean(messages.length && !messages.at(-1).reply);
+  if (messages.length && view?.findings_html) {
+    const navigation = element('nav', undefined, 'work-section-links');
+    navigation.setAttribute('aria-label', 'Investigation sections');
+    navigation.append(
+      button('Findings', () => jumpToWork('findings'), 'quiet'),
+      button('Conversation', () => jumpToWork('conversation'), 'quiet'),
+    );
+    workHistory.append(navigation);
   }
 
   const header = element('header', undefined, 'work-heading');
   const title = element('h2', displayName(scope.environment) + ' investigation');
   title.id = 'work-title';
   const actions = element('div', undefined, 'row-actions');
-  const state = element('span', statusLabel(job.status), 'work-state');
-  state.dataset.state = job.status;
+  const reportState = messages.length && view?.findings_html ? 'completed' : job.status;
+  const state = element('span', statusLabel(reportState), 'work-state');
+  state.dataset.state = reportState;
   actions.append(state);
   if (busyStates.includes(job.status) && job.status !== 'stopping' && job.status !== 'received') {
-    const stop = button('Stop', () => changeWork('stop'));
+    const stop = button(following ? 'Stop reply' : 'Stop', () => changeWork('stop'));
     stop.dataset.focus = 'stop-work';
     actions.append(stop);
   }
@@ -712,7 +725,7 @@ function renderWork() {
   const report = element('div', undefined, 'work-report');
   const body = element('div', undefined, 'work-body');
   report.append(header, body);
-  const phase = workPhase(job, view, work.sending);
+  const phase = workPhase(job, view, work.sending, following);
   const announcement = phase || statusLabel(job.status);
   if (workAnnouncement.textContent !== announcement) workAnnouncement.textContent = announcement;
   workPanel.replaceChildren(report);
@@ -727,7 +740,8 @@ function renderWork() {
     review.append(start);
     body.append(review);
   } else {
-    renderWorkResult(body, job, view, phase);
+    renderWorkResult(body, job, view, messages.length ? '' : phase);
+    if (messages.length) renderConversation(body, messages, phase);
   }
   renderWorkTrace(report, view, trigger, job.status === 'running');
   if (previousFocus) focusTarget(previousFocus, workPanel)?.focus({ preventScroll: true });
@@ -744,15 +758,16 @@ const stepLabels = {
   run_ended: 'Run ended',
 };
 
-function workPhase(job, view, sending) {
-  if (job.status === 'completed' && sending) return 'Sending follow-up';
+function workPhase(job, view, sending, following) {
+  if (sending && !busyStates.includes(job.status)) return 'Sending follow-up';
   if (job.status === 'completed' && !view) return 'Loading findings';
-  if (!busyStates.includes(job.status)) return '';
-  if (job.status === 'stopping') return 'Stopping investigation';
+  if (!busyStates.includes(job.status)) return following ? 'Loading reply' : '';
+  if (job.status === 'stopping') return following ? 'Stopping reply' : 'Stopping investigation';
   if (job.status !== 'running') return 'Waiting to start';
   const latest = view?.steps.at(-1)?.kind;
   if (latest === 'reading_sources') return 'Reading connected sources';
   if (latest === 'source_read_failed') return 'Reviewing the source error';
+  if (following) return 'Writing reply';
   const start = view?.steps.findLastIndex(step => step.kind === 'run_started') ?? -1;
   const checked = view?.steps.slice(Math.max(0, start)).some(step => step.kind === 'sources_checked');
   return checked ? 'Writing findings' : 'Planning the investigation';
@@ -766,28 +781,77 @@ function progressIndicator(phase) {
   return progress;
 }
 
+function workSectionTitle(text, id) {
+  const title = element('h3', text);
+  title.id = 'work-' + id;
+  title.dataset.focus = 'work-' + id;
+  title.tabIndex = -1;
+  return title;
+}
+
+function jumpToWork(id) {
+  const target = document.querySelector('#work-' + id);
+  target?.scrollIntoView({ block: 'start' });
+  target?.focus({ preventScroll: true });
+}
+
 function renderWorkResult(panel, job, view, phase) {
   const steps = view?.steps || [];
-  const start = steps.findLastIndex(step => step.kind === 'run_started');
-  const read = steps.slice(Math.max(0, start)).findLast(step => step.kind === 'sources_checked');
-  const sources = busyStates.includes(job.status) ? (job.status === 'running' ? read?.sources : []) : job.sources;
+  const read = steps.findLast(step => step.kind === 'sources_checked');
+  const sources = view?.findings_html ? view.findings_sources : job.status === 'running' ? read?.sources : job.sources;
   const records = sourceRecords(sources);
   const section = element('section', undefined, 'work-card work-findings');
   const header = element('header', undefined, 'findings-heading');
-  header.append(element('h3', job.status === 'completed' || phase ? 'Findings' : statusLabel(job.status)));
+  const label = view?.findings_html || phase ? 'Findings' : statusLabel(job.status);
+  header.append(workSectionTitle(label, 'findings'));
   if (records.length) header.append(sourceControl('Sources · ' + records.length, records, 'report-sources'));
   section.append(header);
   if (phase) section.append(progressIndicator(phase));
-  if (job.detail && !busyStates.includes(job.status) && (job.status !== 'completed' || view?.findings_html)) {
-    const body = resultText(job.detail, view?.findings_html);
+  if (view?.findings_html) {
+    const body = resultText('', view.findings_html);
     connectCitations(body, records);
     section.append(body);
+  } else if (!view?.messages.length && job.detail && !busyStates.includes(job.status) && job.status !== 'completed') {
+    section.append(resultText(job.detail));
   }
   panel.append(section);
   renderServiceSignals(panel, sources, records, 'Service signals');
 }
 
-const timelineClock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function renderConversation(panel, messages, phase) {
+  const section = element('section', undefined, 'work-conversation');
+  section.append(workSectionTitle('Conversation', 'conversation'));
+  const thread = element('ol', undefined, 'work-thread');
+  for (const message of messages) {
+    const exchange = element('li', undefined, 'work-exchange');
+    const question = element('div', undefined, 'work-question');
+    question.append(element('h4', 'You'), resultText(message.text));
+    const answer = element('div', undefined, 'work-answer');
+    const header = element('header', undefined, 'work-answer-heading');
+    header.append(element('h4', 'Rexy'));
+    answer.append(header);
+    const reply = message.reply;
+    if (!reply) {
+      answer.append(progressIndicator(phase || 'Waiting for reply'));
+    } else {
+      if (reply.status !== 'completed') header.append(element('span', statusLabel(reply.status), 'meta'));
+      const records = sourceRecords(reply.sources);
+      const key = 'reply-' + message.id;
+      if (records.length) header.append(sourceControl('Sources · ' + records.length, records, key + '-sources'));
+      if (reply.html) {
+        const body = resultText('', reply.html);
+        connectCitations(body, records, key);
+        answer.append(body);
+      }
+    }
+    exchange.append(question, answer);
+    thread.append(exchange);
+  }
+  section.append(thread);
+  panel.append(section);
+}
+
+const timelineClock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
 function renderWorkTrace(panel, view, trigger, live) {
   const trace = element('section', undefined, 'work-trace');
@@ -812,7 +876,10 @@ function renderWorkTrace(panel, view, trigger, live) {
   let checked = false;
   for (const [index, step] of steps.entries()) {
     if (step.kind === 'run_started') checked = false;
-    const label = step.kind === 'model_requested' && checked ? 'Writing findings' : stepLabels[step.kind];
+    const followUp = view.messages.some(message => message.sequence != null && message.sequence < step.sequence);
+    const label = step.kind === 'model_requested'
+      ? followUp ? 'Writing reply' : checked ? 'Writing findings' : stepLabels[step.kind]
+      : stepLabels[step.kind];
     if (step.kind === 'sources_checked') checked = true;
     const current = live && index === steps.length - 1 && !['run_ended', 'run_paused'].includes(step.kind);
     append(label || displayName(step.kind.replaceAll('_', ' ')), step.at, step.kind, current);
@@ -842,7 +909,9 @@ async function sendFollowUp(text) {
   const active = work;
   if (send.disabled) return;
   active.sending = true;
+  active.pending = { id: active.messageId, text };
   renderWork();
+  workPanel.querySelector('.work-exchange:last-child')?.scrollIntoView({ block: 'nearest' });
   sizePrompt();
   try {
     const job = await api('/work/' + active.key + '/messages', { method: 'POST', body: { id: active.messageId, text } });
@@ -855,7 +924,10 @@ async function sendFollowUp(text) {
     renderWork();
     loadWork(active);
   } catch (error) {
-    if (work === active) report(error.message);
+    if (work === active) {
+      active.pending = undefined;
+      report(error.message);
+    }
   } finally {
     if (work === active) {
       active.sending = false;

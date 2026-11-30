@@ -1,6 +1,10 @@
 const connectors = {
   prometheus: 'Prometheus', grafana: 'Grafana', loki: 'Loki', sentry: 'Sentry', slack: 'Slack',
 };
+const sourceNames = {
+  Grafana: { overview: 'Dashboard overview' },
+  Loki: { recent: 'Recent logs' },
+};
 const pageSize = 24;
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
@@ -15,6 +19,10 @@ function decode(value) {
   try { return decodeURIComponent(value); } catch { return value; }
 }
 
+function title(value) {
+  return value.charAt(0).toLocaleUpperCase() + value.slice(1);
+}
+
 export function sourceRecords(signals) {
   const records = [];
   for (const signal of signals || []) {
@@ -24,7 +32,9 @@ export function sourceRecords(signals) {
       const connector = Object.hasOwn(connectors, url?.hostname) ? connectors[url.hostname] : url?.hostname || 'Other';
       const service = signal.service;
       const path = (url?.pathname ?? reference).split('/').filter(Boolean).at(-1);
-      const name = path ? decode(path).replace(/[-_]+/g, ' ') : connector;
+      const label = path ? decode(path).replace(/[-_]+/g, ' ') : connector;
+      const names = Object.hasOwn(sourceNames, connector) ? sourceNames[connector] : {};
+      const name = Object.hasOwn(names, label) ? names[label] : title(label);
       const href = url && ['http:', 'https:'].includes(url.protocol) ? url.href : undefined;
       records.push({ id: records.length, name, connector, service, reference, href, summary: signal.summary });
     }
@@ -53,6 +63,7 @@ export function createSourceExplorer(dialog) {
   let selected;
   let page = 0;
   let opener;
+  let startedOutside = false;
 
   function select(record) {
     selected = record?.id;
@@ -66,7 +77,7 @@ export function createSourceExplorer(dialog) {
     }
     detail.append(
       node('h3', record.name),
-      node('p', [record.connector, record.service].filter(Boolean).join(' · '), 'meta'),
+      node('p', [record.connector, title(record.service)].filter(Boolean).join(' · '), 'meta'),
       node('p', record.summary, 'source-summary'),
       node('code', record.reference, 'reference'),
     );
@@ -91,7 +102,9 @@ export function createSourceExplorer(dialog) {
       const button = node('button', '', 'source-row');
       button.type = 'button';
       button.dataset.id = source.id;
-      button.append(node('strong', source.name), node('span', source.connector + ' · ' + source.service, 'meta'));
+      const name = node('strong', source.name);
+      name.title = source.name;
+      button.append(name, node('span', source.connector, 'meta'), node('span', title(source.service), 'meta'));
       button.addEventListener('click', () => select(source));
       item.append(button);
       list.append(item);
@@ -121,12 +134,26 @@ export function createSourceExplorer(dialog) {
 
   function options(select, key, all) {
     const values = [...new Set(records.map(record => record[key]))].filter(Boolean).sort(collator.compare);
-    select.replaceChildren(new Option(all, ''), ...values.map(value => new Option(value, value)));
+    select.replaceChildren(new Option(all, ''), ...values.map(value => new Option(title(value), value)));
   }
+
+  function onBackdrop(event) {
+    if (event.target !== dialog) return false;
+    const bounds = dialog.getBoundingClientRect();
+    return event.clientX < bounds.left || event.clientX >= bounds.right
+      || event.clientY < bounds.top || event.clientY >= bounds.bottom;
+  }
+
+  dialog.addEventListener('pointerdown', event => { startedOutside = event.button === 0 && onBackdrop(event); });
+  dialog.addEventListener('click', event => {
+    if (startedOutside && onBackdrop(event)) dialog.close();
+    startedOutside = false;
+  });
 
   dialog.addEventListener('close', () => {
     const target = opener;
     opener = undefined;
+    startedOutside = false;
     target?.()?.focus({ preventScroll: true });
   });
 

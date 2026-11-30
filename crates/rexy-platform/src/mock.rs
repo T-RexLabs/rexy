@@ -565,8 +565,10 @@ async fn query(
         let target = format!("read-{environment}-{service}");
         let fault = fixture_fault(&mock.database, &target)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if fault.as_deref() == Some("hold_read") {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+        match fault.as_deref() {
+            Some("hold_read") => tokio::time::sleep(Duration::from_secs(1)).await,
+            Some("deny") => return Err(StatusCode::SERVICE_UNAVAILABLE),
+            _ => {}
         }
     }
     mock.read(input)

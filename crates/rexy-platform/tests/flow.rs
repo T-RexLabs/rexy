@@ -659,6 +659,11 @@ fn work_view_shows_a_committed_read_before_results_and_follow_up_uses_same_run()
     assert!(!rendered.contains("**gateway**"));
     assert_eq!(view["messages"].as_array().map(Vec::len), Some(1));
     assert_eq!(view["messages"][0]["text"], followup);
+    assert_eq!(view["messages"][0]["reply"]["status"], "completed");
+    assert_eq!(
+        view["messages"][0]["reply"]["sources"][0]["service"],
+        "gateway"
+    );
     let steps = view["steps"].as_array().ok_or("Missing progress")?;
     let checked: Vec<_> = steps
         .iter()
@@ -678,6 +683,112 @@ fn work_view_shows_a_committed_read_before_results_and_follow_up_uses_same_run()
     drop(server);
     let restarted = fixture.start()?;
     assert_eq!(restarted.get(&path)?, view);
+    Ok(())
+}
+
+#[test]
+fn conversation_keeps_findings_after_a_plain_reply_and_a_failed_refresh() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let receipt = server.send(
+        "POST",
+        "/investigate",
+        &json!({
+            "id":"conversation",
+            "request":"What’s causing all the errors in production?",
+            "scope":{"team":"Core Services","services":["gateway"],"environment":"production"},
+        }),
+        202,
+    )?;
+    let id = job(&receipt)?;
+    let path = format!("/work/{id}");
+    let initial = server.wait(id, "completed")?;
+    let report = server.get(&path)?;
+    let send = |id, text| {
+        server.send(
+            "POST",
+            &format!("{path}/messages"),
+            &json!({"id":id,"text":text}),
+            202,
+        )
+    };
+
+    fixture.fault("read-production-gateway", "deny")?;
+    send("thanks", "Thank you!")?;
+    let completed = server.wait(id, "completed")?;
+    let conversation = server.get(&path)?;
+    assert_eq!(completed["detail"], initial["detail"]);
+    assert_eq!(conversation["findings_html"], report["findings_html"]);
+    assert_eq!(conversation["findings_sources"], report["findings_sources"]);
+    let reply = &conversation["messages"][0]["reply"];
+    assert_eq!(reply["status"], "completed");
+    assert_eq!(reply["sources"], json!([]));
+    assert_eq!(reply["html"], "<p>You’re welcome.</p>\n");
+
+    send("refresh", "Check gateway again")?;
+    server.wait(id, "completed")?;
+    let refreshed = server.get(&path)?;
+    assert_eq!(refreshed["findings_html"], report["findings_html"]);
+    assert_eq!(refreshed["findings_sources"], report["findings_sources"]);
+    assert_eq!(refreshed["messages"][0], conversation["messages"][0]);
+    assert_eq!(refreshed["messages"][1]["reply"]["status"], "needs_review");
+    assert_eq!(refreshed["can_follow_up"], true);
+    drop(server);
+    let restarted = fixture.start()?;
+    assert_eq!(restarted.get(&path)?, refreshed);
+    Ok(())
+}
+
+#[test]
+fn old_overwritten_findings_are_recovered_from_the_initial_run() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let receipt = server.send(
+        "POST",
+        "/investigate",
+        &json!({
+            "id":"legacy-conversation",
+            "scope":{"team":"Core Services","services":["gateway"],"environment":"production"},
+        }),
+        202,
+    )?;
+    let id = job(&receipt)?;
+    let path = format!("/work/{id}");
+    server.wait(id, "completed")?;
+    let report = server.get(&path)?;
+    server.send(
+        "POST",
+        &format!("{path}/messages"),
+        &json!({"id":"follow-1","text":"Thanks"}),
+        202,
+    )?;
+    server.wait(id, "completed")?;
+    drop(server);
+    // Match the state left by a worker that wrote a follow-up outcome over its report.
+    let db = Connection::open(fixture.directory.join("connected.sqlite"))?;
+    db.execute("DELETE FROM investigation_replies WHERE job=?1", [id])?;
+    db.execute("UPDATE jobs SET status='needs_review',detail='Rexy could not confirm current sources.',sources='[]' WHERE key=?1", [id])?;
+    drop(db);
+    let restarted = fixture.start()?;
+    let view = restarted.get(&path)?;
+    assert_eq!(view["findings_html"], report["findings_html"]);
+    assert_eq!(view["findings_sources"], report["findings_sources"]);
+    assert_eq!(
+        view["messages"][0]["reply"]["html"],
+        "<p>You’re welcome.</p>\n"
+    );
+    assert_eq!(view["can_follow_up"], true);
+    restarted.send(
+        "POST",
+        &format!("{path}/messages"),
+        &json!({"id":"follow-2","text":"Thank you"}),
+        202,
+    )?;
+    restarted.wait(id, "completed")?;
+    assert_eq!(
+        restarted.get(&path)?["findings_html"],
+        report["findings_html"]
+    );
     Ok(())
 }
 

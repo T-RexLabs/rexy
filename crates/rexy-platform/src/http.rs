@@ -620,11 +620,7 @@ fn change_action(app: &App, id: &str, action: &str) -> Api<Job> {
                 .is_some_and(|plan| plan.investigation.is_some())
                 && matches!(job.status.as_str(), "queued" | "confirmed") =>
         {
-            let stopped = data::transition(&tx, id, &job.status, "stopped")?;
-            if stopped {
-                work::finish(&tx, id)?;
-            }
-            stopped
+            work::stop(&tx, &job)?
         }
         "retry" if job.status == "needs_review" => {
             let count = tx.execute(

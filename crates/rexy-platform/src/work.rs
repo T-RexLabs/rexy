@@ -3,17 +3,21 @@ use crate::{
     data::{self, Job},
     now,
     sources::{Event as Trigger, Signal},
-    worker::{signals, READ},
+    worker::{captured_sources, signals, READ},
     Result,
 };
+use harness_runtime::model::{Content, Response};
 use harness_store::{Event, EventKind, Message, Store};
 use rusqlite::{params, Connection, OptionalExtension as _, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Serialize)]
 pub struct View {
     pub job: Job,
     findings_html: Option<String>,
+    findings_sources: Vec<Signal>,
+    can_follow_up: bool,
     request: Option<String>,
     trigger: Option<Trigger>,
     trigger_at: Option<i64>,
@@ -23,8 +27,32 @@ pub struct View {
 
 #[derive(Serialize)]
 struct Note {
-    sequence: i64,
+    id: String,
+    sequence: Option<i64>,
     text: String,
+    reply: Option<RenderedReply>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Reply {
+    status: String,
+    text: String,
+    sources: Vec<Signal>,
+}
+
+#[derive(Serialize)]
+struct RenderedReply {
+    status: String,
+    html: String,
+    sources: Vec<Signal>,
+}
+
+struct SavedMessage {
+    id: String,
+    text: String,
+    after: Option<i64>,
+    active: bool,
+    reply: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -50,27 +78,23 @@ pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
     } else {
         (None, None)
     };
-    let (mut steps, mut messages) = timeline(store, &job.key)?;
+    let (mut steps, mut sequences) = timeline(store, &job.key)?;
     // The worker can change job status while we read the harness database.
     let mut current = data::job(db, &job.key)?.ok_or("Investigation is unavailable")?;
     if current.status != job.status || current.updated != job.updated {
         // A terminal status can include steps that arrived during the first read.
-        (steps, messages) = timeline(store, &job.key)?;
+        (steps, sequences) = timeline(store, &job.key)?;
         current = data::job(db, &job.key)?.ok_or("Investigation is unavailable")?;
     }
-    let findings_html = (!current.detail.is_empty()
-        && matches!(current.status.as_str(), "completed" | "needs_review"))
-    .then(|| {
-        let references: Vec<_> = current
-            .sources
-            .iter()
-            .flat_map(|signal| signal.references.iter().map(String::as_str))
-            .collect();
-        crate::markdown::render_with_sources(&current.detail, &references)
-    });
+    let saved = saved_messages(db, &current.key)?;
+    let can_follow_up = follow_up_allowed(&current.status, !saved.is_empty());
+    let (findings_html, findings_sources) = findings(store, &current, &saved)?;
+    let messages = render_messages(store, &current, &saved, &sequences)?;
     Ok(View {
         job: current,
         findings_html,
+        findings_sources,
+        can_follow_up,
         request,
         trigger,
         trigger_at,
@@ -79,24 +103,20 @@ pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
     })
 }
 
-fn timeline(store: &Store, key: &str) -> Result<(Vec<Step>, Vec<Note>)> {
+fn timeline(store: &Store, key: &str) -> Result<(Vec<Step>, HashMap<String, i64>)> {
     let mut steps = Vec::new();
-    let mut messages = Vec::new();
+    let mut messages = HashMap::new();
     if store.session_owner(key)?.as_deref() == Some(OWNER) {
         let cursor = store.event_cursor(key)?;
         for event in store.events_page(key, cursor.saturating_sub(96), 96)? {
-            if event.kind == EventKind::Message
-                && event.actor.as_deref() == Some(OWNER)
-                && event
+            if event.kind == EventKind::Message && event.actor.as_deref() == Some(OWNER) {
+                if let Some(id) = event
                     .message_id
                     .as_deref()
-                    .is_some_and(|id| id.starts_with("followup-"))
-            {
-                let text = String::from_utf8(store.payload(&event.payload_digest)?)?;
-                messages.push(Note {
-                    sequence: event.sequence,
-                    text,
-                });
+                    .and_then(|id| id.strip_prefix("followup-"))
+                {
+                    messages.insert(id.to_owned(), event.sequence);
+                }
             }
             if let Some(step) = step(store, &event)? {
                 steps.push(step);
@@ -104,6 +124,133 @@ fn timeline(store: &Store, key: &str) -> Result<(Vec<Step>, Vec<Note>)> {
         }
     }
     Ok((steps, messages))
+}
+
+fn saved_messages(db: &Connection, key: &str) -> Result<Vec<SavedMessage>> {
+    let mut statement = db.prepare(
+        "SELECT m.id,m.text,m.after_sequence,m.active,r.reply
+        FROM investigation_messages m LEFT JOIN investigation_replies r USING(job,id)
+        WHERE m.job=?1 ORDER BY m.rowid",
+    )?;
+    let rows = statement.query_map([key], |row| {
+        Ok(SavedMessage {
+            id: row.get(0)?,
+            text: row.get(1)?,
+            after: row.get(2)?,
+            active: row.get(3)?,
+            reply: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn render(text: &str, sources: &[Signal]) -> String {
+    let references: Vec<_> = sources
+        .iter()
+        .flat_map(|signal| signal.references.iter().map(String::as_str))
+        .collect();
+    crate::markdown::render_with_sources(text, &references)
+}
+
+fn findings(
+    store: &Store,
+    job: &Job,
+    messages: &[SavedMessage],
+) -> Result<(Option<String>, Vec<Signal>)> {
+    if let Some(boundary) = messages.iter().find_map(|message| message.after) {
+        // Older workers wrote follow-up replies over the original job detail.
+        if let Some(report) = replay_reply(store, &job.key, 0, boundary)? {
+            return Ok((Some(render(&report.text, &report.sources)), report.sources));
+        }
+        return Ok((None, Vec::new()));
+    }
+    let ready = !messages.is_empty() || matches!(job.status.as_str(), "completed" | "needs_review");
+    let html = (ready && !job.detail.is_empty()).then(|| render(&job.detail, &job.sources));
+    Ok((html, job.sources.clone()))
+}
+
+fn render_messages(
+    store: &Store,
+    job: &Job,
+    saved: &[SavedMessage],
+    sequences: &HashMap<String, i64>,
+) -> Result<Vec<Note>> {
+    let mut notes = Vec::new();
+    for (index, message) in saved.iter().enumerate() {
+        let reply = if let Some(json) = &message.reply {
+            Some(serde_json::from_str::<Reply>(json)?)
+        } else if message.active {
+            None
+        } else {
+            let later = &saved[index + 1..];
+            let last = later.is_empty();
+            let replay = if let Some(after) = message.after {
+                let until = later
+                    .iter()
+                    .find_map(|next| next.after)
+                    .map_or_else(|| store.event_cursor(&job.key), Ok)?;
+                replay_reply(store, &job.key, after, until)?
+            } else {
+                None
+            };
+            Some(replay.unwrap_or_else(|| {
+                Reply {
+                    status: if last && job.status == "stopped" {
+                        "stopped"
+                    } else {
+                        "needs_review"
+                    }
+                    .to_owned(),
+                    text: if last && job.status == "needs_review" {
+                        job.detail.clone()
+                    } else {
+                        String::new()
+                    },
+                    sources: Vec::new(),
+                }
+            }))
+        };
+        notes.push(Note {
+            sequence: sequences.get(&message.id).copied(),
+            id: message.id.clone(),
+            text: message.text.clone(),
+            reply: reply.map(|reply| RenderedReply {
+                status: reply.status,
+                html: render(&reply.text, &reply.sources),
+                sources: reply.sources,
+            }),
+        });
+    }
+    Ok(notes)
+}
+
+fn replay_reply(store: &Store, key: &str, after: i64, through: i64) -> Result<Option<Reply>> {
+    let limit = u32::try_from(through.saturating_sub(after)).unwrap_or(u32::MAX);
+    let events = store.events_page(key, after, limit)?;
+    let events = &events[..events.partition_point(|event| event.sequence <= through)];
+    let Some(event) = events
+        .iter()
+        .rev()
+        .find(|event| matches!(event.kind, EventKind::ModelOutput | EventKind::RunSuspended))
+    else {
+        return Ok(None);
+    };
+    if event.kind == EventKind::RunSuspended {
+        return Ok(None);
+    }
+    let response: Response = serde_json::from_slice(&store.payload(&event.payload_digest)?)?;
+    let Content::Reply { text } = response.content else {
+        return Ok(None);
+    };
+    Ok(Some(Reply {
+        status: "completed".to_owned(),
+        text,
+        sources: captured_sources(store, events),
+    }))
+}
+
+fn follow_up_allowed(status: &str, has_previous: bool) -> bool {
+    status == "completed" || has_previous && matches!(status, "needs_review" | "stopped")
 }
 
 fn step(store: &Store, event: &Event) -> Result<Option<Step>> {
@@ -153,6 +300,17 @@ pub struct FollowUp {
     pub after: Option<i64>,
 }
 
+impl FollowUp {
+    pub fn consumed_at(&self, events: &[Event]) -> Option<usize> {
+        let id = format!("followup-{}", self.id);
+        events.iter().position(|event| {
+            event.kind == EventKind::Message
+                && event.actor.as_deref() == Some(OWNER)
+                && event.message_id.as_deref() == Some(&id)
+        })
+    }
+}
+
 pub fn active(db: &Connection, job: &str) -> Result<Option<FollowUp>> {
     Ok(db
         .query_row(
@@ -181,11 +339,18 @@ pub fn submit(db: &mut Connection, job: &Job, id: &str, text: &str) -> Result<bo
     if let Some(saved) = saved {
         return Ok(saved == text);
     }
-    if job
+    let current = data::job(&tx, &job.key)?.ok_or("Missing investigation")?;
+    let has_previous = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM investigation_messages WHERE job=?1)",
+        [&job.key],
+        |row| row.get(0),
+    )?;
+    if current
         .plan
         .as_ref()
         .is_none_or(|plan| plan.investigation.is_none())
-        || !data::transition(&tx, &job.key, "completed", "confirmed")?
+        || !follow_up_allowed(&current.status, has_previous)
+        || !data::transition(&tx, &job.key, &current.status, "confirmed")?
     {
         return Ok(false);
     }
@@ -215,14 +380,42 @@ pub fn dispatch(db: &Connection, store: &mut Store, key: &str, entry: &FollowUp)
         },
         now(),
     )?;
-    store.activate(key, now())?;
+    if store.worker_pause_requested(key)? {
+        store.resume_worker(key, now())?;
+    } else {
+        store.activate(key, now())?;
+    }
     Ok(())
 }
 
-pub fn finish(db: &Connection, key: &str) -> Result<()> {
+pub fn finish(
+    db: &Connection,
+    key: &str,
+    status: &str,
+    text: &str,
+    sources: &[Signal],
+) -> Result<bool> {
+    let Some(entry) = active(db, key)? else {
+        return Ok(false);
+    };
+    let reply = serde_json::json!({"status":status,"text":text,"sources":sources});
+    db.execute(
+        "INSERT INTO investigation_replies(job,id,reply) VALUES (?1,?2,?3)",
+        params![key, entry.id, reply.to_string()],
+    )?;
     db.execute(
         "UPDATE investigation_messages SET active=0 WHERE job=?1 AND active=1",
         [key],
     )?;
-    Ok(())
+    Ok(true)
+}
+
+pub fn stop(db: &Connection, job: &Job) -> Result<bool> {
+    let follow_up = finish(db, &job.key, "stopped", "", &[])?;
+    data::transition(
+        db,
+        &job.key,
+        &job.status,
+        if follow_up { "completed" } else { "stopped" },
+    )
 }
