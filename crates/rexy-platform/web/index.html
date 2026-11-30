@@ -106,12 +106,16 @@
       <header class="workspace-page-heading">
         <div class="row-actions workspace-page-context">
           <div class="row-actions workspace-crumbs">
+            <span class="overview-label">Shared workspace</span>
             <span data-workspace-name></span>
             <button type="button" id="workspace-workflows" class="quiet" hidden><span aria-hidden="true">/</span> All workflows</button>
           </div>
           <button type="button" id="workspace-return" class="quiet" hidden>Back to conversation</button>
         </div>
-        <h1 id="workspace-title" tabindex="-1"></h1>
+        <div class="workspace-page-title">
+          <h1 id="workspace-title" tabindex="-1"></h1>
+          <button type="button" class="primary" id="workspace-ask" hidden>Ask Rexy</button>
+        </div>
       </header>
       <p id="workspace-status" class="status workspace-status" role="status"></p>
       <div id="workspace-content"></div>

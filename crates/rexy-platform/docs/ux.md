@@ -13,7 +13,9 @@ The journey is desktop-first. Keep the composer and selected output reachable at
 
 ## Workspace management
 
-Home opens in Personal. The switcher at the top of the sidebar names the active context and is available when the sidebar is collapsed. Selecting a context resumes its last page in the current browser tab. Browse workspaces opens the directory, where each shared workspace link opens its overview. The overview gives access to its discussions, workflows, activity, and connections. If the user drafts a workflow from Personal, let them choose which shared workspace receives the unsent draft.
+Home opens in Personal. The switcher at the top of the sidebar names the active context and is available when the sidebar is collapsed. Selecting a context resumes its last page in the current browser tab. Browse workspaces opens the directory, where each shared workspace link opens its overview. If the user drafts a workflow from Personal, let them choose which shared workspace receives the unsent draft.
+
+The shared workspace overview shows activity that needs attention or is in progress, recent discussions, saved workflows, and connection access. Each row opens the relevant page or receipt. Ask Rexy opens the composer within that workspace. Workflow run history stays with the workflow.
 
 Activity and Settings are pages within the current context. Activity keeps the list, selected receipt, and available actions in view. The profile opens Settings. Keep the sidebar available and preserve a return to the conversation when the user opened a page from it. Use dialogs for focused tasks such as exploring sources.
 

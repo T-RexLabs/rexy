@@ -92,6 +92,13 @@ The `f92c77a` preview exposed Workflows and Scenarios in Personal. Activity open
 - In the revised Browser preview with offline seed 42, selecting Checkout Engineering from Personal Activity opened the shared overview on the first visit. After opening a saved workflow, switching to Personal reopened Activity. Switching back reopened that workflow. Leaving through Browse workspaces kept the workflow as the last page.
 - With the sidebar collapsed, Enter and Tab reached the other context, and Escape returned focus to the switcher. Clicking the composer dismissed the open list. The explicit draft chooser still transferred the unsent workflow request into the shared composer.
 
+### Shared workspace overview review
+
+- The previous Checkout Engineering overview repeated the two discussion links in the sidebar. The saved workflow and GitHub grant were available through separate pages only.
+- In the revised desktop Browser preview, a seeded Needs review investigation appeared in the activity queue. Enter opened the selected receipt and reload preserved that selection. The saved workflow opened in its builder. The GitHub summary opened Connections, where its repository grant was active. Ask Rexy moved keyboard focus to the composer in Checkout Engineering.
+- A fresh offline workspace showed empty activity, discussion, and workflow sections with its configured GitHub grant. Switching to Personal opened its composer.
+- At 560 CSS pixels in light mode, the sections stacked below the workspace name and Ask Rexy remained visible with the sidebar collapsed.
+
 ## Open the component showcase
 
 Serve only the static web directory on loopback from the repository root.
