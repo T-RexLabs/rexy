@@ -508,7 +508,7 @@ async fn work_view(State(app): State<Shared>, Path(id): Path<String>) -> Api<Jso
             .map_err(|error| {
                 ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
             })?;
-        Ok(Json(work::view(&db, &store, job)?))
+        Ok(Json(work::view(&db, &store, &job)?))
     })
     .await
 }

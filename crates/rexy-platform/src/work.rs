@@ -33,7 +33,7 @@ struct Step {
     sources: Vec<Signal>,
 }
 
-pub fn view(db: &Connection, store: &Store, job: Job) -> Result<View> {
+pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
     let request = job.plan.as_ref().and_then(|plan| plan.request.clone());
     let trigger = if job.capability == "telemetry.triage" {
         let input: Option<String> =
@@ -44,11 +44,29 @@ pub fn view(db: &Connection, store: &Store, job: Job) -> Result<View> {
     } else {
         None
     };
+    let (mut steps, mut messages) = timeline(store, &job.key)?;
+    // The worker can change job status while we read the harness database.
+    let mut current = data::job(db, &job.key)?.ok_or("Investigation is unavailable")?;
+    if current.status != job.status || current.updated != job.updated {
+        // A terminal status can include steps that arrived during the first read.
+        (steps, messages) = timeline(store, &job.key)?;
+        current = data::job(db, &job.key)?.ok_or("Investigation is unavailable")?;
+    }
+    Ok(View {
+        job: current,
+        request,
+        trigger,
+        steps,
+        messages,
+    })
+}
+
+fn timeline(store: &Store, key: &str) -> Result<(Vec<Step>, Vec<Note>)> {
     let mut steps = Vec::new();
     let mut messages = Vec::new();
-    if store.session_owner(&job.key)?.as_deref() == Some(OWNER) {
-        let cursor = store.event_cursor(&job.key)?;
-        for event in store.events_page(&job.key, cursor.saturating_sub(96), 96)? {
+    if store.session_owner(key)?.as_deref() == Some(OWNER) {
+        let cursor = store.event_cursor(key)?;
+        for event in store.events_page(key, cursor.saturating_sub(96), 96)? {
             if event.kind == EventKind::Message
                 && event.actor.as_deref() == Some(OWNER)
                 && event
@@ -67,13 +85,7 @@ pub fn view(db: &Connection, store: &Store, job: Job) -> Result<View> {
             }
         }
     }
-    Ok(View {
-        job,
-        request,
-        trigger,
-        steps,
-        messages,
-    })
+    Ok((steps, messages))
 }
 
 fn step(store: &Store, event: &Event) -> Result<Option<Step>> {
