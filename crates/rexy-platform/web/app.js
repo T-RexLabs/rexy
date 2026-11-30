@@ -42,12 +42,17 @@ let dismissed;
 let work;
 const workDrafts = new Map();
 const workspacePath = location.pathname.replace(/\/$/, '');
+const currentWorkspacePath = workspacePath || '/';
 const operatorSession = sessionStorage.getItem('rexy-operator');
 const discussionList = document.querySelector('#discussion-list');
 const discussionEmpty = document.querySelector('#discussion-empty');
 const navHome = document.querySelector('#nav-home');
 const navToggle = document.querySelector('#nav-toggle');
 const navProfile = document.querySelector('#settings-button');
+const workspaceSwitcher = document.querySelector('#workspace-switcher');
+const workspaceSwitch = document.querySelector('#workspace-switch');
+const workspacePicker = document.querySelector('#workspace-picker');
+const workspaceChoices = document.querySelector('#workspace-choices');
 const workspacesNav = document.querySelector('#workspaces-button');
 const activityNav = document.querySelector('#activity-button');
 const connectionsNav = document.querySelector('#connections-button');
@@ -66,7 +71,7 @@ let openingDiscussion = 0;
 let draftCheck;
 let workspaceView;
 let workspaceNavigation = 0;
-let workspaceName = workspacePath ? '' : 'Personal';
+let workspaceName = workspacePath ? 'Workspace' : 'Personal';
 let choosingWorkspaceForDraft = false;
 let activity;
 let directory;
@@ -172,18 +177,62 @@ function setNavCollapsed(collapsed, remember = true) {
   navToggle.setAttribute('aria-expanded', String(!collapsed));
   navToggle.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
   document.querySelector('#nav-content').hidden = collapsed;
-  document.querySelector('#workspace-context').hidden = collapsed;
   if (remember) localStorage.setItem('rexy-sidebar-collapsed', String(collapsed));
 }
 
 async function loadWorkspaces() {
   const values = await api('/workspaces');
-  workspaceName = values.workspaces.find(workspace => workspace.path === (workspacePath || '/'))?.name || workspaceName;
+  workspaceName = values.workspaces.find(workspace => workspace.path === currentWorkspacePath)?.name || workspaceName;
   for (const label of document.querySelectorAll('[data-workspace-name]')) label.textContent = workspaceName;
+  markWorkspaceSwitch();
   document.querySelector('#profile-name').textContent = values.profile;
   document.querySelector('#profile-mark').textContent = values.profile.split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
   if (workspaceView === 'overview') workspaceTitle.textContent = workspaceName;
   return values;
+}
+
+function markWorkspaceSwitch() {
+  const label = 'Switch workspace from ' + workspaceName;
+  workspaceSwitch.setAttribute('aria-label', label);
+  workspaceSwitch.title = label;
+}
+
+function rememberWorkspacePage() {
+  const url = new URL(location.href);
+  if (url.searchParams.get('view') === 'workspaces') return;
+  sessionStorage.setItem('rexy-workspace-page:' + currentWorkspacePath, currentWorkspacePath + url.search);
+}
+
+function workspaceDestination(path) {
+  const saved = sessionStorage.getItem('rexy-workspace-page:' + path);
+  return saved?.startsWith(path + '?') ? saved : path;
+}
+
+function closeWorkspacePicker() {
+  workspacePicker.hidden = true;
+  workspaceSwitch.setAttribute('aria-expanded', 'false');
+}
+
+async function openWorkspacePicker() {
+  workspacePicker.hidden = false;
+  workspaceSwitch.setAttribute('aria-expanded', 'true');
+  const { workspaces } = await directory;
+  workspaceChoices.replaceChildren(...workspaces.map(({ name, path }) => {
+    const row = element('li');
+    const current = path === currentWorkspacePath;
+    const choice = element(current ? 'span' : 'a', undefined, 'nav-entry workspace-choice');
+    choice.append(icon(current ? 'check' : 'chevron-right'), element('span', name));
+    if (current) choice.setAttribute('aria-current', 'true');
+    else {
+      choice.href = workspaceDestination(path);
+      choice.addEventListener('click', event => {
+        rememberWorkspacePage();
+        if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) closeWorkspacePicker();
+      });
+    }
+    row.append(choice);
+    return row;
+  }));
 }
 
 function report(message = '') {
@@ -1331,6 +1380,7 @@ function showWorkspace(view, id) {
   if (id) url.searchParams.set('workflow', id);
   else url.searchParams.delete('workflow');
   if (url.href === location.href) return;
+  if (view === 'workspaces') rememberWorkspacePage();
   history.pushState(null, '', url);
   renderWorkspace(view, id);
 }
@@ -1710,11 +1760,30 @@ examples.addEventListener('click', event => {
 activityNav.addEventListener('click', () => showWorkspace('activity'));
 connectionsNav.addEventListener('click', () => showWorkspace('connections'));
 workflowsNav.addEventListener('click', () => showWorkspace('workflows'));
+workspaceSwitch.addEventListener('click', () => {
+  if (workspacePicker.hidden) openWorkspacePicker().catch(error => report(error.message));
+  else closeWorkspacePicker();
+});
+workspaceSwitcher.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || workspacePicker.hidden) return;
+  event.preventDefault();
+  closeWorkspacePicker();
+  workspaceSwitch.focus();
+});
+workspaceSwitcher.addEventListener('focusout', event => {
+  if (!workspaceSwitcher.contains(event.relatedTarget)) closeWorkspacePicker();
+});
+document.addEventListener('pointerdown', event => {
+  if (!workspacePicker.hidden && !workspaceSwitcher.contains(event.target)) closeWorkspacePicker();
+});
 workspacesNav.addEventListener('click', () => {
+  closeWorkspacePicker();
   const choosing = choosingWorkspaceForDraft;
   choosingWorkspaceForDraft = false;
-  if (choosing && workspaceView === 'workspaces') renderWorkspace('workspaces');
-  else showWorkspace('workspaces');
+  if (workspaceView === 'workspaces') {
+    if (choosing) renderWorkspace('workspaces');
+    else workspaceTitle.focus({ preventScroll: true });
+  } else showWorkspace('workspaces');
 });
 workspaceWorkflows.addEventListener('click', () => showWorkspace('workflows'));
 workspaceReturn.addEventListener('click', previousConversation);
@@ -1727,7 +1796,8 @@ if (workspacePath) {
   navHome.setAttribute('aria-label', 'Overview');
   navHome.title = 'Overview';
   workflowsNav.hidden = false;
-  document.querySelector('#personal-home').hidden = false;
+  document.querySelector('#workspace-switch [data-workspace-name]').textContent = workspaceName;
+  markWorkspaceSwitch();
 }
 
 const narrowNavigation = matchMedia('(max-width: 600px)');

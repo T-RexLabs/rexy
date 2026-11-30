@@ -86,6 +86,12 @@ The `f92c77a` preview exposed Workflows and Scenarios in Personal. Activity open
 - The Checkout Engineering connection showed its installation identity and repository grant. Test read displayed a successful read and the fixture failure below the grant list.
 - At 560 CSS pixels in light mode, Activity loaded by HTTP when the read-only preview could not deliver live updates. The list and receipt stacked within the page. Keyboard selection opened the second receipt. Back to Personal remained available with the sidebar collapsed. Settings controls fit at the same width.
 
+### Workspace switcher review
+
+- On the previous build at `f2cd70b`, leaving Personal Activity through the Workspaces directory and then selecting Back to Personal opened Home.
+- In the revised Browser preview with offline seed 42, selecting Checkout Engineering from Personal Activity opened the shared overview on the first visit. After opening a saved workflow, switching to Personal reopened Activity. Switching back reopened that workflow. Leaving through Browse workspaces kept the workflow as the last page.
+- With the sidebar collapsed, Enter and Tab reached the other context, and Escape returned focus to the switcher. Clicking the composer dismissed the open list. The explicit draft chooser still transferred the unsent workflow request into the shared composer.
+
 ## Open the component showcase
 
 Serve only the static web directory on loopback from the repository root.

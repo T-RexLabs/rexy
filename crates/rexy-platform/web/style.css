@@ -84,15 +84,30 @@ body.sign-in { --nav-width: 0px; padding-inline-start: 0; }
 .nav-entry .icon { color: var(--muted); }
 .nav-entry[aria-current] .icon { color: var(--accent); }
 .platform-nav-content { display: flex; min-height: 0; flex: 1; flex-direction: column; border-top: 1px solid var(--border); }
-.workspace-context { padding: 13px 8px 4px; font-size: .82rem; }
-.workspace-context strong { overflow-wrap: anywhere; }
-.personal-home {
-  display: flex; gap: 5px; align-items: center; align-self: flex-start;
-  color: var(--muted); font-size: .74rem; text-decoration: none; padding: 4px 8px;
+.workspace-switcher { position: relative; margin-top: 10px; }
+.workspace-switch.nav-entry {
+  border-color: var(--border); background: var(--background); font-weight: 650;
 }
-.personal-home:hover { color: var(--accent); }
-.personal-home .icon { width: 14px; height: 14px; }
-.nav-collapsed .personal-home { align-self: stretch; justify-content: center; padding-inline: 0; min-height: 28px; }
+.workspace-switch.nav-entry:hover, .workspace-switch[aria-expanded="true"] { border-color: var(--control-border); background: var(--surface-subtle); }
+.workspace-switch .nav-copy { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-switch .switch-chevron { width: 13px; height: 13px; margin-inline-start: auto; }
+.workspace-picker {
+  position: absolute; z-index: 1; inset: calc(100% + 6px) auto auto 0;
+  width: min(15rem, calc(100vw - 4.5rem)); padding: 5px;
+  border: 1px solid var(--control-border); border-radius: 7px; background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.workspace-choices {
+  max-height: min(16rem, 50dvh); overflow: auto; scrollbar-width: thin;
+  padding: 2px; margin: 0; list-style: none;
+}
+.workspace-choice span { overflow-wrap: anywhere; }
+.workspace-choice[aria-current]:hover { background: var(--fill); }
+.workspace-picker #workspaces-button {
+  margin-top: 4px; border-top-color: var(--border); border-radius: 0 0 4px 4px; color: var(--muted);
+}
+.nav-collapsed .workspace-picker { inset: 0 auto auto calc(100% + 9px); }
+.nav-collapsed .workspace-picker .nav-entry { justify-content: flex-start; padding-inline: 8px; }
 .discussion-heading { font: 550 .76rem/1.3 "DM Sans", system-ui, sans-serif; color: var(--muted); margin: 12px 7px 5px; }
 .nav-scroll { overflow: auto; scrollbar-width: thin; padding: 2px 0; }
 .discussion-list { padding: 0; margin: 0; list-style: none; }

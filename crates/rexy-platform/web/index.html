@@ -21,23 +21,31 @@
     <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
     <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
     <symbol id="icon-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="icon-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   </svg>
   <aside class="platform-nav" aria-label="Rexy navigation">
     <div class="platform-nav-heading">
       <span class="nav-brand"><span class="brand-mark" aria-hidden="true"></span><span class="nav-copy">Rexy</span></span>
-      <button type="button" class="quiet nav-toggle" id="nav-toggle" aria-expanded="true" aria-controls="workspace-context nav-content" aria-label="Collapse sidebar"><svg class="icon" aria-hidden="true"><use href="#icon-sidebar"/></svg></button>
+      <button type="button" class="quiet nav-toggle" id="nav-toggle" aria-expanded="true" aria-controls="nav-content" aria-label="Collapse sidebar"><svg class="icon" aria-hidden="true"><use href="#icon-sidebar"/></svg></button>
     </div>
-    <div class="workspace-context" id="workspace-context"><strong data-workspace-name>Personal</strong></div>
-    <a class="personal-home" href="/" id="personal-home" aria-label="Back to Personal" title="Back to Personal" hidden>
-      <svg class="icon" aria-hidden="true"><use href="#icon-arrow-left"/></svg><span class="nav-copy">Personal</span>
-    </a>
+    <div class="workspace-switcher" id="workspace-switcher">
+      <button type="button" class="nav-entry workspace-switch" id="workspace-switch" aria-expanded="false" aria-controls="workspace-picker" aria-label="Switch workspace from Personal" title="Switch workspace">
+        <svg class="icon" aria-hidden="true"><use href="#icon-workspaces"/></svg>
+        <span class="nav-copy" data-workspace-name>Personal</span>
+        <svg class="icon nav-copy switch-chevron" aria-hidden="true"><use href="#icon-chevron-down"/></svg>
+      </button>
+      <div class="workspace-picker" id="workspace-picker" hidden>
+        <ul class="workspace-choices" id="workspace-choices" aria-label="Workspaces"></ul>
+        <button type="button" class="nav-entry" id="workspaces-button">
+          <svg class="icon" aria-hidden="true"><use href="#icon-workspaces"/></svg>Browse workspaces
+        </button>
+      </div>
+    </div>
     <nav class="nav-sections" aria-label="Sections">
       <button type="button" class="nav-entry nav-home" id="nav-home" aria-label="Home" title="Home">
         <svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span class="nav-copy">Home</span>
-      </button>
-      <button type="button" class="nav-entry" id="workspaces-button" aria-label="Workspaces" title="Workspaces">
-        <svg class="icon" aria-hidden="true"><use href="#icon-workspaces"/></svg><span class="nav-copy">Workspaces</span>
       </button>
       <button type="button" class="nav-entry" id="activity-button" aria-label="Activity" title="Activity">
         <svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span class="nav-copy">Activity</span><span id="activity-count" hidden></span>
