@@ -1,5 +1,6 @@
 import { createSourceExplorer, sourceRecords } from './source-explorer.js';
 import { workflowBuilder } from './workflow-builder.js';
+import { button, element, modal, statusBadge } from './ui.js';
 
 const prompt = document.querySelector('#prompt');
 const status = document.querySelector('#status');
@@ -14,6 +15,7 @@ const welcome = document.querySelector('#welcome');
 const home = document.querySelector('#close-work');
 const examples = document.querySelector('#examples');
 const drawer = document.querySelector('#drawer');
+const openDrawer = modal(drawer);
 const content = document.querySelector('#drawer-content');
 const drawerStatus = document.querySelector('#drawer-status');
 const count = document.querySelector('#activity-count');
@@ -49,28 +51,24 @@ const discussionEmpty = document.querySelector('#discussion-empty');
 const navHome = document.querySelector('#nav-home');
 const navToggle = document.querySelector('#nav-toggle');
 const navProfile = document.querySelector('#nav-profile');
+const connectionsNav = document.querySelector('#connections-button');
+const workflowsNav = document.querySelector('#workflows-button');
+const workspacePage = document.querySelector('#workspace-page');
+const workspaceTitle = document.querySelector('#workspace-title');
+const workspaceStatus = document.querySelector('#workspace-status');
+const workspaceContent = document.querySelector('#workspace-content');
+const workspaceReturn = document.querySelector('#workspace-return');
+const workspaceWorkflows = document.querySelector('#workspace-workflows');
+const startPage = document.querySelector('.start');
 let discussionVersion = 0;
 let discussionSnapshot;
 let openingDiscussion = 0;
 let draftCheck;
-let connectionRead = 0;
+let workspaceView;
+let workspaceNavigation = 0;
 
 function newIntent() {
   return crypto.randomUUID();
-}
-
-function element(tag, text, className) {
-  const node = document.createElement(tag);
-  if (text !== undefined) node.textContent = text;
-  if (className) node.className = className;
-  return node;
-}
-
-function button(text, callback, className = 'secondary') {
-  const node = element('button', text, className);
-  node.type = 'button';
-  node.addEventListener('click', callback);
-  return node;
 }
 
 async function api(path, { method = 'GET', body, signal } = {}) {
@@ -95,6 +93,8 @@ async function api(path, { method = 'GET', body, signal } = {}) {
 
 function discussionLink(key) {
   const url = new URL(location.href);
+  url.searchParams.delete('view');
+  url.searchParams.delete('workflow');
   if (key) url.searchParams.set('discussion', key);
   else url.searchParams.delete('discussion');
   return url;
@@ -102,11 +102,15 @@ function discussionLink(key) {
 
 function markDiscussion() {
   for (const link of discussionList.querySelectorAll('a')) {
-    if (link.dataset.key === work?.key) link.setAttribute('aria-current', 'page');
+    if (!workspaceView && link.dataset.key === work?.key) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (work) navHome.removeAttribute('aria-current');
+  if (work || workspaceView) navHome.removeAttribute('aria-current');
   else navHome.setAttribute('aria-current', 'page');
+  for (const [name, control] of [['connections', connectionsNav], ['workflows', workflowsNav]]) {
+    if (workspaceView === name) control.setAttribute('aria-current', 'page');
+    else control.removeAttribute('aria-current');
+  }
 }
 
 async function openDiscussion(key) {
@@ -152,6 +156,7 @@ function setNavCollapsed(collapsed, remember = true) {
   navToggle.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
   navToggle.textContent = collapsed ? '›' : '‹';
   document.querySelector('#nav-content').hidden = collapsed;
+  document.querySelector('#workspace-switch').hidden = collapsed;
   if (remember) localStorage.setItem('rexy-sidebar-collapsed', String(collapsed));
 }
 
@@ -164,13 +169,15 @@ async function loadWorkspaces() {
     return option;
   }));
   select.value = workspacePath || '/';
+  const name = select.selectedOptions[0]?.textContent || '';
+  for (const label of document.querySelectorAll('[data-workspace-name]')) label.textContent = name;
   document.querySelector('#profile-name').textContent = directory.profile;
   document.querySelector('#sign-out').hidden = !directory.can_sign_out;
   select.addEventListener('change', () => { location.assign(select.value); });
 }
 
 function report(message = '') {
-  const surface = drawer.open ? drawerStatus : status;
+  const surface = drawer.open ? drawerStatus : workspaceView ? workspaceStatus : status;
   surface.textContent = message;
 }
 
@@ -581,13 +588,13 @@ function renderInvestigation(panel, result) {
   panel.append(footer);
 }
 
-function sourceControl(label, records, focus, options = {}) {
+function sourceControl(label, records, focus, options = {}, className = 'source-link') {
   const control = button(label, () => {
     exploreSources(records, {
       ...options,
       restoreFocus: () => focusTarget(focus),
     });
-  }, 'source-link');
+  }, className);
   control.dataset.focus = focus;
   control.setAttribute('aria-haspopup', 'dialog');
   return control;
@@ -705,7 +712,13 @@ function animateComposer(before) {
 
 function openWork(job, { preserve = false, submitted = false } = {}) {
   openingDiscussion++;
-  if ((!scoped(job) && !conversational(job)) || work?.key === job.key) return;
+  if (!scoped(job) && !conversational(job)) return;
+  const returning = Boolean(workspaceView);
+  closeWorkspace();
+  if (work?.key === job.key) {
+    if (returning) home.focus({ preventScroll: true });
+    return;
+  }
   const prior = inputGroup.getBoundingClientRect();
   const homeDraft = work?.homeDraft ?? prompt.value;
   if (work) saveWorkDraft();
@@ -846,14 +859,17 @@ function renderChat(job, view) {
     const workflow = view.workflow;
     const version = workflow.draft_revision;
     if (work.visibleWorkflow !== version) {
+      const focused = workPanel.querySelector('.workflow-artifact button') === document.activeElement;
       work.visibleWorkflow = version;
       const artifact = element('article', undefined, 'workflow-artifact');
+      const open = button('Open workflow builder', () => showWorkspace('workflows', workflow.id), 'primary');
       artifact.append(
         element('h2', workflow.definition.title),
         element('p', 'Draft v' + version, 'meta'),
-        button('Open workflow builder', () => workflows.open(workflow.id), 'primary'),
+        open,
       );
       workPanel.replaceChildren(artifact);
+      if (focused) open.focus({ preventScroll: true });
     }
     workPanel.hidden = false;
     document.body.classList.remove('chat-mode');
@@ -1000,7 +1016,8 @@ function renderOutput({ job, scope, trigger, view, outputs, output, version }) {
   work.visibleOutput = key;
   const report = element('div', undefined, 'work-report');
   report.dataset.kind = output.kind;
-  report.append(outputHeader(scope, outputs, output, version, pickerOpen));
+  const records = sourceRecords(version.sources);
+  report.append(outputHeader(scope, outputs, output, version, pickerOpen, records));
   const body = element('div', undefined, 'work-body');
   report.append(body);
   if (version.state === 'needs_confirmation') {
@@ -1014,7 +1031,7 @@ function renderOutput({ job, scope, trigger, view, outputs, output, version }) {
     review.append(start);
     body.append(review);
   } else {
-    renderArtifact(body, job, output, version);
+    renderArtifact(body, job, output, version, records);
   }
   if (output.kind === 'Investigation') {
     renderWorkTrace(report, version.steps, version.id === 'initial' ? trigger : '', view?.trigger_at, job.status === 'running' && busyStates.includes(version.state));
@@ -1024,7 +1041,7 @@ function renderOutput({ job, scope, trigger, view, outputs, output, version }) {
   if (focus && sameSelection) focusTarget(focus, workPanel)?.focus({ preventScroll: true });
 }
 
-function outputHeader(scope, outputs, output, version, pickerOpen) {
+function outputHeader(scope, outputs, output, version, pickerOpen, records) {
   const header = element('header', undefined, 'work-heading');
   const heading = element('div', undefined, 'output-heading');
   const title = element('h2', output.title);
@@ -1076,9 +1093,10 @@ function outputHeader(scope, outputs, output, version, pickerOpen) {
     });
     actions.append(picker);
   }
-  const state = element('span', statusLabel(version.state), 'work-state');
-  state.dataset.state = version.state;
-  actions.append(state);
+  actions.append(statusBadge(statusLabel(version.state), version.state));
+  if (records.length) {
+    actions.append(sourceControl('Sources (' + records.length + ')', records, 'report-sources', {}, 'secondary'));
+  }
   header.append(heading, actions);
   return header;
 }
@@ -1122,13 +1140,11 @@ function progressIndicator(phase) {
   return progress;
 }
 
-function renderArtifact(panel, job, output, version) {
-  const records = sourceRecords(version.sources);
+function renderArtifact(panel, job, output, version, records) {
   const section = element('section', undefined, 'work-card work-findings');
   const header = element('header', undefined, 'findings-heading');
   const title = output.kind === 'Checklist' ? 'Steps' : 'Findings';
   header.append(element('h3', title));
-  if (records.length) header.append(sourceControl('Sources · ' + records.length, records, 'report-sources'));
   section.append(header);
   if (version.html) {
     const body = resultText('', version.html);
@@ -1294,76 +1310,198 @@ function updateActivity() {
   if (focus) Array.from(content.querySelectorAll('[data-focus]')).find(node => node.dataset.focus === focus)?.focus();
 }
 
-function showDrawer(title) {
+function showDrawer(title, restoreFocus) {
   activeView = title;
-  drawer.classList.remove('workflow-drawer');
   document.querySelector('#drawer-title').textContent = title;
   drawerStatus.textContent = '';
   content.replaceChildren();
-  if (!drawer.open) drawer.showModal();
+  openDrawer({ restoreFocus });
 }
 
-async function showConnections() {
-  showDrawer('Connections');
-  const request = ++connectionRead;
-  try {
-    const connection = await api('/connections');
-    if (request === connectionRead && activeView === 'Connections') renderConnections(connection);
-  } catch (error) {
-    if (activeView === 'Connections') report(error.message);
+function reportWorkspace(message = '') {
+  workspaceStatus.textContent = message;
+}
+
+function showWorkspace(view, id) {
+  openingDiscussion++;
+  const url = new URL(location.href);
+  url.searchParams.set('view', view);
+  if (id) url.searchParams.set('workflow', id);
+  else url.searchParams.delete('workflow');
+  if (url.href === location.href) return;
+  history.pushState(null, '', url);
+  renderWorkspace(view, id);
+}
+
+function renderWorkspace(view, id) {
+  workspaceView = view;
+  const request = ++workspaceNavigation;
+  if (drawer.open) drawer.close();
+  document.body.classList.add('workspace-mode');
+  startPage.hidden = true;
+  workspacePage.hidden = false;
+  workspaceTitle.textContent = view === 'connections' ? 'Connections' : id ? 'Workflow builder' : 'Workflows';
+  workspaceWorkflows.hidden = view !== 'workflows' || !id;
+  workspaceReturn.hidden = !work && !new URL(location.href).searchParams.has('discussion');
+  workspaceContent.replaceChildren(progressIndicator('Loading ' + workspaceTitle.textContent.toLowerCase()));
+  reportWorkspace();
+  markDiscussion();
+  window.scrollTo(0, 0);
+  workspaceTitle.focus({ preventScroll: true });
+  const show = view === 'connections' ? showConnections : id ? () => workflows.open(id) : workflows.list;
+  show().catch(error => {
+    if (request !== workspaceNavigation) return;
+    workspaceContent.replaceChildren();
+    reportWorkspace(error.message);
+  });
+}
+
+function closeWorkspace({ restoreUrl = true } = {}) {
+  if (!workspaceView) return;
+  workspaceView = undefined;
+  workspaceNavigation++;
+  workspaceContent.replaceChildren();
+  workspacePage.hidden = true;
+  startPage.hidden = false;
+  document.body.classList.remove('workspace-mode');
+  if (restoreUrl) history.replaceState(null, '', discussionLink(work?.key));
+  markDiscussion();
+  if (work?.job.capability === 'workflow.propose') loadWork(work);
+}
+
+async function syncWorkspaceLocation() {
+  const { searchParams } = new URL(location.href);
+  const view = searchParams.get('view');
+  const discussion = searchParams.get('discussion');
+  if (view === 'workflows' || view === 'connections') {
+    renderWorkspace(view, view === 'workflows' ? searchParams.get('workflow') : undefined);
+  } else {
+    closeWorkspace({ restoreUrl: false });
+    if (discussion && discussion !== work?.key) await openDiscussion(discussion);
+    else if (!discussion && work) closeWork();
+    else (work ? home : prompt).focus({ preventScroll: true });
   }
 }
 
-function renderConnections(connection) {
-  const card = element('article', undefined, 'connection-card');
-  const caption = connection.identity === 'delegated_user' ? 'Acts with your GitHub access' : 'Acts as a GitHub installation';
-  card.append(element('h3', 'GitHub'), element('p', caption, 'meta'));
-  if (connection.fixture) card.append(element('p', 'Local fixture account', 'meta'));
-  if (!connection.available) card.append(element('p', 'Connection needs attention.', 'meta'));
+async function showConnections() {
+  const request = workspaceNavigation;
+  const connection = await api('/connections');
+  if (request === workspaceNavigation) renderConnections(connection);
+}
+
+function connectionCaption(connection) {
+  return connection.identity === 'delegated_user' ? 'Acts with your GitHub access' : 'Acts as a GitHub installation';
+}
+
+function renderConnections(connection, focusedRepository) {
+  const card = element('article', undefined, 'workspace-surface connection-card');
+  const head = element('header', undefined, 'workspace-surface-heading');
+  const title = element('div');
+  title.append(element('h2', 'GitHub'), element('p', connectionCaption(connection), 'meta'));
+  const badges = element('div', undefined, 'row-actions');
+  if (connection.fixture) badges.append(statusBadge('Local fixture', 'received'));
+  badges.append(statusBadge(
+    connection.available ? 'Connected' : 'Unavailable',
+    connection.available ? 'completed' : 'needs_review',
+  ));
+  head.append(title, badges);
+  card.append(head);
+  const layout = element('div', undefined, 'workspace-columns connection-layout');
+  const access = element('section', undefined, 'workspace-pane connection-access');
+  access.append(element('h3', 'Repository access'));
+  const result = element('section', undefined, 'workspace-pane connection-result');
+  const resultStatus = element('p', undefined, 'status');
+  resultStatus.setAttribute('role', 'status');
+  const resultBody = element('div');
+  resultBody.setAttribute('aria-live', 'polite');
+  result.append(element('h3', 'Failed checks'), resultStatus, resultBody);
+  function resetResult() {
+    resultStatus.textContent = '';
+    resultBody.replaceChildren(element('p',
+      connection.available ? 'Choose View failed checks on a repository.' : 'GitHub must be connected to read failed checks.',
+      'meta',
+    ));
+  }
+  resetResult();
   const resources = element('ul', undefined, 'connection-resources');
+  let read = 0;
+  let focus;
   for (const resource of connection.resources) {
     const row = element('li');
     const name = element('div', undefined, 'connection-resource');
-    name.append(element('strong', resource.repository), element('span', resource.active ? 'Read failed checks' : 'Paused', 'meta'));
+    const identity = element('div', undefined, 'row-actions');
+    identity.append(element('strong', resource.repository),
+      statusBadge(resource.active ? 'Active' : 'Paused', resource.active ? 'completed' : 'received'));
+    name.append(identity, element('span', 'Read failed checks', 'meta'));
     const controls = element('div', undefined, 'row-actions');
     if (resource.active && connection.available) {
-      controls.append(button('View failed checks', async () => {
-        const request = ++connectionRead;
+      const readChecks = button('View failed checks', async () => {
+        const request = ++read;
+        resultStatus.textContent = 'Reading ' + resource.repository + '…';
+        resultBody.replaceChildren();
         try {
-          const result = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository } });
-          if (request === connectionRead && card.isConnected) renderCheckResult(result);
+          const checks = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository } });
+          if (request !== read || !card.isConnected) return;
+          resultStatus.textContent = '';
+          resultBody.replaceChildren(checkResult(checks));
         } catch (error) {
-          if (activeView === 'Connections') report(error.message);
+          if (request === read && card.isConnected) resultStatus.textContent = error.message;
         }
-      }));
+      });
+      readChecks.setAttribute('aria-label', 'View failed checks for ' + resource.repository);
+      controls.append(readChecks);
     }
-    controls.append(button(resource.active ? 'Pause access' : 'Resume access', async () => {
-      const request = ++connectionRead;
-      const changing = card.querySelectorAll('button');
+    const change = button(resource.active ? 'Pause access' : 'Resume access', async () => {
+      const changing = [...card.querySelectorAll('button')].filter(control => !control.disabled);
+      const restoreFocus = document.activeElement === change;
       for (const control of changing) control.disabled = true;
+      read++;
+      resetResult();
       draftCheck = undefined;
-      content.querySelector('.failed-check-card')?.remove();
-      renderCard();
+      reportWorkspace();
       try {
         const updated = await api('/connections/github/grant', {
           method: 'PUT', body: { repository: resource.repository, active: !resource.active },
         });
-        if (request === connectionRead && card.isConnected) {
-          report();
-          renderConnections(updated);
-          if (!work) preview();
+        if (card.isConnected) {
+          const stillFocused = restoreFocus && [change, document.body].includes(document.activeElement);
+          renderConnections(updated, stillFocused ? resource.repository : undefined);
         }
+        renderCard();
+        if (!work) preview();
       } catch (error) {
-        if (activeView === 'Connections') report(error.message);
-      } finally {
+        if (!card.isConnected) return;
+        reportWorkspace(error.message);
         for (const control of changing) control.disabled = false;
+        if (restoreFocus && document.activeElement === document.body) change.focus({ preventScroll: true });
       }
-    }, 'quiet'));
+    }, 'quiet');
+    change.setAttribute('aria-label', change.textContent + ' for ' + resource.repository);
+    if (resource.repository === focusedRepository) focus = change;
+    controls.append(change);
     row.append(name, controls);
     resources.append(row);
   }
-  card.append(resources);
-  content.replaceChildren(card);
+  if (connection.resources.length) access.append(resources);
+  else access.append(element('p', 'This workspace has no repository grants.', 'meta'));
+  layout.append(access, result);
+  card.append(layout);
+  workspaceContent.replaceChildren(card);
+  focus?.focus({ preventScroll: true });
+}
+
+async function previousConversation() {
+  const discussion = new URL(location.href).searchParams.get('discussion');
+  if (work?.key === discussion) {
+    closeWorkspace();
+    (workPanel.querySelector('.workflow-artifact button') || home).focus({ preventScroll: true });
+    return;
+  }
+  try {
+    if (discussion) await openDiscussion(discussion);
+  } catch (error) {
+    reportWorkspace(error.message);
+  }
 }
 
 function renderChecksPreview(panel, preview) {
@@ -1400,9 +1538,9 @@ function renderChecksPreview(panel, preview) {
   }
 }
 
-function checkResult(result) {
+function checkResult(result, heading = result.repository) {
   const view = element('article', undefined, 'failed-check-card');
-  view.append(element('h3', result.repository));
+  view.append(element('h3', heading));
   if (result.checks.length === 0) {
     view.append(element('p', 'No failed checks in this result.'));
   } else {
@@ -1413,7 +1551,7 @@ function checkResult(result) {
       const name = check.url ? element('a', check.name) : element('strong', check.name);
       if (check.url) name.href = check.url;
       label.append(name, element('span', check.branch, 'meta'));
-      row.append(label, element('span', displayName(check.status), 'signal-state'));
+      row.append(label, element('span', displayName(check.status), 'signal-state failed-check-status'));
       list.append(row);
     }
     view.append(list);
@@ -1421,12 +1559,13 @@ function checkResult(result) {
   return view;
 }
 
-function renderCheckResult(result) {
-  content.querySelector('.failed-check-card')?.remove();
-  content.append(checkResult(result));
-}
-
-const workflows = workflowBuilder({ api, element, button, drawer, content, showDrawer, report, checkResult, workspacePath });
+const workflows = workflowBuilder({
+  api, element, button, statusBadge, checkResult, workspacePath,
+  content: workspaceContent,
+  report: reportWorkspace,
+  setTitle: title => { workspaceTitle.textContent = title; },
+  openWorkflow: id => showWorkspace('workflows', id),
+});
 
 function checkbox(title, checked, change) {
   const label = element('label', title);
@@ -1439,7 +1578,7 @@ function checkbox(title, checked, change) {
 }
 
 async function showSettings() {
-  showDrawer('Settings');
+  showDrawer('Settings', () => navProfile.querySelector('summary'));
   try {
     const values = await api('/settings');
     if (activeView !== 'Settings') return;
@@ -1545,8 +1684,10 @@ drawer.addEventListener('close', () => {
   if (work?.job.capability === 'workflow.propose') loadWork(work);
 });
 document.querySelector('#activity-button').addEventListener('click', () => { showDrawer('Activity'); updateActivity(); });
-document.querySelector('#connections-button').addEventListener('click', showConnections);
-document.querySelector('#workflows-button').addEventListener('click', workflows.list);
+connectionsNav.addEventListener('click', () => showWorkspace('connections'));
+workflowsNav.addEventListener('click', () => showWorkspace('workflows'));
+workspaceWorkflows.addEventListener('click', () => showWorkspace('workflows'));
+workspaceReturn.addEventListener('click', previousConversation);
 document.querySelector('#settings-button').addEventListener('click', () => {
   navProfile.open = false;
   showSettings();
@@ -1579,6 +1720,7 @@ document.querySelector('#scenarios-button').addEventListener('click', () => {
 navToggle.addEventListener('click', () => setNavCollapsed(navToggle.getAttribute('aria-expanded') === 'true'));
 navHome.addEventListener('click', () => {
   openingDiscussion++;
+  closeWorkspace();
   if (work) closeWork();
   else prompt.focus();
 });
@@ -1597,8 +1739,9 @@ narrowNavigation.addEventListener('change', event => {
 markDiscussion();
 loadWorkspaces().catch(error => report(error.message));
 loadDiscussions();
-const discussion = new URL(location.href).searchParams.get('discussion');
-if (discussion) openDiscussion(discussion).catch(error => report(error.message));
+const loadLocation = () => syncWorkspaceLocation().catch(error => report(error.message));
+window.addEventListener('popstate', loadLocation);
+if (location.search) loadLocation();
 
 let discussionTimer;
 function refreshHistory() {

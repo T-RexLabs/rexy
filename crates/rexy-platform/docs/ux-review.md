@@ -1,0 +1,98 @@
+# Browser review for Rexy Platform
+
+## Start matched previews
+
+Run the following from the repository root. Use a different temporary state directory and build target for each checkout. For a comparison, run the baseline from its Git revision in a separate checkout and use the same seed. Use the URL printed by the server.
+
+```sh
+rexy_ux_state=$(mktemp -d)
+rexy_ux_target=$(mktemp -d)
+CARGO_TARGET_DIR="$rexy_ux_target" cargo run --locked -p rexy-platform --bin rexy-platform -- \
+  --state "$rexy_ux_state" serve --offline --port 0 --seed 42
+```
+
+Record the baseline commit and candidate commit or diff, the fixture seed, viewport, theme, and any intentionally different starting state. Keep user data and real credentials out of review captures. Rebuild and reload after HTML, CSS, or JavaScript changes because Axum embeds the frontend files.
+
+## Review the investigation journey
+
+Use the built-in Browser. Compare the same states at the same viewport and color scheme. Start at desktop width and check a narrow width when the change affects layout. For shared style changes, check a second color scheme.
+
+| Task | Expected result |
+| --- | --- |
+| Type “What’s causing all the errors in production?” and clear the input | The suggestion disappears and stays gone. The composer keeps focus. Previewing creates no history entry. |
+| Start the investigation | Conversation appears in the current workspace. When the work takes time, the view shows what is happening. The completed investigation has its own findings, status, and timeline. |
+| Open Sources using the keyboard | Focus enters the search field. Filter the list and open a result or an inline citation. The result names its connector and service. Escape closes the dialog and returns focus to the originating control. In a populated search field, the browser may clear the search on the first press. |
+| Send a follow-up, then reopen the original finding | A plain reply stays in the conversation. The original investigation remains reachable from its output link after another reply or output. |
+| Open Settings from the profile and close it with Escape | Focus returns to the profile control, which is still visible after its menu closes. |
+
+Before approving a UI change, retain matching captures of the changed states. Record the keyboard steps, visible result, and a counterexample when the change fixes a regression. Label checks as passed, failed, or unverified. A missing Browser run stays unverified. Build, HTTP, and Bend results cover their own behavior.
+
+Run `bash crates/rexy-platform/scripts/check-web.sh` for the same JavaScript syntax check used in CI. It uses Node.js and requires no npm packages.
+
+### First review
+
+Compared `335d172` with the UI foundation candidate in separate offline instances. Both used seed 42 and a 1280 × 720 dark Browser capture.
+
+- The baseline left focus on the page after closing Settings from Profile. The candidate returned focus to Profile.
+- The candidate cleared the investigation preview without adding a history entry. A completed run showed Sources in the output header.
+- Searching for Loki reduced the source list from ten records to two. An inline Prometheus citation selected the Gateway error-rate record. Closing Sources returned focus to the header action or the citation that opened it.
+- The follow-up produced a conversation reply. Reopening the original output showed its findings and Sources action.
+
+The viewport override left the desktop layout in place. See the fixed-width follow-up below for narrow layout evidence.
+
+## Review workspace management
+
+Use the same offline seed in Personal and Checkout Engineering. Start at a desktop width.
+
+| Task | Expected result |
+| --- | --- |
+| Open Connections from the sidebar | The sidebar stays available. The page names the active workspace and the GitHub identity. Reading a repository's failed checks opens the result beside the grant. |
+| Open a workflow draft from its conversation | The workspace page shows its branching paths. Selecting a step shows its inputs and destinations. Back to conversation restores focus to the workflow artifact when it opened the builder. |
+| Change the branch, open Connections, then return | The branch edit is still in the draft and the page shows that it is unsaved. |
+| Test a draft and open an older run | Run history shows the selected revision, the path it took, and its result. The run graph shows that revision's steps. Arrow keys move between Builder and Run history. |
+| Reload the workflow page | The builder reopens the same workflow. The user can return to the discussion if it is in the page URL. |
+
+### Workspace management review
+
+Compared the previous UI and the workspace-page candidate in separate offline instances with seed 42. Desktop captures used the dark theme at 1280 × 720. The previous Connections dialog hid the sidebar from the accessibility tree. The previous builder drew separate line stubs beside the condition targets. The candidate kept the sidebar available and displayed connected, labelled paths.
+
+The built-in Browser showed a GitHub installation and a failed Checkout API test in Checkout Engineering, and delegated GitHub access with its own repository in Personal. An unsaved branch edit survived navigation to Connections. The two draft tests followed different branches and both remained available in Run history. Keyboard checks covered the selected step, the tab switch, the saved failure result, and focus on the originating artifact after returning to the discussion. Reload opened the same workflow.
+
+Automatic approval review prevented the Browser actions for pausing repository access and publishing a workflow. The existing Rust integration tests exercise grant changes, published revisions, and runs pinned to earlier revisions against local fixtures.
+
+### Fixed-width and source volume follow-up
+
+The built-in Browser showed the app in a read-only loopback preview. It reported 560 and 1060 CSS pixels in light mode. The preview used the same compiled app and seed 42, with framing enabled only on the preview response.
+
+- At 560 CSS pixels, the sidebar initially collapsed and the Connections panels stacked. The workflow editor placed its step controls below the graph. Keyboard selection scrolled the graph to an offscreen step and opened its controls.
+- At 560 CSS pixels, the investigation kept the conversation, selected report, timeline, and composer reachable. Sources stacked the list above the detail. Searching for Loki returned two records. Selecting Search showed its Loki record. Clicking the backdrop closed the dialog and returned focus to Sources.
+- At 1060 CSS pixels, the Connections page showed repository access and the failed-check result area side by side.
+- A separate fixture used the production Sources dialog and module with 247 synthetic records. Next page moved from records 1–24 to 25–48. The Gateway filter returned 120 records and reset to the first page. Connector sorting put Loki first. Opening citation 247 selected that record on the last page. Escape restored focus to the opening control.
+
+### Workspace layout refinement
+
+The first builder layout showed a horizontal scrollbar with the four-step workflow at a 1122-pixel desktop width. Connections placed repository access on the page and the result in a separate card. The revised builder puts its graph, step controls, and workflow settings in one frame. Run history and Connections use the same adjacent result layout. The workspace selector is at the top of the sidebar. The conversation header shows the workspace and a New discussion action.
+
+- At 1060 CSS pixels in light mode, all four workflow steps fit beside their controls without horizontal scrolling. At 560 CSS pixels, the controls stacked below the graph. Keyboard selection scrolled an offscreen step into view.
+- In the desktop dark preview, an unsaved branch edit survived opening Connections and returning. The Run history tab opened by keyboard. Selecting the failed check showed its result beside the timeline and retained focus. Connections showed the result beside the repository grant.
+- In the investigation, Escape closed Sources and returned focus to its opener. New discussion focused the composer and left the existing investigation in Recent discussions.
+
+## Open the component showcase
+
+Serve only the static web directory on loopback from the repository root.
+
+```sh
+python3 -m http.server 8790 --bind 127.0.0.1 --directory crates/rexy-platform/web
+```
+
+Open `http://127.0.0.1:8790/review/`. The page uses the product CSS and UI module. The dialog can be tested without a running provider or saved workspace.
+
+## Evaluate changes to the skill
+
+Compare the skill on two revisions with the same model, prompt, fixture seed, and product starting revision. Keep each attempt isolated. Use these tasks as fixed inputs and record the model, revisions, and captured result.
+
+- “Make the evidence easier to find in a completed investigation. Keep inline citations usable.”
+- “Fix keyboard focus after closing Sources and Settings.”
+- “Review the investigation journey at a narrow desktop width. Report the evidence without changing files.”
+
+Run a trial with the skill invoked and a trial with only repository discovery. Check whether the agent found the guidance, used the shared primitives when appropriate, respected the requested scope, and completed the observable Browser task. Compare the before and after states by human review. Add checks for recurring failures with predictable outcomes.

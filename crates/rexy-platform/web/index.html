@@ -12,7 +12,11 @@
   <aside class="platform-nav" aria-label="Rexy navigation">
     <div class="platform-nav-heading">
       <span class="nav-brand"><span class="brand-mark" aria-hidden="true"></span><span class="nav-copy">Rexy</span></span>
-      <button type="button" class="quiet nav-toggle" id="nav-toggle" aria-expanded="true" aria-controls="nav-content" aria-label="Collapse sidebar">‹</button>
+      <button type="button" class="quiet nav-toggle" id="nav-toggle" aria-expanded="true" aria-controls="workspace-switch nav-content" aria-label="Collapse sidebar">‹</button>
+    </div>
+    <div class="workspace-switch" id="workspace-switch">
+      <label class="workspace-label" for="workspace-select">Workspace</label>
+      <select id="workspace-select" aria-label="Workspace"></select>
     </div>
     <nav class="nav-sections" aria-label="Sections">
       <button type="button" class="nav-entry nav-home" id="nav-home" aria-label="Home" title="Home">
@@ -32,8 +36,6 @@
       </button>
     </nav>
     <div class="platform-nav-content" id="nav-content">
-      <label class="workspace-label" for="workspace-select">Workspace</label>
-      <select id="workspace-select" aria-label="Workspace"></select>
       <h2 class="discussion-heading" id="discussion-heading">Recent discussions</h2>
       <div class="nav-scroll" aria-labelledby="discussion-heading">
         <ul class="discussion-list" id="discussion-list"></ul>
@@ -49,10 +51,8 @@
     </details>
   </aside>
   <header class="topbar">
-    <button type="button" class="work-brand" id="close-work" aria-label="Return to Rexy start page" hidden>
-      <span class="brand-mark" aria-hidden="true"></span>
-      Rexy
-    </button>
+    <span class="work-workspace" data-workspace-name></span>
+    <button type="button" class="quiet new-discussion" id="close-work" hidden>New discussion</button>
   </header>
 
   <main class="workspace">
@@ -79,6 +79,21 @@
       <section id="job-preview" aria-label="Latest result" hidden></section>
       <section id="work-panel" aria-labelledby="work-title" hidden></section>
       <span id="work-announcement" class="visually-hidden" role="status"></span>
+    </section>
+
+    <section id="workspace-page" class="workspace-page" aria-labelledby="workspace-title" hidden>
+      <header class="workspace-page-heading">
+        <div class="row-actions workspace-page-context">
+          <div class="row-actions workspace-crumbs">
+            <span data-workspace-name></span>
+            <button type="button" id="workspace-workflows" class="quiet" hidden><span aria-hidden="true">/</span> All workflows</button>
+          </div>
+          <button type="button" id="workspace-return" class="quiet" hidden>Back to conversation</button>
+        </div>
+        <h1 id="workspace-title" tabindex="-1"></h1>
+      </header>
+      <p id="workspace-status" class="status workspace-status" role="status"></p>
+      <div id="workspace-content"></div>
     </section>
 
     <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">

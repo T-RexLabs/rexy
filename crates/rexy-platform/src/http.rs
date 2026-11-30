@@ -99,6 +99,10 @@ pub fn router(app: Shared) -> Router {
             asset("text/javascript", include_bytes!("../web/app.js")),
         )
         .route(
+            "/ui.js",
+            asset("text/javascript", include_bytes!("../web/ui.js")),
+        )
+        .route(
             "/source-explorer.js",
             asset(
                 "text/javascript",
@@ -253,6 +257,7 @@ async fn local_host(State(app): State<Shared>, request: Request, next: Next) -> 
             | "/operator/login"
             | "/sign-in.js"
             | "/app.js"
+            | "/ui.js"
             | "/source-explorer.js"
             | "/workflow-builder.js"
             | "/style.css"

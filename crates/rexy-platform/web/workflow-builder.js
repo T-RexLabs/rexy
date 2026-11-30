@@ -7,95 +7,177 @@ const labels = {
 };
 
 const triggers = { manual: 'Manual', webhook: 'Signed webhook' };
-const statusLabel = status => status === 'waiting' ? 'waiting for approval' : status.replaceAll('_', ' ');
+const runStatuses = {
+  queued: 'Queued', running: 'Running', waiting: 'Waiting for approval',
+  completed: 'Complete', failed: 'Failed', needs_review: 'Needs review',
+};
+const statusLabel = status => runStatuses[status] || status.replaceAll('_', ' ');
 const activeRun = status => ['queued', 'running', 'waiting'].includes(status);
 
 function edges(step) {
   if (step.action.type === 'when_checks_fail') {
     return [[step.action.on_failure, 'Failures found'], [step.action.on_clear, 'No failures']];
   }
-  return step.next ? [[step.next, step.id]] : [];
+  return step.next ? [[step.next, 'Next']] : [];
 }
 
-export function workflowBuilder({ api, element, button, drawer, content, showDrawer, report, checkResult, workspacePath }) {
-  let active;
+export function workflowBuilder({ api, element, button, statusBadge, content, report, checkResult, workspacePath, setTitle, openWorkflow }) {
+  const unsaved = new Map();
 
   function visible(state) {
-    return drawer.open && active === state && state.root.isConnected;
+    return state.root.isConnected;
   }
 
   async function list() {
-    showDrawer('Workflows');
-    const host = element('div', undefined, 'workflow-list');
-    content.append(host);
-    try {
-      const entries = await api('/workflows');
-      if (!host.isConnected || !drawer.open) return;
-      if (!entries.length) host.append(element('p', 'Ask Rexy to draft a workflow from Home.', 'meta'));
-      for (const workflow of entries) {
-        const item = button(workflow.definition.title, () => open(workflow.id), 'workflow-list-item');
-        item.append(element('span', workflow.published_revision ? 'Published v' + workflow.published_revision : 'Draft', 'meta'));
-        host.append(item);
-      }
-    } catch (error) {
-      if (host.isConnected && drawer.open) report(error.message);
+    const loading = content.firstElementChild;
+    const entries = await api('/workflows');
+    if (!loading.isConnected) return;
+    if (!entries.length) {
+      const empty = element('section', undefined, 'workspace-empty');
+      empty.append(
+        element('h2', 'No workflows yet'),
+        element('p', 'Start from Home and ask Rexy to draft a workflow.', 'meta'),
+      );
+      content.replaceChildren(empty);
+      return;
     }
+    const host = element('ul', undefined, 'workflow-list');
+    for (const workflow of entries) {
+      const row = element('li');
+      const item = button(workflow.definition.title, () => openWorkflow(workflow.id), 'workflow-list-item');
+      const version = 'Draft v' + workflow.draft_revision;
+      item.append(element('span', version + ' · ' + triggers[workflow.definition.trigger], 'meta'));
+      if (workflow.published_revision) item.append(statusBadge('Published v' + workflow.published_revision, 'completed'));
+      row.append(item);
+      host.append(row);
+    }
+    content.replaceChildren(host);
   }
 
   async function open(id) {
-    showDrawer('Workflow builder');
-    drawer.classList.add('workflow-drawer');
+    const target = '/workflows/' + encodeURIComponent(id);
     const root = element('div', undefined, 'workflow-builder');
-    content.append(root);
-    const state = { root, shared: Boolean(workspacePath), followLatest: true };
-    active = state;
-    try {
-      const [workflow, connection, runs] = await Promise.all([
-        api('/workflows/' + id), api('/connections'), api('/workflows/' + id + '/runs'),
-      ]);
-      if (!visible(state)) return;
-      Object.assign(state, {
-        workflow, draft: structuredClone(workflow.definition), selected: workflow.definition.steps[0].id,
-        repositories: connection.resources.filter(resource => resource.active), runs,
-      });
-      if (runs[0]) {
-        state.run = await api('/workflow-runs/' + runs[0].id);
-        applyReceipt(state, state.run);
-      }
-      if (!visible(state)) return;
-      render(state);
-      poll(state);
-    } catch (error) {
-      if (visible(state)) report(error.message);
+    root.append(...content.childNodes);
+    content.replaceChildren(root);
+    const [workflow, connection, runs] = await Promise.all([
+      api(target), api('/connections'), api(target + '/runs'),
+    ]);
+    if (!root.isConnected) return;
+    const saved = unsaved.get(workflow.id);
+    const current = saved?.revision === workflow.draft_revision ? saved : undefined;
+    if (saved && !current) {
+      unsaved.delete(workflow.id);
+      report('The saved draft changed elsewhere. The latest version is open.');
     }
+    const state = {
+      root, shared: Boolean(workspacePath), followLatest: true, panel: 'builder',
+      workflow, draft: structuredClone(current?.draft || workflow.definition),
+      selected: current?.selected || workflow.definition.steps[0].id, dirty: Boolean(current),
+      repositories: connection.resources.filter(resource => resource.active), runs,
+    };
+    if (runs[0]) {
+      state.run = await api('/workflow-runs/' + runs[0].id);
+      applyReceipt(state, state.run);
+    }
+    if (!visible(state)) return;
+    render(state);
+    poll(state);
   }
 
   function graph(state, definition = state.draft, readOnly = false) {
-    const canvas = element('div', undefined, 'workflow-graph');
-    canvas.setAttribute('aria-label', 'Workflow graph');
+    const viewport = element('div', undefined, 'workflow-graph');
+    viewport.setAttribute('role', 'region');
+    viewport.setAttribute('aria-label', 'Workflow graph');
+    viewport.tabIndex = 0;
+    const map = element('div', undefined, 'workflow-map');
     const columns = [];
     const levels = new Map();
-    const incoming = new Map();
-    for (const step of definition.steps) {
+    const nodes = new Map();
+    const numbers = new Map(definition.steps.map((step, index) => [step.id, index + 1]));
+    const visited = new Set(readOnly ? state.run.steps.map(step => step.id) : []);
+    for (const [index, step] of definition.steps.entries()) {
       const level = levels.get(step.id) || 0;
-      columns[level] ??= element('div', undefined, 'workflow-column');
-      const node = readOnly ? element('div', labels[step.action.type], 'workflow-node') : button(labels[step.action.type], () => {
-        state.selected = step.id;
-        render(state);
-        state.root.querySelector('[aria-pressed="true"]')?.focus();
-      }, 'workflow-node');
-      if (!readOnly) node.setAttribute('aria-pressed', String(state.selected === step.id));
-      else if (state.run.steps.some(entry => entry.id === step.id)) node.classList.add('workflow-visited');
-      if (incoming.has(step.id)) node.prepend(element('span', incoming.get(step.id).join(' · '), 'workflow-edge'));
-      node.append(element('span', step.action.repository || step.action.heading || step.id, 'meta'));
-      columns[level].append(node);
-      for (const [target, route] of edges(step)) {
-        levels.set(target, Math.max(levels.get(target) || 0, level + 1));
-        incoming.set(target, [...incoming.get(target) || [], route]);
+      columns[level] ??= element('ol', undefined, 'workflow-column');
+      const row = element('li');
+      const node = readOnly ? element('div', undefined, 'workflow-node') : button('', () => selectStep(state, step.id), 'workflow-node');
+      const title = element('span', undefined, 'workflow-node-title');
+      title.append(element('span', String(index + 1), 'workflow-node-number'), element('span', labels[step.action.type]));
+      node.append(title);
+      if (readOnly && visited.has(step.id)) node.classList.add('workflow-visited');
+      if (!readOnly) {
+        node.setAttribute('aria-pressed', String(state.selected === step.id));
+        node.dataset.step = step.id;
       }
+      const detail = step.action.repository || step.action.heading;
+      if (detail) node.append(element('span', detail, 'workflow-node-detail'));
+      for (const [target, label] of edges(step)) {
+        levels.set(target, Math.max(levels.get(target) || 0, level + 1));
+        if (numbers.has(target)) {
+          const style = label === 'Next' ? 'visually-hidden' : 'workflow-edge';
+          node.append(element('span', label + ' → ' + numbers.get(target), style));
+        }
+      }
+      nodes.set(step.id, row);
+      row.append(node);
+      columns[level].append(row);
     }
-    canvas.append(...columns.filter(Boolean));
-    return canvas;
+    const wires = element('div', undefined, 'workflow-wires');
+    wires.setAttribute('aria-hidden', 'true');
+    const longRoutes = definition.steps.flatMap(step => edges(step)
+      .filter(([id]) => levels.get(id) > (levels.get(step.id) || 0) + 1)
+      .map(([id]) => step.id + ':' + id));
+    if (longRoutes.length) map.style.paddingTop = 28 + longRoutes.length * 9 + 'px';
+    map.append(wires, ...columns.filter(Boolean));
+    viewport.append(map);
+    function draw() {
+      if (!map.isConnected || !map.offsetWidth) return;
+      const lines = [];
+      for (const step of definition.steps) {
+        const start = nodes.get(step.id);
+        const routes = edges(step);
+        for (const [index, [id]] of routes.entries()) {
+          const end = nodes.get(id);
+          if (!end) continue;
+          const x1 = start.offsetLeft + start.offsetWidth;
+          const y1 = start.offsetTop + start.offsetHeight * (index + 1) / (routes.length + 1);
+          const x2 = end.offsetLeft;
+          const y2 = end.offsetTop + end.offsetHeight / 2;
+          const bend = x1 + Math.min(18 + index * 12, (x2 - x1) / 2);
+          lines.push(wire(x1, y1, bend - x1, 1));
+          const lane = longRoutes.indexOf(step.id + ':' + id);
+          if (lane >= 0) {
+            const top = 16 + lane * 9;
+            const approach = x2 - 12;
+            lines.push(wire(bend, top, 1, y1 - top), wire(bend, top, approach - bend, 1),
+              wire(approach, top, 1, y2 - top), wire(approach, y2, x2 - approach, 1, true));
+          } else {
+            lines.push(wire(bend, Math.min(y1, y2), 1, Math.abs(y2 - y1)),
+              wire(bend, y2, x2 - bend, 1, true));
+          }
+        }
+      }
+      wires.replaceChildren(...lines);
+    }
+    // The coordinates depend on rendered step labels, including their final font metrics.
+    requestAnimationFrame(draw);
+    document.fonts.ready.then(draw);
+    return viewport;
+  }
+
+  function wire(left, top, width, height, arrow = false) {
+    const line = element('span', undefined, arrow ? 'workflow-wire-end' : '');
+    Object.assign(line.style, { left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px' });
+    return line;
+  }
+
+  function selectStep(state, id) {
+    state.selected = id;
+    if (state.dirty) markDirty(state);
+    const editor = state.root.querySelector('.workflow-editor');
+    for (const node of editor.querySelectorAll('[data-step]')) {
+      node.setAttribute('aria-pressed', String(node.dataset.step === id));
+    }
+    editor.querySelector('.workflow-inspector').replaceWith(inspector(state));
   }
 
   function field(label, control) {
@@ -104,13 +186,24 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
     return wrapper;
   }
 
+  function markDirty(state) {
+    state.dirty = true;
+    unsaved.set(state.workflow.id, {
+      draft: state.draft, revision: state.workflow.draft_revision, selected: state.selected,
+    });
+    state.root.querySelector('.workflow-edit-state').textContent = 'Unsaved changes';
+  }
+
   function input(state, target, key, options) {
     const control = element(options ? 'select' : 'input');
     if (options) {
       const choices = [...options];
       if (target[key] && !choices.includes(target[key])) choices.unshift(target[key]);
       for (const value of choices) {
-        const option = element('option', key === 'trigger' ? triggers[value] : value || 'Select a repository');
+        const index = ['next', 'from', 'on_failure', 'on_clear'].includes(key)
+          ? state.draft.steps.findIndex(step => step.id === value) : -1;
+        const name = index >= 0 ? (index + 1) + '. ' + labels[state.draft.steps[index].action.type] : value;
+        const option = element('option', key === 'trigger' ? triggers[value] : name || 'Select a repository');
         option.value = value;
         control.append(option);
       }
@@ -118,13 +211,23 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
     control.value = target[key] || '';
     control.addEventListener(options ? 'change' : 'input', () => {
       target[key] = control.value || (['repository', 'branch', 'next'].includes(key) ? null : '');
-      state.dirty = true;
+      markDirty(state);
     });
+    if (['repository', 'heading', 'next', 'on_failure', 'on_clear'].includes(key)) {
+      // The map can refresh without replacing the active editor field.
+      control.addEventListener('change', () => {
+        const previous = state.root.querySelector('.workflow-graph');
+        const position = [previous.scrollLeft, previous.scrollTop];
+        const next = graph(state);
+        previous.replaceWith(next);
+        next.scrollTo(...position);
+      });
+    }
     return control;
   }
 
   function inspector(state) {
-    const panel = element('section', undefined, 'workflow-inspector');
+    const panel = element('section', undefined, 'workspace-pane workflow-inspector');
     const index = state.draft.steps.findIndex(step => step.id === state.selected);
     const step = state.draft.steps[index];
     const action = step.action;
@@ -178,18 +281,20 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
       { id: notification, action: { type: 'notify_shared_channel', from: summary.action.from }, next: summary.id },
     );
     state.selected = approval;
-    state.dirty = true;
+    markDirty(state);
     render(state);
-    state.root.querySelector('[aria-pressed="true"]')?.focus();
+    state.root.querySelector('[data-step][aria-pressed="true"]')?.focus();
   }
 
   async function save(state) {
     if (!state.dirty) return;
+    const draft = state.draft;
     state.workflow = await api('/workflows/' + state.workflow.id, {
-      method: 'PUT', body: { revision: state.workflow.draft_revision, definition: state.draft },
+      method: 'PUT', body: { revision: state.workflow.draft_revision, definition: draft },
     });
     state.draft = structuredClone(state.workflow.definition);
     state.dirty = false;
+    if (unsaved.get(state.workflow.id)?.draft === draft) unsaved.delete(state.workflow.id);
   }
 
   async function begin(state, mode) {
@@ -198,6 +303,7 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
     const revision = mode === 'test' ? state.workflow.draft_revision : state.workflow.published_revision;
     state.run = await api('/workflows/' + state.workflow.id + '/runs', { method: 'POST', body: { mode, revision } });
     state.followLatest = false;
+    state.panel = 'runs';
     applyReceipt(state, state.run);
     state.openResult = undefined;
     state.runGraphOpen = false;
@@ -256,7 +362,7 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
           const replacement = [...state.root.querySelectorAll('[data-write-action]')]
             .find(node => node.dataset.writeAction === control.dataset.writeAction);
           if (replacement) replacement.focus({ preventScroll: true });
-          else state.root.querySelector('[data-run-focus="run-picker"]')?.focus();
+          else state.root.querySelector('.workflow-tabs [aria-selected="true"]')?.focus();
         }
       }
     }
@@ -307,11 +413,16 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
 
   function renderRun(state) {
     const trace = state.root.querySelector('.workflow-run');
+    if (!trace) return;
     const focused = trace.contains(document.activeElement) ? document.activeElement.dataset.runFocus : undefined;
+    const previousGraph = trace.querySelector('.workflow-graph');
+    const graphPosition = previousGraph && [previousGraph.scrollLeft, previousGraph.scrollTop];
     trace.replaceChildren();
-    if (!state.run) return;
+    if (!state.run) {
+      trace.append(element('p', 'No runs yet. Test the draft to start the first run.', 'meta'));
+      return;
+    }
     const run = state.run;
-    trace.append(element('h3', 'Run timeline'), element('p', 'Version ' + run.revision + ' · ' + statusLabel(run.status), 'meta'));
     const picker = element('select');
     picker.disabled = state.busy;
     picker.dataset.runFocus = 'run-picker';
@@ -326,39 +437,59 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
     }
     picker.value = run.id;
     picker.addEventListener('change', () => selectRun(state, picker.value));
-    trace.append(field('Run', picker));
-    const snapshot = element('details', undefined, 'workflow-snapshot');
-    snapshot.open = Boolean(state.runGraphOpen);
-    snapshot.addEventListener('toggle', () => { state.runGraphOpen = snapshot.open; });
-    const graphLabel = element('summary', 'View the graph that ran');
+    const toolbar = element('header', undefined, 'workspace-surface-heading workflow-run-toolbar');
+    const graphLabel = button(state.runGraphOpen ? 'Hide run graph' : 'View run graph', () => {
+      state.runGraphOpen = !state.runGraphOpen;
+      renderRun(state);
+    });
     graphLabel.dataset.runFocus = 'run-graph';
-    snapshot.append(graphLabel, graph(state, run.definition, true));
-    trace.append(snapshot);
+    graphLabel.setAttribute('aria-expanded', String(Boolean(state.runGraphOpen)));
+    toolbar.append(field('Run', picker), graphLabel);
+    trace.append(toolbar);
+    if (state.runGraphOpen) {
+      const map = graph(state, run.definition, true);
+      map.dataset.runFocus = 'run-map';
+      trace.append(map);
+      if (graphPosition) map.scrollTo(...graphPosition);
+    }
+    const timeline = element('section', undefined, 'workspace-pane workflow-timeline');
+    const heading = element('div', undefined, 'workflow-run-heading');
+    heading.append(element('h3', 'Run timeline'), statusBadge(statusLabel(run.status), run.status === 'waiting' ? 'needs_confirmation' : run.status));
+    timeline.append(heading);
     const list = element('ol', undefined, 'work-events');
     for (const step of run.steps) {
       const node = run.definition.steps.find(item => item.id === step.id);
       const row = element('li', undefined, 'timeline-event');
-      row.append(element('span', step.heading || labels[node.action.type] + (step.branch ? ' → ' + step.branch : '')));
+      const stepName = step.heading || labels[node.action.type];
+      row.append(element('span', stepName));
+      if (step.branch) {
+        const route = edges(node).filter(([id]) => id === step.branch);
+        const next = run.definition.steps.findIndex(item => item.id === step.branch) + 1;
+        row.append(element('span', (route.length === 1 ? route[0][1] + ' · ' : '') + 'Continued to step ' + next, 'meta'));
+      }
       if (step.detail) row.append(element('span', step.detail, 'meta'));
       if (step.proof) row.append(element('code', step.proof, 'workflow-proof'));
       if (step.result) {
         const artifact = button('View result', async () => {
-        try {
-          const result = await api('/checks/failed/' + step.result);
-          if (!visible(state) || state.run.id !== run.id) return;
-          state.openResult = { id: step.id, data: result, heading: step.heading };
-          renderRun(state);
-        } catch (error) {
-          if (visible(state)) report(error.message);
-        }
+          try {
+            const result = await api('/checks/failed/' + step.result);
+            if (!visible(state) || state.run.id !== run.id) return;
+            state.openResult = { id: step.id, data: result, heading: step.heading };
+            renderRun(state);
+          } catch (error) {
+            if (visible(state)) report(error.message);
+          }
         }, 'source-link');
         artifact.dataset.runFocus = 'result-' + step.id;
+        artifact.setAttribute('aria-label', 'View result for ' + stepName);
+        artifact.setAttribute('aria-controls', 'workflow-check-results');
+        if (state.openResult?.id === step.id) artifact.setAttribute('aria-current', 'true');
         row.append(artifact);
       }
       list.append(row);
     }
-    trace.append(list);
-    if (run.detail) trace.append(element('p', run.detail, 'meta'));
+    timeline.append(list);
+    if (run.detail) timeline.append(element('p', run.detail, 'meta'));
     if (run.waiting_step && run.steps.some(step => step.id === run.waiting_step)) {
       const approval = writeButton(state, 'Approve and resume', async () => {
         try {
@@ -370,13 +501,22 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
         }
       }, 'primary');
       approval.dataset.runFocus = 'approve';
-      trace.append(approval);
+      timeline.append(approval);
     }
-    if (state.openResult && run.steps.some(step => step.id === state.openResult.id && step.result)) {
-      const output = checkResult(state.openResult.data);
-      if (state.openResult.heading) output.querySelector('h3').textContent = state.openResult.heading;
-      trace.append(output);
+    const columns = element('div', undefined, 'workspace-columns workflow-run-columns');
+    columns.append(timeline);
+    if (run.steps.some(step => step.result)) {
+      const result = element('section', undefined, 'workspace-pane workflow-result');
+      result.id = 'workflow-check-results';
+      result.append(element('h3', 'Check results'));
+      if (state.openResult && run.steps.some(step => step.id === state.openResult.id && step.result)) {
+        result.append(checkResult(state.openResult.data, state.openResult.heading));
+      } else {
+        result.append(element('p', 'Choose View result on a step.', 'meta'));
+      }
+      columns.append(result);
     }
+    trace.append(columns);
     if (focused) {
       const replacement = [...trace.querySelectorAll('[data-run-focus]')]
         .find(node => node.dataset.runFocus === focused);
@@ -385,15 +525,16 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
     }
   }
 
-  function render(state) {
-    const head = element('header', undefined, 'workflow-toolbar');
-    const name = element('div');
-    const version = 'Draft v' + state.workflow.draft_revision + (state.workflow.published_revision ? ' · Published v' + state.workflow.published_revision : '');
-    name.append(
-      field('Workflow name', input(state, state.draft, 'title')),
-      field('Trigger', input(state, state.draft, 'trigger', Object.keys(triggers))),
-      element('p', version, 'meta'),
-    );
+  function versionBadges(state) {
+    const badges = element('div', undefined, 'row-actions');
+    badges.append(statusBadge('Draft v' + state.workflow.draft_revision, 'received'));
+    if (state.workflow.published_revision) {
+      badges.append(statusBadge('Published v' + state.workflow.published_revision, 'completed'));
+    }
+    return badges;
+  }
+
+  function draftActions(state) {
     const actions = element('div', undefined, 'row-actions');
     actions.append(
       writeButton(state, 'Save draft', () => save(state)),
@@ -405,18 +546,96 @@ export function workflowBuilder({ api, element, button, drawer, content, showDra
         });
       }, 'primary'),
     );
-    if (state.workflow.published_trigger === 'manual') actions.append(writeButton(state, 'Run published', () => begin(state, 'published')));
-    head.append(name, actions);
-    const editor = element('div', undefined, 'workflow-editor');
-    editor.append(graph(state), inspector(state));
-    state.root.replaceChildren(head);
+    return actions;
+  }
+
+  function draftEditor(state) {
+    const editor = element('section', undefined, 'workspace-surface workspace-columns workflow-editor');
+    const canvas = element('div', undefined, 'workflow-canvas');
+    const heading = element('header', undefined, 'workspace-surface-heading');
+    const edited = element('p', state.dirty ? 'Unsaved changes' : '', 'meta workflow-edit-state');
+    edited.setAttribute('role', 'status');
+    heading.append(element('h2', 'Workflow graph'), edited);
+    canvas.append(heading, graph(state));
+    const controls = element('div', undefined, 'workflow-controls');
+    const settings = element('section', undefined, 'workspace-pane workflow-properties');
+    settings.append(
+      element('h3', 'Workflow settings'),
+      field('Workflow name', input(state, state.draft, 'title')),
+      field('Trigger', input(state, state.draft, 'trigger', Object.keys(triggers))),
+    );
+    controls.append(inspector(state), settings);
+    editor.append(canvas, controls);
+    return editor;
+  }
+
+  function runHistory(state) {
+    const panel = element('section', undefined, 'workflow-history');
+    if (state.workflow.published_trigger === 'manual') {
+      const actions = element('div', undefined, 'row-actions workflow-history-actions');
+      actions.append(writeButton(state, 'Run published', () => begin(state, 'published'), 'primary'));
+      panel.append(actions);
+    }
+    panel.append(element('div', undefined, 'workspace-surface workflow-run'));
+    return panel;
+  }
+
+  function workflowNavigation(state) {
+    const tabs = element('div', undefined, 'workflow-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'Workflow views');
+    function choose(id) {
+      if (state.panel !== id) {
+        state.panel = id;
+        render(state);
+      }
+      state.root.querySelector('.workflow-tabs [aria-selected="true"]').focus({ preventScroll: true });
+    }
+    const views = [['builder', 'Builder'], ['runs', 'Run history']];
+    for (const [id, title] of views) {
+      const tab = button(title, () => choose(id), 'quiet');
+      tab.id = 'workflow-tab-' + id;
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', String(state.panel === id));
+      tab.setAttribute('aria-controls', 'workflow-panel-' + id);
+      tab.tabIndex = state.panel === id ? 0 : -1;
+      tabs.append(tab);
+    }
+    tabs.addEventListener('keydown', event => {
+      const [first, last] = views.map(([id]) => id);
+      const other = state.panel === first ? last : first;
+      const targets = { ArrowLeft: other, ArrowRight: other, Home: first, End: last };
+      if (!Object.hasOwn(targets, event.key)) return;
+      event.preventDefault();
+      choose(targets[event.key]);
+    });
+    const nav = element('div', undefined, 'workflow-nav');
+    const controls = element('div', undefined, 'row-actions workflow-nav-controls');
+    controls.append(versionBadges(state));
+    if (state.panel === 'builder') controls.append(draftActions(state));
+    nav.append(tabs, controls);
+    return nav;
+  }
+
+  function render(state) {
+    setTitle(state.workflow.definition.title);
+    state.root.replaceChildren(workflowNavigation(state));
     if (state.workflow.published_trigger === 'webhook') {
       const endpoint = element('div', undefined, 'workflow-endpoint');
       endpoint.append(element('span', 'Published webhook', 'meta'), element('code', location.origin + workspacePath + '/hooks/workflow/' + state.workflow.id));
       state.root.append(endpoint);
     }
-    state.root.append(editor, element('section', undefined, 'workflow-run'));
-    renderRun(state);
+    const panel = state.panel === 'builder' ? draftEditor(state) : runHistory(state);
+    panel.id = 'workflow-panel-' + state.panel;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', 'workflow-tab-' + state.panel);
+    state.root.append(panel);
+    // Keep both tab targets present while rendering only the active view.
+    const inactive = element('div');
+    inactive.id = 'workflow-panel-' + (state.panel === 'builder' ? 'runs' : 'builder');
+    inactive.hidden = true;
+    state.root.append(inactive);
+    if (state.panel === 'runs') renderRun(state);
   }
 
   return { list, open };

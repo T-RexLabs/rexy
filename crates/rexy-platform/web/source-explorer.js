@@ -1,3 +1,5 @@
+import { element as node, modal } from './ui.js';
+
 const connectors = {
   prometheus: 'Prometheus', grafana: 'Grafana', loki: 'Loki', sentry: 'Sentry', slack: 'Slack',
 };
@@ -7,13 +9,6 @@ const sourceNames = {
 };
 const pageSize = 24;
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
-
-function node(tag, text, className) {
-  const item = document.createElement(tag);
-  item.textContent = text;
-  if (className) item.className = className;
-  return item;
-}
 
 function decode(value) {
   try { return decodeURIComponent(value); } catch { return value; }
@@ -62,8 +57,7 @@ export function createSourceExplorer(dialog) {
   let records = [];
   let selected;
   let page = 0;
-  let opener;
-  let startedOutside = false;
+  const openModal = modal(dialog, { dismissOnBackdrop: true });
 
   function select(record) {
     selected = record?.id;
@@ -137,30 +131,9 @@ export function createSourceExplorer(dialog) {
     select.replaceChildren(new Option(all, ''), ...values.map(value => new Option(title(value), value)));
   }
 
-  function onBackdrop(event) {
-    if (event.target !== dialog) return false;
-    const bounds = dialog.getBoundingClientRect();
-    return event.clientX < bounds.left || event.clientX >= bounds.right
-      || event.clientY < bounds.top || event.clientY >= bounds.bottom;
-  }
-
-  dialog.addEventListener('pointerdown', event => { startedOutside = event.button === 0 && onBackdrop(event); });
-  dialog.addEventListener('click', event => {
-    if (startedOutside && onBackdrop(event)) dialog.close();
-    startedOutside = false;
-  });
-
-  dialog.addEventListener('close', () => {
-    const target = opener;
-    opener = undefined;
-    startedOutside = false;
-    target?.()?.focus({ preventScroll: true });
-  });
-
   return function open(sources, { filter = '', citation, restoreFocus } = {}) {
     records = sources;
     selected = citation;
-    opener = restoreFocus;
     options(service, 'service', 'All services');
     options(connector, 'connector', 'All connectors');
     service.value = filter;
@@ -168,8 +141,7 @@ export function createSourceExplorer(dialog) {
     sort.value = 'captured';
     page = citation === undefined ? 0 : Math.floor(citation / pageSize);
     render();
-    if (!dialog.open) dialog.showModal();
+    openModal({ focus: search, restoreFocus });
     if (citation !== undefined) list.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
-    search.focus({ preventScroll: true });
   };
 }

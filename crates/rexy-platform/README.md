@@ -4,6 +4,8 @@ Rexy routes chat drafts and connected events to a preview, a bounded action, a r
 
 See [platform capability composition](../../docs/platform-composition.md) for the connection interfaces and the workflow design.
 
+For browser UI changes, see the [platform UX guide](docs/ux.md) and [browser review procedure](docs/ux-review.md).
+
 ## Start locally
 
 Run this from the repository root.
@@ -66,7 +68,7 @@ The platform records card opens, dismissals, corrections, and submits without st
 
 ## GitHub connections
 
-Open **Connections** to inspect the GitHub identity and its repository grants. The local fixtures let you try **Read failed checks** with a delegated user in Personal and an installation in Checkout Engineering. You can also ask for failed checks from Home and select a repository from the card.
+Open **Connections** to inspect the workspace's GitHub identity and its repository grants. The local fixtures let you try **View failed checks** with a delegated user in Personal and an installation in Checkout Engineering. You can also ask for failed checks from Home and select a repository from the card.
 
 For a host-provisioned connection, create `github-connection.json` in the workspace state directory. Set `token_env` to the name of the process environment variable that holds the token. Set `repositories` to an object whose keys are `owner/repository` names and whose values are their numeric GitHub IDs. Personal also needs `user_id`, the numeric ID of the delegated GitHub user. The shared workspace expects a GitHub App installation access token. Both need repository Actions read access. Provide or rotate the tokens in the host environment before starting the service.
 
@@ -76,9 +78,9 @@ Pausing a repository blocks new reads and closes saved results from the old gran
 
 ## Workflows
 
-Ask Rexy to “Draft a workflow to summarize failed checks on branch main.” After Rexy proposes the workflow, select **Open workflow builder** in the conversation output. The graph and the step inspector edit the same definition. Use **Test draft** to run the current draft. Use **Publish** to make an immutable revision available through **Run published**.
+Ask Rexy to “Draft a workflow to summarize failed checks on branch main.” After Rexy proposes the workflow, select **Open workflow builder** in the conversation output. Select a step to edit it. Use **Test draft** to save and test the current draft, or **Publish** to make an immutable revision available.
 
-The run picker opens previous runs and their exact graph versions. The timeline shows the branch taken and links to the saved check results, subject to current access. Each run resumes from its saved step. A draft edit cannot change the graph or grant revision pinned to a running workflow.
+Open **Run history** to run a published manual workflow, inspect previous runs, and open the exact graph version a run used. The timeline shows the branch taken and links to the saved check results, subject to current access. Each run resumes from its saved step. A draft edit cannot change the graph or grant revision pinned to a running workflow.
 
 In Checkout Engineering, set the trigger to **Signed webhook**. To add a notification, select a summary node and use **Add approval and notification**. Enable the workspace's **Mock channel** in Settings before publishing. **Test draft** simulates approval and delivery. A published run waits for **Approve and resume** before sending its failed-check count to the mock channel. A change to either pinned grant invalidates the run.
 

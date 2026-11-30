@@ -1,0 +1,32 @@
+# Rexy Platform UX
+
+## Investigation journey
+
+| Surface | What belongs here |
+| --- | --- |
+| Home | One composer, nearby connected suggestions, and stable workspace navigation. A suggestion can help the user start work. A discussion appears after the harness starts. |
+| Conversation | The user's request, progress, short replies, and links to outputs. Follow-ups stay with the conversation. |
+| Investigation | The selected output with its title, status, findings, and timeline. Keep the report available as the conversation continues. Put the full Sources action in the output header and service-specific sources beside their signals. |
+| Sources | A dialog that preserves the current report behind it. Search and filters refine the list. A citation opens the matching record. Escape and the close button return focus to the originating control. |
+
+The journey is desktop-first. Keep the composer and selected output reachable at narrower widths. On an investigation in progress, show the current step and keep earlier output available. When evidence is unavailable, state that plainly and show a next action only if one is available. Use the same names for an action and its outcome wherever the user returns to it.
+
+## Workspace management
+
+Workflows and Connections are workspace destinations. Keep the sidebar available, show the active workspace in the page header, and preserve a return to the conversation when the user opened a page from it. Use dialogs for focused tasks such as exploring sources.
+
+The workflow builder shows the draft graph and the controls for the selected step. Draw lines from the definition and label each branch so the route also makes sense with a keyboard or screen reader. Show draft and published revisions together. Run history shows the selected run, the branches it took, its result, and the graph version it used.
+
+Connections shows the connector identity, repository grants, and current access state. Keep a repository's read action next to its grant. Show the result in the same workspace page.
+
+## Visual foundations
+
+Use [the stylesheet](../web/style.css) for the T‑Rex Labs palette. Its semantic color variables define backgrounds, surfaces, text, emphasis, borders, and status. Use DM Sans for controls and running text, and Instrument Serif for display headings. Keep the chart art on the start surface. Use text with status colors and keep primary actions clear. Check both color schemes when changing shared colors or components.
+
+The [UI module](../web/ui.js) owns common button and status markup and modal focus. The source explorer owns search, filtering, and record selection. The app owns page composition and workspace navigation. The server owns access, action authority, and verified results.
+
+The [local component showcase](ux-review.md#open-the-component-showcase) renders the shared primitives with synthetic content. Use the running app to review the full journey. The showcase is a reference for components and their states.
+
+## Changes to the standard
+
+When proposing a different pattern, record the user task, what the existing pattern makes difficult, and the smallest useful change. Review the result with before-and-after evidence. Add an accepted example here only after the review settles a reusable decision. Keep unsettled choices in the review, where the maintainer can decide them.

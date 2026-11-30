@@ -363,6 +363,11 @@ fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> 
         .call()?
         .into_string()?;
     assert!(page.contains("Operator key"));
+    for workspace in ["", "/w/checkout"] {
+        let module = ureq::get(&format!("{origin}{workspace}/ui.js")).call()?;
+        assert_eq!(module.header("Content-Type"), Some("text/javascript"));
+        assert!(module.into_string()?.contains("export function modal("));
+    }
     assert_eq!(
         server.request("GET", "/connections", &[], &Value::Null)?.0,
         401

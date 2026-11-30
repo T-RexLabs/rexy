@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rexy UI examples</title>
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="./review.css">
+  <script type="module" src="./review.js"></script>
+</head>
+<body class="sign-in review-page">
+  <main class="review-panel">
+    <h1>Rexy UI examples</h1>
+    <section aria-labelledby="review-output">
+      <header class="work-heading">
+        <div class="output-heading">
+          <h2 id="review-output">Production investigation</h2>
+          <p class="meta">Synthetic fixture</p>
+        </div>
+        <div class="row-actions" id="review-actions"></div>
+      </header>
+      <section class="work-card work-findings">
+        <header class="findings-heading"><h3>Findings</h3></header>
+        <p>Gateway errors coincide with upstream timeouts.</p>
+      </section>
+    </section>
+    <section aria-labelledby="review-status">
+      <h2 id="review-status">Run status</h2>
+      <div class="row-actions" id="review-statuses"></div>
+    </section>
+  </main>
+  <dialog class="source-explorer review-dialog" id="review-dialog" aria-labelledby="review-source-title">
+    <header class="explorer-header">
+      <h2 id="review-source-title">Sources</h2>
+      <form method="dialog"><button class="quiet explorer-close" aria-label="Close sources">×</button></form>
+    </header>
+    <section class="source-detail">
+      <h3>Error rate</h3>
+      <p class="meta">Prometheus · Gateway</p>
+      <p class="reference">mock://prometheus/production/gateway/error-rate</p>
+    </section>
+  </dialog>
+</body>
+</html>

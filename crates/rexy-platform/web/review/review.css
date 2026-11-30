@@ -1,0 +1,15 @@
+.review-page::before { display: none; }
+.review-panel {
+  display: grid;
+  gap: 28px;
+  max-width: 55rem;
+  margin-inline: auto;
+  padding: 32px 20px;
+}
+.review-panel > section { display: grid; gap: 16px; }
+.review-panel .work-findings { padding-block-start: 8px; }
+.review-dialog {
+  width: min(32rem, calc(100vw - 32px));
+  height: auto;
+}
+.review-dialog[open] { grid-template-rows: auto auto; }
