@@ -1,3 +1,5 @@
+import { icon, searchField, sectionMark } from './ui.js';
+
 const labels = {
   read_failed_checks: 'Read failed checks',
   when_checks_fail: 'Check for failures',
@@ -21,7 +23,7 @@ function edges(step) {
   return step.next ? [[step.next, 'Next']] : [];
 }
 
-export function workflowBuilder({ api, element, button, statusBadge, content, report, checkResult, workspacePath, setTitle, openWorkflow }) {
+export function workflowBuilder({ api, element, button, statusBadge, content, report, checkResult, workspacePath, setTitle, openWorkflow, askRexy }) {
   const unsaved = new Map();
 
   function visible(state) {
@@ -33,25 +35,45 @@ export function workflowBuilder({ api, element, button, statusBadge, content, re
     const entries = await api('/workflows');
     if (!loading.isConnected) return;
     if (!entries.length) {
-      const empty = element('section', undefined, 'workspace-empty');
+      const empty = element('section', undefined, 'workspace-empty workflow-empty');
+      const title = element('div', undefined, 'marked-heading');
+      title.append(sectionMark('workflows'), element('h2', 'No workflows yet'));
       empty.append(
-        element('h2', 'No workflows yet'),
-        element('p', 'Start from Home and ask Rexy to draft a workflow.', 'meta'),
+        title, element('p', 'Ask Rexy to draft a reusable workflow for this workspace.', 'meta'),
+        button('Ask Rexy', askRexy, 'primary'),
       );
       content.replaceChildren(empty);
       return;
     }
-    const host = element('ul', undefined, 'workflow-list');
-    for (const workflow of entries) {
-      const row = element('li');
-      const item = button(workflow.definition.title, () => openWorkflow(workflow.id), 'workflow-list-item');
-      const version = 'Draft v' + workflow.draft_revision;
-      item.append(element('span', version + ' · ' + triggers[workflow.definition.trigger], 'meta'));
-      if (workflow.published_revision) item.append(statusBadge('Published v' + workflow.published_revision, 'completed'));
-      row.append(item);
-      host.append(row);
+    const root = element('section', undefined, 'workspace-surface workflow-catalog');
+    const header = element('header', undefined, 'workspace-surface-heading workflow-catalog-heading');
+    const search = searchField('Search workflows');
+    const count = element('p', undefined, 'meta');
+    count.setAttribute('role', 'status');
+    header.append(count, search);
+    const host = element('ul', undefined, 'workflow-list section-links');
+    host.setAttribute('aria-label', 'Saved workflows');
+    function renderList() {
+      const query = search.value.trim().toLocaleLowerCase();
+      const workflows = entries.filter(workflow => workflow.definition.title.toLocaleLowerCase().includes(query));
+      count.textContent = workflows.length ? workflows.length + (workflows.length === 1 ? ' workflow' : ' workflows') : 'No matching workflows.';
+      host.replaceChildren(...workflows.map(workflow => {
+        const row = element('li');
+        const item = button('', () => openWorkflow(workflow.id), 'workflow-list-item');
+        const name = element('span', undefined, 'workflow-list-name');
+        name.append(element('strong', workflow.definition.title),
+          element('span', 'Draft v' + workflow.draft_revision + ' · ' + triggers[workflow.definition.trigger], 'meta'));
+        item.append(sectionMark('workflows'), name);
+        if (workflow.published_revision) item.append(statusBadge('Published v' + workflow.published_revision, 'completed'));
+        item.append(icon('chevron-right'));
+        row.append(item);
+        return row;
+      }));
     }
-    content.replaceChildren(host);
+    search.addEventListener('input', renderList);
+    root.append(header, host);
+    renderList();
+    content.replaceChildren(root);
   }
 
   async function open(id) {
@@ -454,7 +476,9 @@ export function workflowBuilder({ api, element, button, statusBadge, content, re
     }
     const timeline = element('section', undefined, 'workspace-pane workflow-timeline');
     const heading = element('div', undefined, 'workflow-run-heading');
-    heading.append(element('h3', 'Run timeline'), statusBadge(statusLabel(run.status), run.status === 'waiting' ? 'needs_confirmation' : run.status));
+    const timelineTitle = element('div', undefined, 'marked-heading');
+    timelineTitle.append(sectionMark('activity'), element('h3', 'Run timeline'));
+    heading.append(timelineTitle, statusBadge(statusLabel(run.status), run.status === 'waiting' ? 'needs_confirmation' : run.status));
     timeline.append(heading);
     const list = element('ol', undefined, 'work-events');
     for (const step of run.steps) {
@@ -479,7 +503,8 @@ export function workflowBuilder({ api, element, button, statusBadge, content, re
           } catch (error) {
             if (visible(state)) report(error.message);
           }
-        }, 'source-link');
+        }, 'secondary run-result-action');
+        artifact.prepend(icon('records'));
         artifact.dataset.runFocus = 'result-' + step.id;
         artifact.setAttribute('aria-label', 'View result for ' + stepName);
         artifact.setAttribute('aria-controls', 'workflow-check-results');
@@ -508,7 +533,9 @@ export function workflowBuilder({ api, element, button, statusBadge, content, re
     if (run.steps.some(step => step.result)) {
       const result = element('section', undefined, 'workspace-pane workflow-result');
       result.id = 'workflow-check-results';
-      result.append(element('h3', 'Check results'));
+      const identity = element('div', undefined, 'marked-heading');
+      identity.append(sectionMark('records'), element('h3', 'Check results'));
+      result.append(identity);
       if (state.openResult && run.steps.some(step => step.id === state.openResult.id && step.result)) {
         result.append(checkResult(state.openResult.data, state.openResult.heading));
       } else {

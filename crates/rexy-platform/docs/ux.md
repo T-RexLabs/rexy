@@ -17,7 +17,7 @@ Home opens in Personal. The switcher at the top of the sidebar names the active 
 
 The shared workspace overview shows activity that needs attention or is in progress, recent discussions, saved workflows, and connection access. Each row opens the relevant page or receipt. Ask Rexy opens the composer within that workspace. Workflow run history stays with the workflow.
 
-Activity and Settings are pages within the current context. Activity keeps the list, selected receipt, and available actions in view. The profile opens Settings. Keep the sidebar available and preserve a return to the conversation when the user opened a page from it. Use dialogs for focused tasks such as exploring sources.
+Activity and Settings are pages within the current context. Activity keeps the status filters, list, selected receipt, and available actions in view. The profile opens Settings. Appearance shows theme previews and describes its browser-wide scope. Keep the sidebar available and preserve a return to the conversation when the user opened a page from it. Use dialogs for focused tasks such as exploring sources.
 
 The workflow builder shows the draft graph and the controls for the selected step. Draw lines from the definition and label each branch so the route also makes sense with a keyboard or screen reader. Show draft and published revisions together. Run history shows the selected run, the branches it took, its result, and the graph version it used.
 
@@ -27,7 +27,7 @@ Connections shows the connector identity, repository grants, and current access 
 
 Use [the stylesheet](../web/style.css) for the Day and Night palettes. Day uses parchment and petrol ink. Night uses deep blue-green and ivory. Teal marks selection and active work, and brass marks primary actions and section rules. Appearance defaults to System and the browser remembers the user's choice across workspaces. Use DM Sans for controls and running text, and Instrument Serif for display headings.
 
-Place the illustrated chart desk on Home and use smaller marks on the workspace directory and overview. Give reports and source records clear reading surfaces. Keep progress labels bound to the current stage. The compass moves during work and stays still when the screen shows a completed run or the system requests reduced motion. Check both color schemes when changing shared colors or components.
+Place the illustrated chart desk on Home and sign-in. Use smaller marks at workspace and suggestion headings. Give activity receipts, workflow results, and source records clear reading surfaces. Keep progress labels bound to the current stage. The compass moves during work and stays still when the screen shows a completed run or the system requests reduced motion. Check both color schemes when changing shared colors or components.
 
 The [UI module](../web/ui.js) owns common button and status markup and modal focus. The source explorer owns search, filtering, and record selection. The app owns page composition and workspace navigation. The server owns access, action authority, and verified results.
 

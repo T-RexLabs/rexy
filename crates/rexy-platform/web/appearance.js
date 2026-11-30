@@ -13,7 +13,7 @@
   }
 
   document.addEventListener('change', event => {
-    if (!event.target.matches('select[data-appearance-choice]')) return;
+    if (!event.target.matches('input[type="radio"][data-appearance-choice]') || !event.target.checked) return;
     const value = event.target.value;
     apply(value);
     try {
@@ -26,7 +26,8 @@
   window.addEventListener('storage', event => {
     if (event.key !== key && event.key !== null) return;
     apply(event.newValue);
-    const control = document.querySelector('[data-appearance-choice]');
-    if (control) control.value = root.dataset.appearance || 'system';
+    for (const control of document.querySelectorAll('[data-appearance-choice]')) {
+      control.checked = control.value === (root.dataset.appearance || 'system');
+    }
   });
 })();

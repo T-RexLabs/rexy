@@ -12,6 +12,14 @@ export function button(text, action, className = 'secondary') {
   return node;
 }
 
+export function searchField(label) {
+  const search = element('input');
+  search.type = 'search';
+  search.setAttribute('aria-label', label);
+  search.placeholder = label;
+  return search;
+}
+
 export function icon(name) {
   const namespace = 'http://www.w3.org/2000/svg';
   const image = document.createElementNS(namespace, 'svg');
@@ -21,6 +29,13 @@ export function icon(name) {
   use.setAttribute('href', '#icon-' + name);
   image.append(use);
   return image;
+}
+
+export function sectionMark(name) {
+  const mark = element('span', undefined, 'section-mark');
+  mark.setAttribute('aria-hidden', 'true');
+  mark.append(icon(name));
+  return mark;
 }
 
 export function statusBadge(label, state) {

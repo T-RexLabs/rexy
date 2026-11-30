@@ -1,6 +1,6 @@
 import { createSourceExplorer, sourceRecords } from './source-explorer.js';
 import { workflowBuilder } from './workflow-builder.js';
-import { button, element, icon, statusBadge } from './ui.js';
+import { button, element, icon, sectionMark, statusBadge } from './ui.js';
 import { activityPage, needsAttention, settingsPage, workspaceIndex, workspaceOverview } from './workspace-pages.js';
 
 const prompt = document.querySelector('#prompt');
@@ -59,6 +59,7 @@ const connectionsNav = document.querySelector('#connections-button');
 const workflowsNav = document.querySelector('#workflows-button');
 const workspacePage = document.querySelector('#workspace-page');
 const workspaceTitle = document.querySelector('#workspace-title');
+const workspacePageIcon = document.querySelector('#workspace-page-icon');
 const workspaceStatus = document.querySelector('#workspace-status');
 const workspaceContent = document.querySelector('#workspace-content');
 const workspaceReturn = document.querySelector('#workspace-return');
@@ -332,8 +333,12 @@ function renderCard() {
     const type = card.card.type;
     const panel = element('article', undefined, type === lastType ? 'context-card' : 'context-card enter');
     lastType = type;
-    if (type === 'meeting') panel.setAttribute('aria-label', 'Booking options');
-    else if (type !== 'investigation') panel.append(element('h2', names[card.capability]));
+    const marks = { meeting: 'calendar', presentations: 'slides', failed_checks: 'workflows' };
+    if (type !== 'investigation') {
+      const sender = type === 'presentations' && card.card.sender;
+      const heading = type === 'meeting' ? 'Meeting options' : names[card.capability];
+      panel.append(suggestionHeading(marks[type], heading, sender && 'Shared by ' + sender.name));
+    }
     if (type === 'meeting') renderMeeting(panel, card.card);
     if (type === 'presentations') renderPresentations(panel, card.card);
     if (type === 'investigation') renderInvestigation(panel, card.card);
@@ -362,6 +367,15 @@ function renderCard() {
     [...context.querySelectorAll('[data-focus]'), ...jobPreview.querySelectorAll('[data-focus]')]
       .find(node => node.dataset.focus === previousFocus)?.focus({ preventScroll: true });
   }
+}
+
+function suggestionHeading(mark, title, caption) {
+  const header = element('header', undefined, 'preview-heading suggestion-heading');
+  const identity = element('div', undefined, 'marked-heading');
+  identity.append(sectionMark(mark), element('h2', title));
+  header.append(identity);
+  if (caption) header.append(element('p', caption, 'meta'));
+  return header;
 }
 
 function choices(label) {
@@ -585,14 +599,14 @@ function renderMeeting(panel, meeting) {
 }
 
 function renderPresentations(panel, result) {
-  if (result.sender) panel.append(element('p', 'Shared by ' + result.sender.name, 'meta'));
   if (!result.documents.length) panel.append(element('p', 'No matching presentations.', 'meta'));
-  const list = element('ul', undefined, 'list');
+  const list = element('ul', undefined, 'list suggestion-documents');
   for (const document of result.documents) {
     const item = element('li');
-    item.append(element('h3', document.title));
+    const text = element('div');
     const activity = document.last_opened ? 'Opened ' + document.last_opened : 'Updated ' + document.last_modified;
-    item.append(element('p', document.source + ' · ' + activity, 'meta'));
+    text.append(element('h3', document.title), element('p', document.source + ' · ' + activity, 'meta'));
+    item.append(icon('records'), text);
     list.append(item);
   }
   panel.append(list);
@@ -617,13 +631,11 @@ function signalHeading(source) {
 function renderInvestigation(panel, result) {
   panel.classList.add('investigation-preview');
   if (!result.scope) {
-    panel.append(element('h2', 'Investigate errors'), element('p', 'Specify the environment to see current signals.', 'meta'));
+    panel.append(suggestionHeading('activity', 'Investigate errors'), element('p', 'Specify the environment to see current signals.', 'meta'));
     return;
   }
   const { team, environment } = result.scope;
-  const header = element('header', undefined, 'preview-heading');
-  header.append(element('h2', displayName(environment) + ' signals'), element('p', team, 'meta'));
-  panel.append(header);
+  panel.append(suggestionHeading('activity', displayName(environment) + ' signals', team));
 
   const list = element('ul', undefined, 'preview-signals');
   for (const source of result.sources) {
@@ -1417,9 +1429,14 @@ function renderWorkspace(view, id) {
   startPage.hidden = true;
   workspacePage.hidden = false;
   workspacePage.dataset.view = view;
-  const titles = { connections: 'Connections', workflows: id ? 'Workflow builder' : 'Workflows',
-    activity: 'Activity', settings: 'Settings', workspaces: 'Workspaces', overview: workspaceName || 'Workspace' };
-  workspaceTitle.textContent = titles[view];
+  const headings = {
+    connections: ['Connections', 'connections'], workflows: [id ? 'Workflow builder' : 'Workflows', 'workflows'],
+    activity: ['Activity', 'activity'], settings: ['Settings', 'settings'], workspaces: ['Workspaces', 'workspaces'],
+    overview: [workspaceName || 'Workspace', 'harbor'],
+  };
+  const [title, mark] = headings[view];
+  workspaceTitle.textContent = title;
+  workspacePageIcon.setAttribute('href', '#icon-' + mark);
   workspaceWorkflows.hidden = view !== 'workflows' || !id;
   workspaceAsk.hidden = view !== 'overview';
   workspaceReturn.hidden = !new URL(location.href).searchParams.has('discussion');
@@ -1566,25 +1583,29 @@ function connectionCaption(connection) {
 function renderConnections(connection, focusedRepository) {
   const card = element('article', undefined, 'workspace-surface connection-card');
   const head = element('header', undefined, 'workspace-surface-heading');
+  const identity = element('div', undefined, 'marked-heading');
   const title = element('div');
   title.append(element('h2', 'GitHub'), element('p', connectionCaption(connection), 'meta'));
+  identity.append(sectionMark('connections'), title);
   const badges = element('div', undefined, 'row-actions');
   if (connection.fixture) badges.append(statusBadge('Local fixture', 'received'));
   badges.append(statusBadge(
     connection.available ? 'Connected' : 'Unavailable',
     connection.available ? 'completed' : 'needs_review',
   ));
-  head.append(title, badges);
+  head.append(identity, badges);
   card.append(head);
   const access = element('section', undefined, 'workspace-pane connection-access');
   access.append(element('h3', 'Repository grants'), element('p', 'Permission · Read failed checks', 'meta'));
   const result = element('section', undefined, 'workspace-pane connection-test');
+  const resultHeading = element('header', undefined, 'marked-heading connection-result-heading');
   const resultTitle = element('h3', 'Access test');
+  resultHeading.append(icon('records'), resultTitle);
   const resultStatus = element('p', undefined, 'status');
   resultStatus.setAttribute('role', 'status');
   const resultBody = element('div');
   resultBody.setAttribute('aria-live', 'polite');
-  result.append(resultTitle, resultStatus, resultBody);
+  result.append(resultHeading, resultStatus, resultBody);
   function resetResult() {
     result.hidden = true;
     resultStatus.textContent = '';
@@ -1735,6 +1756,7 @@ const workflows = workflowBuilder({
   report: reportWorkspace,
   setTitle: title => { workspaceTitle.textContent = title; },
   openWorkflow: id => showWorkspace('workflows', id),
+  askRexy: showComposer,
 });
 
 async function showSettings() {

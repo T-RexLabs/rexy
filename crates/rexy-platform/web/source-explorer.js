@@ -69,12 +69,16 @@ export function createSourceExplorer(dialog) {
       detail.append(node('p', 'No sources match your filters.', 'meta'));
       return;
     }
-    detail.append(
-      node('h3', record.name),
-      node('p', [record.connector, title(record.service)].filter(Boolean).join(' · '), 'meta'),
-      node('p', record.summary, 'source-summary'),
-      node('code', record.reference, 'reference'),
-    );
+    const fields = node('dl', undefined, 'source-facts');
+    for (const [label, value] of [['Connector', record.connector], ['Service', title(record.service)]]) {
+      if (!value) continue;
+      const field = node('div');
+      field.append(node('dt', label), node('dd', value));
+      fields.append(field);
+    }
+    const reference = node('div', undefined, 'source-reference');
+    reference.append(node('h4', 'Reference'), node('code', record.reference, 'reference'));
+    detail.append(node('h3', record.name), fields, node('p', record.summary, 'source-summary'), reference);
     if (record.href) {
       const link = node('a', 'Open source ↗', 'source-link');
       link.href = record.href;
@@ -117,6 +121,11 @@ export function createSourceExplorer(dialog) {
   }
 
   search.addEventListener('input', resetPage);
+  search.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    dialog.close();
+  });
   for (const filter of [service, connector, sort]) filter.addEventListener('change', resetPage);
   prev.addEventListener('click', () => move(-1, prev));
   next.addEventListener('click', () => move(1, next));

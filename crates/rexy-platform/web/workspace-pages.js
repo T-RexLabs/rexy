@@ -1,17 +1,9 @@
-import { button, element, icon, statusBadge } from './ui.js';
+import { button, element, icon, searchField, sectionMark, statusBadge } from './ui.js';
 
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 export function needsAttention(job) {
   return ['needs_confirmation', 'needs_review', 'failed'].includes(job.status);
-}
-
-function searchField(label, placeholder) {
-  const search = element('input');
-  search.type = 'search';
-  search.setAttribute('aria-label', label);
-  search.placeholder = placeholder;
-  return search;
 }
 
 function heading(title) {
@@ -23,7 +15,7 @@ function heading(title) {
 export function workspaceIndex({ entries, current, workflowDraft }) {
   const root = element('section', undefined, 'workspace-surface directory');
   const header = heading(workflowDraft ? 'Choose a workspace for this draft' : 'Shared workspaces');
-  const search = searchField('Search workspaces', 'Search workspaces');
+  const search = searchField('Search workspaces');
   const list = element('ul', undefined, 'section-links');
   const empty = element('p', undefined, 'workspace-pane meta');
   const sorted = entries.slice().sort((a, b) => a.name.localeCompare(b.name));
@@ -35,11 +27,9 @@ export function workspaceIndex({ entries, current, workflowDraft }) {
       const row = element('li');
       const link = element('a', undefined, 'directory-row');
       link.href = entry.path + (workflowDraft ? '?view=home' : '');
-      const mark = element('span', undefined, 'harbor-mark');
-      mark.append(icon('harbor'));
       const name = element('span', entry.name, 'directory-name');
       if (entry.path === current) name.append(element('span', 'Current workspace', 'meta'));
-      link.append(mark, name);
+      link.append(sectionMark('harbor'), name);
       if (workflowDraft) {
         link.addEventListener('click', event => {
           if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -159,19 +149,26 @@ export function workspaceOverview({ openActivity, openWorkflow, openConnections,
 export function activityPage({ titleOf, statusLabel, isPending, renderDetails, report }) {
   const root = element('section', undefined, 'workspace-surface activity-page');
   const tools = element('header', undefined, 'workspace-surface-heading activity-tools');
-  const search = searchField('Search activity', 'Search activity');
-  const filter = element('select');
-  filter.setAttribute('aria-label', 'Filter activity');
+  const search = searchField('Search activity');
+  const filter = element('fieldset', undefined, 'activity-filters');
+  filter.append(element('legend', 'Filter activity', 'visually-hidden'));
   const filters = {
     all: () => true,
     attention: needsAttention,
     running: isPending,
     finished: job => !isPending(job) && !needsAttention(job),
   };
-  for (const [value, label] of [['all', 'All statuses'], ['attention', 'Needs attention'], ['running', 'In progress'], ['finished', 'Finished']]) {
-    filter.append(new Option(label, value));
+  for (const [value, label] of [['all', 'All'], ['attention', 'Needs attention'], ['running', 'In progress'], ['finished', 'Finished']]) {
+    const option = element('label', undefined, 'activity-filter');
+    const control = element('input', undefined, 'visually-hidden');
+    control.type = 'radio';
+    control.name = 'activity-status';
+    control.value = value;
+    control.checked = value === 'all';
+    option.append(control, element('span', label));
+    filter.append(option);
   }
-  tools.append(search, filter);
+  tools.append(filter, search);
   const columns = element('div', undefined, 'workspace-columns activity-columns');
   const feed = element('section', undefined, 'activity-feed');
   feed.setAttribute('aria-label', 'Activity entries');
@@ -189,9 +186,18 @@ export function activityPage({ titleOf, statusLabel, isPending, renderDetails, r
   let selected;
   let detailSnapshot;
 
+  function entryMeta(job) {
+    const info = element('span', undefined, 'activity-entry-meta');
+    const time = element('time', shortDate.format(job.updated), 'meta');
+    time.dateTime = new Date(job.updated).toISOString();
+    info.append(statusBadge(statusLabel(job.status), job.status), time);
+    return info;
+  }
+
   function render({ resetScroll = false } = {}) {
     const query = search.value.trim().toLocaleLowerCase();
-    const rows = jobs.filter(job => filters[filter.value](job) && titleOf(job).toLocaleLowerCase().includes(query));
+    const matchesStatus = filters[filter.querySelector('input:checked').value];
+    const rows = jobs.filter(job => matchesStatus(job) && titleOf(job).toLocaleLowerCase().includes(query));
     const active = rows.find(job => job.key === selected) || rows[0];
     if (ready) selected = active?.key;
     const focused = root.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
@@ -205,11 +211,7 @@ export function activityPage({ titleOf, statusLabel, isPending, renderDetails, r
       }, 'activity-entry');
       pick.dataset.focus = 'activity-' + job.key;
       pick.setAttribute('aria-pressed', String(job.key === selected));
-      const info = element('span', undefined, 'activity-entry-meta');
-      const time = element('time', shortDate.format(job.updated), 'meta');
-      time.dateTime = new Date(job.updated).toISOString();
-      info.append(statusBadge(statusLabel(job.status), job.status), time);
-      pick.append(info);
+      pick.append(entryMeta(job));
       row.append(pick);
       return row;
     }));
@@ -221,7 +223,11 @@ export function activityPage({ titleOf, statusLabel, isPending, renderDetails, r
       detailSnapshot = snapshot;
       detail.replaceChildren();
       if (active) {
-        detail.append(element('h2', titleOf(active)));
+        const header = element('header', undefined, 'activity-receipt-heading');
+        const identity = element('div', undefined, 'marked-heading');
+        identity.append(sectionMark('records'), element('h2', titleOf(active)));
+        header.append(identity, entryMeta(active));
+        detail.append(header);
         renderDetails(detail, active);
       }
     }
@@ -239,7 +245,7 @@ export function activityPage({ titleOf, statusLabel, isPending, renderDetails, r
     root,
     select(key) {
       search.value = '';
-      filter.value = 'all';
+      filter.querySelector('input').checked = true;
       selected = key;
       detailSnapshot = undefined;
       list.scrollTop = 0;
@@ -263,6 +269,37 @@ function setting(label, control) {
   const row = element('label', undefined, 'setting-row');
   row.append(element('span', label), control);
   return row;
+}
+
+function appearanceSettings() {
+  const { section, rows } = settingsRows('Appearance');
+  const scope = document.documentElement.dataset.appearance || 'system';
+  const choices = element('fieldset', undefined, 'theme-options');
+  choices.append(element('legend', 'Color scheme', 'visually-hidden'));
+  for (const [value, label] of [['system', 'System'], ['day', 'Day'], ['night', 'Night']]) {
+    const option = element('label', undefined, 'theme-option');
+    const control = element('input', undefined, 'visually-hidden');
+    control.type = 'radio';
+    control.name = 'appearance';
+    control.value = value;
+    control.checked = value === scope;
+    control.dataset.appearanceChoice = '';
+    const body = element('span', undefined, 'theme-choice');
+    const preview = element('span', undefined, 'theme-preview');
+    preview.setAttribute('aria-hidden', 'true');
+    for (const palette of value === 'system' ? ['day', 'night'] : [value]) {
+      const sample = element('span', undefined, 'theme-sample');
+      sample.dataset.palette = palette;
+      preview.append(sample);
+    }
+    const caption = element('span', label, 'theme-label');
+    caption.append(icon('check'));
+    body.append(preview, caption);
+    option.append(control, body);
+    choices.append(option);
+  }
+  rows.append(choices, element('p', 'Applies across workspaces in this browser.', 'theme-scope meta'));
+  return section;
 }
 
 function automationSettings(api, policy) {
@@ -330,13 +367,7 @@ function automationSettings(api, policy) {
 
 export function settingsPage({ api, values, account, names, report, refresh }) {
   const root = element('div', undefined, 'settings-page');
-  const appearance = settingsRows('Appearance');
-  const theme = element('select');
-  theme.dataset.appearanceChoice = '';
-  theme.append(new Option('System', 'system'), new Option('Day', 'day'), new Option('Night', 'night'));
-  theme.value = document.documentElement.dataset.appearance || 'system';
-  appearance.rows.append(setting('Color scheme', theme));
-  root.append(appearance.section, automationSettings(api, values.policy));
+  root.append(appearanceSettings(), automationSettings(api, values.policy));
 
   if (values.preferences.length) {
     const { section, rows } = settingsRows('Card preferences');

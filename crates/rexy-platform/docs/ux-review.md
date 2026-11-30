@@ -116,6 +116,12 @@ Original wide editorial spot illustration for Rexy, a desktop assistant. A tiny 
 
 </details>
 
+### Platform-wide visual review
+
+- In the revised Browser preview, arrow keys selected Day in Appearance. Day survived reload and the workspace switch. Night applied from shared Settings. Activity filtered to one item that needed attention and showed a distinct empty state under In progress. The Activity list and receipt stacked at 560 CSS pixels.
+- The shared GitHub test read showed the fixture failure below its repository grant. Workflows search showed both matching and empty results. The saved workflow opened by keyboard, and an action in Run history opened its check result beside the timeline. In a fresh workspace, Ask Rexy from the empty Workflows view focused the shared composer.
+- Sources search for Loki returned two records. Before the fix, the first Escape cleared the search and left the dialog open. In the revised preview, one Escape closed Sources with the filter still typed and returned focus to the opener. The sign-in page rendered the chart-desk illustration and retained its labelled key field.
+
 ## Open the component showcase
 
 Serve only the static web directory on loopback from the repository root.
