@@ -740,6 +740,63 @@ fn conversation_keeps_findings_after_a_plain_reply_and_a_failed_refresh() -> Res
 }
 
 #[test]
+fn conversation_keeps_chat_checklists_and_report_revisions_distinct() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let request = json!({
+        "id":"output-conversation",
+        "request":"What’s causing all the errors in production?",
+        "scope":{"team":"Core Services","services":["gateway"],"environment":"production"},
+    });
+    let receipt = server.send("POST", "/investigate", &request, 202)?;
+    let id = job(&receipt)?;
+    let path = format!("/work/{id}");
+    server.wait(id, "completed")?;
+    let initial = server.get(&path)?;
+    let follow_up = |turn, text| -> Result<Value> {
+        server.send(
+            "POST",
+            &format!("{path}/messages"),
+            &json!({"id":turn,"text":text}),
+            202,
+        )?;
+        server.wait(id, "completed")?;
+        server.get(&path)
+    };
+
+    let plain = follow_up("advice", "What can we do to fix it?")?;
+    assert!(plain["messages"][0]["reply"]["output"].is_null());
+    assert!(plain["messages"][0]["reply"]["html"]
+        .as_str()
+        .is_some_and(|html| html.contains("upstream logs")));
+
+    let checklist = follow_up("steps", "Make that a remediation checklist.")?;
+    let reply = &checklist["messages"][1]["reply"];
+    assert_eq!(reply["output"], "checklist");
+    assert!(reply["html"]
+        .as_str()
+        .is_some_and(|html| html.contains("type=\"checkbox\"")));
+
+    let updated = follow_up("refresh", "Recheck Gateway and update the report.")?;
+    let revision = &updated["messages"][2]["reply"];
+    assert_eq!(revision["output"], "investigation_revision");
+    assert!(revision["at"].as_i64().is_some());
+    assert_eq!(revision["sources"][0]["service"], "gateway");
+    assert_eq!(updated["findings_html"], initial["findings_html"]);
+    assert_eq!(updated["findings_sources"], initial["findings_sources"]);
+
+    fixture.fault("read-production-gateway", "deny")?;
+    let failed = follow_up("failed-refresh", "Recheck Gateway and update the report.")?;
+    assert_eq!(failed["messages"][3]["reply"]["status"], "needs_review");
+    assert!(failed["messages"][3]["reply"]["output"].is_null());
+    assert_eq!(failed["messages"][2]["reply"], *revision);
+    assert_eq!(failed["findings_html"], initial["findings_html"]);
+    drop(server);
+    assert_eq!(fixture.start()?.get(&path)?, failed);
+    Ok(())
+}
+
+#[test]
 fn old_overwritten_findings_are_recovered_from_the_initial_run() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;

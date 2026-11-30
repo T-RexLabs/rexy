@@ -26,7 +26,7 @@ In a draft, `next Thursday` means the next Thursday after today. `Next week` sta
 
 With remote draft refinement enabled, Rexy sends the draft, local date and time zone, and relevant past occurrences as structured JSON to Decisions in one calendar request. Decisions selects among the calendar options Rexy supplies. The request asks for the date pattern, dates, and time. Rexy checks the full interval against calendar availability before you confirm.
 
-An investigation started from your draft opens a full-page work view. The composer moves below the request and scope. The **Run timeline** shows the saved steps. Select **Sources** or a citation to inspect the references. Use **Stop** while the run is active. After the initial report, the same input adds turns to **Conversation**. **Findings** keeps the original report and its sources. Follow-ups can use those findings or request another read within the original scope. Select **Rexy** to return to your draft.
+An investigation started from your draft opens a full-page work view. **Conversation** and its composer are on the left. The selected output is on the right. The investigation includes **Sources** and a **Run timeline**. Use **Stop** beside the active turn to stop work. After the initial report, try “What can we do to fix it?” for a reply, “Make that a remediation checklist” for a second output, or “Recheck and update the report” for a revision based on a fresh read. Open saved outputs from their conversation links or the **Outputs** picker. The revision selector also opens the original report. Select **Rexy** to return to your draft.
 
 For a background investigation, select **View investigation** in **Activity**. The work view includes the alert that triggered it.
 

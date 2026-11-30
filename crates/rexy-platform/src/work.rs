@@ -29,6 +29,7 @@ pub struct View {
 struct Note {
     id: String,
     sequence: Option<i64>,
+    after: Option<i64>,
     text: String,
     reply: Option<RenderedReply>,
 }
@@ -38,6 +39,10 @@ struct Reply {
     status: String,
     text: String,
     sources: Vec<Signal>,
+    #[serde(default)]
+    output: Option<OutputKind>,
+    #[serde(default)]
+    at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -45,6 +50,43 @@ struct RenderedReply {
     status: String,
     html: String,
     sources: Vec<Signal>,
+    output: Option<OutputKind>,
+    at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    Checklist,
+    InvestigationRevision,
+}
+
+pub fn requested_output(text: &str) -> Option<OutputKind> {
+    let words: Vec<_> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let has = |choices: &[&str]| words.iter().any(|word| choices.contains(&word.as_str()));
+    if has(&["not", "never", "don", "without"]) {
+        return None;
+    }
+    if words.first().is_some_and(|word| {
+        ["how", "why", "what", "is", "does", "explain", "describe"].contains(&word.as_str())
+    }) {
+        return None;
+    }
+    if has(&["checklist"])
+        && has(&[
+            "make", "create", "draft", "write", "turn", "convert", "prepare",
+        ])
+    {
+        return Some(OutputKind::Checklist);
+    }
+    if has(&["report", "investigation", "findings"]) && has(&["refresh", "update", "revise"]) {
+        return Some(OutputKind::InvestigationRevision);
+    }
+    None
 }
 
 struct SavedMessage {
@@ -207,17 +249,22 @@ fn render_messages(
                         String::new()
                     },
                     sources: Vec::new(),
+                    output: None,
+                    at: None,
                 }
             }))
         };
         notes.push(Note {
             sequence: sequences.get(&message.id).copied(),
+            after: message.after,
             id: message.id.clone(),
             text: message.text.clone(),
             reply: reply.map(|reply| RenderedReply {
                 status: reply.status,
                 html: render(&reply.text, &reply.sources),
                 sources: reply.sources,
+                output: reply.output,
+                at: reply.at,
             }),
         });
     }
@@ -246,6 +293,8 @@ fn replay_reply(store: &Store, key: &str, after: i64, through: i64) -> Result<Op
         status: "completed".to_owned(),
         text,
         sources: captured_sources(store, events),
+        output: None,
+        at: Some(event.at_ms),
     }))
 }
 
@@ -301,6 +350,10 @@ pub struct FollowUp {
 }
 
 impl FollowUp {
+    pub fn output(&self) -> Option<OutputKind> {
+        requested_output(&self.text)
+    }
+
     pub fn consumed_at(&self, events: &[Event]) -> Option<usize> {
         let id = format!("followup-{}", self.id);
         events.iter().position(|event| {
@@ -398,7 +451,12 @@ pub fn finish(
     let Some(entry) = active(db, key)? else {
         return Ok(false);
     };
-    let reply = serde_json::json!({"status":status,"text":text,"sources":sources});
+    let output = if status == "completed" && !text.trim().is_empty() {
+        entry.output()
+    } else {
+        None
+    };
+    let reply = serde_json::json!({"status":status,"text":text,"sources":sources,"output":output,"at":now()});
     db.execute(
         "INSERT INTO investigation_replies(job,id,reply) VALUES (?1,?2,?3)",
         params![key, entry.id, reply.to_string()],

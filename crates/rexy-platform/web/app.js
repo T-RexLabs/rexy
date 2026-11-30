@@ -519,7 +519,7 @@ function renderServiceSignals(panel, sources, records, heading = '', key = 'work
   panel.append(section);
 }
 
-function connectCitations(body, records, section = 'findings') {
+function connectCitations(body, records, section = 'findings', root = workPanel) {
   const citations = body.querySelectorAll('a[href^="#investigation-source-"]');
   for (const [index, link] of citations.entries()) {
     const id = Number(link.getAttribute('href').slice('#investigation-source-'.length));
@@ -529,7 +529,7 @@ function connectCitations(body, records, section = 'findings') {
     link.setAttribute('aria-haspopup', 'dialog');
     link.addEventListener('click', event => {
       event.preventDefault();
-      exploreSources(records, { citation: id, restoreFocus: () => focusTarget(focus, workPanel) });
+      exploreSources(records, { citation: id, restoreFocus: () => focusTarget(focus, root) });
     });
   }
 }
@@ -606,13 +606,15 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
   const saved = workDrafts.get(job.key);
   work = {
     key: job.key, job, homeDraft, original: preserve && !submitted ? prompt.value.trim() : saved?.original,
-    messageId: saved?.messageId || newIntent(),
+    messageId: saved?.messageId || newIntent(), output: saved?.output || 'investigation', version: saved?.version || 'initial',
   };
   if (!preserve || submitted) prompt.value = saved?.text || '';
   prompt.placeholder = 'Follow up…';
   document.body.classList.add('work-mode');
   for (const node of [welcome, context, examples, jobPreview]) node.hidden = true;
   for (const node of [home, workHistory, workPanel]) node.hidden = false;
+  workHistory.scrollTop = 0;
+  workPanel.scrollTop = 0;
   renderWork();
   sizePrompt();
   animateComposer(prior);
@@ -627,7 +629,7 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
 function saveWorkDraft() {
   work.controller?.abort();
   clearTimeout(work.timer);
-  workDrafts.set(work.key, { text: prompt.value, original: work.original, messageId: work.messageId });
+  workDrafts.set(work.key, { text: prompt.value, original: work.original, messageId: work.messageId, output: work.output, version: work.version });
 }
 
 function closeWork() {
@@ -685,51 +687,162 @@ async function loadWork(current) {
 function renderWork() {
   const { job, view } = work;
   const scope = job.plan.investigation;
-  const previousFocus = workPanel.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
-  const trigger = view?.trigger?.type === 'latency_alert' ? 'Latency alert · ' + view.trigger.service : '';
-  workHistory.replaceChildren(
-    element('h2', view?.request || job.plan.request || trigger || 'Read-only investigation'),
-    element('p', scope.team + ' · ' + displayName(scope.environment), 'meta'),
-  );
-  const services = element('ul', undefined, 'work-services');
-  services.setAttribute('aria-label', 'Services in scope');
-  for (const service of scope.services) services.append(element('li', displayName(service)));
-  workHistory.append(services);
   const messages = view?.messages.slice() || [];
   if (work.pending && !messages.some(message => message.id === work.pending.id)) messages.push(work.pending);
   const following = Boolean(messages.length && !messages.at(-1).reply);
-  if (messages.length && view?.findings_html) {
-    const navigation = element('nav', undefined, 'work-section-links');
-    navigation.setAttribute('aria-label', 'Investigation sections');
-    navigation.append(
-      button('Findings', () => jumpToWork('findings'), 'quiet'),
-      button('Conversation', () => jumpToWork('conversation'), 'quiet'),
-    );
-    workHistory.append(navigation);
-  }
-
-  const header = element('header', undefined, 'work-heading');
-  const title = element('h2', displayName(scope.environment) + ' investigation');
-  title.id = 'work-title';
-  const actions = element('div', undefined, 'row-actions');
-  const reportState = messages.length && view?.findings_html ? 'completed' : job.status;
-  const state = element('span', statusLabel(reportState), 'work-state');
-  state.dataset.state = reportState;
-  actions.append(state);
-  if (busyStates.includes(job.status) && job.status !== 'stopping' && job.status !== 'received') {
-    const stop = button(following ? 'Stop reply' : 'Stop', () => changeWork('stop'));
-    stop.dataset.focus = 'stop-work';
-    actions.append(stop);
-  }
-  header.append(title, actions);
-  const report = element('div', undefined, 'work-report');
-  const body = element('div', undefined, 'work-body');
-  report.append(header, body);
   const phase = workPhase(job, view, work.sending, following);
   const announcement = phase || statusLabel(job.status);
   if (workAnnouncement.textContent !== announcement) workAnnouncement.textContent = announcement;
-  workPanel.replaceChildren(report);
-  if (job.status === 'needs_confirmation') {
+  const trigger = view?.trigger?.type === 'latency_alert' ? 'Latency alert · ' + view.trigger.service : '';
+  const outputs = workOutputs(job, view, scope);
+  const output = outputs.find(item => item.id === work.output) || outputs[0];
+  const version = output.versions.find(item => item.id === work.version) || output.versions.at(-1);
+  renderConversation({ job, view, scope, trigger, messages, following, phase, outputs, output, version });
+  renderOutput({ job, scope, trigger, view, outputs, output, version });
+}
+
+function workOutputs(job, view, scope) {
+  const messages = view?.messages || [];
+  const steps = view?.steps || [];
+  const firstAfter = messages.find(message => message.after != null)?.after;
+  const initialSteps = steps.filter(step => firstAfter == null || step.sequence <= firstAfter);
+  const read = initialSteps.findLast(step => step.kind === 'sources_checked');
+  const initial = {
+    id: 'initial',
+    html: view?.findings_html,
+    sources: view?.findings_html ? view.findings_sources : read?.sources || job.sources,
+    state: view?.findings_html && (messages.length || work.pending) ? 'completed' : job.status,
+    steps: initialSteps,
+    at: initialSteps.at(-1)?.at,
+  };
+  const report = { id: 'investigation', title: displayName(scope.environment) + ' investigation', kind: 'Investigation', versions: [initial] };
+  const outputs = [report];
+  for (const [index, message] of messages.entries()) {
+    const reply = message.reply;
+    if (!reply?.output) continue;
+    const through = messages.slice(index + 1).find(next => next.after != null)?.after;
+    const version = {
+      id: 'turn-' + message.id, html: reply.html, sources: reply.sources, at: reply.at, state: reply.status,
+      steps: steps.filter(step => message.after != null && step.sequence > message.after && (through == null || step.sequence <= through)),
+    };
+    if (reply.output === 'investigation_revision') report.versions.push(version);
+    if (reply.output === 'checklist') {
+      outputs.push({ id: 'checklist-' + message.id, title: 'Remediation checklist', kind: 'Checklist', request: message.text, versions: [version] });
+    }
+  }
+  return outputs;
+}
+
+function selectOutput(output, version) {
+  work.output = output.id;
+  work.version = version.id;
+  renderWork();
+  const title = workPanel.querySelector('#work-title');
+  title?.focus({ preventScroll: true });
+}
+
+function outputLink(output, version, prefix, active) {
+  const revision = output.versions.indexOf(version) + 1;
+  const label = output.title + (revision > 1 ? ' · Revision ' + revision : '');
+  const link = button(label, () => selectOutput(output, version), 'output-link');
+  link.dataset.focus = prefix + '-' + version.id;
+  if (active) link.setAttribute('aria-current', 'true');
+  link.prepend(element('span', '›', 'output-link-arrow'));
+  link.firstChild.setAttribute('aria-hidden', 'true');
+  return link;
+}
+
+function renderConversation({ job, view, scope, trigger, messages, following, phase, outputs, output, version }) {
+  const focus = workHistory.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+  const top = workHistory.scrollTop;
+  const nearEnd = workHistory.scrollHeight - top - workHistory.clientHeight < 24;
+  const heading = element('header', undefined, 'conversation-heading');
+  heading.append(
+    element('h2', 'Conversation'),
+    element('p', scope.team + ' · ' + displayName(scope.environment), 'meta'),
+  );
+  const thread = element('ol', undefined, 'work-thread');
+  const request = view?.request || job.plan.request || trigger || 'Read-only investigation';
+  const original = outputs[0].versions[0];
+  const handoff = original.state === 'completed' && original.html
+    ? original.sources.find(source => source.fresh && !source.recovered)?.summary || 'I’ve saved the investigation.'
+    : original.state === 'needs_confirmation' ? 'Review the investigation before it starts.' : undefined;
+  thread.append(conversationTurn(request, trigger ? 'Signal' : 'You', answer => {
+    if (handoff) answer.append(resultText(handoff));
+    if (!messages.length && phase) answer.append(progressIndicator(phase));
+    if (original.html || busyStates.includes(job.status)) {
+      answer.append(outputLink(outputs[0], original, 'initial-output', output === outputs[0] && version === original));
+    }
+  }));
+
+  for (const message of messages) {
+    thread.append(conversationTurn(message.text, 'You', (answer, header) => {
+      const reply = message.reply;
+      if (!reply) {
+        answer.append(progressIndicator(phase || 'Waiting for reply'));
+        return;
+      }
+      if (reply.status !== 'completed') header.append(element('span', statusLabel(reply.status), 'meta'));
+      const published = reply.output === 'investigation_revision' ? outputs[0] : outputs.find(item => item.id === 'checklist-' + message.id);
+      const publishedVersion = published?.versions.find(item => item.id === 'turn-' + message.id);
+      if (publishedVersion) {
+        answer.append(
+          resultText(reply.output === 'checklist' ? 'I’ve prepared a remediation checklist.' : 'I’ve saved an updated investigation with fresh evidence.'),
+          outputLink(published, publishedVersion, 'turn-output', published === output && publishedVersion === version),
+        );
+        return;
+      }
+      const records = sourceRecords(reply.sources);
+      const key = 'reply-' + message.id;
+      if (records.length) header.append(sourceControl('Sources · ' + records.length, records, key + '-sources'));
+      if (reply.html) {
+        const body = resultText('', reply.html);
+        connectCitations(body, records, key, workHistory);
+        answer.append(body);
+      }
+    }));
+  }
+  workHistory.replaceChildren(heading, thread);
+  if (busyStates.includes(job.status) && job.status !== 'stopping' && job.status !== 'received') {
+    const stop = button(following ? 'Stop reply' : 'Stop investigation', () => changeWork('stop'), 'quiet');
+    stop.dataset.focus = 'stop-work';
+    const current = thread.lastElementChild;
+    current.append(stop);
+  }
+  workHistory.scrollTop = nearEnd ? workHistory.scrollHeight : top;
+  if (focus) focusTarget(focus, workHistory)?.focus({ preventScroll: true });
+}
+
+function conversationTurn(text, author, content) {
+  const exchange = element('li', undefined, 'work-exchange');
+  const question = element('div', undefined, 'work-question');
+  question.append(element('h3', author), resultText(text));
+  const answer = element('div', undefined, 'work-answer');
+  const header = element('header', undefined, 'work-answer-heading');
+  header.append(element('h3', 'Rexy'));
+  answer.append(header);
+  content(answer, header);
+  exchange.append(question, answer);
+  return exchange;
+}
+
+function renderOutput({ job, scope, trigger, view, outputs, output, version }) {
+  const key = output.id + ':' + version.id;
+  const layout = outputs.map(item => [item.id, item.versions.map(revision => revision.id)]);
+  const snapshot = JSON.stringify([key, version, layout, version.state === 'needs_confirmation' ? job.detail : '']);
+  if (snapshot === work.outputSnapshot) return;
+  const sameSelection = key === work.visibleOutput;
+  const scroll = sameSelection ? workPanel.scrollTop : 0;
+  const focus = workPanel.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+  const pickerOpen = sameSelection && workPanel.querySelector('.output-picker')?.open;
+  work.outputSnapshot = snapshot;
+  work.visibleOutput = key;
+  const report = element('div', undefined, 'work-report');
+  report.dataset.kind = output.kind;
+  report.append(outputHeader(scope, outputs, output, version, pickerOpen));
+  const body = element('div', undefined, 'work-body');
+  report.append(body);
+  if (version.state === 'needs_confirmation') {
     const review = element('section', undefined, 'work-card');
     review.append(element('h3', 'Review investigation'), element('p', job.detail, 'prose'));
     if (job.plan.effects.some(effect => effect.type === 'notify')) {
@@ -740,12 +853,79 @@ function renderWork() {
     review.append(start);
     body.append(review);
   } else {
-    renderWorkResult(body, job, view, messages.length ? '' : phase);
-    if (messages.length) renderConversation(body, messages, phase);
+    renderArtifact(body, job, output, version);
   }
-  renderWorkTrace(report, view, trigger, job.status === 'running');
-  if (previousFocus) focusTarget(previousFocus, workPanel)?.focus({ preventScroll: true });
+  if (output.kind === 'Investigation') {
+    renderWorkTrace(report, version.steps, version.id === 'initial' ? trigger : '', view?.trigger_at, job.status === 'running' && busyStates.includes(version.state));
+  }
+  workPanel.replaceChildren(report);
+  workPanel.scrollTop = scroll;
+  if (focus && sameSelection) focusTarget(focus, workPanel)?.focus({ preventScroll: true });
 }
+
+function outputHeader(scope, outputs, output, version, pickerOpen) {
+  const header = element('header', undefined, 'work-heading');
+  const heading = element('div', undefined, 'output-heading');
+  const title = element('h2', output.title);
+  title.id = 'work-title';
+  title.dataset.focus = 'work-title';
+  title.tabIndex = -1;
+  const meta = [output.kind, displayName(scope.environment), version.at == null ? '' : new Date(version.at).toLocaleString()];
+  heading.append(title, element('p', meta.filter(Boolean).join(' · '), 'meta'));
+  const actions = element('div', undefined, 'row-actions');
+  if (output.versions.length > 1) {
+    const revisions = element('select', undefined, 'output-versions');
+    revisions.setAttribute('aria-label', 'Report revision');
+    revisions.dataset.focus = 'output-version';
+    for (const [index, revision] of output.versions.entries()) {
+      const choice = new Option('Revision ' + (index + 1), revision.id);
+      revisions.append(choice);
+    }
+    revisions.value = version.id;
+    revisions.addEventListener('change', () => selectOutput(output, output.versions.find(item => item.id === revisions.value)));
+    actions.append(revisions);
+  }
+  if (outputs.length > 1) {
+    const picker = element('details', undefined, 'output-picker');
+    picker.open = Boolean(pickerOpen);
+    const label = element('summary', 'Outputs · ' + outputs.length);
+    label.dataset.focus = 'output-picker';
+    const list = element('ul', undefined, 'output-options');
+    for (const item of outputs) {
+      const row = element('li');
+      const latest = item.versions.at(-1);
+      const control = button(item.title, () => {
+        picker.open = false;
+        selectOutput(item, latest);
+      }, 'output-option');
+      if (item.request) control.title = item.request;
+      control.dataset.focus = 'output-option-' + item.id;
+      if (item === output) control.setAttribute('aria-current', 'true');
+      const caption = latest.at == null ? item.kind : item.kind + ' · ' + timelineClock.format(new Date(latest.at));
+      control.append(element('span', caption, 'meta'));
+      row.append(control);
+      list.append(row);
+    }
+    picker.append(label, list);
+    picker.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !picker.open) return;
+      event.preventDefault();
+      picker.open = false;
+      label.focus();
+    });
+    actions.append(picker);
+  }
+  const state = element('span', statusLabel(version.state), 'work-state');
+  state.dataset.state = version.state;
+  actions.append(state);
+  header.append(heading, actions);
+  return header;
+}
+
+document.addEventListener('click', event => {
+  const picker = workPanel.querySelector('.output-picker[open]');
+  if (picker && !picker.contains(event.target)) picker.open = false;
+});
 
 const stepLabels = {
   run_started: 'Run started',
@@ -781,79 +961,30 @@ function progressIndicator(phase) {
   return progress;
 }
 
-function workSectionTitle(text, id) {
-  const title = element('h3', text);
-  title.id = 'work-' + id;
-  title.dataset.focus = 'work-' + id;
-  title.tabIndex = -1;
-  return title;
-}
-
-function jumpToWork(id) {
-  const target = document.querySelector('#work-' + id);
-  target?.scrollIntoView({ block: 'start' });
-  target?.focus({ preventScroll: true });
-}
-
-function renderWorkResult(panel, job, view, phase) {
-  const steps = view?.steps || [];
-  const read = steps.findLast(step => step.kind === 'sources_checked');
-  const sources = view?.findings_html ? view.findings_sources : job.status === 'running' ? read?.sources : job.sources;
-  const records = sourceRecords(sources);
+function renderArtifact(panel, job, output, version) {
+  const records = sourceRecords(version.sources);
   const section = element('section', undefined, 'work-card work-findings');
   const header = element('header', undefined, 'findings-heading');
-  const label = view?.findings_html || phase ? 'Findings' : statusLabel(job.status);
-  header.append(workSectionTitle(label, 'findings'));
+  const title = output.kind === 'Checklist' ? 'Steps' : 'Findings';
+  header.append(element('h3', title));
   if (records.length) header.append(sourceControl('Sources · ' + records.length, records, 'report-sources'));
   section.append(header);
-  if (phase) section.append(progressIndicator(phase));
-  if (view?.findings_html) {
-    const body = resultText('', view.findings_html);
+  if (version.html) {
+    const body = resultText('', version.html);
     connectCitations(body, records);
     section.append(body);
-  } else if (!view?.messages.length && job.detail && !busyStates.includes(job.status) && job.status !== 'completed') {
-    section.append(resultText(job.detail));
+  } else {
+    const detail = busyStates.includes(version.state) ? 'Findings will appear as the investigation progresses.'
+      : job.detail || statusLabel(version.state);
+    section.append(resultText(detail));
   }
   panel.append(section);
-  renderServiceSignals(panel, sources, records, 'Service signals');
-}
-
-function renderConversation(panel, messages, phase) {
-  const section = element('section', undefined, 'work-conversation');
-  section.append(workSectionTitle('Conversation', 'conversation'));
-  const thread = element('ol', undefined, 'work-thread');
-  for (const message of messages) {
-    const exchange = element('li', undefined, 'work-exchange');
-    const question = element('div', undefined, 'work-question');
-    question.append(element('h4', 'You'), resultText(message.text));
-    const answer = element('div', undefined, 'work-answer');
-    const header = element('header', undefined, 'work-answer-heading');
-    header.append(element('h4', 'Rexy'));
-    answer.append(header);
-    const reply = message.reply;
-    if (!reply) {
-      answer.append(progressIndicator(phase || 'Waiting for reply'));
-    } else {
-      if (reply.status !== 'completed') header.append(element('span', statusLabel(reply.status), 'meta'));
-      const records = sourceRecords(reply.sources);
-      const key = 'reply-' + message.id;
-      if (records.length) header.append(sourceControl('Sources · ' + records.length, records, key + '-sources'));
-      if (reply.html) {
-        const body = resultText('', reply.html);
-        connectCitations(body, records, key);
-        answer.append(body);
-      }
-    }
-    exchange.append(question, answer);
-    thread.append(exchange);
-  }
-  section.append(thread);
-  panel.append(section);
+  if (output.kind === 'Investigation') renderServiceSignals(panel, version.sources, records, 'Service signals');
 }
 
 const timelineClock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
-function renderWorkTrace(panel, view, trigger, live) {
+function renderWorkTrace(panel, steps, trigger, triggerAt, live) {
   const trace = element('section', undefined, 'work-trace');
   trace.append(element('h3', 'Run timeline'));
   const events = element('ol', undefined, 'work-events');
@@ -871,15 +1002,11 @@ function renderWorkTrace(panel, view, trigger, live) {
     }
     events.append(row);
   }
-  if (trigger) append(trigger, view.trigger_at, 'trigger');
-  const steps = view?.steps || [];
+  if (trigger) append(trigger, triggerAt, 'trigger');
   let checked = false;
   for (const [index, step] of steps.entries()) {
     if (step.kind === 'run_started') checked = false;
-    const followUp = view.messages.some(message => message.sequence != null && message.sequence < step.sequence);
-    const label = step.kind === 'model_requested'
-      ? followUp ? 'Writing reply' : checked ? 'Writing findings' : stepLabels[step.kind]
-      : stepLabels[step.kind];
+    const label = step.kind === 'model_requested' && checked ? 'Writing findings' : stepLabels[step.kind];
     if (step.kind === 'sources_checked') checked = true;
     const current = live && index === steps.length - 1 && !['run_ended', 'run_paused'].includes(step.kind);
     append(label || displayName(step.kind.replaceAll('_', ' ')), step.at, step.kind, current);
@@ -911,7 +1038,7 @@ async function sendFollowUp(text) {
   active.sending = true;
   active.pending = { id: active.messageId, text };
   renderWork();
-  workPanel.querySelector('.work-exchange:last-child')?.scrollIntoView({ block: 'nearest' });
+  workHistory.scrollTop = workHistory.scrollHeight;
   sizePrompt();
   try {
     const job = await api('/work/' + active.key + '/messages', { method: 'POST', body: { id: active.messageId, text } });
