@@ -1,4 +1,4 @@
-import { button, element, statusBadge } from './ui.js';
+import { button, element, icon, statusBadge } from './ui.js';
 
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -33,9 +33,13 @@ export function workspaceIndex({ entries, current, workflowDraft }) {
     const matches = sorted.filter(entry => entry.name.toLocaleLowerCase().includes(query));
     list.replaceChildren(...matches.map(entry => {
       const row = element('li');
-      const link = element('a', entry.name, 'directory-row');
+      const link = element('a', undefined, 'directory-row');
       link.href = entry.path + (workflowDraft ? '?view=home' : '');
-      if (entry.path === current) link.append(element('span', 'Current workspace', 'meta'));
+      const mark = element('span', undefined, 'harbor-mark');
+      mark.append(icon('harbor'));
+      const name = element('span', entry.name, 'directory-name');
+      if (entry.path === current) name.append(element('span', 'Current workspace', 'meta'));
+      link.append(mark, name);
       if (workflowDraft) {
         link.addEventListener('click', event => {
           if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -49,7 +53,7 @@ export function workspaceIndex({ entries, current, workflowDraft }) {
     empty.textContent = entries.length ? 'No matching workspaces.' : 'No shared workspaces are available.';
   }
 
-  if (entries.length > 5) header.append(search);
+  if (entries.length && (!workflowDraft || entries.length > 5)) header.append(search);
   search.addEventListener('input', render);
   root.append(header, list, empty);
   render();
@@ -326,7 +330,13 @@ function automationSettings(api, policy) {
 
 export function settingsPage({ api, values, account, names, report, refresh }) {
   const root = element('div', undefined, 'settings-page');
-  root.append(automationSettings(api, values.policy));
+  const appearance = settingsRows('Appearance');
+  const theme = element('select');
+  theme.dataset.appearanceChoice = '';
+  theme.append(new Option('System', 'system'), new Option('Day', 'day'), new Option('Night', 'night'));
+  theme.value = document.documentElement.dataset.appearance || 'system';
+  appearance.rows.append(setting('Color scheme', theme));
+  root.append(appearance.section, automationSettings(api, values.policy));
 
   if (values.preferences.length) {
     const { section, rows } = settingsRows('Card preferences');

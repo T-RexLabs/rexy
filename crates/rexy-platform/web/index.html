@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Rexy</title>
+  <script src="/appearance.js"></script>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -12,6 +13,7 @@
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="icon-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="icon-workspaces" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="icon-harbor" viewBox="0 0 24 24"><path d="M7 16 9 6h6l2 10M8 11h8M9 6l3-3 3 3M5 18q2-2 4 0t4 0 4 0 4 0M3 21h18M3 8l2-1m14 0 2 1"/></symbol>
     <symbol id="icon-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
     <symbol id="icon-connections" viewBox="0 0 24 24"><path d="m10 8 3-3a4.2 4.2 0 0 1 6 6l-3 3m-2 2-3 3a4.2 4.2 0 0 1-6-6l3-3m1 5 6-6"/></symbol>
     <symbol id="icon-workflows" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="6" rx="1.3"/><rect x="2.5" y="15.5" width="6" height="6" rx="1.3"/><rect x="15.5" y="15.5" width="6" height="6" rx="1.3"/><path d="M12 8.5v4m-6.5 3v-3h13v3"/></symbol>
@@ -24,6 +26,9 @@
     <symbol id="icon-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-calendar" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 3v6m8-6v6M4 11h16m-12 5h2"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="icon-slides" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M12 16v4m-4 0h8M8 12l3-3 3 2 2-3"/></symbol>
   </svg>
   <aside class="platform-nav" aria-label="Rexy navigation">
     <div class="platform-nav-heading">
@@ -79,8 +84,8 @@
   <main class="workspace">
     <section class="start" aria-labelledby="welcome">
       <h1 id="welcome">
-        <span class="brand-mark" aria-hidden="true"></span>
-        Rexy
+        <span>Rexy</span>
+        <img class="welcome-illustration" src="/rexy-chart-desk.webp" width="600" height="418" alt="" fetchpriority="high">
       </h1>
       <section id="work-history" aria-label="Conversation" hidden></section>
       <div class="input-group" id="input-group">
@@ -93,9 +98,9 @@
       </div>
       <p id="status" class="status" role="status" aria-live="polite"></p>
       <div class="examples" id="examples" aria-label="Examples">
-        <button type="button" data-seed="I want to book a meeting with Jan">Book a meeting</button>
-        <button type="button" data-seed="What’s causing all the errors in production?">Investigate errors</button>
-        <button type="button" data-seed="I’m looking for a presentation sent by Mark">Find a presentation</button>
+        <button type="button" data-seed="I want to book a meeting with Jan"><svg class="icon" aria-hidden="true"><use href="#icon-calendar"/></svg>Book a meeting</button>
+        <button type="button" data-seed="What’s causing all the errors in production?"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>Investigate errors</button>
+        <button type="button" data-seed="I’m looking for a presentation sent by Mark"><svg class="icon" aria-hidden="true"><use href="#icon-slides"/></svg>Find a presentation</button>
       </div>
       <section id="job-preview" aria-label="Latest result" hidden></section>
       <section id="work-panel" aria-labelledby="work-title" hidden></section>
@@ -113,7 +118,10 @@
           <button type="button" id="workspace-return" class="quiet" hidden>Back to conversation</button>
         </div>
         <div class="workspace-page-title">
-          <h1 id="workspace-title" tabindex="-1"></h1>
+          <div class="workspace-page-name">
+            <span class="harbor-mark overview-mark" aria-hidden="true"><svg class="icon"><use href="#icon-harbor"/></svg></span>
+            <h1 id="workspace-title" tabindex="-1"></h1>
+          </div>
           <button type="button" class="primary" id="workspace-ask" hidden>Ask Rexy</button>
         </div>
       </header>

@@ -25,7 +25,9 @@ Connections shows the connector identity, repository grants, and current access 
 
 ## Visual foundations
 
-Use [the stylesheet](../web/style.css) for the T‑Rex Labs palette. Its semantic color variables define backgrounds, surfaces, text, emphasis, borders, and status. Use DM Sans for controls and running text, and Instrument Serif for display headings. Keep the chart art on the start surface. Use text with status colors and keep primary actions clear. Check both color schemes when changing shared colors or components.
+Use [the stylesheet](../web/style.css) for the Day and Night palettes. Day uses parchment and petrol ink. Night uses deep blue-green and ivory. Teal marks selection and active work, and brass marks primary actions and section rules. Appearance defaults to System and the browser remembers the user's choice across workspaces. Use DM Sans for controls and running text, and Instrument Serif for display headings.
+
+Place the illustrated chart desk on Home and use smaller marks on the workspace directory and overview. Give reports and source records clear reading surfaces. Keep progress labels bound to the current stage. The compass moves during work and stays still when the screen shows a completed run or the system requests reduced motion. Check both color schemes when changing shared colors or components.
 
 The [UI module](../web/ui.js) owns common button and status markup and modal focus. The source explorer owns search, filtering, and record selection. The app owns page composition and workspace navigation. The server owns access, action authority, and verified results.
 

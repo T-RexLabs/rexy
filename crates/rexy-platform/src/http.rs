@@ -93,6 +93,10 @@ fn browser_routes() -> Router<Shared> {
             asset("text/javascript", include_bytes!("../web/sign-in.js")),
         )
         .route(
+            "/appearance.js",
+            asset("text/javascript", include_bytes!("../web/appearance.js")),
+        )
+        .route(
             "/app.js",
             asset("text/javascript", include_bytes!("../web/app.js")),
         )
@@ -136,6 +140,10 @@ fn browser_routes() -> Router<Shared> {
         .route(
             "/field-chart.webp",
             asset("image/webp", include_bytes!("../web/field-chart.webp")),
+        )
+        .route(
+            "/rexy-chart-desk.webp",
+            asset("image/webp", include_bytes!("../web/rexy-chart-desk.webp")),
         )
         .route(
             "/fonts/instrument-serif.ttf",

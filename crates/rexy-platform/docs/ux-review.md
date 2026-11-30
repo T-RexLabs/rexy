@@ -99,6 +99,23 @@ The `f92c77a` preview exposed Workflows and Scenarios in Personal. Activity open
 - A fresh offline workspace showed empty activity, discussion, and workflow sections with its configured GitHub grant. Switching to Personal opened its composer.
 - At 560 CSS pixels in light mode, the sections stacked below the workspace name and Ask Rexy remained visible with the sidebar collapsed.
 
+### Day and Night design review
+
+- The previous Home deferred to the browser color scheme and showed the chart behind the wordmark. The desktop candidate adds a chart-desk illustration and exposes System, Day, and Night in Appearance.
+- In the offline Browser preview, selecting Day by keyboard applied immediately, survived reload, and carried from Personal into Checkout Engineering. Selecting Night in shared Settings applied to Overview and the investigation. The workspace search showed a no-match state and opened Checkout Engineering when the query matched.
+- An offline investigation showed the compass beside Waiting to start and the run timeline. The completed run showed its settled compass and timestamped events. In Day, Enter opened Sources, focused Search, and Escape returned focus to Sources.
+- At 560 CSS pixels, Day Home kept the illustration and composer in view. The quick actions wrapped below the composer.
+- The appearance controller passed checks for both saved modes, invalid values, cross-tab updates, and blocked browser storage. The core text and surface color pairs passed 22 contrast checks. The reduced-motion rule stops the compass needle animation.
+
+The [chart-desk illustration](../web/rexy-chart-desk.webp) was made with the built-in image generator and exported as a transparent WebP.
+
+<details>
+<summary>Illustration generation prompt</summary>
+
+Original wide editorial spot illustration for Rexy, a desktop assistant. A tiny ivory T. rex with a simple three-point brass crown, dot eye, slender stick-like legs, short arms and gently curved tail stands at a low oak nautical chart desk, holding a brass divider over a folded cream chart. A small teal-shaded lantern and a rolled map sit on the desk. Restrained storybook ink and watercolor, confident petrol-blue outlines, muted sea-glass teal, ochre brass and warm paper, fine hand-painted details. Landscape composition about 2:1, all items form a compact centered silhouette, fully visible, generous transparent space around it, clean alpha with no environment rectangle. The artwork will sit above a composer in both a cream and a midnight teal interface, so make both edge and highlights clearly visible. No lettering, numbers, border, ship, background scenery, UI, or watermark.
+
+</details>
+
 ## Open the component showcase
 
 Serve only the static web directory on loopback from the repository root.

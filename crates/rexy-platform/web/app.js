@@ -1204,10 +1204,15 @@ function workPhase(job, view, sending, following) {
 
 function progressIndicator(phase) {
   const progress = element('p', undefined, 'work-progress');
-  const indicator = element('span', undefined, 'progress-indicator');
-  indicator.setAttribute('aria-hidden', 'true');
-  progress.append(indicator, element('span', phase));
+  progress.append(progressCompass(true), element('span', phase));
   return progress;
+}
+
+function progressCompass(active) {
+  const compass = element('span', undefined, 'progress-compass');
+  compass.setAttribute('aria-hidden', 'true');
+  if (active) compass.dataset.active = '';
+  return compass;
 }
 
 function renderArtifact(panel, job, output, version, records) {
@@ -1233,7 +1238,9 @@ const timelineClock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minu
 
 function renderWorkTrace(panel, steps, trigger, triggerAt, live) {
   const trace = element('section', undefined, 'work-trace');
-  trace.append(element('h3', 'Run timeline'));
+  const title = element('h3', 'Run timeline');
+  title.prepend(progressCompass(live));
+  trace.append(title);
   const events = element('ol', undefined, 'work-events');
   function append(label, at, kind, current) {
     const row = element('li', undefined, 'timeline-event');
@@ -1785,7 +1792,7 @@ document.querySelector('#composer').addEventListener('submit', async event => {
   }
 });
 examples.addEventListener('click', event => {
-  const text = event.target.dataset.seed;
+  const text = event.target.closest('button[data-seed]')?.dataset.seed;
   if (!text) return;
   prompt.value = text;
   prompt.focus();
