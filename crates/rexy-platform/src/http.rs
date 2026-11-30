@@ -16,7 +16,7 @@ use axum::{
         sse::{Event as SseEvent, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{get, post, put},
+    routing::{get, post, put, MethodRouter},
     Json, Router,
 };
 use rusqlite::{params, Connection};
@@ -56,6 +56,10 @@ impl App {
 type Shared = Arc<App>;
 type Api<T> = std::result::Result<T, ApiError>;
 
+fn asset(content_type: &'static str, bytes: &'static [u8]) -> MethodRouter<Shared> {
+    get(move || async move { ([(header::CONTENT_TYPE, content_type)], bytes) })
+}
+
 pub fn router(app: Shared) -> Router {
     Router::new()
         .route(
@@ -64,30 +68,30 @@ pub fn router(app: Shared) -> Router {
         )
         .route(
             "/app.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript")],
-                    include_str!("../web/app.js"),
-                )
-            }),
+            asset("text/javascript", include_bytes!("../web/app.js")),
         )
         .route(
             "/style.css",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/css")],
-                    include_str!("../web/style.css"),
-                )
-            }),
+            asset("text/css", include_bytes!("../web/style.css")),
         )
         .route(
             "/t-rex-white.svg",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "image/svg+xml")],
-                    include_str!("../web/t-rex-white.svg"),
-                )
-            }),
+            asset("image/svg+xml", include_bytes!("../web/t-rex-white.svg")),
+        )
+        .route(
+            "/field-chart.webp",
+            asset("image/webp", include_bytes!("../web/field-chart.webp")),
+        )
+        .route(
+            "/fonts/instrument-serif.ttf",
+            asset(
+                "font/ttf",
+                include_bytes!("../web/fonts/instrument-serif.ttf"),
+            ),
+        )
+        .route(
+            "/fonts/dm-sans.ttf",
+            asset("font/ttf", include_bytes!("../web/fonts/dm-sans.ttf")),
         )
         .route("/draft", post(draft))
         .route("/chat", post(chat))
