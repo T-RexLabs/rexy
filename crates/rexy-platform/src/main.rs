@@ -7,6 +7,7 @@ mod data;
 mod decision;
 mod feedback;
 mod http;
+mod markdown;
 mod mock;
 mod providers;
 mod sources;

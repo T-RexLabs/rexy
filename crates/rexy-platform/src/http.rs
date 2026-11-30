@@ -535,12 +535,35 @@ async fn follow_up(
     ))
 }
 
-async fn activity(State(app): State<Shared>) -> Api<Json<Vec<Job>>> {
-    Ok(Json(data::jobs(&app.db()?)?))
+#[derive(Serialize)]
+struct ActivityItem {
+    #[serde(flatten)]
+    job: Job,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail_html: Option<String>,
 }
 
-async fn receipt(State(app): State<Shared>, Path(id): Path<String>) -> Api<Json<Job>> {
-    Ok(Json(data::job(&app.db()?, &id)?.ok_or(MISSING)?))
+impl From<Job> for ActivityItem {
+    fn from(job: Job) -> Self {
+        let detail_html = (job.capability == "chat.respond" && job.status == "completed")
+            .then(|| crate::markdown::render(&job.detail));
+        Self { job, detail_html }
+    }
+}
+
+fn activity_items(db: &Connection) -> Result<Vec<ActivityItem>> {
+    Ok(data::jobs(db)?
+        .into_iter()
+        .map(ActivityItem::from)
+        .collect())
+}
+
+async fn activity(State(app): State<Shared>) -> Api<Json<Vec<ActivityItem>>> {
+    Ok(Json(activity_items(&app.db()?)?))
+}
+
+async fn receipt(State(app): State<Shared>, Path(id): Path<String>) -> Api<Json<ActivityItem>> {
+    Ok(Json(data::job(&app.db()?, &id)?.ok_or(MISSING)?.into()))
 }
 
 async fn action(
@@ -617,7 +640,7 @@ async fn updates(
             while !app.stopping.load(Ordering::Relaxed) {
                 let values = app
                     .db()
-                    .and_then(|db| data::jobs(&db))
+                    .and_then(|db| activity_items(&db))
                     .and_then(|jobs| Ok(serde_json::to_string(&jobs)?));
                 if let Ok(current) = values {
                     if current != previous {

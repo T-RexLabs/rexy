@@ -13,6 +13,7 @@ use serde::Serialize;
 #[derive(Serialize)]
 pub struct View {
     pub job: Job,
+    findings_html: Option<String>,
     request: Option<String>,
     trigger: Option<Trigger>,
     steps: Vec<Step>,
@@ -52,8 +53,12 @@ pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
         (steps, messages) = timeline(store, &job.key)?;
         current = data::job(db, &job.key)?.ok_or("Investigation is unavailable")?;
     }
+    let findings_html = (!current.detail.is_empty()
+        && matches!(current.status.as_str(), "completed" | "needs_review"))
+    .then(|| crate::markdown::render(&current.detail));
     Ok(View {
         job: current,
+        findings_html,
         request,
         trigger,
         steps,

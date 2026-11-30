@@ -590,6 +590,13 @@ fn work_view_shows_a_committed_read_before_results_and_follow_up_uses_same_run()
     send("follow-1", "Different request", 409)?;
     server.wait(id, "completed")?;
     let view = server.get(&path)?;
+    let rendered = view["findings_html"]
+        .as_str()
+        .ok_or("Missing formatted findings")?;
+    assert!(rendered.contains("<strong>gateway</strong>"));
+    assert!(rendered.contains("<ul>"));
+    assert!(!rendered.contains("mock://"));
+    assert!(!rendered.contains("**gateway**"));
     assert_eq!(view["messages"].as_array().map(Vec::len), Some(1));
     assert_eq!(view["messages"][0]["text"], followup);
     let checked: Vec<_> = view["steps"]

@@ -146,14 +146,15 @@ function renderCard() {
   context.replaceChildren();
   jobPreview.replaceChildren();
   context.hidden = !card?.card;
-  jobPreview.hidden = !currentJob;
+  const viewed = jobs.find(job => job.key === currentJob);
+  jobPreview.hidden = !currentJob || Boolean(viewed && scoped(viewed) && card?.card?.type === 'investigation');
   examples.hidden = Boolean(card?.card || currentJob);
   if (card?.card) {
     const type = card.card.type;
     const panel = element('article', undefined, type === lastType ? 'context-card' : 'context-card enter');
     lastType = type;
     if (type === 'meeting') panel.setAttribute('aria-label', 'Booking options');
-    else panel.append(element('h2', names[card.capability]));
+    else if (type !== 'investigation') panel.append(element('h2', names[card.capability]));
     if (type === 'meeting') renderMeeting(panel, card.card);
     if (type === 'presentations') renderPresentations(panel, card.card);
     if (type === 'investigation') renderInvestigation(panel, card.card);
@@ -173,9 +174,8 @@ function renderCard() {
   } else {
     lastType = undefined;
   }
-  if (currentJob) {
-    const job = jobs.find(item => item.key === currentJob);
-    if (job) jobPreview.append(activityItem(job));
+  if (!jobPreview.hidden) {
+    if (viewed) jobPreview.append(activityItem(viewed));
     else jobPreview.append(element('p', 'Rexy is starting…', 'status'));
   }
   if (previousFocus) {
@@ -417,37 +417,104 @@ function renderPresentations(panel, result) {
   panel.append(list);
 }
 
-function renderInvestigation(panel, result) {
-  if (!result.scope) {
-    panel.append(element('p', 'Specify the environment to see sources.', 'meta'));
-    return;
-  }
-  const { team, services, environment } = result.scope;
-  panel.append(element('p', [team, environment, services.join(', ')].join(' · '), 'meta'));
-  renderSources(panel, result.sources);
-  const previousScope = jobs.find(job => job.key === currentJob)?.plan?.investigation;
-  if (!card.run && JSON.stringify(previousScope) !== JSON.stringify(result.scope)) {
-    const start = button('Start read-only investigation', () => {
-      if (prompt.value === presentedText) {
-        perform('/investigate', { id: intent, scope: result.scope, request: prompt.value }, { open: true });
-      }
-    }, 'primary');
-    start.dataset.focus = 'start';
-    panel.append(start);
-  }
+function displayName(value) {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : '';
 }
 
-function renderSources(panel, sources) {
-  if (!sources?.length) return;
-  const list = element('ul', undefined, 'list');
-  for (const source of sources) {
+function signalState(source) {
+  if (!source.fresh) return ['Incomplete', 'unknown'];
+  return source.recovered ? ['At baseline', 'baseline'] : ['Elevated', 'elevated'];
+}
+
+function signalHeading(source) {
+  const header = element('div', undefined, 'signal-heading');
+  const [label, tone] = signalState(source);
+  header.append(element('h3', displayName(source.service)), element('span', label, 'signal-state ' + tone));
+  return header;
+}
+
+function renderInvestigation(panel, result) {
+  panel.classList.add('investigation-preview');
+  if (!result.scope) {
+    panel.append(element('h2', 'Investigate errors'), element('p', 'Specify the environment to see current signals.', 'meta'));
+    return;
+  }
+  const { team, environment } = result.scope;
+  const header = element('header', undefined, 'preview-heading');
+  header.append(element('h2', displayName(environment) + ' signals'), element('p', team, 'meta'));
+  panel.append(header);
+
+  const list = element('ul', undefined, 'preview-signals');
+  for (const source of result.sources) {
     const item = element('li');
-    item.append(element('h3', source.service));
-    item.append(element('p', source.summary, 'meta'));
-    for (const reference of source.references) item.append(element('small', reference, 'reference'));
+    item.append(signalHeading(source), element('p', source.summary, 'meta'));
     list.append(item);
   }
-  panel.append(list);
+  if (list.childElementCount) panel.append(list);
+
+  const saved = jobs.find(job => job.key === currentJob && scoped(job));
+  const existing = saved && JSON.stringify(saved.plan.investigation) === JSON.stringify(result.scope);
+  const footer = element('div', undefined, 'preview-footer');
+  footer.append(element('span', 'Read-only', 'meta'));
+  const start = button(existing ? 'View investigation' : 'Start investigation', () => {
+    if (prompt.value !== presentedText) return;
+    if (existing) {
+      openWork(saved);
+    } else {
+      perform('/investigate', { id: intent, scope: result.scope, request: prompt.value }, { open: true });
+    }
+  }, 'primary');
+  start.dataset.focus = 'start';
+  footer.append(start);
+  panel.append(footer);
+}
+
+const connectorNames = {
+  prometheus: 'Prometheus', grafana: 'Grafana', loki: 'Loki', sentry: 'Sentry', slack: 'Slack',
+};
+
+function sourceReference(value) {
+  const row = element('li');
+  let url;
+  try { url = new URL(value); } catch { /* A source can return a plain identifier. */ }
+  const name = connectorNames[url?.hostname] || url?.hostname || 'Source';
+  const web = url && ['https:', 'http:'].includes(url.protocol);
+  const label = element(web ? 'a' : 'span', name);
+  if (web) label.href = url.href;
+  row.append(label, element('code', value, 'reference'));
+  return row;
+}
+
+function renderSources(panel, sources, heading = '') {
+  if (!sources?.length) return;
+  const section = element('section', undefined, 'work-signals');
+  if (heading) section.append(element('h3', heading));
+  const list = element('ul', undefined, 'signal-grid');
+  for (const source of sources) {
+    const item = element('li', undefined, 'signal-card');
+    item.append(signalHeading(source), element('p', source.summary, 'meta'));
+    if (source.references.length) {
+      const details = element('details', undefined, 'signal-references');
+      details.dataset.disclosure = 'source-' + source.environment + '-' + source.service;
+      const summary = element('summary', source.references.length === 1 ? '1 source' : source.references.length + ' sources');
+      summary.dataset.focus = details.dataset.disclosure;
+      const references = element('ul');
+      for (const reference of source.references) references.append(sourceReference(reference));
+      details.append(summary, references);
+      item.append(details);
+    }
+    list.append(item);
+  }
+  section.append(list);
+  panel.append(section);
+}
+
+function resultText(text, html) {
+  if (!html) return element('p', text, 'prose');
+  const body = element('div', undefined, 'markdown');
+  // The server generates this HTML from filtered Markdown events.
+  body.innerHTML = html;
+  return body;
 }
 
 async function perform(path, body, options = {}) {
@@ -513,10 +580,10 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
 
   const saved = workDrafts.get(job.key);
   work = {
-    key: job.key, job, homeDraft, original: preserve ? prompt.value.trim() : saved?.original,
+    key: job.key, job, homeDraft, original: preserve && !submitted ? prompt.value.trim() : saved?.original,
     messageId: saved?.messageId || newIntent(),
   };
-  if (!preserve) prompt.value = saved?.text || '';
+  if (!preserve || submitted) prompt.value = saved?.text || '';
   prompt.placeholder = 'Follow up…';
   document.body.classList.add('work-mode');
   for (const node of [welcome, context, examples, jobPreview]) node.hidden = true;
@@ -526,7 +593,6 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
   animateComposer(prior);
   if (submitted && document.activeElement !== prompt) {
     prompt.focus({ preventScroll: true });
-    prompt.select();
   } else if (!preserve) {
     home.focus({ preventScroll: true });
   }
@@ -588,12 +654,16 @@ function renderWork() {
   const { job, view } = work;
   const scope = job.plan.investigation;
   const previousFocus = workPanel.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
-  const traceOpen = workPanel.querySelector('details')?.open;
+  const expanded = new Set([...workPanel.querySelectorAll('details[open]')].map(node => node.dataset.disclosure));
   const trigger = view?.trigger?.type === 'latency_alert' ? 'Latency alert · ' + view.trigger.service : '';
   workHistory.replaceChildren(
     element('h2', view?.request || job.plan.request || trigger || 'Read-only investigation'),
-    element('p', [scope.team, scope.environment, scope.services.join(', ')].join(' · '), 'meta'),
+    element('p', scope.team + ' · ' + displayName(scope.environment), 'meta'),
   );
+  const services = element('ul', undefined, 'work-services');
+  services.setAttribute('aria-label', 'Services in scope');
+  for (const service of scope.services) services.append(element('li', displayName(service)));
+  workHistory.append(services);
   if (view?.messages.length) {
     const thread = element('ul', undefined, 'work-messages');
     thread.setAttribute('aria-label', 'Follow-ups');
@@ -606,6 +676,7 @@ function renderWork() {
   title.id = 'work-title';
   const actions = element('div', undefined, 'row-actions');
   const state = element('span', statusLabel(job.status), 'work-state');
+  state.dataset.state = job.status;
   state.setAttribute('role', 'status');
   actions.append(state);
   if (busyStates.includes(job.status) && job.status !== 'stopping' && job.status !== 'received') {
@@ -614,7 +685,9 @@ function renderWork() {
     actions.append(stop);
   }
   header.append(title, actions);
-  workPanel.replaceChildren(header);
+  const report = element('div', undefined, 'work-report');
+  report.append(header);
+  workPanel.replaceChildren(report);
   if (job.status === 'needs_confirmation') {
     const review = element('section', undefined, 'work-card');
     review.append(element('h3', 'Review investigation'), element('p', job.detail, 'prose'));
@@ -624,11 +697,12 @@ function renderWork() {
     const start = button('Confirm', () => changeWork('confirm'), 'primary');
     start.dataset.focus = 'confirm-work';
     review.append(start);
-    workPanel.append(review);
+    report.append(review);
   } else {
-    renderWorkResult(workPanel, job, view);
+    renderWorkResult(report, job, view);
   }
-  if (trigger || view?.steps.length) renderWorkTrace(workPanel, view, trigger, traceOpen);
+  if (trigger || view?.steps.length) renderWorkTrace(report, view, trigger);
+  for (const disclosure of report.querySelectorAll('details')) disclosure.open = expanded.has(disclosure.dataset.disclosure);
   if (previousFocus) {
     [...workPanel.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === previousFocus)?.focus({ preventScroll: true });
   }
@@ -649,24 +723,26 @@ function renderWorkResult(panel, job, view) {
   const start = steps.findLastIndex(step => step.kind === 'run_started');
   const read = steps.slice(Math.max(0, start)).findLast(step => step.kind === 'sources_checked');
   const sources = live ? job.status === 'running' ? read?.sources : [] : job.sources;
-  const section = element('section', undefined, 'work-card');
+  const section = element('section', undefined, 'work-card work-findings');
   if (live) {
     const phase = job.status === 'stopping' ? 'Stopping investigation'
       : job.status === 'running' && latest ? stepLabels[latest.kind] : statusLabel(job.status);
     section.append(element('h3', phase));
   } else {
     section.append(element('h3', job.status === 'completed' ? 'Findings' : statusLabel(job.status)));
-    if (job.detail) section.append(element('p', job.detail, 'prose'));
+    if (job.detail && (job.status !== 'completed' || view?.findings_html)) {
+      section.append(resultText(job.detail, view?.findings_html));
+    }
   }
-  renderSources(section, sources);
   panel.append(section);
+  renderSources(panel, sources, 'Service signals');
 }
 
-function renderWorkTrace(panel, view, trigger, open) {
+function renderWorkTrace(panel, view, trigger) {
   const trace = element('details', undefined, 'work-trace');
-  trace.open = Boolean(open);
-  const summary = element('summary', 'Sources and events');
-  summary.dataset.focus = 'source-events';
+  trace.dataset.disclosure = 'run-timeline';
+  const summary = element('summary', 'Run timeline');
+  summary.dataset.focus = 'run-timeline';
   trace.append(summary);
   const events = element('ol', undefined, 'work-events');
   if (trigger) events.append(element('li', trigger));
@@ -736,8 +812,15 @@ function activityItem(job) {
   const item = element('article', undefined, 'card');
   item.append(element('h3', job.title));
   item.append(element('p', statusLabel(job.status), 'meta'));
-  if (job.detail) item.append(element('p', job.detail, 'prose'));
-  renderSources(item, job.sources.length ? job.sources : job.plan?.sources);
+  if (job.detail) {
+    if (scoped(job) && job.status === 'completed') {
+      const signal = job.sources.find(source => !source.recovered) || job.sources.at(0);
+      if (signal) item.append(element('p', signal.summary, 'meta'));
+    } else {
+      item.append(resultText(job.detail, job.detail_html));
+    }
+  }
+  if (!scoped(job)) renderSources(item, job.sources.length ? job.sources : job.plan?.sources);
   for (const proof of job.proofs) {
     item.append(element('p', proof.description, 'meta'), element('small', proof.reference, 'reference'));
   }

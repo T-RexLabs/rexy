@@ -602,7 +602,24 @@ impl Provider for Offline {
         let content = if let Some(result) = result {
             let text = signals(&result.text)
                 .iter()
-                .map(|signal| format!("{} ({})", signal.summary, signal.references.join(", ")))
+                .map(|signal| {
+                    let references = signal
+                        .references
+                        .iter()
+                        .map(|reference| {
+                            let source = reference
+                                .split_once("://")
+                                .map_or(reference.as_str(), |(_, path)| path);
+                            let label = source.split('/').next().unwrap_or("Source");
+                            format!("[{label}]({reference})")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    format!(
+                        "- **{}** — {}  \n  {references}",
+                        signal.service, signal.summary
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             Content::Reply {
