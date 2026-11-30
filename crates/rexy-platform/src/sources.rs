@@ -2,6 +2,11 @@ use crate::Result;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{io::Read as _, time::Duration};
 
+mod calendar;
+
+use self::calendar::FixtureCalendar;
+pub use self::calendar::{Availability, CalendarSources};
+
 pub const CALENDAR_OWNER: &str = "calendar-owner";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -179,6 +184,8 @@ pub enum Query {
         person: Option<String>,
         week: Option<String>,
         interval: Option<CalendarInterval>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
     },
     CalendarHistory {
         kind: CalendarKind,
@@ -200,6 +207,12 @@ pub enum Query {
 
 #[derive(Clone)]
 pub struct Sources {
+    fixture: Fixture,
+    pub calendar: CalendarSources,
+}
+
+#[derive(Clone)]
+struct Fixture {
     origin: String,
     token: String,
     client: ureq::Agent,
@@ -217,6 +230,35 @@ pub enum SourceError {
 
 impl Sources {
     pub fn new(origin: String, token: String) -> Self {
+        let fixture = Fixture::new(origin, token);
+        let calendar = CalendarSources::new(FixtureCalendar(fixture.clone()), Vec::new());
+        Self { fixture, calendar }
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, input: &Query) -> Result<T> {
+        self.fixture.read(input)
+    }
+
+    pub fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
+        self.fixture.post("/v1/actions", input)
+    }
+
+    pub fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
+        self.fixture.proof(action)
+    }
+
+    pub fn scenario(&self, name: &str) -> Result<Delivery> {
+        Ok(self.fixture.post(
+            "/v1/scenario",
+            &Scenario {
+                name: name.to_owned(),
+            },
+        )?)
+    }
+}
+
+impl Fixture {
+    fn new(origin: String, token: String) -> Self {
         Self {
             origin,
             token,
@@ -227,15 +269,11 @@ impl Sources {
         }
     }
 
-    pub fn read<T: DeserializeOwned>(&self, input: &Query) -> Result<T> {
+    fn read<T: DeserializeOwned>(&self, input: &Query) -> Result<T> {
         Ok(self.post("/v1/query", input)?)
     }
 
-    pub fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
-        self.post("/v1/actions", input)
-    }
-
-    pub fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
+    fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
         let path = format!("{}/v1/actions/{action}", self.origin);
         match self
             .client
@@ -246,15 +284,6 @@ impl Sources {
             Err(ureq::Error::Status(404, _)) => Ok(None),
             result => decode(result).map(Some),
         }
-    }
-
-    pub fn scenario(&self, name: &str) -> Result<Delivery> {
-        Ok(self.post(
-            "/v1/scenario",
-            &Scenario {
-                name: name.to_owned(),
-            },
-        )?)
     }
 
     fn post<T: DeserializeOwned>(

@@ -2,7 +2,7 @@ use crate::{
     calendar::{self, CalendarContext, Meeting},
     data::{Investigation, Notification, Plan, Policy},
     decision::{Decider, Prediction},
-    sources::{Effect, Event, Invite, Person, Presentation, Query, Rsvp, Scope, Signal, Sources},
+    sources::{Effect, Event, Person, Presentation, Query, Rsvp, Scope, Signal, Sources},
     Result,
 };
 use serde::{Deserialize, Serialize};
@@ -282,9 +282,7 @@ fn calendar(
             "Two distinct, overlapping invitations are required.",
         );
     }
-    let items: Vec<Invite> = sources.read(&Query::Invites {
-        ids: invites.clone(),
-    })?;
+    let items = sources.calendar.invites(invites)?;
     let routine = items
         .iter()
         .find(|item| item.recorded && item.recurring && !item.stakeholder);

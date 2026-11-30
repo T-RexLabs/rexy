@@ -2,7 +2,7 @@ use crate::{
     calendar_intent::{holiday, tokens, weekday, Period, TimeHint, Timing},
     capabilities::{Card, Draft},
     decision::Decider,
-    sources::{CalendarKind, CalendarOccurrence, Person, Query, Slot, Sources},
+    sources::{Availability, CalendarKind, CalendarSources, Person, Query, Slot, Sources},
     Result,
 };
 use chrono::{Datelike as _, Days, Local, NaiveDate};
@@ -60,12 +60,8 @@ pub fn meeting(
 ) -> Result<Card> {
     let (today, time_zone, selected_week) = context(draft.calendar.as_ref());
     let mut timing = Timing::from_draft(&draft.text, today);
-    let history: Vec<CalendarOccurrence> = if let Some(kind) = timing.history_kind(&draft.text) {
-        sources.read(&Query::CalendarHistory {
-            kind,
-            before: today.to_string(),
-            time_zone: time_zone.clone(),
-        })?
+    let history = if let Some(kind) = timing.history_kind(&draft.text) {
+        sources.calendar.history(kind, today, &time_zone)?
     } else {
         Vec::new()
     };
@@ -109,7 +105,13 @@ pub fn meeting(
         .or(timing.dates.week)
         .unwrap_or(earliest)
         .clamp(earliest, latest);
-    let slots = availability(sources, attendee.as_ref(), start, timing.time.as_ref())?;
+    let slots = availability(
+        &sources.calendar,
+        attendee.as_ref(),
+        start,
+        &time_zone,
+        timing.time.as_ref(),
+    )?;
     let days = days(start, today, &slots, timing.time.as_ref());
     let mut proposed_slots = proposed(&slots, &requested, timing.time.as_ref());
     if let Some(hint) = timing
@@ -124,7 +126,13 @@ pub fn meeting(
             .filter(|week| *week != start)
             .collect();
         for week in extra {
-            let slots = availability(sources, attendee.as_ref(), week, Some(hint))?;
+            let slots = availability(
+                &sources.calendar,
+                attendee.as_ref(),
+                week,
+                &time_zone,
+                Some(hint),
+            )?;
             proposed_slots.extend(proposed(&slots, &requested, Some(hint)));
         }
     }
@@ -292,15 +300,18 @@ fn attendee_prefix(words: &[&str]) -> usize {
 }
 
 fn availability(
-    sources: &Sources,
+    calendars: &CalendarSources,
     attendee: Option<&Person>,
     start: NaiveDate,
+    time_zone: &str,
     hint: Option<&TimeHint>,
 ) -> Result<Vec<Slot>> {
-    sources.read(&Query::Availability {
-        person: attendee.map(|person| person.id.clone()),
-        week: Some(start.to_string()),
-        interval: hint.and_then(TimeHint::reservation),
+    let interval = hint.and_then(TimeHint::reservation);
+    calendars.availability(&Availability {
+        person: attendee.map(|person| person.id.as_str()),
+        week: start,
+        time_zone,
+        interval: interval.as_ref(),
     })
 }
 

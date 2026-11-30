@@ -116,6 +116,7 @@ impl Mock {
                 person,
                 week,
                 interval,
+                ..
             } => {
                 if person
                     .as_ref()
