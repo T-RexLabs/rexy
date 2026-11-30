@@ -1,13 +1,14 @@
 use crate::{
     auth::OWNER,
     capabilities::{authorize_scope, read_signals, EVENTS},
+    checks::CheckSource,
     data::{self, Investigation, Job, Plan, VERSION},
     decision::Decider,
     digest, now,
     providers::ChatSettings,
     sources::{Apply, Effect, Event, Proof, Signal, SourceError, Sources},
     work::{self, OutputKind},
-    Result,
+    workflows, Result,
 };
 use harness_runtime::{
     gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool},
@@ -32,9 +33,11 @@ pub const READ: &str = "telemetry.read_scope";
 pub fn run(
     directory: &Path,
     sources: &Sources,
+    checks: &dyn CheckSource,
     chat: Option<ChatSettings>,
     decider: Option<&Decider>,
     stop: &AtomicBool,
+    authority: &workflows::Authority,
 ) -> Result<()> {
     let mut db = data::open(&directory.join("connected.sqlite"))?;
     let mut store = Store::open(directory.join("connected-harness.sqlite"))?;
@@ -52,6 +55,7 @@ pub fn run(
     )).transpose()?;
     let stopping = || stop.load(Ordering::Relaxed);
     while !stopping() {
+        workflows::advance(&mut db, checks, sources, authority)?;
         dispatch_schedule(&mut db)?;
         if let Some((job, input)) = data::next(&db)? {
             if let Err(error) = dispatch(
@@ -150,10 +154,17 @@ fn dispatch(
         };
         return data::save_plan(db, &job.key, &plan, status);
     }
-    if job.capability == "chat.respond" {
-        let text: String = serde_json::from_str(input.ok_or("Missing chat input")?)?;
-        start(store, &job.key, &text, false)?;
-        data::transition(db, &job.key, &job.status, "running")?;
+    if matches!(job.capability.as_str(), "chat.respond" | workflows::PROPOSE) {
+        if let Some(entry) = work::active(db, &job.key)? {
+            dispatch_follow_up(db, store, job, &entry)?;
+        } else {
+            let mut text: String = serde_json::from_str(input.ok_or("Missing chat input")?)?;
+            if job.capability == workflows::PROPOSE {
+                text = workflows::proposal_input(db, &job.key, &text)?;
+            }
+            start(store, &job.key, &text, false)?;
+            data::transition(db, &job.key, &job.status, "running")?;
+        }
         return Ok(());
     }
     let plan = job.plan.as_ref().ok_or("Missing saved plan")?;
@@ -178,18 +189,26 @@ fn dispatch(
             );
         }
         if let Some(entry) = work::active(db, &job.key)? {
-            if job.status != "starting" && !data::transition(db, &job.key, &job.status, "starting")?
-            {
-                return Ok(());
-            }
-            work::dispatch(db, store, &job.key, &entry)?;
-            data::transition(db, &job.key, "starting", "running")?;
+            dispatch_follow_up(db, store, job, &entry)?;
             return Ok(());
         }
         ensure_investigation(db, store, sources, job, plan, scope)?;
         return Ok(());
     }
     apply_effects(db, sources, job, plan, false)
+}
+
+fn dispatch_follow_up(
+    db: &Connection,
+    store: &mut Store,
+    job: &Job,
+    entry: &work::FollowUp,
+) -> Result<()> {
+    if job.status == "starting" || data::transition(db, &job.key, &job.status, "starting")? {
+        work::dispatch(db, store, &job.key, entry)?;
+        data::transition(db, &job.key, "starting", "running")?;
+    }
+    Ok(())
 }
 
 fn ensure_investigation(
@@ -381,19 +400,39 @@ fn observed_effect(
     Ok((state.to_owned(), detail, proof))
 }
 
-fn reconcile(sources: &Sources, input: &Apply) -> std::result::Result<Proof, SourceError> {
-    if let Some(proof) = sources.proof(&input.id)? {
-        return match_proof(proof, input);
+pub(crate) fn reconcile(
+    sources: &Sources,
+    input: &Apply,
+) -> std::result::Result<Proof, SourceError> {
+    if let Some(proof) = existing_proof(sources, input)? {
+        return Ok(proof);
     }
+    apply_and_confirm(sources, input)
+}
+
+pub(crate) fn apply_and_confirm(
+    sources: &Sources,
+    input: &Apply,
+) -> std::result::Result<Proof, SourceError> {
     let result = sources.apply(input);
     // Both a successful response and a lost acknowledgement require a source read-back.
-    if let Some(proof) = sources.proof(&input.id)? {
-        return match_proof(proof, input);
+    if let Some(proof) = existing_proof(sources, input)? {
+        return Ok(proof);
     }
     match result {
         Err(error @ SourceError::Rejected(_)) => Err(error),
         _ => Err(SourceError::Unavailable),
     }
+}
+
+pub(crate) fn existing_proof(
+    sources: &Sources,
+    input: &Apply,
+) -> std::result::Result<Option<Proof>, SourceError> {
+    sources
+        .proof(&input.id)?
+        .map(|proof| match_proof(proof, input))
+        .transpose()
 }
 
 fn match_proof(proof: Proof, input: &Apply) -> std::result::Result<Proof, SourceError> {
@@ -463,6 +502,22 @@ fn project(db: &mut Connection, store: &mut Store) -> Result<()> {
         }
         let response: Response = serde_json::from_slice(&store.payload(&event.payload_digest)?)?;
         if let Content::Reply { text } = response.content {
+            if job.capability == workflows::PROPOSE && pending.is_none() {
+                if let Err(error) = workflows::proposal(db, &job, &text) {
+                    if error.is::<workflows::Invalid>() {
+                        finish_run(
+                            db,
+                            &job,
+                            "needs_review",
+                            "Rexy could not produce a valid workflow draft.",
+                            None,
+                        )?;
+                    } else {
+                        return Err(error);
+                    }
+                }
+                continue;
+            }
             let scoped = job
                 .plan
                 .as_ref()
@@ -470,7 +525,7 @@ fn project(db: &mut Connection, store: &mut Store) -> Result<()> {
             let sources = captured_sources(store, events);
 
             if let Some(entry) = &pending {
-                let refresh = entry.output() == Some(OutputKind::InvestigationRevision);
+                let refresh = scoped && entry.output() == Some(OutputKind::InvestigationRevision);
                 let read_failed = sources.is_empty()
                     && (refresh
                         || events
@@ -502,28 +557,39 @@ fn project(db: &mut Connection, store: &mut Store) -> Result<()> {
                 continue;
             }
 
-            let unresolved = job
-                .plan
-                .as_ref()
-                .is_some_and(|plan| job.proofs.len() < plan.effects.len());
-            let status = if (scoped && sources.is_empty()) || unresolved {
-                "needs_review"
-            } else {
-                "completed"
-            };
-            let mut detail = if scoped && sources.is_empty() {
-                "Rexy could not confirm current sources.".to_owned()
-            } else {
-                text
-            };
-            if unresolved {
-                detail.push_str("\n\n");
-                detail.push_str(&job.detail);
-            }
-            finish_run(db, &job, status, &detail, Some(&sources))?;
+            project_first_reply(db, &job, text, scoped, &sources)?;
         }
     }
     Ok(())
+}
+
+fn project_first_reply(
+    db: &mut Connection,
+    job: &Job,
+    text: String,
+    scoped: bool,
+    sources: &[Signal],
+) -> Result<()> {
+    let unresolved = job
+        .plan
+        .as_ref()
+        .is_some_and(|plan| job.proofs.len() < plan.effects.len());
+    let missing_sources = scoped && sources.is_empty();
+    let status = if missing_sources || unresolved {
+        "needs_review"
+    } else {
+        "completed"
+    };
+    let mut detail = if missing_sources {
+        "Rexy could not confirm current sources.".to_owned()
+    } else {
+        text
+    };
+    if unresolved {
+        detail.push_str("\n\n");
+        detail.push_str(&job.detail);
+    }
+    finish_run(db, job, status, &detail, Some(sources))
 }
 
 pub fn captured_sources(store: &Store, events: &[HarnessEvent]) -> Vec<Signal> {
@@ -554,7 +620,7 @@ fn finish_run(
     ) {
         return Ok(());
     }
-    if work::finish(&tx, &job.key, status, detail, sources.unwrap_or_default())? {
+    if work::finish(&tx, &current, status, detail, sources.unwrap_or_default())? {
         data::transition(&tx, &job.key, &current.status, "completed")?;
     } else {
         if let Some(sources) = sources {
@@ -695,7 +761,10 @@ impl Provider for Offline {
             message.kind == "message"
                 && (text.eq_ignore_ascii_case("thanks") || text.eq_ignore_ascii_case("thank you"))
         });
-        let fixture = message.and_then(|message| offline_follow_up(&message.text, request));
+        let fixture = message.and_then(|message| {
+            workflows::offline_proposal(&message.text)
+                .or_else(|| offline_follow_up(&message.text, request))
+        });
         let content = if let Some(text) = fixture {
             Content::Reply { text }
         } else if acknowledgement {

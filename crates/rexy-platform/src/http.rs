@@ -1,11 +1,13 @@
 use crate::{
     auth::{self, Credentials},
     capabilities::{self, Card, Draft, DRAFTS, EVENTS},
+    checks,
+    connections::{self, AccessDenied, InvalidRepository, Repository},
     data::{self, Input, Investigation, Job, Plan, Policy},
     decision::{Decider, Prediction},
-    digest, feedback, now,
+    digest, discussions, feedback, now,
     sources::{Delivery, Effect, Event, Sources},
-    work, Result,
+    work, workflows, Result,
 };
 use axum::{
     body::Bytes,
@@ -35,8 +37,12 @@ use std::{
 
 pub struct App {
     pub state: PathBuf,
+    pub membership_db: PathBuf,
+    pub workspace: &'static str,
+    pub operator: Option<Arc<auth::Operator>>,
     pub address: SocketAddr,
     pub sources: Sources,
+    pub checks: Box<dyn checks::CheckSource>,
     pub credentials: Credentials,
     pub decider: Option<Decider>,
     pub responses: bool,
@@ -50,6 +56,18 @@ impl App {
     }
     fn origin(&self) -> String {
         format!("http://{}", self.address)
+    }
+    fn can_access(&self) -> Result<bool> {
+        auth::workspace_member(
+            &data::open(&self.membership_db)?,
+            self.workspace,
+            auth::OWNER,
+        )
+    }
+    fn operator_session(&self, headers: &HeaderMap) -> bool {
+        self.operator
+            .as_ref()
+            .is_none_or(|operator| operator.valid_session(field(headers, auth::OPERATOR_HEADER)))
     }
 }
 
@@ -67,6 +85,16 @@ pub fn router(app: Shared) -> Router {
             get(|| async { Html(include_str!("../web/index.html")) }),
         )
         .route(
+            "/operator",
+            get(|| async { Html(include_str!("../web/sign-in.html")) }),
+        )
+        .route(
+            "/sign-in.js",
+            asset("text/javascript", include_bytes!("../web/sign-in.js")),
+        )
+        .route("/operator/login", post(login))
+        .route("/operator/logout", post(logout))
+        .route(
             "/app.js",
             asset("text/javascript", include_bytes!("../web/app.js")),
         )
@@ -75,6 +103,13 @@ pub fn router(app: Shared) -> Router {
             asset(
                 "text/javascript",
                 include_bytes!("../web/source-explorer.js"),
+            ),
+        )
+        .route(
+            "/workflow-builder.js",
+            asset(
+                "text/javascript",
+                include_bytes!("../web/workflow-builder.js"),
             ),
         )
         .route(
@@ -104,6 +139,23 @@ pub fn router(app: Shared) -> Router {
         .route("/chat", post(chat))
         .route("/book", post(book))
         .route("/investigate", post(investigate))
+        .route("/workspaces", get(workspaces))
+        .route("/discussions", get(recent_discussions))
+        .route("/connections", get(workspace_connections))
+        .route("/connections/github/grant", put(change_github_grant))
+        .route("/checks/failed", post(failed_checks))
+        .route("/checks/failed/{id}", get(saved_failed_checks))
+        .route("/workflows", get(list_workflows))
+        .route("/workflows/propose", post(propose_workflow))
+        .route("/workflows/{id}", get(get_workflow).put(save_workflow))
+        .route("/workflows/{id}/publish", post(publish_workflow))
+        .route(
+            "/workflows/{id}/runs",
+            get(workflow_runs).post(start_workflow),
+        )
+        .route("/workflow-runs/{id}", get(workflow_run))
+        .route("/workflow-runs/{id}/approve", post(approve_workflow))
+        .route("/hooks/workflow/{id}", post(workflow_webhook))
         .route("/work/{key}", get(work_view))
         .route("/work/{key}/messages", post(follow_up))
         .route("/activity", get(activity))
@@ -130,6 +182,7 @@ const DENIED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Request authority could not be confirmed.",
 );
+const SIGN_IN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "Sign in to Rexy.");
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "This item is unavailable.");
 const CONFLICT: ApiError = ApiError(
     StatusCode::CONFLICT,
@@ -144,6 +197,21 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for ApiError {
     fn from(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
         if error.is::<data::Collision>() {
             return CONFLICT;
+        }
+        if error.is::<workflows::Conflict>() {
+            return CONFLICT;
+        }
+        if error.is::<workflows::Missing>() {
+            return MISSING;
+        }
+        if let Some(error) = error.downcast_ref::<workflows::Invalid>() {
+            return Self(StatusCode::BAD_REQUEST, error.0);
+        }
+        if error.is::<AccessDenied>() {
+            return DENIED;
+        }
+        if error.is::<InvalidRepository>() {
+            return INVALID;
         }
         if error.is::<crate::sources::SourceError>() {
             return UNAVAILABLE;
@@ -175,7 +243,55 @@ async fn local_host(State(app): State<Shared>, request: Request, next: Next) -> 
     if host != Some(address.as_str()) && host != Some(local.as_str()) {
         return Err(DENIED);
     }
+    if !app.can_access()? {
+        return Err(DENIED);
+    }
+    let path = request.uri().path();
+    let login_surface = matches!(
+        path,
+        "/" | "/operator"
+            | "/operator/login"
+            | "/sign-in.js"
+            | "/app.js"
+            | "/source-explorer.js"
+            | "/workflow-builder.js"
+            | "/style.css"
+            | "/t-rex-white.svg"
+            | "/field-chart.webp"
+            | "/fonts/instrument-serif.ttf"
+            | "/fonts/dm-sans.ttf"
+    );
+    let machine_route = matches!(path, "/events" | "/hooks/fixture")
+        || path.starts_with("/schedules/")
+        || path.starts_with("/hooks/workflow/");
+    if !login_surface && !machine_route && !app.operator_session(request.headers()) {
+        return Err(SIGN_IN);
+    }
     Ok(next.run(request).await)
+}
+
+#[derive(Deserialize)]
+struct SignIn {
+    key: String,
+}
+
+async fn login(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<SignIn>,
+) -> Api<Json<Value>> {
+    local_write(&headers)?;
+    let operator = app.operator.as_ref().ok_or(DENIED)?;
+    let session = operator.sign_in(&input.key)?.ok_or(DENIED)?;
+    Ok(Json(json!({"session":session})))
+}
+
+async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Api<StatusCode> {
+    local_write(&headers)?;
+    if let Some(operator) = &app.operator {
+        operator.sign_out(field(&headers, auth::OPERATOR_HEADER));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn headers(mut response: Response) -> Response {
@@ -278,7 +394,12 @@ fn preview(app: &App, input: &Draft) -> Api<Preview> {
         return Err(CONFLICT);
     }
     let ranked = feedback::accepted(&db)?;
-    let route = capabilities::route_draft(input, &app.sources, app.decider.as_ref(), &ranked)?;
+    let context = capabilities::DraftContext {
+        sources: &app.sources,
+        db: &db,
+        checks_available: app.checks.available(),
+    };
+    let route = capabilities::route_draft(input, &context, app.decider.as_ref(), &ranked)?;
     let mut db = db;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let head = tx.query_row(
@@ -508,20 +629,304 @@ async fn work_view(State(app): State<Shared>, Path(id): Path<String>) -> Api<Jso
     blocking(move || {
         let db = app.db()?;
         let job = data::job(&db, &id)?.ok_or(MISSING)?;
-        if job
-            .plan
-            .as_ref()
-            .is_none_or(|plan| plan.investigation.is_none())
-        {
+        if !job.is_discussion() {
             return Err(MISSING);
         }
-        let store = harness_store::Store::open(app.state.join("connected-harness.sqlite"))
-            .map_err(|error| {
-                ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
-            })?;
+        let store = discussion_store(&app)?;
         Ok(Json(work::view(&db, &store, &job)?))
     })
     .await
+}
+
+async fn workspaces(State(app): State<Shared>) -> Api<Json<Value>> {
+    let db = data::open(&app.membership_db)?;
+    let mut workspaces = Vec::new();
+    for (id, name, path) in [
+        (auth::PERSONAL_WORKSPACE, "Personal", "/"),
+        (
+            auth::SHARED_WORKSPACE,
+            "Checkout Engineering",
+            auth::SHARED_PATH,
+        ),
+    ] {
+        if auth::workspace_member(&db, id, auth::OWNER)? {
+            workspaces.push(json!({"name":name,"path":path}));
+        }
+    }
+    Ok(Json(
+        json!({"profile":"Local operator","workspaces":workspaces,"can_sign_out":app.operator.is_some()}),
+    ))
+}
+
+fn discussion_store(app: &App) -> Api<harness_store::Store> {
+    harness_store::Store::open(app.state.join("connected-harness.sqlite")).map_err(|error| {
+        ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+    })
+}
+
+async fn recent_discussions(State(app): State<Shared>) -> Api<Json<Vec<discussions::Discussion>>> {
+    blocking(move || {
+        let db = app.db()?;
+        let store = discussion_store(&app)?;
+        Ok(Json(discussions::recent(&db, &store, 80)?))
+    })
+    .await
+}
+
+async fn workspace_connections(State(app): State<Shared>) -> Api<Json<connections::View>> {
+    Ok(Json(connection_view(&app, &app.db()?)?))
+}
+
+fn connection_view(app: &App, db: &Connection) -> Result<connections::View> {
+    let mut view = connections::view(db)?;
+    view.available = app.checks.available();
+    Ok(view)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitHubGrant {
+    repository: String,
+    active: bool,
+}
+
+async fn change_github_grant(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<GitHubGrant>,
+) -> Api<Json<connections::View>> {
+    local_write(&headers)?;
+    let repository = Repository::parse(&input.repository).map_err(|_| INVALID)?;
+    let db = app.db()?;
+    connections::change_grant(&db, &repository, input.active)?;
+    Ok(Json(connection_view(&app, &db)?))
+}
+
+async fn failed_checks(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<checks::Request>,
+) -> Api<Json<checks::View>> {
+    local_write(&headers)?;
+    if input.branch.as_ref().is_some_and(|branch| {
+        branch.is_empty() || branch.len() > 255 || branch.chars().any(char::is_control)
+    }) {
+        return Err(INVALID);
+    }
+    blocking(move || {
+        let value = checks::read(&mut app.db()?, input, app.checks.as_ref())?;
+        if !app.operator_session(&headers) {
+            return Err(SIGN_IN);
+        }
+        if !app.can_access()? {
+            return Err(DENIED);
+        }
+        Ok(Json(value))
+    })
+    .await
+}
+
+async fn saved_failed_checks(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<Json<checks::View>> {
+    blocking(move || {
+        let result = checks::saved(&app.db()?, &id, app.checks.as_ref())?.ok_or(MISSING)?;
+        if !app.operator_session(&headers) {
+            return Err(SIGN_IN);
+        }
+        if !app.can_access()? {
+            return Err(DENIED);
+        }
+        Ok(Json(result))
+    })
+    .await
+}
+
+async fn list_workflows(State(app): State<Shared>) -> Api<Json<Vec<workflows::Workflow>>> {
+    Ok(Json(workflows::list(&app.db()?)?))
+}
+
+async fn propose_workflow(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Chat>,
+) -> Api<(StatusCode, Json<Job>)> {
+    local_write(&headers)?;
+    let text = input.text.trim();
+    if !key(&input.id) || text.is_empty() || text.len() > 2000 {
+        return Err(INVALID);
+    }
+    let job = data::enqueue(
+        &app.db()?,
+        &format!("workflow-{}", input.id),
+        workflows::PROPOSE,
+        "Workflow draft",
+        Input::Chat(text),
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn get_workflow(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> Api<Json<workflows::Workflow>> {
+    Ok(Json(workflows::get(&app.db()?, &id)?.ok_or(MISSING)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditWorkflow {
+    revision: u32,
+    definition: workflows::Definition,
+}
+
+async fn save_workflow(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<EditWorkflow>,
+) -> Api<Json<workflows::Workflow>> {
+    local_write(&headers)?;
+    Ok(Json(workflows::edit(
+        &mut app.db()?,
+        &id,
+        input.revision,
+        &input.definition,
+    )?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishWorkflow {
+    revision: u32,
+}
+
+async fn publish_workflow(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<PublishWorkflow>,
+) -> Api<Json<workflows::Workflow>> {
+    local_write(&headers)?;
+    if !app.checks.available() {
+        return Err(UNAVAILABLE);
+    }
+    blocking(move || {
+        let result = workflows::publish(
+            &mut app.db()?,
+            &id,
+            input.revision,
+            app.workspace,
+            app.checks.as_ref(),
+            || Ok(app.operator_session(&headers) && app.can_access()?),
+        )?;
+        Ok(Json(result))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartWorkflow {
+    mode: workflows::RunMode,
+    revision: u32,
+}
+
+async fn start_workflow(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<StartWorkflow>,
+) -> Api<(StatusCode, Json<workflows::Run>)> {
+    local_write(&headers)?;
+    if !app.checks.available() {
+        return Err(UNAVAILABLE);
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(workflows::begin(
+            &mut app.db()?,
+            &id,
+            app.workspace,
+            input.mode,
+            input.revision,
+        )?),
+    ))
+}
+
+async fn workflow_runs(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> Api<Json<Vec<workflows::RunReceipt>>> {
+    Ok(Json(workflows::recent_runs(&app.db()?, &id)?))
+}
+
+async fn workflow_run(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<Json<workflows::Run>> {
+    blocking(move || {
+        let result = workflows::inspect(&app.db()?, &id, app.checks.as_ref())?.ok_or(MISSING)?;
+        if !app.operator_session(&headers) {
+            return Err(SIGN_IN);
+        }
+        if !app.can_access()? {
+            return Err(DENIED);
+        }
+        Ok(Json(result))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveWorkflow {
+    step: String,
+}
+
+async fn approve_workflow(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<ApproveWorkflow>,
+) -> Api<StatusCode> {
+    local_write(&headers)?;
+    blocking(move || {
+        workflows::approve(
+            &mut app.db()?,
+            &id,
+            &input.step,
+            app.checks.as_ref(),
+            || Ok(app.operator_session(&headers) && app.can_access()?),
+        )?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn workflow_webhook(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Api<(StatusCode, Json<workflows::WebhookAccepted>)> {
+    if body.len() > 8192 {
+        return Err(INVALID);
+    }
+    let signature = field(&headers, "x-rexy-signature").ok_or(DENIED)?;
+    if !auth::verifies(app.credentials.webhook(), signature, &body) {
+        return Err(DENIED);
+    }
+    let input: workflows::WorkflowEvent = serde_json::from_slice(&body).map_err(|_| INVALID)?;
+    if input.workflow != id {
+        return Err(DENIED);
+    }
+    let accepted =
+        workflows::webhook(&mut app.db()?, app.workspace, &input, &crate::digest(&body))?;
+    Ok((StatusCode::ACCEPTED, Json(accepted)))
 }
 
 async fn follow_up(
@@ -641,10 +1046,15 @@ fn change_action(app: &App, id: &str, action: &str) -> Api<Job> {
 
 async fn updates(
     State(app): State<Shared>,
+    headers: HeaderMap,
 ) -> Sse<impl futures_util::Stream<Item = std::result::Result<SseEvent, Infallible>>> {
-    let stream =
-        futures_util::stream::unfold((app, String::new()), |(app, mut previous)| async move {
+    let stream = futures_util::stream::unfold(
+        (app, headers, String::new()),
+        |(app, headers, mut previous)| async move {
             while !app.stopping.load(Ordering::Relaxed) {
+                if !app.operator_session(&headers) || !matches!(app.can_access(), Ok(true)) {
+                    return None;
+                }
                 let values = app
                     .db()
                     .and_then(|db| activity_items(&db))
@@ -652,13 +1062,17 @@ async fn updates(
                 if let Ok(current) = values {
                     if current != previous {
                         previous.clone_from(&current);
-                        return Some((Ok(SseEvent::default().data(current)), (app, previous)));
+                        return Some((
+                            Ok(SseEvent::default().data(current)),
+                            (app, headers, previous),
+                        ));
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             None
-        });
+        },
+    );
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 

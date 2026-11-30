@@ -143,10 +143,14 @@ impl Server {
     }
 
     fn wait(&self, key: &str, status: &str) -> Result<Value> {
+        self.wait_in("", key, status)
+    }
+
+    fn wait_in(&self, workspace: &str, key: &str, status: &str) -> Result<Value> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let (code, receipt) =
-                self.request("GET", &format!("/activity/{key}"), &[], &Value::Null)?;
+            let path = format!("{workspace}/activity/{key}");
+            let (code, receipt) = self.request("GET", &path, &[], &Value::Null)?;
             assert!(code == 200 || code == 404, "{receipt}");
             if code == 200 && receipt["status"] == status {
                 return Ok(receipt);
@@ -174,6 +178,802 @@ impl Server {
 
 fn job(value: &Value) -> Result<&str> {
     Ok(value["key"].as_str().ok_or("Missing receipt key")?)
+}
+
+#[test]
+fn home_reopens_started_discussions_and_skips_previews_across_workspaces() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let shared = "/w/checkout";
+    let directory = server.get("/workspaces")?;
+    assert_eq!(directory["workspaces"][1]["path"], shared);
+    let page = ureq::get(&format!("{}{shared}", server.origin))
+        .call()?
+        .into_string()?;
+    assert!(page.contains("Recent discussions"));
+
+    let preview = server.draft("preview", 1, "I want to book a meeting with Jan", None)?;
+    assert_eq!(preview["card"]["type"], "meeting");
+    server.draft("preview", 2, "", None)?;
+    assert_eq!(server.get("/discussions")?, json!([]));
+    assert_eq!(server.get(&format!("{shared}/discussions"))?, json!([]));
+
+    let chat = server.send(
+        "POST",
+        "/chat",
+        &json!({"id":"personal","text":"Personal conversation"}),
+        202,
+    )?;
+    let personal_key = job(&chat)?;
+    server.wait(personal_key, "completed")?;
+    let home = server.get("/discussions")?;
+    assert_eq!(
+        home,
+        json!([{"key":personal_key,"title":"Personal conversation","status":"completed"}])
+    );
+    let discussion = server.get(&format!("/work/{personal_key}"))?;
+    assert_eq!(discussion["request"], "Personal conversation");
+    assert!(discussion["findings_html"].is_string());
+    assert_eq!(discussion["can_follow_up"], true);
+
+    let message = json!({"id":"follow-up","text":"Tell me more"});
+    server.send(
+        "POST",
+        &format!("/work/{personal_key}/messages"),
+        &message,
+        202,
+    )?;
+    server.wait(personal_key, "completed")?;
+    assert_eq!(
+        server.get(&format!("/work/{personal_key}"))?["messages"][0]["text"],
+        "Tell me more"
+    );
+    assert_eq!(server.get("/discussions")?, home);
+
+    let (status, _) = server.request(
+        "GET",
+        &format!("{shared}/work/{personal_key}"),
+        &[],
+        &Value::Null,
+    )?;
+    assert_eq!(status, 404);
+    server.send(
+        "POST",
+        &format!("{shared}/work/{personal_key}/messages"),
+        &message,
+        404,
+    )?;
+    let shared_chat = server.send(
+        "POST",
+        &format!("{shared}/chat"),
+        &json!({"id":"shared","text":"Shared conversation"}),
+        202,
+    )?;
+    server.wait_in(shared, job(&shared_chat)?, "completed")?;
+    assert_eq!(server.get("/discussions")?, home);
+    let shared_home = server.get(&format!("{shared}/discussions"))?;
+    assert_eq!(shared_home[0]["title"], "Shared conversation");
+    drop(server);
+
+    let server = fixture.start()?;
+    assert_eq!(server.get("/discussions")?, home);
+    assert_eq!(server.get(&format!("{shared}/discussions"))?, shared_home);
+    assert_eq!(
+        server.get(&format!("/work/{personal_key}"))?["request"],
+        "Personal conversation"
+    );
+
+    let memberships = Connection::open(fixture.directory.join("connected.sqlite"))?;
+    memberships.execute(
+        "UPDATE workspace_memberships SET active=0 WHERE workspace='checkout' AND actor='local:owner'",
+        [],
+    )?;
+    let shared_work = format!("{shared}/work/{}", job(&shared_chat)?);
+    assert_eq!(
+        server.get("/workspaces")?["workspaces"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let (status, _) = server.request("GET", &shared_work, &[], &Value::Null)?;
+    assert_eq!(status, 403);
+    server.send("POST", &format!("{shared_work}/messages"), &message, 403)?;
+    drop(server);
+
+    let server = fixture.start()?;
+    let (status, _) = server.request("GET", &shared_work, &[], &Value::Null)?;
+    assert_eq!(status, 403, "Restart must retain revoked membership");
+    Ok(())
+}
+
+#[test]
+fn failed_check_reads_and_saved_results_require_the_same_active_workspace_grant() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let shared = "/w/checkout";
+    let personal = server.get("/connections")?;
+    let team = server.get(&format!("{shared}/connections"))?;
+    assert_eq!(personal["identity"], "delegated_user");
+    assert_eq!(team["identity"], "installation");
+    assert_eq!(team["operation"], personal["operation"]);
+    let preview = server.draft("ci-preview", 1, "Show me failed checks", None)?;
+    assert_eq!(preview["card"]["type"], "failed_checks");
+    assert_eq!(
+        preview["card"]["resources"][0]["repository"],
+        "personal-lab/rexy"
+    );
+    assert_eq!(server.get("/discussions")?, json!([]));
+
+    let personal_request = json!({"repository":"personal-lab/rexy"});
+    let shared_request = json!({"repository":"checkout/api","branch":"release"});
+    server.send("POST", "/checks/failed", &shared_request, 403)?;
+    let personal_result = server.send("POST", "/checks/failed", &personal_request, 200)?;
+    assert_eq!(personal_result["checks"][0]["name"], "Rust tests");
+    let path = format!("{shared}/checks/failed");
+    server.send("POST", &path, &personal_request, 403)?;
+    let report = server.send("POST", &path, &shared_request, 200)?;
+    assert_eq!(report["checks"][0]["branch"], "release");
+    let id = report["id"].as_str().ok_or("Missing report ID")?;
+    let link = format!("{path}/{id}");
+    assert_eq!(server.get(&link)?, report);
+    let (status, _) = server.request("GET", &format!("/checks/failed/{id}"), &[], &Value::Null)?;
+    assert_eq!(status, 404);
+
+    let grant = format!("{shared}/connections/github/grant");
+    server.send(
+        "PUT",
+        &grant,
+        &json!({"repository":"checkout/api","active":false}),
+        200,
+    )?;
+    server.send("POST", &path, &shared_request, 403)?;
+    assert_eq!(server.request("GET", &link, &[], &Value::Null)?.0, 404);
+    drop(server);
+
+    let server = fixture.start()?;
+    server.send("POST", &path, &shared_request, 403)?;
+    server.send(
+        "PUT",
+        &grant,
+        &json!({"repository":"checkout/api","active":true}),
+        200,
+    )?;
+    assert_eq!(server.request("GET", &link, &[], &Value::Null)?.0, 404);
+    server.send("POST", &path, &shared_request, 200)?;
+    Ok(())
+}
+
+#[test]
+fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> Result {
+    let fixture = Fixture::new()?;
+    fs::create_dir_all(&fixture.directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&fixture.directory, fs::Permissions::from_mode(0o700))?;
+    }
+    let connection = fixture.directory.join("github-connection.json");
+    fs::write(
+        &connection,
+        r#"{"token_env":"REXY_TEST_INTENTIONALLY_UNSET_GITHUB_TOKEN_831","user_id":7,"repositories":{"checkout/api":10}}"#,
+    )?;
+    let server = Server::start(&fixture.directory)?;
+    let origin = &server.origin;
+    let page = ureq::get(&format!("{origin}/operator"))
+        .call()?
+        .into_string()?;
+    assert!(page.contains("Operator key"));
+    assert_eq!(
+        server.request("GET", "/connections", &[], &Value::Null)?.0,
+        401
+    );
+    assert_eq!(
+        server
+            .request("GET", "/w/checkout/connections", &[], &Value::Null)?
+            .0,
+        401
+    );
+    server.send(
+        "POST",
+        "/checks/failed",
+        &json!({"repository":"checkout/api"}),
+        401,
+    )?;
+    server.send(
+        "PUT",
+        "/connections/github/grant",
+        &json!({"repository":"checkout/api","active":true}),
+        401,
+    )?;
+
+    let key = fs::read_to_string(fixture.directory.join("operator-key"))?;
+    let response = server.send("POST", "/operator/login", &json!({"key":key.trim()}), 200)?;
+    let session = response["session"]
+        .as_str()
+        .ok_or("Missing operator session")?;
+    let headers = [("X-Rexy-Operator", session), ("Origin", origin)];
+    let cookie = format!("rexy_operator={session}");
+    assert_eq!(
+        server
+            .request("GET", "/connections", &[("Cookie", &cookie)], &Value::Null)?
+            .0,
+        401
+    );
+    let (status, view) = server.request("GET", "/connections", &headers, &Value::Null)?;
+    assert_eq!(status, 200);
+    assert_eq!(view["fixture"], false);
+    assert_eq!(view["available"], false);
+    assert_eq!(
+        server
+            .request("GET", "/w/checkout/settings", &headers, &Value::Null)?
+            .0,
+        200
+    );
+    assert_eq!(
+        server
+            .request("POST", "/operator/logout", &headers, &Value::Null)?
+            .0,
+        204
+    );
+    assert_eq!(
+        server
+            .request("GET", "/connections", &headers, &Value::Null)?
+            .0,
+        401
+    );
+    drop(server);
+
+    fs::remove_file(connection)?;
+    let reopened = Server::start(&fixture.directory)?;
+    assert_eq!(
+        reopened
+            .request("GET", "/connections", &[], &Value::Null)?
+            .0,
+        401
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn provisioned_connections_require_private_state_directory_permissions() -> Result {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::new()?;
+    fs::create_dir_all(&fixture.directory)?;
+    fs::set_permissions(&fixture.directory, fs::Permissions::from_mode(0o755))?;
+    fs::write(fixture.directory.join("github-connection.json"), "{}")?;
+    let output = Command::new(HOST)
+        .arg("--state")
+        .arg(&fixture.directory)
+        .args(["serve", "--port", "0", "--offline"])
+        .output()?;
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("owner-only state directory permissions")
+    );
+    Ok(())
+}
+
+#[test]
+fn rexys_workflow_draft_can_be_edited_and_tested_without_changing_the_published_run() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let text = "Draft a workflow to summarize failed checks on branch main.";
+    let proposal = server.send(
+        "POST",
+        "/workflows/propose",
+        &json!({"id":"summary","text":text}),
+        202,
+    )?;
+    let key = job(&proposal)?;
+    server.wait(key, "completed")?;
+    let discussion = server.get(&format!("/work/{key}"))?;
+    assert_eq!(discussion["request"], text);
+    assert_eq!(discussion["workflow"]["id"], key);
+    let path = format!("/workflows/{key}");
+    let published = format!("{path}/publish");
+    let runs = format!("{path}/runs");
+    let draft = server.get(&path)?;
+    assert_eq!(draft["definition"]["steps"][0]["action"]["branch"], "main");
+    assert_eq!(draft["draft_revision"], 1);
+    server.send(
+        "POST",
+        &runs,
+        &json!({"mode":"published","revision":1}),
+        400,
+    )?;
+    server.send("POST", &published, &json!({"revision":1}), 200)?;
+    let mut edited = draft["definition"].clone();
+    edited["steps"][0]["action"]["branch"] = json!("unreleased");
+    let edited = server.send(
+        "PUT",
+        &path,
+        &json!({"revision":1,"definition":edited}),
+        200,
+    )?;
+    assert_eq!(edited["draft_revision"], 2);
+    assert_eq!(edited["published_revision"], 1);
+    server.send("POST", &published, &json!({"revision":1}), 409)?;
+    server.send("POST", &runs, &json!({"mode":"test","revision":1}), 409)?;
+    server.send(
+        "POST",
+        &runs,
+        &json!({"mode":"published","revision":2}),
+        409,
+    )?;
+    let draft_run = server.send("POST", &runs, &json!({"mode":"test","revision":2}), 202)?;
+    let live = server.send(
+        "POST",
+        &runs,
+        &json!({"mode":"published","revision":1}),
+        202,
+    )?;
+    for queued in [&draft_run, &live] {
+        assert_eq!(queued["status"], "queued");
+        assert_eq!(queued["steps"], json!([]));
+        assert!(queued["created"].as_i64().is_some_and(|value| value > 0));
+    }
+    let tested = workflow_done(&server, &draft_run)?;
+    let executed = workflow_done(&server, &live)?;
+    assert_eq!(tested["revision"], 2);
+    assert_eq!(tested["steps"][1]["branch"], "clear");
+    assert_eq!(executed["revision"], 1);
+    assert_eq!(executed["steps"][1]["branch"], "summary");
+    let result = executed["steps"][2]["result"]
+        .as_str()
+        .ok_or("Missing summary result")?;
+    assert_eq!(
+        server.get(&format!("/checks/failed/{result}"))?["checks"][0]["name"],
+        "Rust tests"
+    );
+
+    drop(server);
+    let id = live["id"].as_str().ok_or("Missing workflow run ID")?;
+    let checkpoint = Connection::open(fixture.directory.join("connected.sqlite"))?;
+    // Restore the database at the boundary after the first committed read.
+    checkpoint.execute(
+        "DELETE FROM workflow_steps WHERE run=?1 AND step<>'checks'",
+        [id],
+    )?;
+    checkpoint.execute(
+        "UPDATE workflow_runs SET status='running',next='review' WHERE id=?1",
+        [id],
+    )?;
+    let count_before: u32 =
+        checkpoint.query_row("SELECT COUNT(*) FROM failed_check_results", [], |row| {
+            row.get(0)
+        })?;
+    drop(checkpoint);
+    let server = fixture.start()?;
+    assert_eq!(workflow_done(&server, &live)?, executed);
+    let checkpoint = Connection::open(fixture.directory.join("connected.sqlite"))?;
+    let count_after: u32 =
+        checkpoint.query_row("SELECT COUNT(*) FROM failed_check_results", [], |row| {
+            row.get(0)
+        })?;
+    assert_eq!(
+        count_before, count_after,
+        "Resume must reuse the committed read"
+    );
+    assert_eq!(server.get(&path)?["published_revision"], 1);
+    Ok(())
+}
+
+fn workflow_done(server: &Server, run: &Value) -> Result<Value> {
+    workflow_status(server, "", run, "completed")
+}
+
+fn workflow_status(server: &Server, workspace: &str, run: &Value, status: &str) -> Result<Value> {
+    let id = run["id"].as_str().ok_or("Missing workflow run ID")?;
+    let path = format!("{workspace}/workflow-runs/{id}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let result = server.get(&path)?;
+        if result["status"] == status {
+            return Ok(result);
+        }
+        assert!(
+            result["status"] != "needs_review" && Instant::now() < deadline,
+            "{result}"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
+const SHARED_WORKSPACE_PATH: &str = "/w/checkout";
+
+struct NotificationFixture {
+    key: String,
+    secret: String,
+    source: Connection,
+    state: Connection,
+}
+
+impl NotificationFixture {
+    fn draft(fixture: &Fixture, server: &Server) -> Result<Self> {
+        let workspace = fixture.directory.join("workspaces/checkout");
+        let text = "Draft a workflow for failed checks on branch release. Use a webhook and notify Slack after approval.";
+        let proposal = server.send(
+            "POST",
+            &format!("{SHARED_WORKSPACE_PATH}/workflows/propose"),
+            &json!({"id":"notification","text":text}),
+            202,
+        )?;
+        let key = job(&proposal)?;
+        server.wait_in(SHARED_WORKSPACE_PATH, key, "completed")?;
+        let credential: Value =
+            serde_json::from_slice(&fs::read(workspace.join("connected-credentials.json"))?)?;
+        let secret = credential["webhook"]
+            .as_str()
+            .ok_or("Missing fixture signing key")?;
+        Ok(Self {
+            key: key.to_owned(),
+            secret: secret.to_owned(),
+            source: Connection::open(workspace.join("connected-sources.sqlite"))?,
+            state: Connection::open(workspace.join("connected.sqlite"))?,
+        })
+    }
+
+    fn workflow(&self) -> String {
+        format!("{SHARED_WORKSPACE_PATH}/workflows/{}", self.key)
+    }
+
+    fn hook(&self) -> String {
+        format!("{SHARED_WORKSPACE_PATH}/hooks/workflow/{}", self.key)
+    }
+
+    fn event(&self) -> Value {
+        json!({"id": "check-44", "workflow": self.key, "payload": {"branch": "ignored"}})
+    }
+
+    fn send(&self, server: &Server, path: &str, event: &Value) -> Result<(u16, Value)> {
+        use hmac::{Hmac, Mac as _};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.secret.as_bytes())?;
+        mac.update(event.to_string().as_bytes());
+        let signature = hex::encode(mac.finalize().into_bytes());
+        server.request("POST", path, &[("x-rexy-signature", &signature)], event)
+    }
+
+    fn writes(&self) -> Result<u32> {
+        Ok(self
+            .source
+            .query_row("SELECT COUNT(*) FROM notifications", [], |row| row.get(0))?)
+    }
+
+    fn publish(&self, server: &Server) -> Result {
+        server.send(
+            "PUT",
+            &format!("{SHARED_WORKSPACE_PATH}/settings"),
+            &json!({
+                "auto_rsvp": true, "auto_investigate": false, "notification": "mock_channel",
+            }),
+            200,
+        )?;
+        let published = server.send(
+            "POST",
+            &format!("{}/publish", self.workflow()),
+            &json!({"revision":1}),
+            200,
+        )?;
+        assert_eq!(published["published_trigger"], "webhook");
+        Ok(())
+    }
+
+    fn crash_after_delivery(&self, server: Server, run: &Value) -> Result<Value> {
+        let id = run["id"].as_str().ok_or("Missing webhook run ID")?;
+        let approval = format!("{SHARED_WORKSPACE_PATH}/workflow-runs/{id}/approve");
+        self.source
+            .execute("INSERT INTO faults VALUES ('mock-channel','hold_ack')", [])?;
+        server.send("POST", &approval, &json!({"step":"approve"}), 204)?;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while self.writes()? == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "The destination did not accept the notification"
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+        let (input, proof): (String, Option<String>) = self.state.query_row(
+            "SELECT input,proof FROM workflow_notification_intents WHERE run=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert!(proof.is_none(), "Crash before Rexy records the proof");
+        drop(server);
+        Ok(serde_json::from_str(&input)?)
+    }
+
+    fn restore_committed_approval(&self, id: &str) -> Result {
+        let changed = self.state.execute(
+            "UPDATE workflow_approvals SET approved=requested,actor='local:owner' WHERE run=?1",
+            [id],
+        )?;
+        assert_eq!(changed, 1);
+        Ok(())
+    }
+}
+
+#[test]
+fn signed_workflow_binds_each_delivery_to_the_published_graph() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let notification = NotificationFixture::draft(&fixture, &server)?;
+    let key = &notification.key;
+    let shared = SHARED_WORKSPACE_PATH;
+    let runs = format!("{}/runs", notification.workflow());
+    let publish = format!("{}/publish", notification.workflow());
+    let hook = notification.hook();
+    let delivery = notification.event();
+    assert_eq!(server.request("POST", &hook, &[], &delivery)?.0, 403);
+    assert_eq!(
+        notification
+            .send(&server, &format!("/hooks/workflow/{key}"), &delivery)?
+            .0,
+        403
+    );
+    assert_eq!(
+        notification
+            .send(
+                &server,
+                &format!("{shared}/hooks/workflow/another"),
+                &delivery
+            )?
+            .0,
+        403
+    );
+    assert_eq!(notification.send(&server, &hook, &delivery)?.0, 400);
+    server.send("POST", &publish, &json!({"revision":1}), 400)?;
+    let tested = server.send("POST", &runs, &json!({"mode":"test","revision":1}), 202)?;
+    let tested = workflow_status(&server, shared, &tested, "completed")?;
+    assert_eq!(
+        tested["steps"][3]["detail"],
+        "Notification simulated. Nothing was sent."
+    );
+    assert_eq!(notification.writes()?, 0);
+    notification.publish(&server)?;
+    server.send(
+        "POST",
+        &runs,
+        &json!({"mode":"published","revision":1}),
+        400,
+    )?;
+
+    let accepted = notification.send(&server, &hook, &delivery)?;
+    assert_eq!(accepted.0, 202);
+    let receipt = &accepted.1;
+    assert_eq!(receipt.as_object().map(serde_json::Map::len), Some(1));
+    assert_eq!(notification.send(&server, &hook, &delivery)?, accepted);
+    let mut changed_delivery = delivery.clone();
+    changed_delivery["payload"]["branch"] = json!("different");
+    assert_eq!(notification.send(&server, &hook, &changed_delivery)?.0, 409);
+    let waiting = workflow_status(&server, shared, receipt, "waiting")?;
+    assert_eq!(waiting["waiting_step"], "approve");
+    assert_eq!(notification.writes()?, 0);
+    assert_eq!(server.get(&runs)?.as_array().map(Vec::len), Some(2));
+    Ok(())
+}
+
+#[test]
+fn signed_workflow_recovers_one_shared_write_after_process_loss() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let notification = NotificationFixture::draft(&fixture, &server)?;
+    notification.publish(&server)?;
+    let hook = notification.hook();
+    let delivery = notification.event();
+    let accepted = notification.send(&server, &hook, &delivery)?;
+    assert_eq!(accepted.0, 202);
+    let receipt = &accepted.1;
+    workflow_status(&server, SHARED_WORKSPACE_PATH, receipt, "waiting")?;
+    let runs = format!("{}/runs", notification.workflow());
+    let id = receipt["id"].as_str().ok_or("Missing webhook run ID")?;
+    let approval = format!("{SHARED_WORKSPACE_PATH}/workflow-runs/{id}/approve");
+    server.send("POST", &approval, &json!({"step":"wrong"}), 409)?;
+    let action = notification.crash_after_delivery(server, receipt)?;
+    assert_eq!(
+        action["effect"]["message"],
+        "checkout/api: 1 failed checks."
+    );
+    let reopened = fixture.start()?;
+    let completed = workflow_status(&reopened, SHARED_WORKSPACE_PATH, receipt, "completed")?;
+    assert!(completed["steps"][3]["proof"]
+        .as_str()
+        .is_some_and(|reference| reference.contains(action["id"].as_str().unwrap_or_default())));
+    let actual: String =
+        notification
+            .source
+            .query_row("SELECT action FROM notifications", [], |row| row.get(0))?;
+    assert_eq!(action["id"], actual);
+    assert_eq!(notification.writes()?, 1);
+    assert_eq!(notification.send(&reopened, &hook, &delivery)?, accepted);
+    assert_eq!(reopened.get(&runs)?.as_array().map(Vec::len), Some(1));
+    reopened.send("POST", &approval, &json!({"step":"approve"}), 204)?;
+
+    Ok(())
+}
+
+#[test]
+fn revoked_access_after_an_accepted_notification_keeps_its_reconciled_outcome() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let notification = NotificationFixture::draft(&fixture, &server)?;
+    notification.publish(&server)?;
+    let (code, receipt) =
+        notification.send(&server, &notification.hook(), &notification.event())?;
+    assert_eq!(code, 202);
+    let waiting = workflow_status(&server, SHARED_WORKSPACE_PATH, &receipt, "waiting")?;
+    let action = notification.crash_after_delivery(server, &waiting)?;
+    notification.state.execute(
+        "UPDATE connection_grants SET active=0,revision=revision+1 WHERE resource='checkout/api'",
+        [],
+    )?;
+    let reopened = fixture.start()?;
+    let checked = workflow_status(&reopened, SHARED_WORKSPACE_PATH, &receipt, "needs_review")?;
+    assert_eq!(checked["steps"], json!([]));
+    assert!(checked["detail"]
+        .as_str()
+        .is_some_and(|detail| detail.contains("destination confirmed")));
+    let id = checked["id"].as_str().ok_or("Missing run ID")?;
+    let proof: String = notification.state.query_row(
+        "SELECT proof FROM workflow_notification_intents WHERE run=?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&proof)?["action_id"],
+        action["id"]
+    );
+    assert_eq!(notification.writes()?, 1);
+    Ok(())
+}
+
+#[test]
+fn workspace_removal_before_resume_blocks_an_approved_notification() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let notification = NotificationFixture::draft(&fixture, &server)?;
+    notification.publish(&server)?;
+    let (code, receipt) =
+        notification.send(&server, &notification.hook(), &notification.event())?;
+    assert_eq!(code, 202);
+    let waiting = workflow_status(&server, SHARED_WORKSPACE_PATH, &receipt, "waiting")?;
+    let id = waiting["id"].as_str().ok_or("Missing run ID")?;
+    drop(server);
+
+    // Restore the boundary after an approval was committed and before the worker resumed.
+    notification.restore_committed_approval(id)?;
+    let members = Connection::open(fixture.directory.join("connected.sqlite"))?;
+    members.execute(
+        "UPDATE workspace_memberships SET active=0 WHERE workspace='checkout' AND actor='local:owner'", [],
+    )?;
+    let reopened = fixture.start()?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let status: String = notification.state.query_row(
+            "SELECT status FROM workflow_runs WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if status == "needs_review" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Expected needs_review after membership was removed, got {status}"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(notification.writes()?, 0);
+    assert_eq!(
+        reopened
+            .request(
+                "GET",
+                &format!("{SHARED_WORKSPACE_PATH}/workflow-runs/{id}"),
+                &[],
+                &Value::Null
+            )?
+            .0,
+        403
+    );
+    Ok(())
+}
+
+#[test]
+fn grant_revoked_during_readback_blocks_a_new_delivery_attempt() -> Result {
+    use sha2::{Digest as _, Sha256};
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let notification = NotificationFixture::draft(&fixture, &server)?;
+    notification.publish(&server)?;
+    let (code, receipt) =
+        notification.send(&server, &notification.hook(), &notification.event())?;
+    assert_eq!(code, 202);
+    let waiting = workflow_status(&server, SHARED_WORKSPACE_PATH, &receipt, "waiting")?;
+    let id = waiting["id"].as_str().ok_or("Missing run ID")?;
+    drop(server);
+
+    // Restore a committed attempt that stopped before it reached the destination.
+    notification.restore_committed_approval(id)?;
+    let action_id = format!(
+        "workflow-{:x}",
+        Sha256::digest(format!("{id}/notify").as_bytes())
+    );
+    notification.state.execute(
+        "INSERT INTO workflow_notification_intents(run,step,input) VALUES (?1,'notify',?2)",
+        params![id, json!({
+            "id": action_id,
+            "effect":{"type":"notify","destination":"mock-channel","message":"checkout/api: 1 failed checks."}
+        }).to_string()],
+    )?;
+    notification.source.execute(
+        "INSERT INTO faults VALUES ('workflow-receipt','hold_receipt')",
+        [],
+    )?;
+    let reopened = fixture.start()?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let mode: String = notification.source.query_row(
+            "SELECT mode FROM faults WHERE target='workflow-receipt'",
+            [],
+            |row| row.get(0),
+        )?;
+        if mode == "receipt_held" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Rexy did not start reading the earlier outcome"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    let grant = format!("{SHARED_WORKSPACE_PATH}/connections/github/grant");
+    reopened.send(
+        "PUT",
+        &grant,
+        &json!({"repository":"checkout/api","active":false}),
+        200,
+    )?;
+    let blocked = workflow_status(&reopened, SHARED_WORKSPACE_PATH, &receipt, "needs_review")?;
+    assert!(blocked["detail"]
+        .as_str()
+        .is_some_and(|detail| detail.contains("might already have received")));
+    assert_eq!(notification.writes()?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_revoked_grant_stops_a_waiting_workflow_even_after_regrant() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let notification = NotificationFixture::draft(&fixture, &server)?;
+    notification.publish(&server)?;
+    let scheduled = notification.send(&server, &notification.hook(), &notification.event())?;
+    assert_eq!(scheduled.0, 202);
+    let pending = workflow_status(&server, SHARED_WORKSPACE_PATH, &scheduled.1, "waiting")?;
+    let pending_id = pending["id"].as_str().ok_or("Missing pending ID")?;
+    let grant = format!("{SHARED_WORKSPACE_PATH}/connections/github/grant");
+    server.send(
+        "PUT",
+        &grant,
+        &json!({"repository":"checkout/api","active":false}),
+        200,
+    )?;
+    workflow_status(&server, SHARED_WORKSPACE_PATH, &scheduled.1, "needs_review")?;
+    server.send(
+        "PUT",
+        &grant,
+        &json!({"repository":"checkout/api","active":true}),
+        200,
+    )?;
+    server.send(
+        "POST",
+        &format!("{SHARED_WORKSPACE_PATH}/workflow-runs/{pending_id}/approve"),
+        &json!({"step":"approve"}),
+        409,
+    )?;
+    assert_eq!(notification.writes()?, 0);
+    Ok(())
 }
 
 #[test]

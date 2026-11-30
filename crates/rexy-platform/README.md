@@ -14,6 +14,8 @@ make platform-dev
 
 Open the URL in the terminal. The default address is `http://127.0.0.1:8787`. No sign-in is required. One process opens the start page and starts the seeded services on a second loopback HTTP socket. Use `PLATFORM_STATE`, `PLATFORM_PORT`, and `SEED` to select an isolated state directory, port, or seed. The default seed is 42. The same seed gives the same initial people, calendar, documents, and telemetry.
 
+Use the sidebar to switch between **Personal** and **Checkout Engineering**. These are local fixture workspaces for the same operator. Each has separate source data, settings, discussions, and machine credentials. Personal uses the existing state directory. The shared fixture uses `workspaces/checkout` below it. Open a recent discussion to return to its conversation and outputs. A discussion enters history after a harness worker claims it. Drafts that only show a suggestion stay on Home. Open the profile menu to reach **Settings**.
+
 | Try | What happens |
 |---|---|
 | Type “I want to book a meeting” and then “ with Jan” | The calendar opens while you type. Choose Jan Lind or Jan Berg, select a time, and confirm with **Book meeting**. |
@@ -62,6 +64,28 @@ Each plan fixes the capability version, policy identity, input, and allowed acti
 
 The platform records card opens, dismissals, corrections, and submits without storing draft text as feedback. After three distinct drafts where you choose the same alternative, Settings offers a personal preference. You can edit its name before accepting it, dismiss it, or remove it later. An accepted preference changes the ordering of eligible cards. Automation settings govern actions.
 
+## GitHub connections
+
+Open **Connections** to inspect the GitHub identity and its repository grants. The local fixtures let you try **Read failed checks** with a delegated user in Personal and an installation in Checkout Engineering. You can also ask for failed checks from Home and select a repository from the card.
+
+For a host-provisioned connection, create `github-connection.json` in the workspace state directory. Set `token_env` to the name of the process environment variable that holds the token. Set `repositories` to an object whose keys are `owner/repository` names and whose values are their numeric GitHub IDs. Personal also needs `user_id`, the numeric ID of the delegated GitHub user. The shared workspace expects a GitHub App installation access token. Both need repository Actions read access. Provide or rotate the tokens in the host environment before starting the service.
+
+When a workspace has a host-provisioned connection, Rexy requires local operator sign-in before it opens either workspace. The host stores the key in `operator-key` in the root state directory. Keep that directory and its shared workspace directory private to the account running the server. On Unix, use mode `0700` for those directories. An unavailable GitHub connection leaves the workspace and other operations available.
+
+Pausing a repository blocks new reads and closes saved results from the old grant. Resuming permits new results. It does not reopen the revoked result references.
+
+## Workflows
+
+Ask Rexy to “Draft a workflow to summarize failed checks on branch main.” After Rexy proposes the workflow, select **Open workflow builder** in the conversation output. The graph and the step inspector edit the same definition. Use **Test draft** to run the current draft. Use **Publish** to make an immutable revision available through **Run published**.
+
+The run picker opens previous runs and their exact graph versions. The timeline shows the branch taken and links to the saved check results, subject to current access. Each run resumes from its saved step. A draft edit cannot change the graph or grant revision pinned to a running workflow.
+
+In Checkout Engineering, set the trigger to **Signed webhook**. To add a notification, select a summary node and use **Add approval and notification**. Enable the workspace's **Mock channel** in Settings before publishing. **Test draft** simulates approval and delivery. A published run waits for **Approve and resume** before sending its failed-check count to the mock channel. A change to either pinned grant invalidates the run.
+
+The builder shows the endpoint after publication. Send a JSON body with a stable `id` and the published `workflow` ID. The optional `payload` does not change step inputs or access. Sign the exact request bytes with the workspace key, which the local `rexy-platform --state <workspace-state-directory> sign` command can do, and send the signature in `x-rexy-signature`. The shared state directory is `workspaces/checkout` under the root platform state directory. A retry with the same ID and body returns the original run ID. A different body for that ID returns a conflict.
+
+The notification driver uses the seeded local source. It checks workspace membership and the pinned source and destination grants before it records the action ID. It releases the database transactions before delivery and reads the outcome back from the destination. A restart can confirm the saved action without sending it again. If access changes during the interruption, Rexy can still confirm an earlier delivery by its action ID.
+
 ## Checks
 
 ```sh
@@ -69,4 +93,4 @@ cargo test --locked -p rexy-platform
 make check
 ```
 
-The acceptance tests use isolated state and real loopback HTTP. They cover the five workflows, duplicate delivery, lost acknowledgements, partial outcomes, stale state, scope checks, schedule ingress, and saved feedback.
+The acceptance tests use isolated state and real loopback HTTP. They cover the original scenarios and workspace workflows, duplicate delivery, process loss after a write, partial outcomes, stale state, scope checks, schedule ingress, and saved feedback.

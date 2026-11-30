@@ -740,10 +740,22 @@ async fn proof(
     State(mock): State<Arc<Mock>>,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<Proof>, StatusCode> {
+    if id.starts_with("workflow-")
+        && hold_workflow_receipt(&mock.database).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     let observed = mock
         .observe(&id)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     observed.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+fn hold_workflow_receipt(database: &FsPath) -> Result<bool> {
+    Ok(open(database)?.execute(
+        "UPDATE faults SET mode='receipt_held' WHERE target='workflow-receipt' AND mode='hold_receipt'",
+        [],
+    )? != 0)
 }
 
 impl Mock {

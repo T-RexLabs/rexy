@@ -162,6 +162,24 @@ pub(crate) struct RunEvent<'a> {
 }
 
 impl Store {
+    /// Reads the first delivered message from the session owner.
+    ///
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn first_user_message(&self, session: &str) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT p.bytes FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.kind = 'message' AND e.actor = (
+                 SELECT owner FROM sessions WHERE id = ?1
+             ) ORDER BY e.sequence LIMIT 1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Reads the newest delivered user message and its immutable payload.
     ///
     /// # Errors

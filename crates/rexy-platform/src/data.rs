@@ -74,6 +74,22 @@ pub struct Job {
     pub plan: Option<Plan>,
 }
 
+impl Job {
+    pub fn is_investigation(&self) -> bool {
+        self.plan
+            .as_ref()
+            .is_some_and(|plan| plan.investigation.is_some())
+            && self.status != "linked"
+    }
+
+    pub fn is_discussion(&self) -> bool {
+        matches!(
+            self.capability.as_str(),
+            "chat.respond" | crate::workflows::PROPOSE
+        ) || self.is_investigation()
+    }
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(2))?;

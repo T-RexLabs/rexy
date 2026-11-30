@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Sign in to Rexy</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/sign-in.js"></script>
+</head>
+<body class="sign-in">
+  <main class="workspace">
+    <section class="start" aria-labelledby="welcome">
+      <h1 id="welcome"><span class="brand-mark" aria-hidden="true"></span>Rexy</h1>
+      <form class="operator-form card" method="post" action="/operator/login">
+        <h2>Sign in</h2>
+        <label for="operator-key">Operator key</label>
+        <input id="operator-key" name="key" type="password" autocomplete="current-password" required>
+        <p class="status" role="status" id="sign-in-status"></p>
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

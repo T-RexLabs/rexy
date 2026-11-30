@@ -9,16 +9,50 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
+  <aside class="platform-nav" aria-label="Rexy navigation">
+    <div class="platform-nav-heading">
+      <span class="nav-brand"><span class="brand-mark" aria-hidden="true"></span><span class="nav-copy">Rexy</span></span>
+      <button type="button" class="quiet nav-toggle" id="nav-toggle" aria-expanded="true" aria-controls="nav-content" aria-label="Collapse sidebar">‹</button>
+    </div>
+    <nav class="nav-sections" aria-label="Sections">
+      <button type="button" class="nav-entry nav-home" id="nav-home" aria-label="Home" title="Home">
+        <span class="nav-symbol" aria-hidden="true">⌂</span><span class="nav-copy">Home</span>
+      </button>
+      <button type="button" class="nav-entry" id="activity-button" aria-label="Activity" title="Activity">
+        <span class="nav-symbol" aria-hidden="true">≋</span><span class="nav-copy">Activity</span><span id="activity-count" hidden></span>
+      </button>
+      <button type="button" class="nav-entry" id="connections-button" aria-label="Connections" title="Connections">
+        <span class="nav-symbol" aria-hidden="true">⟷</span><span class="nav-copy">Connections</span>
+      </button>
+      <button type="button" class="nav-entry" id="workflows-button" aria-label="Workflows" title="Workflows">
+        <span class="nav-symbol" aria-hidden="true">⑂</span><span class="nav-copy">Workflows</span>
+      </button>
+      <button type="button" class="nav-entry" id="scenarios-button" aria-label="Scenarios" title="Scenarios">
+        <span class="nav-symbol" aria-hidden="true">◇</span><span class="nav-copy">Scenarios</span>
+      </button>
+    </nav>
+    <div class="platform-nav-content" id="nav-content">
+      <label class="workspace-label" for="workspace-select">Workspace</label>
+      <select id="workspace-select" aria-label="Workspace"></select>
+      <h2 class="discussion-heading" id="discussion-heading">Recent discussions</h2>
+      <div class="nav-scroll" aria-labelledby="discussion-heading">
+        <ul class="discussion-list" id="discussion-list"></ul>
+        <p class="meta discussion-empty" id="discussion-empty" hidden>No discussions yet.</p>
+      </div>
+    </div>
+    <details class="nav-profile" id="nav-profile">
+      <summary class="nav-entry" aria-label="Profile" title="Profile"><span class="profile-mark" aria-hidden="true">LO</span><span class="nav-copy" id="profile-name">Local operator</span></summary>
+      <div class="profile-menu">
+        <button type="button" class="nav-entry" id="settings-button" aria-label="Settings">Settings</button>
+        <button type="button" class="nav-entry" id="sign-out" aria-label="Sign out" hidden>Sign out</button>
+      </div>
+    </details>
+  </aside>
   <header class="topbar">
     <button type="button" class="work-brand" id="close-work" aria-label="Return to Rexy start page" hidden>
       <span class="brand-mark" aria-hidden="true"></span>
       Rexy
     </button>
-    <nav aria-label="Workspace">
-      <button type="button" class="nav-item" id="scenarios-button">Scenarios</button>
-      <button type="button" class="nav-item" id="settings-button">Settings</button>
-      <button type="button" class="nav-item" id="activity-button">Activity <span id="activity-count" hidden></span></button>
-    </nav>
   </header>
 
   <main class="workspace">

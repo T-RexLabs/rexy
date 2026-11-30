@@ -1,4 +1,5 @@
 import { createSourceExplorer, sourceRecords } from './source-explorer.js';
+import { workflowBuilder } from './workflow-builder.js';
 
 const prompt = document.querySelector('#prompt');
 const status = document.querySelector('#status');
@@ -22,6 +23,7 @@ const names = {
   'calendar.availability': 'Book a meeting',
   'documents.find': 'Presentations',
   'telemetry.investigate': 'Investigation',
+  'ci.failed_checks': 'Failed checks',
 };
 
 let intent = newIntent();
@@ -40,6 +42,18 @@ let currentJob;
 let dismissed;
 let work;
 const workDrafts = new Map();
+const workspacePath = location.pathname.replace(/\/$/, '');
+const operatorSession = sessionStorage.getItem('rexy-operator');
+const discussionList = document.querySelector('#discussion-list');
+const discussionEmpty = document.querySelector('#discussion-empty');
+const navHome = document.querySelector('#nav-home');
+const navToggle = document.querySelector('#nav-toggle');
+const navProfile = document.querySelector('#nav-profile');
+let discussionVersion = 0;
+let discussionSnapshot;
+let openingDiscussion = 0;
+let draftCheck;
+let connectionRead = 0;
 
 function newIntent() {
   return crypto.randomUUID();
@@ -60,16 +74,99 @@ function button(text, callback, className = 'secondary') {
 }
 
 async function api(path, { method = 'GET', body, signal } = {}) {
-  const options = { method, signal };
+  const options = { method, signal, headers: {} };
+  if (operatorSession) options.headers['X-Rexy-Operator'] = operatorSession;
   if (body !== undefined) {
-    options.headers = { 'Content-Type': 'application/json' };
+    options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
   }
-  const response = await fetch(path, options);
+  const response = await fetch(workspacePath + path, options);
+  if (response.status === 401) {
+    sessionStorage.removeItem('rexy-operator');
+    sessionStorage.setItem('rexy-sign-in-return', location.href);
+    location.replace('/operator');
+    throw new Error('Sign in to Rexy.');
+  }
   if (response.status === 204) return null;
   const value = await response.json();
   if (!response.ok) throw new Error(value.error || 'The request could not be completed.');
   return value;
+}
+
+function discussionLink(key) {
+  const url = new URL(location.href);
+  if (key) url.searchParams.set('discussion', key);
+  else url.searchParams.delete('discussion');
+  return url;
+}
+
+function markDiscussion() {
+  for (const link of discussionList.querySelectorAll('a')) {
+    if (link.dataset.key === work?.key) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  if (work) navHome.removeAttribute('aria-current');
+  else navHome.setAttribute('aria-current', 'page');
+}
+
+async function openDiscussion(key) {
+  const requestId = ++openingDiscussion;
+  const view = await api('/work/' + encodeURIComponent(key));
+  if (requestId === openingDiscussion) openWork(view.job);
+}
+
+async function loadDiscussions() {
+  const requestId = ++discussionVersion;
+  try {
+    const discussions = await api('/discussions');
+    if (requestId !== discussionVersion) return;
+    const snapshot = JSON.stringify(discussions);
+    if (snapshot === discussionSnapshot) return;
+    discussionSnapshot = snapshot;
+    const focused = discussionList.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+    discussionList.replaceChildren(...discussions.map(entry => {
+      const row = element('li');
+      const link = element('a', entry.title, 'discussion-link');
+      link.href = discussionLink(entry.key);
+      link.title = entry.title;
+      link.dataset.key = entry.key;
+      link.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        openDiscussion(entry.key).catch(error => report(error.message));
+      });
+      row.append(link);
+      return row;
+    }));
+    discussionEmpty.hidden = discussions.length > 0;
+    markDiscussion();
+    if (focused) [...discussionList.querySelectorAll('a')].find(link => link.dataset.key === focused)?.focus();
+  } catch (error) {
+    if (requestId === discussionVersion) report(error.message);
+  }
+}
+
+function setNavCollapsed(collapsed, remember = true) {
+  document.body.classList.toggle('nav-collapsed', collapsed);
+  navToggle.setAttribute('aria-expanded', String(!collapsed));
+  navToggle.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+  navToggle.textContent = collapsed ? '›' : '‹';
+  document.querySelector('#nav-content').hidden = collapsed;
+  if (remember) localStorage.setItem('rexy-sidebar-collapsed', String(collapsed));
+}
+
+async function loadWorkspaces() {
+  const directory = await api('/workspaces');
+  const select = document.querySelector('#workspace-select');
+  select.replaceChildren(...directory.workspaces.map(workspace => {
+    const option = element('option', workspace.name);
+    option.value = workspace.path;
+    return option;
+  }));
+  select.value = workspacePath || '/';
+  document.querySelector('#profile-name').textContent = directory.profile;
+  document.querySelector('#sign-out').hidden = !directory.can_sign_out;
+  select.addEventListener('change', () => { location.assign(select.value); });
 }
 
 function report(message = '') {
@@ -83,6 +180,7 @@ function updatePrompt() {
     sizePrompt();
     return;
   }
+  draftCheck = undefined;
   selection = undefined;
   calendar = newCalendar();
   dismissed = undefined;
@@ -165,6 +263,7 @@ function renderCard() {
     if (type === 'meeting') renderMeeting(panel, card.card);
     if (type === 'presentations') renderPresentations(panel, card.card);
     if (type === 'investigation') renderInvestigation(panel, card.card);
+    if (type === 'failed_checks') renderChecksPreview(panel, card.card);
     const alternatives = card.candidates.filter(id => id !== card.capability);
     if (alternatives.length) {
       const choices = element('div', undefined, 'filters');
@@ -563,23 +662,34 @@ function remember(job) {
 }
 
 function resetComposer() {
-  clearTimeout(timer);
-  request?.abort();
-  revision++;
+  clearDraftState();
   prompt.value = '';
   prompt.style.height = '';
   send.disabled = true;
-  selection = undefined;
-  attendee = undefined;
-  calendar = newCalendar();
-  card = undefined;
-  intent = newIntent();
   renderCard();
   prompt.focus();
 }
 
+function clearDraftState() {
+  clearTimeout(timer);
+  request?.abort();
+  revision++;
+  selection = undefined;
+  attendee = undefined;
+  calendar = newCalendar();
+  card = undefined;
+  presentedText = undefined;
+  dismissed = undefined;
+  draftCheck = undefined;
+  intent = newIntent();
+}
+
 function scoped(job) {
   return Boolean(job.plan?.investigation && job.status !== 'linked');
+}
+
+function conversational(job) {
+  return ['chat.respond', 'workflow.propose'].includes(job.capability);
 }
 
 function animateComposer(before) {
@@ -594,7 +704,8 @@ function animateComposer(before) {
 }
 
 function openWork(job, { preserve = false, submitted = false } = {}) {
-  if (!scoped(job) || work?.key === job.key) return;
+  openingDiscussion++;
+  if ((!scoped(job) && !conversational(job)) || work?.key === job.key) return;
   const prior = inputGroup.getBoundingClientRect();
   const homeDraft = work?.homeDraft ?? prompt.value;
   if (work) saveWorkDraft();
@@ -611,8 +722,12 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
   if (!preserve || submitted) prompt.value = saved?.text || '';
   prompt.placeholder = 'Follow up…';
   document.body.classList.add('work-mode');
+  document.body.classList.toggle('chat-mode', conversational(job));
   for (const node of [welcome, context, examples, jobPreview]) node.hidden = true;
   for (const node of [home, workHistory, workPanel]) node.hidden = false;
+  workPanel.hidden = conversational(job);
+  history.replaceState(null, '', discussionLink(job.key));
+  markDiscussion();
   workHistory.scrollTop = 0;
   workPanel.scrollTop = 0;
   renderWork();
@@ -633,6 +748,7 @@ function saveWorkDraft() {
 }
 
 function closeWork() {
+  openingDiscussion++;
   if (!work) return;
   const prior = inputGroup.getBoundingClientRect();
   const { homeDraft } = work;
@@ -642,7 +758,9 @@ function closeWork() {
   prompt.placeholder = 'Ask or find something';
   report();
   workAnnouncement.textContent = '';
-  document.body.classList.remove('work-mode');
+  document.body.classList.remove('work-mode', 'chat-mode');
+  history.replaceState(null, '', discussionLink());
+  markDiscussion();
   welcome.hidden = false;
   for (const node of [home, workHistory, workPanel]) node.hidden = true;
   renderCard();
@@ -686,6 +804,10 @@ async function loadWork(current) {
 
 function renderWork() {
   const { job, view } = work;
+  if (conversational(job)) {
+    renderChat(job, view);
+    return;
+  }
   const scope = job.plan.investigation;
   const messages = view?.messages.slice() || [];
   if (work.pending && !messages.some(message => message.id === work.pending.id)) messages.push(work.pending);
@@ -699,6 +821,45 @@ function renderWork() {
   const version = output.versions.find(item => item.id === work.version) || output.versions.at(-1);
   renderConversation({ job, view, scope, trigger, messages, following, phase, outputs, output, version });
   renderOutput({ job, scope, trigger, view, outputs, output, version });
+}
+
+function renderChat(job, view) {
+  const nearEnd = workHistory.scrollHeight - workHistory.scrollTop - workHistory.clientHeight < 24;
+  const messages = view?.messages.slice() || [];
+  if (work.pending && !messages.some(message => message.id === work.pending.id)) messages.push(work.pending);
+  const thread = element('ol', undefined, 'work-thread');
+  thread.append(conversationTurn(view?.request || 'Conversation', 'You', answer => {
+    if (view?.findings_html) answer.append(resultText('', view.findings_html));
+    else if (busyStates.includes(job.status) || !view) answer.append(progressIndicator('Preparing reply'));
+    else answer.append(resultText(job.detail || statusLabel(job.status)));
+  }));
+  for (const message of messages) {
+    thread.append(conversationTurn(message.text, 'You', answer => {
+      if (message.reply) answer.append(resultText(statusLabel(message.reply.status), message.reply.html));
+      else answer.append(progressIndicator('Preparing reply'));
+    }));
+  }
+  const heading = element('header', undefined, 'conversation-heading');
+  heading.append(element('h2', 'Conversation'));
+  workHistory.replaceChildren(heading, thread);
+  if (job.capability === 'workflow.propose' && view?.workflow) {
+    const workflow = view.workflow;
+    const version = workflow.draft_revision;
+    if (work.visibleWorkflow !== version) {
+      work.visibleWorkflow = version;
+      const artifact = element('article', undefined, 'workflow-artifact');
+      artifact.append(
+        element('h2', workflow.definition.title),
+        element('p', 'Draft v' + version, 'meta'),
+        button('Open workflow builder', () => workflows.open(workflow.id), 'primary'),
+      );
+      workPanel.replaceChildren(artifact);
+    }
+    workPanel.hidden = false;
+    document.body.classList.remove('chat-mode');
+  }
+  if (nearEnd) workHistory.scrollTop = workHistory.scrollHeight;
+  workAnnouncement.textContent = busyStates.includes(job.status) ? 'Preparing reply' : statusLabel(job.status);
 }
 
 function workOutputs(job, view, scope) {
@@ -1135,11 +1296,137 @@ function updateActivity() {
 
 function showDrawer(title) {
   activeView = title;
+  drawer.classList.remove('workflow-drawer');
   document.querySelector('#drawer-title').textContent = title;
   drawerStatus.textContent = '';
   content.replaceChildren();
   if (!drawer.open) drawer.showModal();
 }
+
+async function showConnections() {
+  showDrawer('Connections');
+  const request = ++connectionRead;
+  try {
+    const connection = await api('/connections');
+    if (request === connectionRead && activeView === 'Connections') renderConnections(connection);
+  } catch (error) {
+    if (activeView === 'Connections') report(error.message);
+  }
+}
+
+function renderConnections(connection) {
+  const card = element('article', undefined, 'connection-card');
+  const caption = connection.identity === 'delegated_user' ? 'Acts with your GitHub access' : 'Acts as a GitHub installation';
+  card.append(element('h3', 'GitHub'), element('p', caption, 'meta'));
+  if (connection.fixture) card.append(element('p', 'Local fixture account', 'meta'));
+  if (!connection.available) card.append(element('p', 'Connection needs attention.', 'meta'));
+  const resources = element('ul', undefined, 'connection-resources');
+  for (const resource of connection.resources) {
+    const row = element('li');
+    const name = element('div', undefined, 'connection-resource');
+    name.append(element('strong', resource.repository), element('span', resource.active ? 'Read failed checks' : 'Paused', 'meta'));
+    const controls = element('div', undefined, 'row-actions');
+    if (resource.active && connection.available) {
+      controls.append(button('View failed checks', async () => {
+        const request = ++connectionRead;
+        try {
+          const result = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository } });
+          if (request === connectionRead && card.isConnected) renderCheckResult(result);
+        } catch (error) {
+          if (activeView === 'Connections') report(error.message);
+        }
+      }));
+    }
+    controls.append(button(resource.active ? 'Pause access' : 'Resume access', async () => {
+      const request = ++connectionRead;
+      const changing = card.querySelectorAll('button');
+      for (const control of changing) control.disabled = true;
+      draftCheck = undefined;
+      content.querySelector('.failed-check-card')?.remove();
+      renderCard();
+      try {
+        const updated = await api('/connections/github/grant', {
+          method: 'PUT', body: { repository: resource.repository, active: !resource.active },
+        });
+        if (request === connectionRead && card.isConnected) {
+          report();
+          renderConnections(updated);
+          if (!work) preview();
+        }
+      } catch (error) {
+        if (activeView === 'Connections') report(error.message);
+      } finally {
+        for (const control of changing) control.disabled = false;
+      }
+    }, 'quiet'));
+    row.append(name, controls);
+    resources.append(row);
+  }
+  card.append(resources);
+  content.replaceChildren(card);
+}
+
+function renderChecksPreview(panel, preview) {
+  if (preview.resources.length === 0) {
+    panel.append(element('p', 'No repository grants allow this read.', 'meta'));
+    return;
+  }
+  const options = element('div', undefined, 'row-actions');
+  for (const resource of preview.resources) {
+    const control = button(resource.repository, async () => {
+      if (presentedText !== prompt.value) return;
+      const pending = { repository: resource.repository };
+      draftCheck = pending;
+      renderCard();
+      try {
+        pending.result = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository } });
+      } catch (error) {
+        if (draftCheck === pending) {
+          draftCheck = undefined;
+          report(error.message);
+        }
+      } finally {
+        renderCard();
+      }
+    });
+    control.dataset.focus = 'ci-' + resource.repository;
+    control.disabled = draftCheck?.repository === resource.repository && !draftCheck.result;
+    options.append(control);
+  }
+  panel.append(options);
+  if (preview.resources.some(resource => resource.repository === draftCheck?.repository)) {
+    if (draftCheck.result) panel.append(checkResult(draftCheck.result));
+    else panel.append(progressIndicator('Reading failed checks'));
+  }
+}
+
+function checkResult(result) {
+  const view = element('article', undefined, 'failed-check-card');
+  view.append(element('h3', result.repository));
+  if (result.checks.length === 0) {
+    view.append(element('p', 'No failed checks in this result.'));
+  } else {
+    const list = element('ul', undefined, 'connection-resources');
+    for (const check of result.checks) {
+      const row = element('li');
+      const label = element('div', undefined, 'connection-resource');
+      const name = check.url ? element('a', check.name) : element('strong', check.name);
+      if (check.url) name.href = check.url;
+      label.append(name, element('span', check.branch, 'meta'));
+      row.append(label, element('span', displayName(check.status), 'signal-state'));
+      list.append(row);
+    }
+    view.append(list);
+  }
+  return view;
+}
+
+function renderCheckResult(result) {
+  content.querySelector('.failed-check-card')?.remove();
+  content.append(checkResult(result));
+}
+
+const workflows = workflowBuilder({ api, element, button, drawer, content, showDrawer, report, checkResult, workspacePath });
 
 function checkbox(title, checked, change) {
   const label = element('label', title);
@@ -1233,11 +1520,17 @@ document.querySelector('#composer').addEventListener('submit', async event => {
     return;
   }
   observe('submit');
-  if (card?.card && prompt.value === presentedText) {
+  const newWorkflow = /^(?:(?:please|can you|could you)\s+)*(?:draft|create|design|build|make|set up)\b[\s\S]*\b(?:workflow|automation)\b/i.test(text);
+  if (!newWorkflow && card?.card && prompt.value === presentedText) {
     context.querySelector('button')?.focus();
     return;
   }
-  if (await perform('/chat', { id: intent, text })) resetComposer();
+  if (await perform(newWorkflow ? '/workflows/propose' : '/chat', { id: intent, text }, { open: true })) {
+    // The submitted text is in the discussion, rather than a pending Home draft.
+    if (work) work.homeDraft = '';
+    clearDraftState();
+    currentJob = undefined;
+  }
 });
 examples.addEventListener('click', event => {
   const text = event.target.dataset.seed;
@@ -1247,9 +1540,26 @@ examples.addEventListener('click', event => {
   updatePrompt();
 });
 document.querySelector('#close-drawer').addEventListener('click', () => drawer.close());
-drawer.addEventListener('close', () => { activeView = undefined; });
+drawer.addEventListener('close', () => {
+  activeView = undefined;
+  if (work?.job.capability === 'workflow.propose') loadWork(work);
+});
 document.querySelector('#activity-button').addEventListener('click', () => { showDrawer('Activity'); updateActivity(); });
-document.querySelector('#settings-button').addEventListener('click', showSettings);
+document.querySelector('#connections-button').addEventListener('click', showConnections);
+document.querySelector('#workflows-button').addEventListener('click', workflows.list);
+document.querySelector('#settings-button').addEventListener('click', () => {
+  navProfile.open = false;
+  showSettings();
+});
+document.querySelector('#sign-out').addEventListener('click', async () => {
+  try {
+    await api('/operator/logout', { method: 'POST' });
+    sessionStorage.removeItem('rexy-operator');
+    location.assign('/');
+  } catch (error) {
+    report(error.message);
+  }
+});
 document.querySelector('#scenarios-button').addEventListener('click', () => {
   showDrawer('Scenarios');
   for (const [id, name] of [
@@ -1266,11 +1576,59 @@ document.querySelector('#scenarios-button').addEventListener('click', () => {
   }
 });
 
-const updates = new EventSource('/updates');
-updates.addEventListener('message', event => {
-  jobs = JSON.parse(event.data);
+navToggle.addEventListener('click', () => setNavCollapsed(navToggle.getAttribute('aria-expanded') === 'true'));
+navHome.addEventListener('click', () => {
+  openingDiscussion++;
+  if (work) closeWork();
+  else prompt.focus();
+});
+navProfile.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && navProfile.open) {
+    navProfile.open = false;
+    navProfile.querySelector('summary').focus();
+  }
+});
+const narrowNavigation = matchMedia('(max-width: 600px)');
+const sidebarPreference = localStorage.getItem('rexy-sidebar-collapsed');
+setNavCollapsed(sidebarPreference === null ? narrowNavigation.matches : sidebarPreference === 'true', false);
+narrowNavigation.addEventListener('change', event => {
+  if (localStorage.getItem('rexy-sidebar-collapsed') === null) setNavCollapsed(event.matches, false);
+});
+markDiscussion();
+loadWorkspaces().catch(error => report(error.message));
+loadDiscussions();
+const discussion = new URL(location.href).searchParams.get('discussion');
+if (discussion) openDiscussion(discussion).catch(error => report(error.message));
+
+let discussionTimer;
+function refreshHistory() {
+  clearTimeout(discussionTimer);
+  loadDiscussions();
+  if (jobs.some(job => busyStates.includes(job.status) && (scoped(job) || conversational(job)))) {
+    discussionTimer = setTimeout(refreshHistory, 1000);
+  }
+}
+function updateJobs(current) {
+  jobs = current;
   const selected = work && jobs.find(job => job.key === work.key);
   if (selected && (selected.status !== work.job.status || selected.updated !== work.job.updated)) loadWork(work);
   renderCard();
   updateActivity();
-});
+  refreshHistory();
+}
+
+async function pollActivity() {
+  try {
+    const current = await api('/activity');
+    if (JSON.stringify(current) !== JSON.stringify(jobs)) updateJobs(current);
+  } catch (error) {
+    if (error.message !== 'Sign in to Rexy.') report(error.message);
+  }
+  setTimeout(pollActivity, 1000);
+}
+
+if (operatorSession) pollActivity();
+else {
+  const updates = new EventSource(workspacePath + '/updates');
+  updates.addEventListener('message', event => updateJobs(JSON.parse(event.data)));
+}

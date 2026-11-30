@@ -3,8 +3,11 @@ mod auth;
 mod calendar;
 mod calendar_intent;
 mod capabilities;
+mod checks;
+mod connections;
 mod data;
 mod decision;
+mod discussions;
 mod feedback;
 mod http;
 mod markdown;
@@ -13,6 +16,7 @@ mod providers;
 mod sources;
 mod work;
 mod worker;
+mod workflows;
 
 use clap::{Parser, Subcommand};
 use sha2::{Digest as _, Sha256};
@@ -52,7 +56,7 @@ enum Command {
     },
     /// Clear known local platform databases and credentials.
     Reset,
-    /// Sign a fixture webhook body read from standard input.
+    /// Sign a webhook body from standard input with the selected workspace key.
     Sign,
 }
 
@@ -104,6 +108,15 @@ fn lock(path: &Path) -> Result<fs::File> {
 }
 
 fn reset(path: &Path) -> Result<()> {
+    let shared = path.join("workspaces").join(auth::SHARED_WORKSPACE);
+    if shared.is_dir() {
+        let _lock = lock(&shared)?;
+        reset_workspace(&shared)?;
+    }
+    reset_workspace(path)
+}
+
+fn reset_workspace(path: &Path) -> Result<()> {
     let legacy = path.join("platform.sqlite").is_file() && path.join("recipes.toml").is_file();
     let mut databases = vec![
         "connected.sqlite",
@@ -149,68 +162,143 @@ async fn serve(
     models: providers::Configured,
 ) -> Result<()> {
     let _lock = lock(directory)?;
-    let credentials = auth::Credentials::initialize(directory)?;
-    data::initialize(&directory.join("connected.sqlite"))?;
+    let shared_directory = directory.join("workspaces").join(auth::SHARED_WORKSPACE);
+    let _shared_lock = lock(&shared_directory)?;
+    let membership_db = directory.join("connected.sqlite");
+    auth::initialize_local_memberships(&mut data::initialize(&membership_db)?)?;
+    let operator =
+        if checks::requires_operator(directory)? || checks::requires_operator(&shared_directory)? {
+            auth::require_private_directory(directory)?;
+            auth::require_private_directory(&shared_directory)?;
+            Some(Arc::new(auth::Operator::initialize(directory)?))
+        } else {
+            None
+        };
     let mock_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let mock_address = mock_listener.local_addr()?;
-    let mock_router = mock::router(
-        directory.join("connected-sources.sqlite"),
-        seed,
-        credentials.source().to_owned(),
-    )?;
+    let mock_origin = format!("http://{}", mock_listener.local_addr()?);
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let address: SocketAddr = listener.local_addr()?;
     let stop = Arc::new(AtomicBool::new(false));
-    let sources = sources::Sources::new(
-        format!("http://{mock_address}"),
-        credentials.source().to_owned(),
-    );
-    let app = Arc::new(http::App {
-        state: directory.to_owned(),
+    let (personal, mock_personal) = local_workspace(
+        &WorkspaceState {
+            path: directory,
+            membership_db: &membership_db,
+            id: auth::PERSONAL_WORKSPACE,
+            operator: &operator,
+        },
         address,
-        sources: sources.clone(),
-        credentials,
-        decider: models.decision.clone(),
-        responses: models.chat.is_some(),
-        stopping: Arc::clone(&stop),
-        drafts: Arc::new(tokio::sync::Semaphore::new(8)),
-    });
+        &mock_origin,
+        seed,
+        &models,
+        &stop,
+    )?;
+    let shared_path = auth::SHARED_PATH;
+    let (shared, mock_shared) = local_workspace(
+        &WorkspaceState {
+            path: &shared_directory,
+            membership_db: &membership_db,
+            id: auth::SHARED_WORKSPACE,
+            operator: &operator,
+        },
+        address,
+        &format!("{mock_origin}{shared_path}"),
+        seed.wrapping_add(1),
+        &models,
+        &stop,
+    )?;
+    let mock_router = mock_personal.nest(shared_path, mock_shared);
+    let frontend =
+        http::router(Arc::clone(&personal)).nest(shared_path, http::router(Arc::clone(&shared)));
 
-    let (failure, mut failures) = tokio::sync::oneshot::channel();
+    let (failure, mut failures) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(async move { axum::serve(mock_listener, mock_router).await });
-    let stop_worker = Arc::clone(&stop);
-    let directory = directory.to_owned();
-    let driver = std::thread::spawn(move || {
-        let result = worker::run(
-            &directory,
-            &sources,
-            models.chat,
-            models.decision.as_ref(),
-            &stop_worker,
-        );
-        let _ = failure.send(());
-        result
+    let drivers = [personal, shared].map(|app| {
+        let failure = failure.clone();
+        let chat = models.chat.clone();
+        std::thread::spawn(move || {
+            let result = workflows::Authority::open(&app.membership_db, app.workspace).and_then(
+                |authority| {
+                    worker::run(
+                        &app.state,
+                        &app.sources,
+                        app.checks.as_ref(),
+                        chat,
+                        app.decider.as_ref(),
+                        &app.stopping,
+                        &authority,
+                    )
+                },
+            );
+            let _ = failure.send(());
+            result
+        })
     });
+    drop(failure);
     println!("Connected HTTP fixtures use seed {seed}.");
     println!("Rexy Platform is listening at http://{address}");
     let signal = Arc::clone(&stop);
     let shutdown = async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => (),
-            _ = &mut failures => (),
+            _ = failures.recv() => (),
         }
         signal.store(true, Ordering::Relaxed);
     };
-    let result = axum::serve(listener, http::router(app))
+    let result = axum::serve(listener, frontend)
         .with_graceful_shutdown(shutdown)
         .await;
     stop.store(true, Ordering::Relaxed);
-    let worker =
-        tokio::task::spawn_blocking(move || driver.join().map_err(|_| "Platform worker panicked"))
-            .await??;
+    let workers =
+        tokio::task::spawn_blocking(move || drivers.map(std::thread::JoinHandle::join)).await?;
     task.abort();
     result?;
-    worker
+    for worker in workers {
+        worker.map_err(|_| "Platform worker panicked")??;
+    }
+    Ok(())
+}
+
+struct WorkspaceState<'a> {
+    path: &'a Path,
+    membership_db: &'a Path,
+    id: &'static str,
+    operator: &'a Option<Arc<auth::Operator>>,
+}
+
+fn local_workspace(
+    workspace: &WorkspaceState<'_>,
+    address: SocketAddr,
+    mock_origin: &str,
+    seed: u64,
+    models: &providers::Configured,
+    stop: &Arc<AtomicBool>,
+) -> Result<(Arc<http::App>, axum::Router)> {
+    let directory = workspace.path;
+    let credentials = auth::Credentials::initialize(directory)?;
+    let mut db = data::initialize(&directory.join("connected.sqlite"))?;
+    workflows::initialize(&db)?;
+    let checks = checks::configure(directory, &mut db, workspace.id)?;
+    let mock_router = mock::router(
+        directory.join("connected-sources.sqlite"),
+        seed,
+        credentials.source().to_owned(),
+    )?;
+    let sources = sources::Sources::new(mock_origin.to_owned(), credentials.source().to_owned());
+    let app = Arc::new(http::App {
+        state: directory.to_owned(),
+        membership_db: workspace.membership_db.to_owned(),
+        workspace: workspace.id,
+        operator: workspace.operator.clone(),
+        address,
+        sources,
+        checks,
+        credentials,
+        decider: models.decision.clone(),
+        responses: models.chat.is_some(),
+        stopping: Arc::clone(stop),
+        drafts: Arc::new(tokio::sync::Semaphore::new(8)),
+    });
+    Ok((app, mock_router))
 }
 
 fn random() -> Result<String> {

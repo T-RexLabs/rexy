@@ -22,9 +22,17 @@ check_proof() {
 assertion=crates/harness-runtime/tests/fixtures/assertion
 completion=crates/harness-store/tests/fixtures/goal_completion
 file=contracts/workspace-file
+discussions=contracts/platform-discussions
+grants=contracts/platform-grants
+workflows=contracts/platform-workflows
+delivery=contracts/platform-delivery
 check_proof "$assertion"
 check_proof "$completion"
 check_proof "$file"
+check_proof "$discussions"
+check_proof "$grants"
+check_proof "$workflows"
+check_proof "$delivery"
 
 build_dir=$(mktemp -d)
 trap 'rm -rf -- "$build_dir"' EXIT
@@ -43,3 +51,15 @@ HARNESS_COMPLETION_ORACLE="$build_dir/completion" cargo test --locked -p harness
 [[ $("$build_dir/file-check" abcd abcd) == pass ]]
 [[ $("$build_dir/file-check" abcd 1234) == fail ]]
 [[ $("$build_dir/file-check") == needs_review ]]
+
+"$bend" "$discussions/check.bend" -o "$build_dir/discussions"
+REXY_DISCUSSION_ORACLE="$build_dir/discussions" cargo test --locked -p rexy-platform --bin rexy-platform discussions::tests::home_requires_a_discussion_with_a_started_run
+
+"$bend" "$grants/check.bend" -o "$build_dir/grants"
+REXY_GRANT_ORACLE="$build_dir/grants" cargo test --locked -p rexy-platform --bin rexy-platform checks::tests::saved_result_requires_its_current_grant_revision
+
+"$bend" "$workflows/check.bend" -o "$build_dir/workflows"
+REXY_WORKFLOW_ORACLE="$build_dir/workflows" cargo test --locked -p rexy-platform --bin rexy-platform workflows::tests::run_modes_pin_the_intended_definition_revision
+
+"$bend" "$delivery/check.bend" -o "$build_dir/delivery"
+REXY_DELIVERY_ORACLE="$build_dir/delivery" cargo test --locked -p rexy-platform --bin rexy-platform workflows::delivery::tests::delivery_preserves_the_event_identity_and_requires_current_approval_and_grants

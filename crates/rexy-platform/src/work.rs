@@ -4,7 +4,7 @@ use crate::{
     now,
     sources::{Event as Trigger, Signal},
     worker::{captured_sources, signals, READ},
-    Result,
+    workflows, Result,
 };
 use harness_runtime::model::{Content, Response};
 use harness_store::{Event, EventKind, Message, Store};
@@ -23,6 +23,7 @@ pub struct View {
     trigger_at: Option<i64>,
     steps: Vec<Step>,
     messages: Vec<Note>,
+    workflow: Option<workflows::Workflow>,
 }
 
 #[derive(Serialize)]
@@ -106,7 +107,6 @@ struct Step {
 }
 
 pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
-    let request = job.plan.as_ref().and_then(|plan| plan.request.clone());
     let (trigger, trigger_at) = if job.capability == "telemetry.triage" {
         let (input, created): (Option<String>, i64) = db.query_row(
             "SELECT input,created FROM jobs WHERE key=?1",
@@ -129,9 +129,15 @@ pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
         current = data::job(db, &job.key)?.ok_or("Investigation is unavailable")?;
     }
     let saved = saved_messages(db, &current.key)?;
+    let request = original_request(db, store, &current)?;
     let can_follow_up = follow_up_allowed(&current.status, !saved.is_empty());
     let (findings_html, findings_sources) = findings(store, &current, &saved)?;
     let messages = render_messages(store, &current, &saved, &sequences)?;
+    let workflow = if current.capability == workflows::PROPOSE {
+        workflows::get(db, &current.key)?
+    } else {
+        None
+    };
     Ok(View {
         job: current,
         findings_html,
@@ -142,7 +148,26 @@ pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
         trigger_at,
         steps,
         messages,
+        workflow,
     })
+}
+
+fn original_request(db: &Connection, store: &Store, job: &Job) -> Result<Option<String>> {
+    if !matches!(job.capability.as_str(), "chat.respond" | workflows::PROPOSE) {
+        return Ok(job.plan.as_ref().and_then(|plan| plan.request.clone()));
+    }
+    let queued: Option<String> =
+        db.query_row("SELECT input FROM jobs WHERE key=?1", [&job.key], |row| {
+            row.get(0)
+        })?;
+    if let Some(queued) = queued {
+        return Ok(Some(serde_json::from_str(&queued)?));
+    }
+    store
+        .first_user_message(&job.key)?
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(Into::into)
 }
 
 fn timeline(store: &Store, key: &str) -> Result<(Vec<Step>, HashMap<String, i64>)> {
@@ -398,10 +423,7 @@ pub fn submit(db: &mut Connection, job: &Job, id: &str, text: &str) -> Result<bo
         [&job.key],
         |row| row.get(0),
     )?;
-    if current
-        .plan
-        .as_ref()
-        .is_none_or(|plan| plan.investigation.is_none())
+    if !current.is_discussion()
         || !follow_up_allowed(&current.status, has_previous)
         || !data::transition(&tx, &job.key, &current.status, "confirmed")?
     {
@@ -443,15 +465,16 @@ pub fn dispatch(db: &Connection, store: &mut Store, key: &str, entry: &FollowUp)
 
 pub fn finish(
     db: &Connection,
-    key: &str,
+    job: &Job,
     status: &str,
     text: &str,
     sources: &[Signal],
 ) -> Result<bool> {
+    let key = &job.key;
     let Some(entry) = active(db, key)? else {
         return Ok(false);
     };
-    let output = if status == "completed" && !text.trim().is_empty() {
+    let output = if job.is_investigation() && status == "completed" && !text.trim().is_empty() {
         entry.output()
     } else {
         None
@@ -469,7 +492,7 @@ pub fn finish(
 }
 
 pub fn stop(db: &Connection, job: &Job) -> Result<bool> {
-    let follow_up = finish(db, &job.key, "stopped", "", &[])?;
+    let follow_up = finish(db, job, "stopped", "", &[])?;
     data::transition(
         db,
         &job.key,

@@ -66,6 +66,18 @@ pub struct RunTiming {
 }
 
 impl Store {
+    /// Reports whether a worker has claimed this session at least once.
+    ///
+    /// # Errors
+    /// Returns an error if the database rejects the read.
+    pub fn session_has_run(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id = ?1)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Lists the recorded timing of a session's runs in claim order.
     /// # Errors
     /// Returns an error if the database rejects the read.

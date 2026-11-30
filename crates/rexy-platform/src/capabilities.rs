@@ -1,10 +1,12 @@
 use crate::{
     calendar::{self, CalendarContext, Meeting},
+    connections::{self, ResourceGrant, READ_FAILED_CHECKS},
     data::{Investigation, Notification, Plan, Policy},
     decision::{Decider, Prediction},
     sources::{Effect, Event, Person, Presentation, Query, Rsvp, Scope, Signal, Sources},
     Result,
 };
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -32,13 +34,22 @@ pub enum Card {
         scope: Option<Investigation>,
         sources: Vec<Signal>,
     },
+    FailedChecks {
+        resources: Vec<ResourceGrant>,
+    },
+}
+
+pub struct DraftContext<'a> {
+    pub sources: &'a Sources,
+    pub db: &'a Connection,
+    pub checks_available: bool,
 }
 
 pub struct DraftCapability {
     pub id: &'static str,
     pub description: &'static str,
     matches: fn(&str) -> bool,
-    prepare: fn(&Draft, &str, &Sources, Option<&Decider>) -> Result<Card>,
+    prepare: fn(&Draft, &str, &DraftContext<'_>, Option<&Decider>) -> Result<Card>,
 }
 
 pub const DRAFTS: &[DraftCapability] = &[
@@ -64,7 +75,9 @@ pub const DRAFTS: &[DraftCapability] = &[
                 || (word(text, "event") && (word(text, "book") || word(text, "schedule")))
                 || (word(text, "time") && word(text, "with") && word(text, "find"))
         },
-        prepare: calendar::meeting,
+        prepare: |draft, text, context, decider| {
+            calendar::meeting(draft, text, context.sources, decider)
+        },
     },
     DraftCapability {
         id: "telemetry.investigate",
@@ -82,6 +95,34 @@ pub const DRAFTS: &[DraftCapability] = &[
         matches: |text| word(text, "presentation") || word(text, "presentations"),
         prepare: documents,
     },
+    DraftCapability {
+        id: READ_FAILED_CHECKS,
+        description: "Read failed CI checks for a connected repository.",
+        matches: |text| {
+            [
+                "failed checks",
+                "failing checks",
+                "failed ci",
+                "failed builds",
+                "failed workflow runs",
+            ]
+            .iter()
+            .any(|phrase| text.contains(phrase))
+        },
+        prepare: |_, _, context, _| {
+            Ok(Card::FailedChecks {
+                resources: if context.checks_available {
+                    connections::view(context.db)?
+                        .resources
+                        .into_iter()
+                        .filter(|grant| grant.active)
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            })
+        },
+    },
 ];
 
 pub struct DraftRoute {
@@ -93,7 +134,7 @@ pub struct DraftRoute {
 
 pub fn route_draft(
     draft: &Draft,
-    sources: &Sources,
+    context: &DraftContext<'_>,
     decider: Option<&Decider>,
     preferences: &[String],
 ) -> Result<DraftRoute> {
@@ -137,7 +178,7 @@ pub fn route_draft(
         .or(model)
         .or_else(|| eligible.first().copied());
     let card = chosen
-        .map(|entry| (entry.prepare)(draft, &text, sources, refinement))
+        .map(|entry| (entry.prepare)(draft, &text, context, refinement))
         .transpose()?;
     Ok(DraftRoute {
         candidates: eligible.iter().map(|entry| entry.id).collect(),
@@ -158,7 +199,13 @@ fn suffix<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
     (!value.is_empty()).then_some(value)
 }
 
-fn documents(_draft: &Draft, text: &str, sources: &Sources, _: Option<&Decider>) -> Result<Card> {
+fn documents(
+    _draft: &Draft,
+    text: &str,
+    context: &DraftContext<'_>,
+    _: Option<&Decider>,
+) -> Result<Card> {
+    let sources = context.sources;
     let sender_query = suffix(text, " sent by ")
         .or_else(|| suffix(text, " from "))
         .or_else(|| suffix(text, " sent by"))
@@ -182,7 +229,13 @@ fn documents(_draft: &Draft, text: &str, sources: &Sources, _: Option<&Decider>)
     Ok(Card::Presentations { documents, sender })
 }
 
-fn telemetry(_draft: &Draft, text: &str, sources: &Sources, _: Option<&Decider>) -> Result<Card> {
+fn telemetry(
+    _draft: &Draft,
+    text: &str,
+    context: &DraftContext<'_>,
+    _: Option<&Decider>,
+) -> Result<Card> {
+    let sources = context.sources;
     let environment = ["production", "staging"]
         .into_iter()
         .find(|value| word(text, value));
