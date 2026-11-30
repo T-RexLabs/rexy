@@ -1,4 +1,4 @@
-'use strict';
+import { createSourceExplorer, sourceRecords } from './source-explorer.js';
 
 const prompt = document.querySelector('#prompt');
 const status = document.querySelector('#status');
@@ -7,6 +7,8 @@ const jobPreview = document.querySelector('#job-preview');
 const inputGroup = document.querySelector('#input-group');
 const workHistory = document.querySelector('#work-history');
 const workPanel = document.querySelector('#work-panel');
+const workAnnouncement = document.querySelector('#work-announcement');
+const exploreSources = createSourceExplorer(document.querySelector('#source-explorer'));
 const welcome = document.querySelector('#welcome');
 const home = document.querySelector('#close-work');
 const examples = document.querySelector('#examples');
@@ -461,12 +463,18 @@ function renderInvestigation(panel, result) {
   const existing = saved && JSON.stringify(saved.plan.investigation) === JSON.stringify(result.scope);
   const footer = element('div', undefined, 'preview-footer');
   footer.append(element('span', 'Read-only', 'meta'));
-  const start = button(existing ? 'View investigation' : 'Start investigation', () => {
+  const start = button(existing ? 'View investigation' : 'Start investigation', async () => {
     if (prompt.value !== presentedText) return;
     if (existing) {
       openWork(saved);
     } else {
-      perform('/investigate', { id: intent, scope: result.scope, request: prompt.value }, { open: true });
+      start.disabled = true;
+      start.textContent = 'Starting…';
+      const started = await perform('/investigate', { id: intent, scope: result.scope, request: prompt.value }, { open: true });
+      if (!started) {
+        start.textContent = 'Start investigation';
+        start.disabled = false;
+      }
     }
   }, 'primary');
   start.dataset.focus = 'start';
@@ -474,23 +482,23 @@ function renderInvestigation(panel, result) {
   panel.append(footer);
 }
 
-const connectorNames = {
-  prometheus: 'Prometheus', grafana: 'Grafana', loki: 'Loki', sentry: 'Sentry', slack: 'Slack',
-};
-
-function sourceReference(value) {
-  const row = element('li');
-  let url;
-  try { url = new URL(value); } catch { /* A source can return a plain identifier. */ }
-  const name = connectorNames[url?.hostname] || url?.hostname || 'Source';
-  const web = url && ['https:', 'http:'].includes(url.protocol);
-  const label = element(web ? 'a' : 'span', name);
-  if (web) label.href = url.href;
-  row.append(label, element('code', value, 'reference'));
-  return row;
+function sourceControl(label, records, focus, options = {}) {
+  const control = button(label, () => {
+    exploreSources(records, {
+      ...options,
+      restoreFocus: () => focusTarget(focus),
+    });
+  }, 'source-link');
+  control.dataset.focus = focus;
+  control.setAttribute('aria-haspopup', 'dialog');
+  return control;
 }
 
-function renderSources(panel, sources, heading = '') {
+function focusTarget(key, root = document) {
+  return [...root.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === key);
+}
+
+function renderServiceSignals(panel, sources, records, heading = '', key = 'work') {
   if (!sources?.length) return;
   const section = element('section', undefined, 'work-signals');
   if (heading) section.append(element('h3', heading));
@@ -498,20 +506,32 @@ function renderSources(panel, sources, heading = '') {
   for (const source of sources) {
     const item = element('li', undefined, 'signal-card');
     item.append(signalHeading(source), element('p', source.summary, 'meta'));
-    if (source.references.length) {
-      const details = element('details', undefined, 'signal-references');
-      details.dataset.disclosure = 'source-' + source.environment + '-' + source.service;
-      const summary = element('summary', source.references.length === 1 ? '1 source' : source.references.length + ' sources');
-      summary.dataset.focus = details.dataset.disclosure;
-      const references = element('ul');
-      for (const reference of source.references) references.append(sourceReference(reference));
-      details.append(summary, references);
-      item.append(details);
+    const count = records.filter(record => record.service === source.service).length;
+    if (count) {
+      const label = count === 1 ? '1 source' : count + ' sources';
+      const control = sourceControl(label, records, key + '-sources-' + source.service, { filter: source.service });
+      control.setAttribute('aria-label', label + ' for ' + displayName(source.service));
+      item.append(control);
     }
     list.append(item);
   }
   section.append(list);
   panel.append(section);
+}
+
+function connectCitations(body, records) {
+  const citations = body.querySelectorAll('a[href^="#investigation-source-"]');
+  for (const [index, link] of citations.entries()) {
+    const id = Number(link.getAttribute('href').slice('#investigation-source-'.length));
+    if (!records[id]) continue;
+    const focus = 'citation-' + index;
+    link.dataset.focus = focus;
+    link.setAttribute('aria-haspopup', 'dialog');
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      exploreSources(records, { citation: id, restoreFocus: () => focusTarget(focus, workPanel) });
+    });
+  }
 }
 
 function resultText(text, html) {
@@ -619,6 +639,7 @@ function closeWork() {
   prompt.value = homeDraft;
   prompt.placeholder = 'Ask or find something';
   report();
+  workAnnouncement.textContent = '';
   document.body.classList.remove('work-mode');
   welcome.hidden = false;
   for (const node of [home, workHistory, workPanel]) node.hidden = true;
@@ -659,7 +680,6 @@ function renderWork() {
   const { job, view } = work;
   const scope = job.plan.investigation;
   const previousFocus = workPanel.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
-  const expanded = new Set([...workPanel.querySelectorAll('details[open]')].map(node => node.dataset.disclosure));
   const trigger = view?.trigger?.type === 'latency_alert' ? 'Latency alert · ' + view.trigger.service : '';
   workHistory.replaceChildren(
     element('h2', view?.request || job.plan.request || trigger || 'Read-only investigation'),
@@ -677,12 +697,11 @@ function renderWork() {
   }
 
   const header = element('header', undefined, 'work-heading');
-  const title = element('h2', scope.environment === 'production' ? 'Production investigation' : 'Investigation');
+  const title = element('h2', displayName(scope.environment) + ' investigation');
   title.id = 'work-title';
   const actions = element('div', undefined, 'row-actions');
   const state = element('span', statusLabel(job.status), 'work-state');
   state.dataset.state = job.status;
-  state.setAttribute('role', 'status');
   actions.append(state);
   if (busyStates.includes(job.status) && job.status !== 'stopping' && job.status !== 'received') {
     const stop = button('Stop', () => changeWork('stop'));
@@ -691,7 +710,11 @@ function renderWork() {
   }
   header.append(title, actions);
   const report = element('div', undefined, 'work-report');
-  report.append(header);
+  const body = element('div', undefined, 'work-body');
+  report.append(header, body);
+  const phase = workPhase(job, view, work.sending);
+  const announcement = phase || statusLabel(job.status);
+  if (workAnnouncement.textContent !== announcement) workAnnouncement.textContent = announcement;
   workPanel.replaceChildren(report);
   if (job.status === 'needs_confirmation') {
     const review = element('section', undefined, 'work-card');
@@ -702,62 +725,100 @@ function renderWork() {
     const start = button('Confirm', () => changeWork('confirm'), 'primary');
     start.dataset.focus = 'confirm-work';
     review.append(start);
-    report.append(review);
+    body.append(review);
   } else {
-    renderWorkResult(report, job, view);
+    renderWorkResult(body, job, view, phase);
   }
-  if (trigger || view?.steps.length) renderWorkTrace(report, view, trigger);
-  for (const disclosure of report.querySelectorAll('details')) disclosure.open = expanded.has(disclosure.dataset.disclosure);
-  if (previousFocus) {
-    [...workPanel.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === previousFocus)?.focus({ preventScroll: true });
-  }
+  renderWorkTrace(report, view, trigger, job.status === 'running');
+  if (previousFocus) focusTarget(previousFocus, workPanel)?.focus({ preventScroll: true });
 }
 
 const stepLabels = {
-  run_started: 'Started investigation',
-  reading_sources: 'Reading connected telemetry',
-  sources_checked: 'Checked connected telemetry',
-  source_read_failed: 'Could not read current sources',
-  run_paused: 'Investigation paused',
+  run_started: 'Run started',
+  model_requested: 'Preparing next step',
+  model_retried: 'Model request retried',
+  reading_sources: 'Reading connected sources',
+  sources_checked: 'Sources checked',
+  source_read_failed: 'Source read failed',
+  run_paused: 'Run paused',
+  run_ended: 'Run ended',
 };
 
-function renderWorkResult(panel, job, view) {
-  const steps = view?.steps || [];
-  const latest = steps.at(-1);
-  const live = busyStates.includes(job.status);
-  const start = steps.findLastIndex(step => step.kind === 'run_started');
-  const read = steps.slice(Math.max(0, start)).findLast(step => step.kind === 'sources_checked');
-  const sources = live ? job.status === 'running' ? read?.sources : [] : job.sources;
-  const section = element('section', undefined, 'work-card work-findings');
-  if (live) {
-    const phase = job.status === 'stopping' ? 'Stopping investigation'
-      : job.status === 'running' && latest ? stepLabels[latest.kind] : statusLabel(job.status);
-    section.append(element('h3', phase));
-  } else {
-    section.append(element('h3', job.status === 'completed' ? 'Findings' : statusLabel(job.status)));
-    if (job.detail && (job.status !== 'completed' || view?.findings_html)) {
-      section.append(resultText(job.detail, view?.findings_html));
-    }
-  }
-  panel.append(section);
-  renderSources(panel, sources, 'Service signals');
+function workPhase(job, view, sending) {
+  if (job.status === 'completed' && sending) return 'Sending follow-up';
+  if (job.status === 'completed' && !view) return 'Loading findings';
+  if (!busyStates.includes(job.status)) return '';
+  if (job.status === 'stopping') return 'Stopping investigation';
+  if (job.status !== 'running') return 'Waiting to start';
+  const latest = view?.steps.at(-1)?.kind;
+  if (latest === 'reading_sources') return 'Reading connected sources';
+  if (latest === 'source_read_failed') return 'Reviewing the source error';
+  const start = view?.steps.findLastIndex(step => step.kind === 'run_started') ?? -1;
+  const checked = view?.steps.slice(Math.max(0, start)).some(step => step.kind === 'sources_checked');
+  return checked ? 'Writing findings' : 'Planning the investigation';
 }
 
-function renderWorkTrace(panel, view, trigger) {
-  const trace = element('details', undefined, 'work-trace');
-  trace.dataset.disclosure = 'run-timeline';
-  const summary = element('summary', 'Run timeline');
-  summary.dataset.focus = 'run-timeline';
-  trace.append(summary);
+function progressIndicator(phase) {
+  const progress = element('p', undefined, 'work-progress');
+  const indicator = element('span', undefined, 'progress-indicator');
+  indicator.setAttribute('aria-hidden', 'true');
+  progress.append(indicator, element('span', phase));
+  return progress;
+}
+
+function renderWorkResult(panel, job, view, phase) {
+  const steps = view?.steps || [];
+  const start = steps.findLastIndex(step => step.kind === 'run_started');
+  const read = steps.slice(Math.max(0, start)).findLast(step => step.kind === 'sources_checked');
+  const sources = busyStates.includes(job.status) ? (job.status === 'running' ? read?.sources : []) : job.sources;
+  const records = sourceRecords(sources);
+  const section = element('section', undefined, 'work-card work-findings');
+  const header = element('header', undefined, 'findings-heading');
+  header.append(element('h3', job.status === 'completed' || phase ? 'Findings' : statusLabel(job.status)));
+  if (records.length) header.append(sourceControl('Sources · ' + records.length, records, 'report-sources'));
+  section.append(header);
+  if (phase) section.append(progressIndicator(phase));
+  if (job.detail && !busyStates.includes(job.status) && (job.status !== 'completed' || view?.findings_html)) {
+    const body = resultText(job.detail, view?.findings_html);
+    connectCitations(body, records);
+    section.append(body);
+  }
+  panel.append(section);
+  renderServiceSignals(panel, sources, records, 'Service signals');
+}
+
+const timelineClock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+function renderWorkTrace(panel, view, trigger, live) {
+  const trace = element('section', undefined, 'work-trace');
+  trace.append(element('h3', 'Run timeline'));
   const events = element('ol', undefined, 'work-events');
-  if (trigger) events.append(element('li', trigger));
-  for (const step of view?.steps || []) {
-    const time = new Date(step.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const row = element('li', stepLabels[step.kind]);
-    row.append(element('time', time, 'meta'));
+  function append(label, at, kind, current) {
+    const row = element('li', undefined, 'timeline-event');
+    row.dataset.kind = kind;
+    if (current) row.setAttribute('aria-current', 'step');
+    row.append(element('span', label, 'timeline-label'));
+    if (at != null) {
+      const date = new Date(at);
+      const time = element('time', timelineClock.format(date), 'meta');
+      time.dateTime = date.toISOString();
+      time.title = date.toLocaleString();
+      row.append(time);
+    }
     events.append(row);
   }
-  trace.append(events);
+  if (trigger) append(trigger, view.trigger_at, 'trigger');
+  const steps = view?.steps || [];
+  let checked = false;
+  for (const [index, step] of steps.entries()) {
+    if (step.kind === 'run_started') checked = false;
+    const label = step.kind === 'model_requested' && checked ? 'Writing findings' : stepLabels[step.kind];
+    if (step.kind === 'sources_checked') checked = true;
+    const current = live && index === steps.length - 1 && !['run_ended', 'run_paused'].includes(step.kind);
+    append(label || displayName(step.kind.replaceAll('_', ' ')), step.at, step.kind, current);
+  }
+  if (events.childElementCount) trace.append(events);
+  else trace.append(element('p', 'No run events yet.', 'meta'));
   panel.append(trace);
 }
 
@@ -781,6 +842,7 @@ async function sendFollowUp(text) {
   const active = work;
   if (send.disabled) return;
   active.sending = true;
+  renderWork();
   sizePrompt();
   try {
     const job = await api('/work/' + active.key + '/messages', { method: 'POST', body: { id: active.messageId, text } });
@@ -797,6 +859,7 @@ async function sendFollowUp(text) {
   } finally {
     if (work === active) {
       active.sending = false;
+      renderWork();
       sizePrompt();
     }
   }
@@ -816,7 +879,11 @@ function statusLabel(state) {
 function activityItem(job) {
   const item = element('article', undefined, 'card');
   item.append(element('h3', job.title));
-  item.append(element('p', statusLabel(job.status), 'meta'));
+  if (job.capability === 'chat.respond' && busyStates.includes(job.status)) {
+    item.append(progressIndicator(job.status === 'running' ? 'Writing the answer' : statusLabel(job.status)));
+  } else {
+    item.append(element('p', statusLabel(job.status), 'meta'));
+  }
   if (job.detail) {
     if (scoped(job) && job.status === 'completed') {
       const signal = job.sources.find(source => !source.recovered) || job.sources.at(0);
@@ -825,7 +892,10 @@ function activityItem(job) {
       item.append(resultText(job.detail, job.detail_html));
     }
   }
-  if (!scoped(job)) renderSources(item, job.sources.length ? job.sources : job.plan?.sources);
+  if (!scoped(job)) {
+    const sources = job.sources.length ? job.sources : job.plan?.sources;
+    renderServiceSignals(item, sources, sourceRecords(sources), '', job.key);
+  }
   for (const proof of job.proofs) {
     item.append(element('p', proof.description, 'meta'), element('small', proof.reference, 'reference'));
   }

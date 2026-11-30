@@ -1,6 +1,10 @@
 use pulldown_cmark::{html, Event, Options, Parser, Tag, TagEnd};
 
 pub fn render(markdown: &str) -> String {
+    render_with_sources(markdown, &[])
+}
+
+pub fn render_with_sources(markdown: &str, references: &[&str]) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut safe_links = Vec::new();
@@ -8,10 +12,28 @@ pub fn render(markdown: &str) -> String {
         Event::Html(text) | Event::InlineHtml(text) => Some(Event::Text(text)),
         // Keep the label of images and unsupported links without loading a resource.
         Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => None,
-        Event::Start(Tag::Link { ref dest_url, .. }) => {
-            let safe = web_link(dest_url);
+        Event::Start(Tag::Link {
+            link_type,
+            mut dest_url,
+            title,
+            id,
+        }) => {
+            let safe = if let Some(index) = references
+                .iter()
+                .position(|value| *value == dest_url.as_ref())
+            {
+                dest_url = format!("#investigation-source-{index}").into();
+                true
+            } else {
+                web_link(&dest_url)
+            };
             safe_links.push(safe);
-            safe.then_some(event)
+            safe.then_some(Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }))
         }
         Event::End(TagEnd::Link) => safe_links.pop().unwrap_or(false).then_some(event),
         _ => Some(event),
@@ -34,7 +56,19 @@ fn web_link(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::render;
+    use super::{render, render_with_sources};
+
+    #[test]
+    fn captured_citations_open_the_matching_source() {
+        let output = render_with_sources(
+            "[Metrics](https://grafana.example/gateway) · [Logs](mock://loki/gateway) · [Uncaptured](mock://loki/other)",
+            &["mock://loki/gateway", "https://grafana.example/gateway"],
+        );
+        assert!(output.contains(r##"href="#investigation-source-1">Metrics</a>"##));
+        assert!(output.contains(r##"href="#investigation-source-0">Logs</a>"##));
+        assert!(output.contains(" · Uncaptured</p>"));
+        assert!(!output.contains("mock://"));
+    }
 
     #[test]
     fn formats_findings_and_displays_fixture_reference_labels() {

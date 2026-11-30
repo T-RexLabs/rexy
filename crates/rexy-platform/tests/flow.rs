@@ -654,19 +654,26 @@ fn work_view_shows_a_committed_read_before_results_and_follow_up_uses_same_run()
         .ok_or("Missing formatted findings")?;
     assert!(rendered.contains("<strong>gateway</strong>"));
     assert!(rendered.contains("<ul>"));
+    assert!(rendered.contains(r##"href="#investigation-source-0""##));
     assert!(!rendered.contains("mock://"));
     assert!(!rendered.contains("**gateway**"));
     assert_eq!(view["messages"].as_array().map(Vec::len), Some(1));
     assert_eq!(view["messages"][0]["text"], followup);
-    let checked: Vec<_> = view["steps"]
-        .as_array()
-        .ok_or("Missing progress")?
+    let steps = view["steps"].as_array().ok_or("Missing progress")?;
+    let checked: Vec<_> = steps
         .iter()
         .filter(|step| step["kind"] == "sources_checked")
         .collect();
     assert_eq!(checked.len(), 2);
     assert_eq!(checked[1]["sources"][0]["service"], "gateway");
     assert_eq!(checked[1]["sources"][0]["environment"], "production");
+    assert!(steps
+        .windows(2)
+        .all(|steps| steps[0]["sequence"].as_i64() < steps[1]["sequence"].as_i64()));
+    assert!(steps.iter().any(|step| step["kind"] == "run_ended"));
+    assert!(steps.windows(2).any(
+        |steps| steps[0]["kind"] == "sources_checked" && steps[1]["kind"] == "model_requested"
+    ));
     assert_eq!(server.get("/activity")?.as_array().map(Vec::len), Some(1));
     drop(server);
     let restarted = fixture.start()?;
@@ -686,6 +693,7 @@ fn work_view_preserves_a_background_trigger_and_can_stop_a_read() -> Result {
     let view = server.get(&path)?;
     assert_eq!(view["trigger"]["type"], "latency_alert");
     assert_eq!(view["trigger"]["environment"], "staging");
+    assert!(view["trigger_at"].as_i64().is_some_and(|value| value > 0));
     assert_eq!(view["steps"], json!([]));
     server.send(
         "POST",

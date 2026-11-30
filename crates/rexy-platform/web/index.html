@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Rexy</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -44,15 +44,47 @@
       </div>
       <section id="job-preview" aria-label="Latest result" hidden></section>
       <section id="work-panel" aria-labelledby="work-title" hidden></section>
+      <span id="work-announcement" class="visually-hidden" role="status"></span>
     </section>
 
-    <dialog id="drawer" aria-labelledby="drawer-title">
+    <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
       <header class="drawer-header">
         <h2 id="drawer-title"></h2>
         <button type="button" class="quiet" id="close-drawer" aria-label="Close">×</button>
       </header>
       <p id="drawer-status" class="status drawer-status" role="status" aria-live="polite"></p>
       <div id="drawer-content" class="drawer-content"></div>
+    </dialog>
+
+    <dialog id="source-explorer" class="source-explorer" aria-labelledby="source-title">
+      <header class="explorer-header">
+        <h2 id="source-title">Sources</h2>
+        <form method="dialog"><button class="quiet explorer-close" aria-label="Close sources">×</button></form>
+      </header>
+      <div class="explorer-tools">
+        <label class="source-search">Search<input id="source-search" type="search" placeholder="Name, service, or reference" autofocus></label>
+        <label>Service<select id="source-service"></select></label>
+        <label>Connector<select id="source-connector"></select></label>
+        <label>Sort by<select id="source-sort">
+          <option value="captured">Capture order</option>
+          <option value="name">Name A–Z</option>
+          <option value="connector">Connector A–Z</option>
+          <option value="service">Service A–Z</option>
+        </select></label>
+      </div>
+      <div class="explorer-body">
+        <div class="explorer-results">
+          <ul id="source-results" aria-label="Matching sources"></ul>
+          <footer class="explorer-pages">
+            <span id="source-count" class="meta" role="status"></span>
+            <div class="row-actions">
+              <button type="button" id="source-prev" class="quiet" aria-label="Previous page">‹</button>
+              <button type="button" id="source-next" class="quiet" aria-label="Next page">›</button>
+            </div>
+          </footer>
+        </div>
+        <section id="source-detail" class="source-detail" aria-label="Selected source"></section>
+      </div>
     </dialog>
   </main>
 </body>

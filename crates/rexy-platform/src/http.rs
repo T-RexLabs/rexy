@@ -71,6 +71,13 @@ pub fn router(app: Shared) -> Router {
             asset("text/javascript", include_bytes!("../web/app.js")),
         )
         .route(
+            "/source-explorer.js",
+            asset(
+                "text/javascript",
+                include_bytes!("../web/source-explorer.js"),
+            ),
+        )
+        .route(
             "/style.css",
             asset("text/css", include_bytes!("../web/style.css")),
         )

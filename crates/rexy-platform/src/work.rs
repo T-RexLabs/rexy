@@ -16,6 +16,7 @@ pub struct View {
     findings_html: Option<String>,
     request: Option<String>,
     trigger: Option<Trigger>,
+    trigger_at: Option<i64>,
     steps: Vec<Step>,
     messages: Vec<Note>,
 }
@@ -36,14 +37,18 @@ struct Step {
 
 pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
     let request = job.plan.as_ref().and_then(|plan| plan.request.clone());
-    let trigger = if job.capability == "telemetry.triage" {
-        let input: Option<String> =
-            db.query_row("SELECT input FROM jobs WHERE key=?1", [&job.key], |row| {
-                row.get(0)
-            })?;
-        input.map(|text| serde_json::from_str(&text)).transpose()?
+    let (trigger, trigger_at) = if job.capability == "telemetry.triage" {
+        let (input, created): (Option<String>, i64) = db.query_row(
+            "SELECT input,created FROM jobs WHERE key=?1",
+            [&job.key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        (
+            input.map(|text| serde_json::from_str(&text)).transpose()?,
+            Some(created),
+        )
     } else {
-        None
+        (None, None)
     };
     let (mut steps, mut messages) = timeline(store, &job.key)?;
     // The worker can change job status while we read the harness database.
@@ -55,12 +60,20 @@ pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
     }
     let findings_html = (!current.detail.is_empty()
         && matches!(current.status.as_str(), "completed" | "needs_review"))
-    .then(|| crate::markdown::render(&current.detail));
+    .then(|| {
+        let references: Vec<_> = current
+            .sources
+            .iter()
+            .flat_map(|signal| signal.references.iter().map(String::as_str))
+            .collect();
+        crate::markdown::render_with_sources(&current.detail, &references)
+    });
     Ok(View {
         job: current,
         findings_html,
         request,
         trigger,
+        trigger_at,
         steps,
         messages,
     })
@@ -97,6 +110,8 @@ fn step(store: &Store, event: &Event) -> Result<Option<Step>> {
     let mut sources = Vec::new();
     let kind = match event.kind {
         EventKind::RunStarted => "run_started",
+        EventKind::ModelInput => "model_requested",
+        EventKind::ModelRetry => "model_retried",
         EventKind::ToolIntent | EventKind::ToolResult => {
             let Some(id) = &event.action_id else {
                 return Ok(None);
@@ -121,6 +136,7 @@ fn step(store: &Store, event: &Event) -> Result<Option<Step>> {
             }
         }
         EventKind::RunSuspended => "run_paused",
+        EventKind::RunEnded => "run_ended",
         _ => return Ok(None),
     };
     Ok(Some(Step {
