@@ -41,6 +41,8 @@ pub struct Plan {
     pub detail: String,
     #[serde(default)]
     pub prediction: Option<crate::decision::Prediction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 impl Plan {
@@ -53,6 +55,7 @@ impl Plan {
             sources: Vec::new(),
             detail: detail.to_owned(),
             prediction: None,
+            request: None,
         })
     }
 }

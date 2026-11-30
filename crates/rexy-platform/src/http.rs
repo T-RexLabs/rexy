@@ -5,7 +5,7 @@ use crate::{
     decision::{Decider, Prediction},
     digest, feedback, now,
     sources::{Delivery, Effect, Event, Sources},
-    Result,
+    work, Result,
 };
 use axum::{
     body::Bytes,
@@ -93,6 +93,8 @@ pub fn router(app: Shared) -> Router {
         .route("/chat", post(chat))
         .route("/book", post(book))
         .route("/investigate", post(investigate))
+        .route("/work/{key}", get(work_view))
+        .route("/work/{key}/messages", post(follow_up))
         .route("/activity", get(activity))
         .route("/activity/{key}", get(receipt))
         .route("/activity/{key}/{action}", post(action))
@@ -295,7 +297,14 @@ fn preview(app: &App, input: &Draft) -> Api<Preview> {
                     .as_ref()
                     .is_none_or(|prediction| prediction.choice() == route.chosen))
             {
-                run = Some(queue_investigation(&tx, &input.id, scope, &policy, true)?);
+                run = Some(queue_investigation(
+                    &tx,
+                    &input.id,
+                    scope,
+                    &policy,
+                    true,
+                    Some(&input.text),
+                )?);
             }
         }
     }
@@ -413,6 +422,7 @@ async fn book(
 struct Start {
     id: String,
     scope: Investigation,
+    request: Option<String>,
 }
 
 async fn investigate(
@@ -421,7 +431,13 @@ async fn investigate(
     Json(input): Json<Start>,
 ) -> Api<(StatusCode, Json<Job>)> {
     local_write(&headers)?;
-    if !key(&input.id) || input.scope.services.len() > 8 {
+    if !key(&input.id)
+        || input.scope.services.len() > 8
+        || input
+            .request
+            .as_ref()
+            .is_some_and(|request| request.len() > 2000)
+    {
         return Err(INVALID);
     }
     blocking(move || {
@@ -429,7 +445,14 @@ async fn investigate(
             return Err(DENIED);
         }
         let db = app.db()?;
-        let job = queue_investigation(&db, &input.id, &input.scope, &data::policy(&db)?, false)?;
+        let job = queue_investigation(
+            &db,
+            &input.id,
+            &input.scope,
+            &data::policy(&db)?,
+            false,
+            input.request.as_deref(),
+        )?;
         Ok((StatusCode::ACCEPTED, Json(job)))
     })
     .await
@@ -441,6 +464,7 @@ fn queue_investigation(
     scope: &Investigation,
     policy: &Policy,
     automatic: bool,
+    request: Option<&str>,
 ) -> Api<Job> {
     let identity = digest(&serde_json::to_vec(&(id, scope)).map_err(|error| {
         ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
@@ -455,6 +479,10 @@ fn queue_investigation(
         "Read current telemetry for this team only.",
     )?;
     plan.investigation = Some(scope.clone());
+    plan.request = request
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
     let job = data::enqueue(
         db,
         &job_key,
@@ -463,6 +491,48 @@ fn queue_investigation(
         Input::Plan(&plan),
     )?;
     Ok(job)
+}
+
+async fn work_view(State(app): State<Shared>, Path(id): Path<String>) -> Api<Json<work::View>> {
+    blocking(move || {
+        let db = app.db()?;
+        let job = data::job(&db, &id)?.ok_or(MISSING)?;
+        if job
+            .plan
+            .as_ref()
+            .is_none_or(|plan| plan.investigation.is_none())
+        {
+            return Err(MISSING);
+        }
+        let store = harness_store::Store::open(app.state.join("connected-harness.sqlite"))
+            .map_err(|error| {
+                ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+            })?;
+        Ok(Json(work::view(&db, &store, job)?))
+    })
+    .await
+}
+
+async fn follow_up(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<Chat>,
+) -> Api<(StatusCode, Json<Job>)> {
+    local_write(&headers)?;
+    let text = input.text.trim();
+    if !key(&input.id) || text.is_empty() || text.len() > 2000 {
+        return Err(INVALID);
+    }
+    let mut db = app.db()?;
+    let job = data::job(&db, &id)?.ok_or(MISSING)?;
+    if !work::submit(&mut db, &job, &input.id, text)? {
+        return Err(CONFLICT);
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(data::job(&db, &id)?.ok_or(MISSING)?),
+    ))
 }
 
 async fn activity(State(app): State<Shared>) -> Api<Json<Vec<Job>>> {
@@ -516,7 +586,11 @@ fn change_action(app: &App, id: &str, action: &str) -> Api<Job> {
                 .is_some_and(|plan| plan.investigation.is_some())
                 && matches!(job.status.as_str(), "queued" | "confirmed") =>
         {
-            data::transition(&tx, id, &job.status, "stopped")?
+            let stopped = data::transition(&tx, id, &job.status, "stopped")?;
+            if stopped {
+                work::finish(&tx, id)?;
+            }
+            stopped
         }
         "retry" if job.status == "needs_review" => {
             let count = tx.execute(

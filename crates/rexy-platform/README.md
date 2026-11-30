@@ -26,6 +26,10 @@ In a draft, `next Thursday` means the next Thursday after today. `Next week` sta
 
 With remote draft refinement enabled, Rexy sends the draft, local date and time zone, and relevant past occurrences as structured JSON to Decisions in one calendar request. Decisions selects among the calendar options Rexy supplies. The request asks for the date pattern, dates, and time. Rexy checks the full interval against calendar availability before you confirm.
 
+An investigation started from your draft opens a full-page work view. The composer moves below the request and scope. Rexy shows active source reads, findings, and references on the right. Open **Sources and events** to see the saved steps. Use **Stop** while the run is active. After a completed run, the same input sends a follow-up to the investigation within its original read-only scope. Use **Home** to return to your original draft.
+
+For a background investigation, select **View investigation** in **Activity**. The work view includes the alert that triggered it.
+
 The JSON event and scheduling APIs use machine credentials in `connected-credentials.json` within the private state directory. Keep the host on loopback. The start page uses the local operator identity and accepts writes only from the same origin.
 
 To clear the seeded state, stop the dev server and run `cargo run --locked -p rexy-platform -- reset`. Use `--state PATH` before `reset` if you chose another state directory. Reset removes the connected dev databases and credentials and recognizes the former note prototype's state. Use a separate state directory for this platform and the standalone Rexy harness.

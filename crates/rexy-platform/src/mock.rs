@@ -552,6 +552,18 @@ async fn query(
     State(mock): State<Arc<Mock>>,
     Json(input): Json<Query>,
 ) -> std::result::Result<Json<Value>, StatusCode> {
+    if let Query::Signal {
+        service,
+        environment,
+    } = &input
+    {
+        let target = format!("read-{environment}-{service}");
+        let fault = fixture_fault(&mock.database, &target)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if fault.as_deref() == Some("hold_read") {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
     mock.read(input)
         .map(Json)
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)

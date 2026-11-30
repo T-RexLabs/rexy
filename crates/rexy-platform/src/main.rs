@@ -10,6 +10,7 @@ mod http;
 mod mock;
 mod providers;
 mod sources;
+mod work;
 mod worker;
 
 use clap::{Parser, Subcommand};

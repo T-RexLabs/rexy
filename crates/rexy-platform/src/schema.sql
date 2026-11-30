@@ -64,3 +64,13 @@ CREATE TABLE IF NOT EXISTS draft_heads (
   draft TEXT PRIMARY KEY,
   revision INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS investigation_messages (
+  job TEXT NOT NULL REFERENCES jobs(key),
+  id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  after_sequence INTEGER,
+  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+  PRIMARY KEY(job,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_investigation_message
+  ON investigation_messages(job) WHERE active=1;

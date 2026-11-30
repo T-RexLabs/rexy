@@ -6,7 +6,7 @@ use crate::{
     digest, now,
     providers::ChatSettings,
     sources::{Apply, Effect, Event, Proof, Signal, SourceError, Sources},
-    Result,
+    work, Result,
 };
 use harness_runtime::{
     gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool},
@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-const READ: &str = "telemetry.read_scope";
+pub const READ: &str = "telemetry.read_scope";
 
 pub fn run(
     directory: &Path,
@@ -53,19 +53,25 @@ pub fn run(
     while !stopping() {
         dispatch_schedule(&mut db)?;
         if let Some((job, input)) = data::next(&db)? {
-            if let Err(error) = dispatch(&db, &mut store, sources, decider, &job, input.as_deref())
-            {
+            if let Err(error) = dispatch(
+                &mut db,
+                &mut store,
+                sources,
+                decider,
+                &job,
+                input.as_deref(),
+            ) {
                 eprintln!("Platform job {}: {error}", job.key);
-                data::update(
-                    &db,
-                    &job.key,
+                finish_run(
+                    &mut db,
+                    &job,
                     "needs_review",
                     "Rexy could not continue. Check the connections and policy.",
-                    &job.proofs,
+                    None,
                 )?;
             }
         }
-        project(&db, &mut store)?;
+        project(&mut db, &mut store)?;
         let mut gateway = Gateway::new();
         gateway.register_turn_tool(Telemetry { db: &db, sources })?;
         let provider: &mut dyn Provider = live
@@ -78,7 +84,8 @@ pub fn run(
         {
             eprintln!("Rexy worker: {error}");
         }
-        project(&db, &mut store)?;
+        drop(gateway);
+        project(&mut db, &mut store)?;
         thread::sleep(Duration::from_millis(65));
     }
     Ok(())
@@ -117,7 +124,7 @@ fn dispatch_schedule(db: &mut Connection) -> Result<()> {
 }
 
 fn dispatch(
-    db: &Connection,
+    db: &mut Connection,
     store: &mut Store,
     sources: &Sources,
     decider: Option<&Decider>,
@@ -161,13 +168,22 @@ fn dispatch(
     }
     if let Some(scope) = &plan.investigation {
         if !authorize_scope(sources, scope)? {
-            return data::update(
+            return finish_run(
                 db,
-                &job.key,
+                job,
                 "needs_review",
                 "The workspace no longer has access to this scope.",
-                &[],
+                None,
             );
+        }
+        if let Some(entry) = work::active(db, &job.key)? {
+            if job.status != "starting" && !data::transition(db, &job.key, &job.status, "starting")?
+            {
+                return Ok(());
+            }
+            work::dispatch(db, store, &job.key, &entry)?;
+            data::transition(db, &job.key, "starting", "running")?;
+            return Ok(());
         }
         ensure_investigation(db, store, sources, job, plan, scope)?;
         return Ok(());
@@ -218,8 +234,12 @@ fn ensure_investigation(
     if data::job(db, &job.key)?.is_none_or(|job| job.status != "starting") {
         return Ok(());
     }
-    let input = format!("Investigate {} for {} in {}. Read current sources in this scope using the telemetry tool. Report findings and reference links.",
+    let mut input = format!("Investigate {} for {} in {}. Read current sources in this scope using the telemetry tool. Report findings and reference links.",
         scope.services.join(", "),scope.team,scope.environment);
+    if let Some(request) = &plan.request {
+        input.push_str("\n\nUser request: ");
+        input.push_str(request);
+    }
     start(store, &job.key, &input, true)?;
     if plan.effects.is_empty() {
         data::transition(db, &job.key, "starting", "running")?;
@@ -401,26 +421,34 @@ fn match_proof(proof: Proof, input: &Apply) -> std::result::Result<Proof, Source
     }
 }
 
-fn project(db: &Connection, store: &mut Store) -> Result<()> {
+fn project(db: &mut Connection, store: &mut Store) -> Result<()> {
     for job in data::investigation_jobs(db)? {
         if job.status == "stopping" {
             store.request_worker_pause(&job.key, now())?;
-            data::transition(db, &job.key, "stopping", "stopped")?;
+            let tx = db.transaction()?;
+            data::transition(&tx, &job.key, "stopping", "stopped")?;
+            work::finish(&tx, &job.key)?;
+            tx.commit()?;
             continue;
         }
-        let events = store.events(&job.key, 0)?;
+        let pending = work::active(db, &job.key)?;
+        if pending.as_ref().is_some_and(|entry| entry.after.is_none()) {
+            continue;
+        }
+        let after = pending.and_then(|entry| entry.after).unwrap_or(0);
+        let events = store.events(&job.key, after)?;
         let last_output = events
             .iter()
             .rev()
             .find(|event| matches!(event.kind, EventKind::ModelOutput | EventKind::RunSuspended));
         let Some(event) = last_output else { continue };
         if event.kind == EventKind::RunSuspended {
-            data::update(
+            finish_run(
                 db,
-                &job.key,
+                &job,
                 "needs_review",
                 "Rexy paused before producing a result.",
-                &job.proofs,
+                None,
             )?;
             continue;
         }
@@ -440,7 +468,7 @@ fn project(db: &Connection, store: &mut Store) -> Result<()> {
                     (!captured.is_empty()).then_some(captured)
                 })
                 .unwrap_or_default();
-            data::save_sources(db, &job.key, &sources)?;
+
             let unresolved = job
                 .plan
                 .as_ref()
@@ -459,9 +487,26 @@ fn project(db: &Connection, store: &mut Store) -> Result<()> {
                 detail.push_str("\n\n");
                 detail.push_str(&job.detail);
             }
-            data::update(db, &job.key, status, &detail, &job.proofs)?;
+            finish_run(db, &job, status, &detail, Some(&sources))?;
         }
     }
+    Ok(())
+}
+
+fn finish_run(
+    db: &mut Connection,
+    job: &Job,
+    status: &str,
+    detail: &str,
+    sources: Option<&[Signal]>,
+) -> Result<()> {
+    let tx = db.transaction()?;
+    if let Some(sources) = sources {
+        data::save_sources(&tx, &job.key, sources)?;
+    }
+    data::update(&tx, &job.key, status, detail, &job.proofs)?;
+    work::finish(&tx, &job.key)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -524,7 +569,7 @@ impl TurnTool for Telemetry<'_> {
     }
 }
 
-fn signals(text: &str) -> Vec<Signal> {
+pub fn signals(text: &str) -> Vec<Signal> {
     serde_json::from_str::<Vec<Signal>>(text)
         .or_else(|_| {
             let result: Value = serde_json::from_str(text)?;
@@ -552,6 +597,7 @@ impl Provider for Offline {
             .messages
             .iter()
             .rev()
+            .take_while(|message| message.kind != "message")
             .find(|message| message.kind == "tool_result");
         let content = if let Some(result) = result {
             let text = signals(&result.text)

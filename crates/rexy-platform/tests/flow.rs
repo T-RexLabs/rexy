@@ -537,6 +537,104 @@ fn errors_preview_scopes_sources_and_runs_rexy_when_opted_in() -> Result {
 }
 
 #[test]
+fn work_view_shows_a_committed_read_before_results_and_follow_up_uses_same_run() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    fixture.fault("read-production-gateway", "hold_read")?;
+    let request = "What’s causing the errors in production?";
+    let receipt = server.send(
+        "POST",
+        "/investigate",
+        &json!({
+            "id":"work-view",
+            "request":request,
+            "scope":{"team":"Core Services","services":["gateway"],"environment":"production"},
+        }),
+        202,
+    )?;
+    let id = job(&receipt)?;
+    let path = format!("/work/{id}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let view = server.get(&path)?;
+        assert_eq!(view["request"], request);
+        let state = view["steps"].as_array().ok_or("Missing progress")?;
+        if state
+            .last()
+            .is_some_and(|step| step["kind"] == "reading_sources")
+        {
+            assert_eq!(view["job"]["status"], "running");
+            assert!(state
+                .last()
+                .is_some_and(|step| step["sources"] == json!([])));
+            break;
+        }
+        assert!(Instant::now() < deadline, "Missing active read in {view}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let send = |id, text, code| {
+        server.send(
+            "POST",
+            &format!("{path}/messages"),
+            &json!({"id":id,"text":text}),
+            code,
+        )
+    };
+    send("early", "Check again", 409)?;
+    server.wait(id, "completed")?;
+
+    let followup = "Check gateway again";
+    let reply = send("follow-1", followup, 202)?;
+    assert_eq!(job(&reply)?, id);
+    send("follow-1", followup, 202)?;
+    send("follow-1", "Different request", 409)?;
+    server.wait(id, "completed")?;
+    let view = server.get(&path)?;
+    assert_eq!(view["messages"].as_array().map(Vec::len), Some(1));
+    assert_eq!(view["messages"][0]["text"], followup);
+    let checked: Vec<_> = view["steps"]
+        .as_array()
+        .ok_or("Missing progress")?
+        .iter()
+        .filter(|step| step["kind"] == "sources_checked")
+        .collect();
+    assert_eq!(checked.len(), 2);
+    assert_eq!(checked[1]["sources"][0]["service"], "gateway");
+    assert_eq!(checked[1]["sources"][0]["environment"], "production");
+    assert_eq!(server.get("/activity")?.as_array().map(Vec::len), Some(1));
+    drop(server);
+    let restarted = fixture.start()?;
+    assert_eq!(restarted.get(&path)?, view);
+    Ok(())
+}
+
+#[test]
+fn work_view_preserves_a_background_trigger_and_can_stop_a_read() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    fixture.fault("read-staging-gateway", "hold_read")?;
+    let receipt = server.send("POST", "/demo/sustained", &json!({}), 202)?;
+    let id = job(&receipt)?;
+    server.wait(id, "needs_confirmation")?;
+    let path = format!("/work/{id}");
+    let view = server.get(&path)?;
+    assert_eq!(view["trigger"]["type"], "latency_alert");
+    assert_eq!(view["trigger"]["environment"], "staging");
+    assert_eq!(view["steps"], json!([]));
+    server.send(
+        "POST",
+        &format!("/activity/{id}/confirm"),
+        &Value::Null,
+        200,
+    )?;
+    server.wait(id, "running")?;
+    server.send("POST", &format!("/activity/{id}/stop"), &Value::Null, 200)?;
+    server.wait(id, "stopped")?;
+    assert_eq!(server.get(&path)?["job"]["status"], "stopped");
+    Ok(())
+}
+
+#[test]
 fn alerts_recheck_sources_and_route_recovered_sustained_and_unknown_signals() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;

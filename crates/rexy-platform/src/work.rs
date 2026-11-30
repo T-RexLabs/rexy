@@ -1,0 +1,195 @@
+use crate::{
+    auth::OWNER,
+    data::{self, Job},
+    now,
+    sources::{Event as Trigger, Signal},
+    worker::{signals, READ},
+    Result,
+};
+use harness_store::{Event, EventKind, Message, Store};
+use rusqlite::{params, Connection, OptionalExtension as _, TransactionBehavior};
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct View {
+    pub job: Job,
+    request: Option<String>,
+    trigger: Option<Trigger>,
+    steps: Vec<Step>,
+    messages: Vec<Note>,
+}
+
+#[derive(Serialize)]
+struct Note {
+    sequence: i64,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct Step {
+    sequence: i64,
+    at: i64,
+    kind: &'static str,
+    sources: Vec<Signal>,
+}
+
+pub fn view(db: &Connection, store: &Store, job: Job) -> Result<View> {
+    let request = job.plan.as_ref().and_then(|plan| plan.request.clone());
+    let trigger = if job.capability == "telemetry.triage" {
+        let input: Option<String> =
+            db.query_row("SELECT input FROM jobs WHERE key=?1", [&job.key], |row| {
+                row.get(0)
+            })?;
+        input.map(|text| serde_json::from_str(&text)).transpose()?
+    } else {
+        None
+    };
+    let mut steps = Vec::new();
+    let mut messages = Vec::new();
+    if store.session_owner(&job.key)?.as_deref() == Some(OWNER) {
+        let cursor = store.event_cursor(&job.key)?;
+        for event in store.events_page(&job.key, cursor.saturating_sub(96), 96)? {
+            if event.kind == EventKind::Message
+                && event.actor.as_deref() == Some(OWNER)
+                && event
+                    .message_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("followup-"))
+            {
+                let text = String::from_utf8(store.payload(&event.payload_digest)?)?;
+                messages.push(Note {
+                    sequence: event.sequence,
+                    text,
+                });
+            }
+            if let Some(step) = step(store, &event)? {
+                steps.push(step);
+            }
+        }
+    }
+    Ok(View {
+        job,
+        request,
+        trigger,
+        steps,
+        messages,
+    })
+}
+
+fn step(store: &Store, event: &Event) -> Result<Option<Step>> {
+    let mut sources = Vec::new();
+    let kind = match event.kind {
+        EventKind::RunStarted => "run_started",
+        EventKind::ToolIntent | EventKind::ToolResult => {
+            let Some(id) = &event.action_id else {
+                return Ok(None);
+            };
+            if store
+                .turn_action(id)?
+                .is_none_or(|action| action.tool != READ)
+            {
+                return Ok(None);
+            }
+            if event.kind == EventKind::ToolIntent {
+                "reading_sources"
+            } else {
+                sources = signals(&String::from_utf8_lossy(
+                    &store.payload(&event.payload_digest)?,
+                ));
+                if sources.is_empty() {
+                    "source_read_failed"
+                } else {
+                    "sources_checked"
+                }
+            }
+        }
+        EventKind::RunSuspended => "run_paused",
+        _ => return Ok(None),
+    };
+    Ok(Some(Step {
+        sequence: event.sequence,
+        at: event.at_ms,
+        kind,
+        sources,
+    }))
+}
+
+pub struct FollowUp {
+    id: String,
+    text: String,
+    pub after: Option<i64>,
+}
+
+pub fn active(db: &Connection, job: &str) -> Result<Option<FollowUp>> {
+    Ok(db
+        .query_row(
+            "SELECT id,text,after_sequence FROM investigation_messages WHERE job=?1 AND active=1",
+            [job],
+            |row| {
+                Ok(FollowUp {
+                    id: row.get(0)?,
+                    text: row.get(1)?,
+                    after: row.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub fn submit(db: &mut Connection, job: &Job, id: &str, text: &str) -> Result<bool> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let saved: Option<String> = tx
+        .query_row(
+            "SELECT text FROM investigation_messages WHERE job=?1 AND id=?2",
+            params![job.key, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(saved) = saved {
+        return Ok(saved == text);
+    }
+    if job
+        .plan
+        .as_ref()
+        .is_none_or(|plan| plan.investigation.is_none())
+        || !data::transition(&tx, &job.key, "completed", "confirmed")?
+    {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO investigation_messages(job,id,text) VALUES (?1,?2,?3)",
+        params![job.key, id, text],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+pub fn dispatch(db: &Connection, store: &mut Store, key: &str, entry: &FollowUp) -> Result<()> {
+    if store.session_owner(key)?.as_deref() != Some(OWNER) {
+        return Err("Investigation session is unavailable".into());
+    }
+    if entry.after.is_none() {
+        let cursor = store.event_cursor(key)?;
+        db.execute("UPDATE investigation_messages SET after_sequence=?3 WHERE job=?1 AND id=?2 AND after_sequence IS NULL",
+            params![key,entry.id,cursor])?;
+    }
+    store.enqueue_owned(
+        &Message {
+            session: key,
+            actor: OWNER,
+            id: &format!("followup-{}", entry.id),
+            payload: entry.text.as_bytes(),
+        },
+        now(),
+    )?;
+    store.activate(key, now())?;
+    Ok(())
+}
+
+pub fn finish(db: &Connection, key: &str) -> Result<()> {
+    db.execute(
+        "UPDATE investigation_messages SET active=0 WHERE job=?1 AND active=1",
+        [key],
+    )?;
+    Ok(())
+}

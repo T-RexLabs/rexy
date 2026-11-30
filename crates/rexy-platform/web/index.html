@@ -10,6 +10,7 @@
 </head>
 <body>
   <header class="topbar">
+    <button type="button" class="quiet" id="close-work" hidden>‹ Home</button>
     <nav aria-label="Workspace">
       <button type="button" class="nav-item" id="scenarios-button">Scenarios</button>
       <button type="button" class="nav-item" id="settings-button">Settings</button>
@@ -23,7 +24,8 @@
         <img class="brand-mark" src="/t-rex-white.svg" alt="">
         Rexy
       </h1>
-      <div class="input-group">
+      <section id="work-history" aria-label="Investigation request" hidden></section>
+      <div class="input-group" id="input-group">
         <form id="composer" class="composer">
           <label class="visually-hidden" for="prompt">Ask or find something</label>
           <textarea id="prompt" rows="1" maxlength="2000" placeholder="Ask or find something" spellcheck="false"></textarea>
@@ -38,6 +40,7 @@
         <button type="button" data-seed="I’m looking for a presentation sent by Mark">Find a presentation</button>
       </div>
       <section id="job-preview" aria-label="Latest result" hidden></section>
+      <section id="work-panel" aria-labelledby="work-title" hidden></section>
     </section>
 
     <dialog id="drawer" aria-labelledby="drawer-title">

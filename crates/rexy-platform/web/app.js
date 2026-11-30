@@ -4,6 +4,11 @@ const prompt = document.querySelector('#prompt');
 const status = document.querySelector('#status');
 const context = document.querySelector('#context');
 const jobPreview = document.querySelector('#job-preview');
+const inputGroup = document.querySelector('#input-group');
+const workHistory = document.querySelector('#work-history');
+const workPanel = document.querySelector('#work-panel');
+const welcome = document.querySelector('#welcome');
+const home = document.querySelector('#close-work');
 const examples = document.querySelector('#examples');
 const drawer = document.querySelector('#drawer');
 const content = document.querySelector('#drawer-content');
@@ -31,6 +36,8 @@ let activeView;
 let jobs = [];
 let currentJob;
 let dismissed;
+let work;
+const workDrafts = new Map();
 
 function newIntent() {
   return crypto.randomUUID();
@@ -70,6 +77,10 @@ function report(message = '') {
 
 function updatePrompt() {
   report();
+  if (work) {
+    sizePrompt();
+    return;
+  }
   selection = undefined;
   calendar = newCalendar();
   dismissed = undefined;
@@ -77,10 +88,15 @@ function updatePrompt() {
     currentJob = undefined;
     renderCard();
   }
-  send.disabled = !prompt.value.trim();
+  sizePrompt();
+  preview();
+}
+
+function sizePrompt() {
+  const value = prompt.value.trim();
+  send.disabled = !value || Boolean(work && (work.job.status !== 'completed' || value === work.original || work.sending));
   prompt.style.height = 'auto';
   prompt.style.height = prompt.scrollHeight + 'px';
-  preview();
 }
 
 function preview(refine = false) {
@@ -101,7 +117,12 @@ function preview(refine = false) {
       const first = card === undefined;
       card = result;
       presentedText = text;
-      if (result.run) currentJob = result.run.key;
+      if (result.run) {
+        currentJob = result.run.key;
+        remember(result.run);
+        openWork(result.run, { preserve: true });
+        return;
+      }
       if (result.card?.type === 'meeting') updateCalendar(result.card);
       renderCard();
       if ((changed || first) && result.card) observe('open');
@@ -119,6 +140,7 @@ function observe(kind, capability = card?.capability) {
 }
 
 function renderCard() {
+  if (work) return;
   const focus = document.activeElement;
   const previousFocus = context.contains(focus) || jobPreview.contains(focus) ? focus.dataset.focus : undefined;
   context.replaceChildren();
@@ -406,7 +428,9 @@ function renderInvestigation(panel, result) {
   const previousScope = jobs.find(job => job.key === currentJob)?.plan?.investigation;
   if (!card.run && JSON.stringify(previousScope) !== JSON.stringify(result.scope)) {
     const start = button('Start read-only investigation', () => {
-      if (prompt.value === presentedText) perform('/investigate', { id: intent, scope: result.scope });
+      if (prompt.value === presentedText) {
+        perform('/investigate', { id: intent, scope: result.scope, request: prompt.value }, { open: true });
+      }
     }, 'primary');
     start.dataset.focus = 'start';
     panel.append(start);
@@ -426,11 +450,12 @@ function renderSources(panel, sources) {
   panel.append(list);
 }
 
-async function perform(path, body) {
+async function perform(path, body, options = {}) {
   try {
     const job = await api(path, { method: 'POST', body });
     currentJob = job.key;
     remember(job);
+    if (options.open) openWork(job, { preserve: true, submitted: true });
     report();
     return true;
   } catch (error) {
@@ -461,6 +486,243 @@ function resetComposer() {
   prompt.focus();
 }
 
+function scoped(job) {
+  return Boolean(job.plan?.investigation && job.status !== 'linked');
+}
+
+function animateComposer(before) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || typeof inputGroup.animate !== 'function') return;
+  const after = inputGroup.getBoundingClientRect();
+  if (!before.width || !after.width) return;
+  inputGroup.getAnimations().forEach(animation => animation.cancel());
+  inputGroup.animate([
+    { transform: `translate(${before.x - after.x}px, ${before.y - after.y}px) scaleX(${before.width / after.width})` },
+    { transform: 'none' },
+  ], { duration: 340, easing: 'cubic-bezier(.2, .75, .25, 1)' });
+}
+
+function openWork(job, { preserve = false, submitted = false } = {}) {
+  if (!scoped(job) || work?.key === job.key) return;
+  const prior = inputGroup.getBoundingClientRect();
+  const homeDraft = work?.homeDraft ?? prompt.value;
+  if (work) saveWorkDraft();
+  clearTimeout(timer);
+  request?.abort();
+  revision++;
+  if (drawer.open) drawer.close();
+
+  const saved = workDrafts.get(job.key);
+  work = {
+    key: job.key, job, homeDraft, original: preserve ? prompt.value.trim() : saved?.original,
+    messageId: saved?.messageId || newIntent(),
+  };
+  if (!preserve) prompt.value = saved?.text || '';
+  prompt.placeholder = 'Follow up…';
+  document.body.classList.add('work-mode');
+  for (const node of [welcome, context, examples, jobPreview]) node.hidden = true;
+  for (const node of [home, workHistory, workPanel]) node.hidden = false;
+  renderWork();
+  sizePrompt();
+  animateComposer(prior);
+  if (submitted && document.activeElement !== prompt) {
+    prompt.focus({ preventScroll: true });
+    prompt.select();
+  } else if (!preserve) {
+    home.focus({ preventScroll: true });
+  }
+  loadWork(work);
+}
+
+function saveWorkDraft() {
+  work.controller?.abort();
+  clearTimeout(work.timer);
+  workDrafts.set(work.key, { text: prompt.value, original: work.original, messageId: work.messageId });
+}
+
+function closeWork() {
+  if (!work) return;
+  const prior = inputGroup.getBoundingClientRect();
+  const { homeDraft } = work;
+  saveWorkDraft();
+  work = undefined;
+  prompt.value = homeDraft;
+  prompt.placeholder = 'Ask or find something';
+  report();
+  document.body.classList.remove('work-mode');
+  welcome.hidden = false;
+  for (const node of [home, workHistory, workPanel]) node.hidden = true;
+  renderCard();
+  sizePrompt();
+  animateComposer(prior);
+  prompt.focus({ preventScroll: true });
+}
+
+const busyStates = ['received', 'queued', 'confirmed', 'starting', 'running', 'stopping'];
+
+async function loadWork(current) {
+  clearTimeout(current.timer);
+  current.controller?.abort();
+  const call = new AbortController();
+  current.controller = call;
+  try {
+    const view = await api('/work/' + current.key, { signal: call.signal });
+    if (work !== current || call.signal.aborted) return;
+    const serialized = JSON.stringify(view);
+    if (serialized !== current.snapshot) {
+      current.snapshot = serialized;
+      current.view = view;
+      current.job = view.job;
+      renderWork();
+      sizePrompt();
+    }
+  } catch (error) {
+    if (work === current && error.name !== 'AbortError') report(error.message);
+  } finally {
+    if (work === current && !call.signal.aborted && (busyStates.includes(current.job.status) || !current.view)) {
+      current.timer = setTimeout(() => loadWork(current), 350);
+    }
+  }
+}
+
+function renderWork() {
+  const { job, view } = work;
+  const scope = job.plan.investigation;
+  const previousFocus = workPanel.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+  const traceOpen = workPanel.querySelector('details')?.open;
+  const trigger = view?.trigger?.type === 'latency_alert' ? 'Latency alert · ' + view.trigger.service : '';
+  workHistory.replaceChildren(
+    element('h2', view?.request || job.plan.request || trigger || 'Read-only investigation'),
+    element('p', [scope.team, scope.environment, scope.services.join(', ')].join(' · '), 'meta'),
+  );
+  if (view?.messages.length) {
+    const thread = element('ul', undefined, 'work-messages');
+    thread.setAttribute('aria-label', 'Follow-ups');
+    for (const message of view.messages) thread.append(element('li', message.text, 'prose'));
+    workHistory.append(thread);
+  }
+
+  const header = element('header', undefined, 'work-heading');
+  const title = element('h2', scope.environment === 'production' ? 'Production investigation' : 'Investigation');
+  title.id = 'work-title';
+  const actions = element('div', undefined, 'row-actions');
+  const state = element('span', statusLabel(job.status), 'work-state');
+  state.setAttribute('role', 'status');
+  actions.append(state);
+  if (busyStates.includes(job.status) && job.status !== 'stopping' && job.status !== 'received') {
+    const stop = button('Stop', () => changeWork('stop'));
+    stop.dataset.focus = 'stop-work';
+    actions.append(stop);
+  }
+  header.append(title, actions);
+  workPanel.replaceChildren(header);
+  if (job.status === 'needs_confirmation') {
+    const review = element('section', undefined, 'work-card');
+    review.append(element('h3', 'Review investigation'), element('p', job.detail, 'prose'));
+    if (job.plan.effects.some(effect => effect.type === 'notify')) {
+      review.append(element('p', 'Send a notification to the mock channel.', 'meta'));
+    }
+    const start = button('Confirm', () => changeWork('confirm'), 'primary');
+    start.dataset.focus = 'confirm-work';
+    review.append(start);
+    workPanel.append(review);
+  } else {
+    renderWorkResult(workPanel, job, view);
+  }
+  if (trigger || view?.steps.length) renderWorkTrace(workPanel, view, trigger, traceOpen);
+  if (previousFocus) {
+    [...workPanel.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === previousFocus)?.focus({ preventScroll: true });
+  }
+}
+
+const stepLabels = {
+  run_started: 'Started investigation',
+  reading_sources: 'Reading connected telemetry',
+  sources_checked: 'Checked connected telemetry',
+  source_read_failed: 'Could not read current sources',
+  run_paused: 'Investigation paused',
+};
+
+function renderWorkResult(panel, job, view) {
+  const steps = view?.steps || [];
+  const latest = steps.at(-1);
+  const live = busyStates.includes(job.status);
+  const start = steps.findLastIndex(step => step.kind === 'run_started');
+  const read = steps.slice(Math.max(0, start)).findLast(step => step.kind === 'sources_checked');
+  const sources = live ? job.status === 'running' ? read?.sources : [] : job.sources;
+  const section = element('section', undefined, 'work-card');
+  if (live) {
+    const phase = job.status === 'stopping' ? 'Stopping investigation'
+      : job.status === 'running' && latest ? stepLabels[latest.kind] : statusLabel(job.status);
+    section.append(element('h3', phase));
+  } else {
+    section.append(element('h3', job.status === 'completed' ? 'Findings' : statusLabel(job.status)));
+    if (job.detail) section.append(element('p', job.detail, 'prose'));
+  }
+  renderSources(section, sources);
+  panel.append(section);
+}
+
+function renderWorkTrace(panel, view, trigger, open) {
+  const trace = element('details', undefined, 'work-trace');
+  trace.open = Boolean(open);
+  const summary = element('summary', 'Sources and events');
+  summary.dataset.focus = 'source-events';
+  trace.append(summary);
+  const events = element('ol', undefined, 'work-events');
+  if (trigger) events.append(element('li', trigger));
+  for (const step of view?.steps || []) {
+    const time = new Date(step.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const row = element('li', stepLabels[step.kind]);
+    row.append(element('time', time, 'meta'));
+    events.append(row);
+  }
+  trace.append(events);
+  panel.append(trace);
+}
+
+async function changeWork(action) {
+  const active = work;
+  try {
+    const job = await api('/activity/' + active.key + '/' + action, { method: 'POST' });
+    remember(job);
+    if (work === active) {
+      active.job = job;
+      renderWork();
+      sizePrompt();
+      loadWork(active);
+    }
+  } catch (error) {
+    if (work === active) report(error.message);
+  }
+}
+
+async function sendFollowUp(text) {
+  const active = work;
+  if (send.disabled) return;
+  active.sending = true;
+  sizePrompt();
+  try {
+    const job = await api('/work/' + active.key + '/messages', { method: 'POST', body: { id: active.messageId, text } });
+    remember(job);
+    if (work !== active) return;
+    active.job = job;
+    active.messageId = newIntent();
+    if (prompt.value.trim() === text) prompt.value = '';
+    report();
+    renderWork();
+    loadWork(active);
+  } catch (error) {
+    if (work === active) report(error.message);
+  } finally {
+    if (work === active) {
+      active.sending = false;
+      sizePrompt();
+    }
+  }
+}
+
+home.addEventListener('click', closeWork);
+
 function statusLabel(state) {
   return ({
     received: 'Received', queued: 'Queued', confirmed: 'Queued', starting: 'Starting', running: 'Running',
@@ -479,16 +741,19 @@ function activityItem(job) {
   for (const proof of job.proofs) {
     item.append(element('p', proof.description, 'meta'), element('small', proof.reference, 'reference'));
   }
+  if (scoped(job)) {
+    const open = button('View investigation', () => openWork(job));
+    open.dataset.focus = job.key + '-open';
+    item.append(open);
+    return item;
+  }
   let action;
   if (job.status === 'needs_confirmation') {
-    const scope = job.plan?.investigation;
-    if (scope) item.append(element('p', 'Read ' + scope.services.join(', ') + ' in ' + scope.environment, 'meta'));
     if (job.plan?.effects.some(effect => effect.type === 'notify')) {
       item.append(element('p', 'Send a notification to the mock channel.', 'meta'));
     }
     action = ['confirm', 'Confirm'];
   }
-  if (['running', 'starting', 'queued', 'confirmed'].includes(job.status) && job.plan?.investigation) action = ['stop', 'Stop'];
   if (job.status === 'needs_review' && job.detail.includes('could not confirm the outcome')) action = ['retry', 'Check outcome again'];
   if (action) {
     const [route, label] = action;
@@ -595,7 +860,7 @@ prompt.addEventListener('keydown', event => {
     event.preventDefault();
     if (!send.disabled) document.querySelector('#composer').requestSubmit();
   }
-  if (event.key === 'Escape' && card?.card) {
+  if (event.key === 'Escape' && !work && card?.card) {
     observe('dismiss');
     dismissed = revision;
     card = undefined;
@@ -606,6 +871,10 @@ document.querySelector('#composer').addEventListener('submit', async event => {
   event.preventDefault();
   const text = prompt.value.trim();
   if (!text) return;
+  if (work) {
+    await sendFollowUp(text);
+    return;
+  }
   observe('submit');
   if (card?.card && prompt.value === presentedText) {
     context.querySelector('button')?.focus();
@@ -643,6 +912,8 @@ document.querySelector('#scenarios-button').addEventListener('click', () => {
 const updates = new EventSource('/updates');
 updates.addEventListener('message', event => {
   jobs = JSON.parse(event.data);
+  const selected = work && jobs.find(job => job.key === work.key);
+  if (selected && (selected.status !== work.job.status || selected.updated !== work.job.updated)) loadWork(work);
   renderCard();
   updateActivity();
 });
