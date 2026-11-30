@@ -84,10 +84,15 @@ function updatePrompt() {
   selection = undefined;
   calendar = newCalendar();
   dismissed = undefined;
-  if (currentJob && !card?.card) {
-    currentJob = undefined;
-    renderCard();
+  const hadResult = Boolean(currentJob);
+  currentJob = undefined;
+  const empty = !prompt.value.trim();
+  if (empty) {
+    attendee = undefined;
+    card = undefined;
+    presentedText = undefined;
   }
+  if (empty || hadResult) renderCard();
   sizePrompt();
   preview();
 }
@@ -130,7 +135,7 @@ function preview(refine = false) {
     } catch (error) {
       if (error.name !== 'AbortError' && next === revision) report(error.message);
     }
-  }, refine ? 300 : 150);
+  }, text.trim() ? (refine ? 300 : 150) : 0);
 }
 
 function observe(kind, capability = card?.capability) {
