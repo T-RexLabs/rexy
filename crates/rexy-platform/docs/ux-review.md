@@ -118,9 +118,15 @@ Original wide editorial spot illustration for Rexy, a desktop assistant. A tiny 
 
 ### Platform-wide visual review
 
+- On the committed design at `af8c77e`, the full illustration stayed above the calendar picker and pushed the booking controls to the bottom of the viewport. The compact header brought the complete booking form into view at 1280 × 720. Selecting Jan Berg and noon by keyboard enabled the booking button. Clearing the prompt restored the full illustration. The presentation suggestion still showed both fixture documents.
 - In the revised Browser preview, arrow keys selected Day in Appearance. Day survived reload and the workspace switch. Night applied from shared Settings. Activity filtered to one item that needed attention and showed a distinct empty state under In progress. The Activity list and receipt stacked at 560 CSS pixels.
 - The shared GitHub test read showed the fixture failure below its repository grant. Workflows search showed both matching and empty results. The saved workflow opened by keyboard, and an action in Run history opened its check result beside the timeline. In a fresh workspace, Ask Rexy from the empty Workflows view focused the shared composer.
 - Sources search for Loki returned two records. Before the fix, the first Escape cleared the search and left the dialog open. In the revised preview, one Escape closed Sources with the filter still typed and returned focus to the opener. The sign-in page rendered the chart-desk illustration and retained its labelled key field.
+
+### Personal Home composer position
+
+- In the previous Night preview at 1280 × 720, opening Meeting options moved the top of the composer from about 337 to 180 pixels and shrank the artwork. In the revised preview with offline seed 42, entering and clearing the same prompt kept the composer and artwork in place. Selecting Jan Berg and noon by keyboard enabled the booking button within the viewport. No booking was submitted.
+- In Day, the presentation shortcut opened two fixture results below the same composer position. In a 560-pixel frame, the meeting suggestion opened and cleared with the composer at the same coordinates and the artwork at 185 pixels wide. Clearing the prompt kept keyboard focus in the composer.
 
 ## Open the component showcase
 

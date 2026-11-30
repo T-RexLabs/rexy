@@ -9,7 +9,7 @@
 | Investigation | The selected output with its title, status, findings, and timeline. Keep the report available as the conversation continues. Put the full Sources action in the output header and service-specific sources beside their signals. |
 | Sources | A dialog that preserves the current report behind it. Search and filters refine the list. A citation opens the matching record. Escape and the close button return focus to the originating control. |
 
-The journey is desktop-first. Keep the composer and selected output reachable at narrower widths. On an investigation in progress, show the current step and keep earlier output available. When evidence is unavailable, state that plainly and show a next action only if one is available. Use the same names for an action and its outcome wherever the user returns to it.
+The journey is desktop-first. Size the Home illustration to the window. Keep the heading and composer in place while the user types and when a suggestion or receipt appears or clears below the input. Keep the composer and selected output reachable at narrower widths. On an investigation in progress, show the current step and keep earlier output available. When evidence is unavailable, state that plainly and show a next action only if one is available. Use the same names for an action and its outcome wherever the user returns to it.
 
 ## Workspace management
 

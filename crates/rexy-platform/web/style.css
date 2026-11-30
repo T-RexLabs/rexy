@@ -502,6 +502,9 @@ dialog::backdrop { background: rgb(16 31 42 / 44%); }
 @media (max-width: 390px) {
   #welcome { flex-direction: column-reverse; gap: 3px; }
 }
+:root:has(> body:not(.work-mode, .workspace-mode, .sign-in)) { scrollbar-gutter: stable; }
+body:not(.work-mode, .workspace-mode, .sign-in) > .workspace { padding-top: clamp(24px, 6vh, 105px); }
+body:not(.work-mode, .workspace-mode, .sign-in) .welcome-illustration { width: clamp(122px, min(41%, 28vh), 290px); }
 .suggestion-heading { padding-bottom: 8px; border-bottom: 1px solid var(--rule); }
 .suggestion-heading .section-mark { width: 29px; }
 .suggestion-heading .section-mark .icon { width: 17px; height: 17px; }
