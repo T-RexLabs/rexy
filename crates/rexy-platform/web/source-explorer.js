@@ -24,6 +24,7 @@ export function sourceRecords(signals) {
     for (const reference of signal.references) {
       let url;
       try { url = new URL(reference); } catch { /* Plain references are also inspectable. */ }
+      const evidence = signal.evidence?.find(record => record.reference === reference);
       const connector = Object.hasOwn(connectors, url?.hostname) ? connectors[url.hostname] : url?.hostname || 'Other';
       const service = signal.service;
       const path = (url?.pathname ?? reference).split('/').filter(Boolean).at(-1);
@@ -31,7 +32,12 @@ export function sourceRecords(signals) {
       const names = Object.hasOwn(sourceNames, connector) ? sourceNames[connector] : {};
       const name = Object.hasOwn(names, label) ? names[label] : title(label);
       const href = url && ['http:', 'https:'].includes(url.protocol) ? url.href : undefined;
-      records.push({ id: records.length, name, connector, service, reference, href, summary: signal.summary });
+      const observed = evidence && new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(evidence.observed_at);
+      const origin = evidence?.kind === 'simulation' ? 'Simulation' : evidence?.connection;
+      records.push({
+        id: records.length, name: evidence?.caption || name, connector, service, reference, href,
+        summary: evidence ? [evidence.detail, origin, observed].filter(Boolean).join(' · ') : signal.summary,
+      });
     }
   }
   return records;

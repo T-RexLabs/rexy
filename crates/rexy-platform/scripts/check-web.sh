@@ -6,3 +6,5 @@ for module in ./*.js ./review/*.js; do
   printf 'Checking %s\n' "$module"
   node --input-type=module --check < "$module"
 done
+
+node --test ../tests/calendar-card.mjs

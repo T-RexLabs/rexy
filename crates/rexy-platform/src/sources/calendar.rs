@@ -1,5 +1,6 @@
 use super::{
-    CalendarEvent, CalendarInterval, CalendarKind, CalendarOccurrence, Fixture, Invite, Query, Slot,
+    CalendarEvent, CalendarInterval, CalendarKind, CalendarOccurrence, HttpSimulation, Invite,
+    Query, Slot,
 };
 use crate::Result;
 use chrono::NaiveDate;
@@ -90,9 +91,9 @@ fn window(slot: &Slot) -> (&str, &str, Option<&str>) {
     (&slot.date, &slot.time, slot.end.as_deref())
 }
 
-pub(super) struct FixtureCalendar(pub(super) Fixture);
+pub(super) struct SimulationCalendar(pub(super) HttpSimulation);
 
-impl CalendarReader for FixtureCalendar {
+impl CalendarReader for SimulationCalendar {
     fn availability(&self, request: &Availability<'_>) -> Result<Vec<Slot>> {
         self.0.read(&Query::Availability {
             person: request.person.map(str::to_owned),

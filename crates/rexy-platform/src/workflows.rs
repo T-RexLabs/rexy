@@ -136,12 +136,13 @@ pub fn proposal_input(db: &Connection, job: &str, request: &str) -> Result<Strin
     if let Some(prompt) = read()? {
         return Ok(prompt);
     }
-    let repositories = connections::view(db)?
+    let mut repositories: Vec<_> = connections::view(db)?
         .resources
         .into_iter()
         .filter(|item| item.active)
         .map(|item| item.repository)
         .collect();
+    repositories.dedup();
     let prompt = graph::proposal_prompt(request, repositories)?;
     db.execute(
         "INSERT OR IGNORE INTO workflow_proposal_inputs VALUES (?1,?2)",
@@ -488,7 +489,7 @@ fn grants_current(db: &Connection, id: &str) -> Result<bool> {
     let checks_allowed = db.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM workflow_run_grants pin
          LEFT JOIN connection_grants grant
-           ON grant.connection='github' AND grant.operation=?2 AND grant.resource=pin.repository
+           ON grant.operation=?2 AND grant.resource=pin.repository
            AND grant.active=1 AND grant.allowed=1 AND grant.revision=pin.revision
          WHERE pin.run=?1 AND grant.resource IS NULL)",
         params![id, connections::READ_FAILED_CHECKS],
@@ -513,10 +514,9 @@ fn verify_upstream(
     source: &dyn CheckSource,
 ) -> Result<()> {
     for (repository, revision) in pinned {
-        let grant = connections::authorize_read(db, &Repository::parse(repository)?)?;
-        if grant.revision != *revision {
-            return Err(connections::AccessDenied.into());
-        }
+        let grant =
+            connections::grant_for(db, &Repository::parse(repository)?, None, Some(*revision))?
+                .ok_or(connections::AccessDenied)?;
         source.authorize(&grant)?;
     }
     Ok(())
@@ -680,6 +680,7 @@ fn evaluate(
                 checks::Request {
                     repository: repository.clone(),
                     branch: branch.clone(),
+                    connection: None,
                 },
                 context.source,
                 Some(revision),

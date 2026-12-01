@@ -55,9 +55,10 @@ impl Options {
         let chat_model = self
             .chat_model
             .or_else(|| self.dev.then(|| CHAT_MODEL.to_owned()));
-        let decision_model = self
-            .decision_model
-            .or_else(|| (self.dev || self.remote_drafts).then(|| DECISION_MODEL.to_owned()));
+        let decision_model = self.decision_model.or_else(|| {
+            (self.dev || self.remote_drafts || chat_model.is_some())
+                .then(|| DECISION_MODEL.to_owned())
+        });
         match credential(Path::new(".env"))? {
             Some(key) => Ok(Configured {
                 chat: chat_model.map(|model| ChatSettings {

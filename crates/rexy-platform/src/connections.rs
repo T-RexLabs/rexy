@@ -2,6 +2,7 @@ use crate::{auth, Result};
 use rusqlite::{params, Connection, OptionalExtension as _, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+pub const PRIMARY: &str = "github";
 pub const READ_FAILED_CHECKS: &str = "ci.failed_checks";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -65,6 +66,9 @@ fn valid_part(value: &str) -> bool {
 
 #[derive(Debug, Serialize)]
 pub struct ResourceGrant {
+    pub connection: String,
+    pub simulation: bool,
+    pub available: bool,
     pub repository: String,
     pub active: bool,
 }
@@ -81,6 +85,7 @@ pub struct View {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadGrant {
+    pub connection: String,
     pub identity: Identity,
     pub repository: Repository,
     pub revision: u32,
@@ -93,26 +98,43 @@ impl ReadGrant {
     }
 
     pub fn remains_active(&self, db: &Connection) -> Result<bool> {
-        Ok(read_grant(db, &self.repository)?.as_ref() == Some(self))
+        Ok(grant_for(
+            db,
+            &self.repository,
+            Some(&self.connection),
+            Some(self.revision),
+        )?
+        .as_ref()
+            == Some(self))
     }
 }
 
 pub fn initialize(db: &Connection, workspace: &str) -> Result<()> {
     db.execute_batch(include_str!("connections.sql"))?;
-    let (identity, credential, repository) = if workspace == auth::PERSONAL_WORKSPACE {
-        (Identity::DelegatedUser, "fixture-user", "personal-lab/rexy")
+    let (credential, repository) = if workspace == auth::PERSONAL_WORKSPACE {
+        ("fixture-user", "personal-lab/rexy")
     } else {
-        (Identity::Installation, "fixture-checkout", "checkout/api")
+        ("fixture-checkout", "checkout/api")
     };
+    initialize_simulation(db, workspace, PRIMARY, credential, repository)
+}
+
+pub fn initialize_simulation(
+    db: &Connection,
+    workspace: &str,
+    connection: &str,
+    credential: &str,
+    repository: &str,
+) -> Result<()> {
     db.execute(
-        "INSERT OR IGNORE INTO connections(id, identity, credential, fixture)
-         VALUES ('github', ?1, ?2, 1)",
-        params![identity.label(), credential],
+        "INSERT OR IGNORE INTO connections(id,identity,credential,fixture) VALUES (?1,?2,?3,1)",
+        params![connection, identity_for(workspace).label(), credential],
     )?;
     db.execute(
-        "INSERT OR IGNORE INTO connection_grants(connection, operation, resource, active, allowed, revision)
-         VALUES ('github', ?1, ?2, 1, 1, 1)",
-        params![READ_FAILED_CHECKS, repository],
+        "INSERT OR IGNORE INTO connection_grants(connection,operation,resource,active,allowed,revision)
+         VALUES (?1,?2,?3,1,1,(SELECT COALESCE(MAX(revision),0)+1 FROM connection_grants
+                 WHERE operation=?2 AND resource=?3))",
+        params![connection, READ_FAILED_CHECKS, repository],
     )?;
     Ok(())
 }
@@ -120,7 +142,7 @@ pub fn initialize(db: &Connection, workspace: &str) -> Result<()> {
 pub fn was_live(db: &Connection) -> Result<bool> {
     db.execute_batch(include_str!("connections.sql"))?;
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM connections WHERE id='github' AND fixture=0)",
+        "SELECT EXISTS(SELECT 1 FROM connections WHERE fixture=0)",
         [],
         |row| row.get(0),
     )?)
@@ -132,20 +154,38 @@ pub fn disconnect_live(db: &mut Connection, workspace: &str) -> Result<()> {
     tx.execute(
         "INSERT INTO connections(id,identity,credential,fixture) VALUES ('github',?1,'unavailable',0)
          ON CONFLICT(id) DO UPDATE SET identity=excluded.identity,credential=excluded.credential,fixture=0
-         WHERE connections.fixture=1", [identity_for(workspace).label()],
+         WHERE connections.credential<>'unavailable'", [identity_for(workspace).label()],
     )?;
-    if tx.changes() == 1 {
-        tx.execute(
-            "UPDATE connection_grants SET active=0,allowed=0,revision=revision+1 WHERE connection='github'", [],
+    let repositories = {
+        let mut query = tx.prepare(
+            "SELECT resource FROM connection_grants WHERE connection=?1 AND operation=?2 AND allowed=1",
         )?;
+        let rows = query.query_map(params![PRIMARY, READ_FAILED_CHECKS], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for repository in repositories {
+        update_grant(&tx, PRIMARY, &repository, false, false)?;
     }
     tx.commit()?;
     Ok(())
 }
 
+#[cfg(test)]
 pub fn initialize_live<'a>(
     db: &mut Connection,
     workspace: &str,
+    credential: &str,
+    resources: impl IntoIterator<Item = &'a Repository>,
+) -> Result<()> {
+    initialize_account(db, workspace, PRIMARY, credential, resources)
+}
+
+pub fn initialize_account<'a>(
+    db: &mut Connection,
+    workspace: &str,
+    connection: &str,
     credential: &str,
     resources: impl IntoIterator<Item = &'a Repository>,
 ) -> Result<()> {
@@ -153,8 +193,8 @@ pub fn initialize_live<'a>(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current: Option<String> = tx
         .query_row(
-            "SELECT credential FROM connections WHERE id='github'",
-            [],
+            "SELECT credential FROM connections WHERE id=?1",
+            [connection],
             |row| row.get(0),
         )
         .optional()?;
@@ -163,36 +203,63 @@ pub fn initialize_live<'a>(
     }
     let resources: std::collections::BTreeSet<_> =
         resources.into_iter().map(Repository::name).collect();
-    // Keep old result references but invalidate every former authorization.
     tx.execute(
-        "UPDATE connection_grants SET revision=revision+1 WHERE connection='github'",
-        [],
-    )?;
-    tx.execute(
-        "INSERT INTO connections(id,identity,credential,fixture) VALUES ('github',?1,?2,0)
+        "INSERT INTO connections(id,identity,credential,fixture) VALUES (?1,?2,?3,0)
          ON CONFLICT(id) DO UPDATE SET identity=excluded.identity,credential=excluded.credential,fixture=0",
-        params![identity_for(workspace).label(), credential],
+        params![connection, identity_for(workspace).label(), credential],
     )?;
     let previous = {
         let mut query = tx.prepare(
-            "SELECT resource FROM connection_grants WHERE connection='github' AND allowed=1",
+            "SELECT resource FROM connection_grants WHERE connection=?1 AND allowed=1 AND operation=?2",
         )?;
-        let rows = query.query_map([], |row| row.get::<_, String>(0))?;
+        let rows = query.query_map(params![connection, READ_FAILED_CHECKS], |row| {
+            row.get::<_, String>(0)
+        })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for repository in previous {
-        if !resources.contains(repository.as_str()) {
-            tx.execute("UPDATE connection_grants SET active=0,allowed=0 WHERE connection='github' AND resource=?1", [&repository])?;
-        }
+    for repository in previous
+        .iter()
+        .filter(|value| !resources.contains(value.as_str()))
+    {
+        update_grant(&tx, connection, repository, false, false)?;
     }
     for repository in resources {
         tx.execute(
             "INSERT INTO connection_grants(connection,operation,resource,active,allowed,revision)
-             VALUES ('github',?1,?2,1,1,1)
+             VALUES (?1,?2,?3,1,1,(SELECT COALESCE(MAX(revision),0)+1 FROM connection_grants
+                 WHERE operation=?2 AND resource=?3))
              ON CONFLICT(connection,operation,resource) DO UPDATE SET
-             active=CASE WHEN allowed=0 THEN 1 ELSE active END,allowed=1",
-            params![READ_FAILED_CHECKS, repository],
+             active=CASE WHEN allowed=0 THEN 1 ELSE active END,allowed=1,revision=excluded.revision",
+            params![connection, READ_FAILED_CHECKS, repository],
         )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn revoke_unconfigured(
+    db: &mut Connection,
+    active: &std::collections::BTreeSet<String>,
+) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let rows = {
+        let mut query = tx.prepare(
+            "SELECT connection,resource FROM connection_grants
+             WHERE connection<>'github' AND operation=?1 AND allowed=1",
+        )?;
+        let rows = query.query_map([READ_FAILED_CHECKS], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (connection, repository) in rows {
+        if !active.contains(&connection) {
+            update_grant(&tx, &connection, &repository, false, false)?;
+            tx.execute(
+                "UPDATE connections SET credential='unavailable' WHERE id=?1",
+                [&connection],
+            )?;
+        }
     }
     tx.commit()?;
     Ok(())
@@ -213,14 +280,18 @@ pub fn view(db: &Connection) -> Result<View> {
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let mut statement = db.prepare(
-        "SELECT resource,active FROM connection_grants
-         WHERE connection='github' AND operation=?1 AND allowed=1 ORDER BY resource",
+        "SELECT g.resource,g.active,g.connection,c.fixture FROM connection_grants g
+         JOIN connections c ON c.id=g.connection
+         WHERE g.operation=?1 AND g.allowed=1 ORDER BY g.resource,g.connection",
     )?;
     let resources = statement
         .query_map([READ_FAILED_CHECKS], |row| {
             Ok(ResourceGrant {
                 repository: row.get(0)?,
                 active: row.get(1)?,
+                connection: row.get(2)?,
+                simulation: row.get(3)?,
+                available: true,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -234,16 +305,38 @@ pub fn view(db: &Connection) -> Result<View> {
     })
 }
 
+#[cfg(test)]
 pub fn change_grant(db: &Connection, repository: &Repository, active: bool) -> Result<()> {
-    let changed = db.execute(
-        "UPDATE connection_grants SET revision=revision+(active<>?3),active=?3
-         WHERE connection='github' AND operation=?1 AND resource=?2 AND allowed=1",
-        params![READ_FAILED_CHECKS, repository.name(), active],
-    )?;
-    if changed == 0 {
+    change_account_grant(db, PRIMARY, repository, active)
+}
+
+pub fn change_account_grant(
+    db: &Connection,
+    connection: &str,
+    repository: &Repository,
+    active: bool,
+) -> Result<()> {
+    if update_grant(db, connection, repository.name(), active, true)? == 0 {
         return Err(AccessDenied.into());
     }
     Ok(())
+}
+
+fn update_grant(
+    db: &Connection,
+    connection: &str,
+    repository: &str,
+    active: bool,
+    allowed: bool,
+) -> Result<usize> {
+    Ok(db.execute(
+        "UPDATE connection_grants SET
+         revision=CASE WHEN active<>?4 OR allowed<>?5 THEN
+           (SELECT MAX(revision)+1 FROM connection_grants WHERE operation=?2 AND resource=?3)
+           ELSE revision END,active=?4,allowed=?5
+         WHERE connection=?1 AND operation=?2 AND resource=?3 AND allowed=1",
+        params![connection, READ_FAILED_CHECKS, repository, active, allowed],
+    )?)
 }
 
 pub fn authorize_read(db: &Connection, repository: &Repository) -> Result<ReadGrant> {
@@ -251,17 +344,31 @@ pub fn authorize_read(db: &Connection, repository: &Repository) -> Result<ReadGr
 }
 
 pub fn read_grant(db: &Connection, repository: &Repository) -> Result<Option<ReadGrant>> {
-    let row: Option<(String, String, u32)> = db
+    grant_for(db, repository, None, None)
+}
+
+pub fn grant_for(
+    db: &Connection,
+    repository: &Repository,
+    connection: Option<&str>,
+    revision: Option<u32>,
+) -> Result<Option<ReadGrant>> {
+    // Revisions are allocated across all grants for one repository. A stored revision binds
+    // old jobs and receipts to their original source, even if another account adds the same repo.
+    let row: Option<(String, String, String, u32)> = db
         .query_row(
-            "SELECT c.identity,c.credential,g.revision FROM connection_grants g
-             JOIN connections c ON c.id=g.connection
-             WHERE g.connection='github' AND g.operation=?1 AND g.resource=?2 AND g.active=1 AND g.allowed=1",
-            params![READ_FAILED_CHECKS, repository.name()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            "SELECT g.connection,c.identity,c.credential,g.revision FROM connection_grants g
+         JOIN connections c ON c.id=g.connection
+         WHERE g.operation=?1 AND g.resource=?2 AND g.active=1 AND g.allowed=1
+           AND (?3 IS NULL OR g.connection=?3) AND (?4 IS NULL OR g.revision=?4)
+         ORDER BY g.connection LIMIT 1",
+            params![READ_FAILED_CHECKS, repository.name(), connection, revision],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    row.map(|(identity, credential, revision)| {
+    row.map(|(connection, identity, credential, revision)| {
         Ok(ReadGrant {
+            connection,
             identity: Identity::parse(&identity)?,
             repository: repository.clone(),
             revision,
@@ -305,6 +412,30 @@ mod tests {
         change_grant(&db, &repository, true)?;
         assert!(!started.remains_active(&db)?);
         assert!(authorize_read(&db, &repository)?.remains_active(&db)?);
+        Ok(())
+    }
+    #[test]
+    fn another_account_cannot_inherit_a_pinned_revision_for_the_same_repository() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        initialize(&db, auth::SHARED_WORKSPACE)?;
+        let repo = Repository::parse("checkout/api")?;
+        let original = authorize_read(&db, &repo)?;
+        initialize_account(
+            &mut db,
+            auth::SHARED_WORKSPACE,
+            "github:second",
+            "second-token-ref",
+            [&repo],
+        )?;
+        let second =
+            grant_for(&db, &repo, Some("github:second"), None)?.ok_or("Missing second account")?;
+        assert_ne!(original.revision, second.revision);
+        change_account_grant(&db, PRIMARY, &repo, false)?;
+        assert_eq!(authorize_read(&db, &repo)?, second);
+        assert!(grant_for(&db, &repo, None, Some(original.revision))?.is_none());
+        assert!(!original.remains_active(&db)?);
+        change_account_grant(&db, PRIMARY, &repo, true)?;
+        assert!(!original.remains_active(&db)?);
         Ok(())
     }
 }

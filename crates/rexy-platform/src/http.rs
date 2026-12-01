@@ -106,6 +106,10 @@ fn browser_routes() -> Router<Shared> {
             asset("text/javascript", include_bytes!("../web/ui.js")),
         )
         .route(
+            "/calendar-card.js",
+            asset("text/javascript", include_bytes!("../web/calendar-card.js")),
+        )
+        .route(
             "/workspace-pages.js",
             asset(
                 "text/javascript",
@@ -287,6 +291,7 @@ async fn local_host(State(app): State<Shared>, request: Request, next: Next) -> 
             | "/sign-in.js"
             | "/app.js"
             | "/ui.js"
+            | "/calendar-card.js"
             | "/workspace-pages.js"
             | "/source-explorer.js"
             | "/workflow-builder.js"
@@ -393,7 +398,6 @@ struct Preview {
     candidates: Vec<&'static str>,
     decision: Option<Prediction>,
     refine: bool,
-    run: Option<Job>,
 }
 
 async fn draft(
@@ -449,45 +453,25 @@ fn preview(app: &App, input: &Draft) -> Api<Preview> {
         return Err(CONFLICT);
     }
     feedback::show(&tx, &input.id, input.revision, &route)?;
-    let policy = data::policy(&tx)?;
-    let mut run = None;
     let refine = !input.refine
         && (input.capability.is_none() || route.chosen == Some("calendar.availability"))
         && !input.text.trim().is_empty()
         && app.decider.as_ref().is_some_and(Decider::accepts_drafts);
-    if policy.auto_investigate && input.capability.is_none() && !refine {
-        if let Some(Card::Investigation {
-            scope: Some(scope),
-            sources,
-        }) = &route.card
-        {
-            if sources.iter().all(|source| source.fresh)
-                && (route
-                    .prediction
-                    .as_ref()
-                    .is_none_or(|prediction| prediction.choice() == route.chosen))
-            {
-                run = Some(queue_investigation(
-                    &tx,
-                    &input.id,
-                    scope,
-                    &policy,
-                    true,
-                    Some(&input.text),
-                )?);
-            }
+    tx.commit()?;
+    Ok(Preview::from_route(input.revision, route, refine))
+}
+
+impl Preview {
+    fn from_route(revision: u32, route: capabilities::DraftRoute, refine: bool) -> Self {
+        Self {
+            revision,
+            card: route.card,
+            capability: route.chosen,
+            candidates: route.candidates,
+            decision: route.prediction,
+            refine,
         }
     }
-    tx.commit()?;
-    Ok(Preview {
-        revision: input.revision,
-        card: route.card,
-        capability: route.chosen,
-        candidates: route.candidates,
-        decision: route.prediction,
-        refine,
-        run,
-    })
 }
 
 #[derive(Deserialize)]
@@ -495,25 +479,107 @@ fn preview(app: &App, input: &Draft) -> Api<Preview> {
 struct Chat {
     id: String,
     text: String,
+    attendee: Option<String>,
+    calendar: Option<crate::calendar::CalendarContext>,
+    #[serde(default)]
+    revision: u32,
+    #[serde(default)]
+    workflow: bool,
+}
+
+impl Chat {
+    fn validate(&self) -> Api<()> {
+        if !key(&self.id) || self.text.trim().is_empty() || self.text.len() > 2000 {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
+    fn route(&self, app: &App, db: &Connection) -> Api<capabilities::DraftRoute> {
+        let context = capabilities::DraftContext {
+            sources: &app.sources,
+            db,
+            checks_available: app.checks.available(),
+        };
+        let draft = Draft {
+            id: self.id.clone(),
+            revision: self.revision,
+            text: self.text.clone(),
+            attendee: self.attendee.clone(),
+            capability: None,
+            refine: false,
+            calendar: self.calendar.clone(),
+        };
+        let result = capabilities::route_message(&draft, &context, app.decider.as_ref())?;
+        if !app.can_access()? {
+            return Err(DENIED);
+        }
+        Ok(result)
+    }
+}
+
+fn accepted(job: Job) -> Response {
+    (StatusCode::ACCEPTED, Json(job)).into_response()
 }
 
 async fn chat(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(input): Json<Chat>,
-) -> Api<(StatusCode, Json<Job>)> {
+) -> Api<Response> {
     local_write(&headers)?;
-    if !key(&input.id) || input.text.trim().is_empty() || input.text.len() > 2000 {
-        return Err(INVALID);
+    input.validate()?;
+    blocking(move || submit_chat(&app, &input)).await
+}
+
+fn submit_chat(app: &App, input: &Chat) -> Api<Response> {
+    let db = app.db()?;
+    let (key, capability, title) = if input.workflow {
+        (
+            format!("workflow-{}", input.id),
+            workflows::PROPOSE,
+            "Workflow draft",
+        )
+    } else {
+        (format!("chat-{}", input.id), "chat.respond", "Chat")
+    };
+    let enqueue = || {
+        data::enqueue(&db, &key, capability, title, Input::Chat(&input.text))
+            .map(accepted)
+            .map_err(ApiError::from)
+    };
+    if let Some(saved) = data::job(&db, &key)? {
+        if let Some(plan) = saved.plan.as_ref().filter(|_| saved.is_investigation()) {
+            return if plan.request.as_deref() == Some(input.text.as_str()) {
+                Ok(accepted(saved))
+            } else {
+                Err(CONFLICT)
+            };
+        }
+        return enqueue();
     }
-    let job = data::enqueue(
-        &app.db()?,
-        &format!("chat-{}", input.id),
-        "chat.respond",
-        "Chat",
-        Input::Chat(input.text.trim()),
-    )?;
-    Ok((StatusCode::ACCEPTED, Json(job)))
+    let route = input.route(app, &db)?;
+    if route.card.is_none() {
+        return enqueue();
+    }
+    if let Some(Card::Investigation {
+        scope: Some(scope),
+        sources,
+    }) = &route.card
+    {
+        let policy = data::policy(&db)?;
+        if policy.auto_investigate
+            && !sources.is_empty()
+            && sources.iter().all(|source| source.fresh)
+        {
+            if !capabilities::authorize_scope(&app.sources, scope)? {
+                return Err(DENIED);
+            }
+            return queue_investigation(&db, &input.id, scope, &policy, true, Some(&input.text))
+                .map(accepted);
+        }
+    }
+    Ok(Json(Preview::from_route(input.revision, route, false)).into_response())
 }
 
 async fn meeting_brief(
@@ -664,9 +730,19 @@ fn queue_investigation(
     let identity = digest(&serde_json::to_vec(&(id, scope)).map_err(|error| {
         ApiError::from(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
     })?);
-    let job_key = format!("investigation-{identity}");
+    let job_key = if automatic {
+        format!("chat-{id}")
+    } else {
+        format!("investigation-{identity}")
+    };
     if let Some(saved) = data::job(db, &job_key)? {
-        return Ok(saved);
+        return if !automatic
+            || saved.plan.as_ref().and_then(|plan| plan.request.as_deref()) == request
+        {
+            Ok(saved)
+        } else {
+            Err(CONFLICT)
+        };
     }
     let mut plan = Plan::new(
         if automatic { "automatic" } else { "confirmed" },
@@ -675,8 +751,7 @@ fn queue_investigation(
     )?;
     plan.investigation = Some(scope.clone());
     plan.request = request
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
+        .filter(|text| !text.trim().is_empty())
         .map(str::to_owned);
     let job = data::enqueue(
         db,
@@ -685,6 +760,9 @@ fn queue_investigation(
         "Rexy investigation",
         Input::Plan(&plan),
     )?;
+    if automatic && job.plan.as_ref().and_then(|plan| plan.request.as_deref()) != request {
+        return Err(CONFLICT);
+    }
     Ok(job)
 }
 
@@ -743,6 +821,9 @@ async fn workspace_connections(State(app): State<Shared>) -> Api<Json<connection
 fn connection_view(app: &App, db: &Connection) -> Result<connections::View> {
     let mut view = connections::view(db)?;
     view.available = app.checks.available();
+    for grant in &mut view.resources {
+        grant.available = app.checks.has_connection(&grant.connection);
+    }
     Ok(view)
 }
 
@@ -750,6 +831,8 @@ fn connection_view(app: &App, db: &Connection) -> Result<connections::View> {
 #[serde(deny_unknown_fields)]
 struct GitHubGrant {
     repository: String,
+    #[serde(default)]
+    connection: Option<String>,
     active: bool,
 }
 
@@ -761,7 +844,12 @@ async fn change_github_grant(
     local_write(&headers)?;
     let repository = Repository::parse(&input.repository).map_err(|_| INVALID)?;
     let db = app.db()?;
-    connections::change_grant(&db, &repository, input.active)?;
+    connections::change_account_grant(
+        &db,
+        input.connection.as_deref().unwrap_or(connections::PRIMARY),
+        &repository,
+        input.active,
+    )?;
     Ok(Json(connection_view(&app, &db)?))
 }
 
@@ -997,21 +1085,31 @@ async fn follow_up(
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<Chat>,
-) -> Api<(StatusCode, Json<Job>)> {
+) -> Api<Response> {
     local_write(&headers)?;
-    let text = input.text.trim();
-    if !key(&input.id) || text.is_empty() || text.len() > 2000 {
-        return Err(INVALID);
-    }
-    let mut db = app.db()?;
-    let job = data::job(&db, &id)?.ok_or(MISSING)?;
-    if !work::submit(&mut db, &job, &input.id, text)? {
-        return Err(CONFLICT);
-    }
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(data::job(&db, &id)?.ok_or(MISSING)?),
-    ))
+    input.validate()?;
+    blocking(move || {
+        let mut db = app.db()?;
+        let job = data::job(&db, &id)?.ok_or(MISSING)?;
+        if work::submitted(&db, &id, &input.id)?.is_none() {
+            if !work::can_submit(&db, &job)? {
+                return Err(CONFLICT);
+            }
+            let route = input.route(&app, &db)?;
+            if route.card.is_some() && work::submitted(&db, &id, &input.id)?.is_none() {
+                let current = data::job(&db, &id)?.ok_or(MISSING)?;
+                if !work::can_submit(&db, &current)? {
+                    return Err(CONFLICT);
+                }
+                return Ok(Json(Preview::from_route(input.revision, route, false)).into_response());
+            }
+        }
+        if !work::submit(&mut db, &job, &input.id, &input.text)? {
+            return Err(CONFLICT);
+        }
+        Ok(accepted(data::job(&db, &id)?.ok_or(MISSING)?))
+    })
+    .await
 }
 
 #[derive(Serialize)]

@@ -4,7 +4,11 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension as _, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 mod github;
 
@@ -13,6 +17,8 @@ mod github;
 pub struct Request {
     pub repository: String,
     pub branch: Option<String>,
+    #[serde(default)]
+    pub connection: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -29,6 +35,8 @@ pub struct View {
     repository: String,
     branch: Option<String>,
     identity: Identity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection: Option<String>,
     checked_at: i64,
     checks: Vec<Check>,
 }
@@ -50,6 +58,9 @@ pub trait CheckSource: Send + Sync {
     fn available(&self) -> bool {
         true
     }
+    fn has_connection(&self, _: &str) -> bool {
+        self.available()
+    }
     fn authorize(&self, grant: &ReadGrant) -> Result<()>;
     fn failures(&self, grant: &ReadGrant, branch: Option<&str>) -> Result<Vec<Check>>;
 }
@@ -58,48 +69,138 @@ pub fn configure(
     directory: &Path,
     db: &mut Connection,
     workspace: &str,
+    seed: u64,
 ) -> Result<Box<dyn CheckSource>> {
-    match github::GitHubChecks::load(directory, workspace) {
-        Ok(Some(source)) => {
-            connections::initialize_live(
-                db,
-                workspace,
-                source.account_reference(),
-                source.resources(),
-            )?;
-            Ok(Box::new(source))
+    let accounts = account_files(directory)?;
+    let legacy = directory.join("github-connection.json");
+    let mut sources = BTreeMap::<String, Box<dyn CheckSource>>::new();
+    if let Some(source) = configured_account(db, workspace, connections::PRIMARY, &legacy)? {
+        sources.insert(connections::PRIMARY.into(), Box::new(source));
+    } else if accounts.is_empty() && !legacy.try_exists()? && !connections::was_live(db)? {
+        connections::initialize(db, workspace)?;
+        sources.insert(connections::PRIMARY.into(), Box::new(FixtureChecks));
+        if !matches!(seed, 42 | 43) {
+            for (id, repository) in [
+                (
+                    "github:simulation-observability",
+                    "observability-lab/metrics",
+                ),
+                ("github:simulation-payments", "payments-lab/ledger"),
+            ] {
+                connections::initialize_simulation(db, workspace, id, id, repository)?;
+                sources.insert(
+                    id.into(),
+                    Box::new(SimulatedCi {
+                        account: id,
+                        repository,
+                        identity: connections::identity_for(workspace),
+                        seed,
+                    }),
+                );
+            }
         }
-        Ok(None) if !connections::was_live(db)? => {
-            connections::initialize(db, workspace)?;
-            Ok(Box::new(FixtureChecks))
-        }
-        _ => {
-            connections::disconnect_live(db, workspace)?;
-            eprintln!("GitHub connection needs attention in workspace {workspace}.");
-            Ok(Box::new(Disconnected))
+    } else {
+        connections::disconnect_live(db, workspace)?;
+    }
+    for (id, path) in accounts {
+        if let Some(source) = configured_account(db, workspace, &id, &path)? {
+            sources.insert(id, Box::new(source));
         }
     }
+    connections::revoke_unconfigured(db, &sources.keys().cloned().collect::<BTreeSet<_>>())?;
+    Ok(Box::new(Accounts(sources)))
+}
+
+fn configured_account(
+    db: &mut Connection,
+    workspace: &str,
+    id: &str,
+    path: &Path,
+) -> Result<Option<github::GitHubChecks>> {
+    match github::GitHubChecks::load(path, workspace) {
+        Ok(Some(account)) => {
+            connections::initialize_account(
+                db,
+                workspace,
+                id,
+                account.account_reference(),
+                account.resources(),
+            )?;
+            Ok(Some(account))
+        }
+        Ok(None) => Ok(None),
+        Err(_) => {
+            eprintln!("GitHub connection {id} needs attention in workspace {workspace}.");
+            Ok(None)
+        }
+    }
+}
+
+fn account_files(directory: &Path) -> Result<BTreeMap<String, PathBuf>> {
+    let path = directory.join("github-connections");
+    let files = match fs::read_dir(path) {
+        Ok(files) => files,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut accounts = BTreeMap::new();
+    for file in files {
+        let file = file?;
+        let path = file.path();
+        if !file.file_type()?.is_file() || path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or("Invalid GitHub connection name")?;
+        if name.is_empty()
+            || name.len() > 48
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err("Invalid GitHub connection name".into());
+        }
+        accounts.insert(format!("github:{name}"), path);
+    }
+    Ok(accounts)
 }
 
 pub fn requires_operator(directory: &Path) -> Result<bool> {
     let db = crate::data::open(&directory.join("connected.sqlite"))?;
-    Ok(directory.join("github-connection.json").try_exists()? || connections::was_live(&db)?)
+    Ok(directory.join("github-connection.json").try_exists()?
+        || !account_files(directory)?.is_empty()
+        || connections::was_live(&db)?)
 }
 
-struct Disconnected;
+struct Accounts(BTreeMap<String, Box<dyn CheckSource>>);
 
-impl CheckSource for Disconnected {
+impl Accounts {
+    fn source(&self, grant: &ReadGrant) -> Result<&dyn CheckSource> {
+        Ok(self
+            .0
+            .get(&grant.connection)
+            .map(Box::as_ref)
+            .ok_or(crate::sources::SourceError::Unavailable)?)
+    }
+}
+
+impl CheckSource for Accounts {
     fn available(&self) -> bool {
-        false
+        self.0.values().any(|source| source.available())
     }
 
-    fn authorize(&self, _: &ReadGrant) -> Result<()> {
-        Err(crate::sources::SourceError::Unavailable.into())
+    fn has_connection(&self, id: &str) -> bool {
+        self.0.get(id).is_some_and(|source| source.available())
     }
 
-    fn failures(&self, grant: &ReadGrant, _: Option<&str>) -> Result<Vec<Check>> {
-        self.authorize(grant)?;
-        Ok(Vec::new())
+    fn authorize(&self, grant: &ReadGrant) -> Result<()> {
+        self.source(grant)?.authorize(grant)
+    }
+
+    fn failures(&self, grant: &ReadGrant, branch: Option<&str>) -> Result<Vec<Check>> {
+        self.source(grant)?.failures(grant, branch)
     }
 }
 
@@ -137,6 +238,42 @@ impl CheckSource for FixtureChecks {
     }
 }
 
+struct SimulatedCi {
+    account: &'static str,
+    repository: &'static str,
+    identity: Identity,
+    seed: u64,
+}
+
+impl CheckSource for SimulatedCi {
+    fn authorize(&self, grant: &ReadGrant) -> Result<()> {
+        if grant.connection != self.account
+            || grant.account_reference() != self.account
+            || grant.identity != self.identity
+            || grant.repository.name() != self.repository
+        {
+            return Err(AccessDenied.into());
+        }
+        Ok(())
+    }
+
+    fn failures(&self, grant: &ReadGrant, branch: Option<&str>) -> Result<Vec<Check>> {
+        self.authorize(grant)?;
+        Ok(crate::simulation::pipeline(self.seed, self.repository)
+            .into_iter()
+            .filter(|run| {
+                run.conclusion == "failure" && branch.is_none_or(|name| run.branch == name)
+            })
+            .map(|run| Check {
+                name: run.name,
+                branch: run.branch,
+                status: run.conclusion.into(),
+                url: None,
+            })
+            .collect())
+    }
+}
+
 pub fn read(db: &mut Connection, request: Request, source: &dyn CheckSource) -> Result<View> {
     read_pinned(db, request, source, None)
 }
@@ -148,15 +285,14 @@ pub fn read_pinned(
     revision: Option<u32>,
 ) -> Result<View> {
     let repository = Repository::parse(&request.repository)?;
-    let grant = connections::authorize_read(db, &repository)?;
-    if revision.is_some_and(|expected| expected != grant.revision) {
-        return Err(AccessDenied.into());
-    }
+    let grant = connections::grant_for(db, &repository, request.connection.as_deref(), revision)?
+        .ok_or(AccessDenied)?;
     let checks = source.failures(&grant, request.branch.as_deref())?;
     let result = View {
         id: random()?,
         repository: repository.name().to_owned(),
         identity: grant.identity,
+        connection: Some(grant.connection.clone()),
         branch: request.branch,
         checked_at: now(),
         checks,
@@ -181,7 +317,7 @@ pub fn read_pinned(
 pub fn saved(db: &Connection, id: &str, source: &dyn CheckSource) -> Result<Option<View>> {
     let result: Option<(String, u32)> = db.query_row(
         "SELECT r.result,r.grant_revision FROM failed_check_results r JOIN connection_grants g ON g.resource=r.resource
-         WHERE r.id=?1 AND g.connection='github' AND g.operation=?2
+         WHERE r.id=?1 AND g.operation=?2
            AND g.active=1 AND g.allowed=1 AND g.revision=r.grant_revision",
         params![id, connections::READ_FAILED_CHECKS],
         |row| Ok((row.get(0)?, row.get(1)?)),
@@ -191,8 +327,8 @@ pub fn saved(db: &Connection, id: &str, source: &dyn CheckSource) -> Result<Opti
     };
     let view: View = serde_json::from_str(&result)?;
     let repository = Repository::parse(&view.repository)?;
-    let grant = connections::read_grant(db, &repository)?;
-    let grant = grant.filter(|grant| same_grant(revision, Some(grant.revision)));
+    let connection = view.connection.as_deref().unwrap_or(connections::PRIMARY);
+    let grant = connections::grant_for(db, &repository, Some(connection), Some(revision))?;
     let Some(grant) = grant else {
         return Ok(None);
     };
@@ -200,6 +336,7 @@ pub fn saved(db: &Connection, id: &str, source: &dyn CheckSource) -> Result<Opti
     Ok(grant.remains_active(db)?.then_some(view))
 }
 
+#[cfg(test)]
 fn same_grant(pinned: u32, current: Option<u32>) -> bool {
     current == Some(pinned)
 }

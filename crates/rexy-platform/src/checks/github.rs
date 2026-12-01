@@ -63,8 +63,8 @@ struct Run {
 }
 
 impl GitHubChecks {
-    pub fn load(directory: &Path, workspace: &str) -> Result<Option<Self>> {
-        let bytes = match fs::read(directory.join("github-connection.json")) {
+    pub fn load(path: &Path, workspace: &str) -> Result<Option<Self>> {
+        let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -390,6 +390,7 @@ mod tests {
             let request = |repository: &str| crate::checks::Request {
                 repository: repository.to_owned(),
                 branch: None,
+                connection: None,
             };
             assert!(crate::checks::read(&mut db, request("other/private"), &source).is_err());
             let report = crate::checks::read(&mut db, request("checkout/api"), &source)?;

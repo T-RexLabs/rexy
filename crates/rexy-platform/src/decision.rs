@@ -244,6 +244,16 @@ mod tests {
     fn fixture(
         respond: impl FnOnce(serde_json::Value) -> crate::Result<serde_json::Value> + Send + 'static,
     ) -> crate::Result<(String, std::thread::JoinHandle<crate::Result<()>>)> {
+        let mut respond = Some(respond);
+        fixture_requests(1, move |request| {
+            respond.take().ok_or("Extra decision")?(request)
+        })
+    }
+
+    fn fixture_requests(
+        count: usize,
+        mut respond: impl FnMut(serde_json::Value) -> crate::Result<serde_json::Value> + Send + 'static,
+    ) -> crate::Result<(String, std::thread::JoinHandle<crate::Result<()>>)> {
         use std::{
             io::{BufRead, BufReader, Read, Write},
             net::TcpListener,
@@ -252,31 +262,33 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let url = format!("http://{}/v1/decisions", listener.local_addr()?);
         let handle = thread::spawn(move || -> crate::Result<()> {
-            let (mut socket, _) = listener.accept()?;
-            socket.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
-            let mut reader = BufReader::new(&socket);
-            let mut line = String::new();
-            reader.read_line(&mut line)?;
-            assert!(line.starts_with("POST /v1/decisions "));
-            let mut size = 0;
-            loop {
-                line.clear();
+            for _ in 0..count {
+                let (mut socket, _) = listener.accept()?;
+                socket.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
                 reader.read_line(&mut line)?;
-                if line.trim().is_empty() {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        size = value.trim().parse::<usize>()?;
+                assert!(line.starts_with("POST /v1/decisions "));
+                let mut size = 0;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line)?;
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            size = value.trim().parse::<usize>()?;
+                        }
                     }
                 }
+                assert!(size < 10_000);
+                let mut bytes = vec![0; size];
+                reader.read_exact(&mut bytes)?;
+                let request: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let reply = serde_json::to_string(&respond(request)?)?;
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())?;
             }
-            assert!(size < 10_000);
-            let mut bytes = vec![0; size];
-            reader.read_exact(&mut bytes)?;
-            let request: serde_json::Value = serde_json::from_slice(&bytes)?;
-            let reply = serde_json::to_string(&respond(request)?)?;
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())?;
             Ok(())
         });
         Ok((url, handle))
@@ -439,6 +451,146 @@ mod tests {
         fixture
             .join()
             .map_err(|_| "Decision fixture terminated")??;
+        Ok(())
+    }
+
+    const FIRST: &str = "  Find the meeting documents  ";
+    const FOLLOW_UP: &str = "Show how you would find the files";
+    const CARD: &str = "List failed CI checks";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn submitted_messages_use_decisions_before_card_or_harness() -> crate::Result<()> {
+        use crate::{
+            auth, data, http, local_workspace, providers, worker, workflows, WorkspaceState,
+        };
+        use serde_json::json;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        let (url, fixture) = fixture_requests(3, |request| {
+            let question = &request["questions"][0];
+            assert_eq!(request["questions"].as_array().map(Vec::len), Some(1));
+            let response = match request["input"].as_str() {
+                Some(FIRST) => answer(question, "other")?,
+                Some(FOLLOW_UP) => {
+                    json!({"name":"route","type":"choice","choice":"documents.find"})
+                }
+                Some(CARD) => answer(question, crate::connections::READ_FAILED_CHECKS)?,
+                _ => return Err(format!("Unexpected submitted text: {request}").into()),
+            };
+            Ok(json!({"answers":[response]}))
+        })?;
+        let directory = tempfile::tempdir()?;
+        let db_path = directory.path().join("connected.sqlite");
+        auth::initialize_local_memberships(&mut data::initialize(&db_path)?)?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?;
+        let origin = format!("http://{address}");
+        let stop = Arc::new(AtomicBool::new(false));
+        let (app, _) = local_workspace(
+            &WorkspaceState {
+                path: directory.path(),
+                membership_db: &db_path,
+                id: auth::PERSONAL_WORKSPACE,
+                operator: &None,
+            },
+            address,
+            &origin,
+            42,
+            &providers::Configured {
+                chat: None,
+                decision: Some(
+                    super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), false)
+                        .at_fixture(url),
+                ),
+            },
+            &stop,
+        )?;
+        let worker_app = Arc::clone(&app);
+        let driver = tokio::task::spawn_blocking(move || {
+            let authority =
+                workflows::Authority::open(&worker_app.membership_db, worker_app.workspace)?;
+            worker::run(
+                &worker_app.state,
+                &worker_app.sources,
+                worker_app.checks.as_ref(),
+                None,
+                worker_app.decider.as_ref(),
+                &worker_app.stopping,
+                &authority,
+            )
+        });
+        let frontend = tokio::spawn(async move { axum::serve(listener, http::router(app)).await });
+        let checked = tokio::task::spawn_blocking(move || assert_submission_routes(&origin)).await;
+        stop.store(true, Ordering::Relaxed);
+        driver.await??;
+        frontend.abort();
+        checked??;
+        fixture
+            .join()
+            .map_err(|_| "Decision fixture terminated")??;
+        Ok(())
+    }
+
+    fn assert_submission_routes(origin: &str) -> crate::Result<()> {
+        use serde_json::{json, Value};
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let client = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(5))
+            .build();
+        let post = |path, id, text, status| -> crate::Result<Value> {
+            let reply = client
+                .post(&format!("{origin}{path}"))
+                .set("Content-Type", "application/json")
+                .set("Origin", origin)
+                .send_string(&json!({"id":id,"text":text}).to_string())?;
+            assert_eq!(reply.status(), status);
+            Ok(serde_json::from_str(&reply.into_string()?)?)
+        };
+        let wait = |messages: usize| -> crate::Result<Value> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let reply: Value = serde_json::from_str(
+                    &client
+                        .get(&format!("{origin}/work/chat-first"))
+                        .call()?
+                        .into_string()?,
+                )?;
+                if reply["job"]["status"] == "completed"
+                    && reply["messages"].as_array().map(Vec::len) == Some(messages)
+                {
+                    return Ok(reply);
+                }
+                assert!(Instant::now() < deadline, "{reply}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert_eq!(
+            post("/chat", "first", FIRST, 202)?["capability"],
+            "chat.respond"
+        );
+        assert_eq!(wait(0)?["request"], FIRST);
+        let messages = "/work/chat-first/messages";
+        assert_eq!(
+            post(messages, "follow", FOLLOW_UP, 202)?["key"],
+            "chat-first"
+        );
+        assert_eq!(wait(1)?["messages"][0]["text"], FOLLOW_UP);
+        assert_eq!(
+            post(messages, "card", CARD, 200)?["card"]["type"],
+            "failed_checks"
+        );
+        assert_eq!(wait(1)?["job"]["status"], "completed");
+        assert_eq!(
+            post(messages, "follow", FOLLOW_UP, 202)?["key"],
+            "chat-first"
+        );
+        assert_eq!(wait(1)?["messages"][0]["text"], FOLLOW_UP);
         Ok(())
     }
 

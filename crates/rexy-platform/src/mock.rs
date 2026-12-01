@@ -4,7 +4,7 @@ use crate::{
     sources::{
         Apply, CalendarEvent, CalendarInterval, CalendarKind, CalendarOccurrence, Delivery,
         Document, DocumentKind, Effect, Event, Invite, MeetingNote, Person, Proof, Query, Scenario,
-        Scope, Signal, Slot,
+        Scope, Slot,
     },
     Result,
 };
@@ -48,7 +48,8 @@ pub fn router(database: PathBuf, seed: u64, token: String) -> Result<Router> {
         CREATE TABLE IF NOT EXISTS invite_responses (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, response TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS scenarios (id INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS faults (target TEXT PRIMARY KEY, mode TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS settings (seed TEXT NOT NULL UNIQUE);")?;
+        CREATE TABLE IF NOT EXISTS settings (seed TEXT NOT NULL UNIQUE);
+        CREATE TABLE IF NOT EXISTS simulation_clock (id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL);")?;
     db.execute(
         "INSERT OR IGNORE INTO settings(seed) SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM settings)",
         [seed.to_string()],
@@ -203,11 +204,23 @@ impl Mock {
                 team: "Core Services".to_owned(),
                 services: vec!["gateway".to_owned(), "search".to_owned()],
             })),
-            Query::Signal {
+            Query::Telemetry {
                 service,
                 environment,
-            } => Ok(json!(signal(self.seed, &service, &environment)?)),
+            } => self.sample(&db, &service, &environment),
         }
+    }
+
+    fn sample(&self, db: &Connection, service: &str, environment: &str) -> Result<Value> {
+        let time = db
+            .query_row("SELECT at FROM simulation_clock WHERE id=1", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?
+            .unwrap_or_else(crate::now);
+        let sample = crate::simulation::telemetry(self.seed, service, environment, time)
+            .ok_or("Service or environment is outside the connected scope")?;
+        Ok(json!(sample))
     }
 }
 
@@ -488,7 +501,7 @@ fn week_availability(
                     id,
                     date: day.to_string(),
                     time: time.to_owned(),
-                    end: None,
+                    end: (range != ALL_DAY).then(|| label(range.1)),
                 });
             }
         }
@@ -628,67 +641,11 @@ fn invite(db: &Connection, id: &str) -> Option<Invite> {
     })
 }
 
-fn signal(seed: u64, service: &str, environment: &str) -> Result<Signal> {
-    let (summary, metric, fresh, recovered) = match (service, environment) {
-        ("gateway", "production") => (
-            "Elevated gateway errors match upstream timeouts.",
-            "error-rate",
-            true,
-            false,
-        ),
-        ("search", "production") => (
-            "Search error rates remain within baseline.",
-            "error-rate",
-            true,
-            true,
-        ),
-        ("gateway", "staging") => (
-            "Gateway latency remains above baseline across two windows.",
-            "latency",
-            true,
-            false,
-        ),
-        ("search", "staging") => (
-            "A short latency spike recovered and remains within baseline.",
-            "latency",
-            true,
-            true,
-        ),
-        ("unknown", "staging") => (
-            "Sources are incomplete for this alert.",
-            "latency",
-            false,
-            false,
-        ),
-        _ => return Err("Service or environment is outside the connected scope".into()),
-    };
-    let simulated = (!matches!(seed, 42 | 43))
-        .then(|| crate::simulation::telemetry(seed, service, environment))
-        .flatten();
-    let (summary, recovered) = simulated.unwrap_or_else(|| (summary.to_owned(), recovered));
-    let refs = [
-        format!("mock://prometheus/{environment}/{service}/{metric}"),
-        format!("mock://loki/{environment}/{service}/recent"),
-        format!("mock://grafana/{environment}/{service}/overview"),
-        format!("mock://sentry/{environment}/{service}/issues"),
-        format!("mock://slack/core-services/{service}-updates"),
-    ];
-    Ok(Signal {
-        service: service.to_owned(),
-        environment: environment.to_owned(),
-        revision: format!("{environment}-{service}-1"),
-        fresh,
-        recovered,
-        summary,
-        references: refs.into(),
-    })
-}
-
 async fn query(
     State(mock): State<Arc<Mock>>,
     Json(input): Json<Query>,
 ) -> std::result::Result<Json<Value>, StatusCode> {
-    if let Query::Signal {
+    if let Query::Telemetry {
         service,
         environment,
     } = &input
@@ -1033,17 +990,18 @@ mod seeded_workplace {
                 event: format!("{}extra", event.id),
             })?;
             assert_eq!(bad_notes, json!([]));
-            let signals = ["gateway", "search"].map(|service| signal(seed, service, "production"));
-            let [gateway, search] = signals;
-            let (gateway, search) = (gateway?, search?);
-            assert_ne!(gateway.recovered, search.recovered);
+            let time = 1_796_123_600_000;
+            let gateway = crate::simulation::telemetry(seed, "gateway", "production", time)
+                .ok_or("Missing telemetry")?;
+            let search = crate::simulation::telemetry(seed, "search", "production", time)
+                .ok_or("Missing telemetry")?;
             Ok((docs, events, notes, gateway, search))
         };
         let first = dataset(101)?;
         assert_eq!(first, dataset(101)?);
         let another = dataset(202)?;
         assert_ne!(first.2[0].text, another.2[0].text);
-        assert_ne!(first.3.summary, another.3.summary);
+        assert_ne!(first.3.records, another.3.records);
         assert!(first.0.len() > documents(42).len());
         Ok(())
     }

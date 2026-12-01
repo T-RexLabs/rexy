@@ -1,11 +1,22 @@
 use crate::Result;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{io::Read as _, time::Duration};
+use std::{io::Read as _, sync::Arc, time::Duration};
 
 mod calendar;
+mod directory;
+mod telemetry;
 
-use self::calendar::FixtureCalendar;
+use self::calendar::SimulationCalendar;
 pub use self::calendar::{Availability, CalendarSources};
+use self::directory::{DirectorySources, DocumentSources};
+pub use self::telemetry::{Measurement, Observation, Sample, TelemetrySources};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionKind {
+    Simulation,
+    Connected,
+}
 
 pub const CALENDAR_OWNER: &str = "calendar-owner";
 
@@ -110,10 +121,16 @@ pub struct Signal {
     pub service: String,
     pub environment: String,
     pub revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident: Option<String>,
     pub fresh: bool,
     pub recovered: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<telemetry::Evidence>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -243,7 +260,7 @@ pub enum Query {
         event: String,
     },
     Scope,
-    Signal {
+    Telemetry {
         service: String,
         environment: String,
     },
@@ -251,12 +268,22 @@ pub enum Query {
 
 #[derive(Clone)]
 pub struct Sources {
-    fixture: Fixture,
+    simulation: HttpSimulation,
     pub calendar: CalendarSources,
+    pub directory: DirectorySources,
+    pub documents: DocumentSources,
+    pub telemetry: TelemetrySources,
+    calendar_actions: Arc<dyn ActionSource>,
+    notifications: Arc<dyn ActionSource>,
+}
+
+trait ActionSource: Send + Sync {
+    fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError>;
+    fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError>;
 }
 
 #[derive(Clone)]
-struct Fixture {
+struct HttpSimulation {
     origin: String,
     token: String,
     client: ureq::Agent,
@@ -274,25 +301,35 @@ pub enum SourceError {
 
 impl Sources {
     pub fn new(origin: String, token: String) -> Self {
-        let fixture = Fixture::new(origin, token);
-        let calendar = CalendarSources::new(FixtureCalendar(fixture.clone()), Vec::new());
-        Self { fixture, calendar }
-    }
-
-    pub fn read<T: DeserializeOwned>(&self, input: &Query) -> Result<T> {
-        self.fixture.read(input)
+        let simulation = HttpSimulation::new(origin, token);
+        Self {
+            calendar: CalendarSources::new(SimulationCalendar(simulation.clone()), Vec::new()),
+            directory: DirectorySources::simulation(simulation.clone()),
+            documents: DocumentSources::simulation(simulation.clone()),
+            telemetry: TelemetrySources::simulation(simulation.clone()),
+            calendar_actions: Arc::new(simulation.clone()),
+            notifications: Arc::new(simulation.clone()),
+            simulation,
+        }
     }
 
     pub fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
-        self.fixture.post("/v1/actions", input)
+        self.action_source(&input.effect).apply(input)
     }
 
-    pub fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
-        self.fixture.proof(action)
+    pub fn proof(&self, input: &Apply) -> std::result::Result<Option<Proof>, SourceError> {
+        self.action_source(&input.effect).proof(&input.id)
+    }
+
+    fn action_source(&self, effect: &Effect) -> &dyn ActionSource {
+        match effect {
+            Effect::Notify { .. } => self.notifications.as_ref(),
+            _ => self.calendar_actions.as_ref(),
+        }
     }
 
     pub fn scenario(&self, name: &str) -> Result<Delivery> {
-        Ok(self.fixture.post(
+        Ok(self.simulation.post(
             "/v1/scenario",
             &Scenario {
                 name: name.to_owned(),
@@ -301,7 +338,7 @@ impl Sources {
     }
 }
 
-impl Fixture {
+impl HttpSimulation {
     fn new(origin: String, token: String) -> Self {
         Self {
             origin,
@@ -317,19 +354,6 @@ impl Fixture {
         Ok(self.post("/v1/query", input)?)
     }
 
-    fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
-        let path = format!("{}/v1/actions/{action}", self.origin);
-        match self
-            .client
-            .get(&path)
-            .set("Authorization", &format!("Bearer {}", self.token))
-            .call()
-        {
-            Err(ureq::Error::Status(404, _)) => Ok(None),
-            result => decode(result).map(Some),
-        }
-    }
-
     fn post<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -343,6 +367,25 @@ impl Fixture {
                 .set("Content-Type", "application/json")
                 .send_string(&body),
         )
+    }
+}
+
+impl ActionSource for HttpSimulation {
+    fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
+        self.post("/v1/actions", input)
+    }
+
+    fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
+        let path = format!("{}/v1/actions/{action}", self.origin);
+        match self
+            .client
+            .get(&path)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .call()
+        {
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            result => decode(result).map(Some),
+        }
     }
 }
 

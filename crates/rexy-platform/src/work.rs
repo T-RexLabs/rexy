@@ -418,26 +418,32 @@ pub fn active(db: &Connection, job: &str) -> Result<Option<FollowUp>> {
         .optional()?)
 }
 
-pub fn submit(db: &mut Connection, job: &Job, id: &str, text: &str) -> Result<bool> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let saved: Option<String> = tx
+pub fn submitted(db: &Connection, job: &str, id: &str) -> Result<Option<String>> {
+    Ok(db
         .query_row(
             "SELECT text FROM investigation_messages WHERE job=?1 AND id=?2",
-            params![job.key, id],
+            params![job, id],
             |row| row.get(0),
         )
-        .optional()?;
-    if let Some(saved) = saved {
-        return Ok(saved == text);
-    }
-    let current = data::job(&tx, &job.key)?.ok_or("Missing investigation")?;
-    let has_previous = tx.query_row(
+        .optional()?)
+}
+
+pub fn can_submit(db: &Connection, job: &Job) -> Result<bool> {
+    let has_previous = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM investigation_messages WHERE job=?1)",
         [&job.key],
         |row| row.get(0),
     )?;
-    if !current.is_discussion()
-        || !follow_up_allowed(&current.status, has_previous)
+    Ok(job.is_discussion() && follow_up_allowed(&job.status, has_previous))
+}
+
+pub fn submit(db: &mut Connection, job: &Job, id: &str, text: &str) -> Result<bool> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(saved) = submitted(&tx, &job.key, id)? {
+        return Ok(saved == text);
+    }
+    let current = data::job(&tx, &job.key)?.ok_or("Missing investigation")?;
+    if !can_submit(&tx, &current)?
         || !data::transition(&tx, &job.key, &current.status, "confirmed")?
     {
         return Ok(false);

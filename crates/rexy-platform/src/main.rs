@@ -12,6 +12,7 @@ mod discussions;
 mod feedback;
 mod http;
 mod improvements;
+mod investigation;
 mod markdown;
 mod mock;
 mod providers;
@@ -281,12 +282,12 @@ fn local_workspace(
     let mut db = data::initialize(&directory.join("connected.sqlite"))?;
     workflows::initialize(&db)?;
     improvements::initialize(&db)?;
-    let checks = checks::configure(directory, &mut db, workspace.id)?;
     let mock_router = mock::router(
         directory.join("connected-sources.sqlite"),
         seed,
         credentials.source().to_owned(),
     )?;
+    let checks = checks::configure(directory, &mut db, workspace.id, seed)?;
     let sources = sources::Sources::new(mock_origin.to_owned(), credentials.source().to_owned());
     let app = Arc::new(http::App {
         state: directory.to_owned(),

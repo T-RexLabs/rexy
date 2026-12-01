@@ -1,3 +1,4 @@
+import { dateLabel, newCalendar, renderMeeting, updateCalendar } from './calendar-card.js';
 import { createSourceExplorer, sourceRecords } from './source-explorer.js';
 import { workflowBuilder } from './workflow-builder.js';
 import { button, element, icon, sectionMark, statusBadge } from './ui.js';
@@ -31,11 +32,11 @@ let revision = 0;
 let timer;
 let request;
 let selection;
-let attendee;
 let calendar = newCalendar();
 let card;
 let lastType;
 let presentedText;
+let submitting = false;
 let documentFilters = {};
 let selectedEvent;
 let startingBrief = false;
@@ -257,6 +258,10 @@ function report(message = '') {
 function updatePrompt() {
   report();
   if (work) {
+    if (work.card && prompt.value !== presentedText) {
+      clearDraftState();
+      renderCard();
+    }
     sizePrompt();
     return;
   }
@@ -264,13 +269,12 @@ function updatePrompt() {
   documentFilters = {};
   selectedEvent = undefined;
   selection = undefined;
-  calendar = newCalendar();
+  calendar = newCalendar(prompt.value.trim() ? calendar.attendee : undefined);
   dismissed = undefined;
   const hadResult = Boolean(currentJob);
   currentJob = undefined;
   const empty = !prompt.value.trim();
   if (empty) {
-    attendee = undefined;
     card = undefined;
     presentedText = undefined;
   }
@@ -281,7 +285,7 @@ function updatePrompt() {
 
 function sizePrompt() {
   const value = prompt.value.trim();
-  send.disabled = !value || Boolean(work && (!canFollowUp(work) || value === work.original || work.sending));
+  send.disabled = submitting || !value || Boolean(work && (!canFollowUp(work) || value === work.original || work.sending));
   prompt.style.height = 'auto';
   prompt.style.height = prompt.scrollHeight + 'px';
 }
@@ -297,25 +301,26 @@ function preview(refine = false) {
     try {
       const result = await api('/draft', {
         method: 'POST', signal: call.signal,
-        body: { id: intent, revision: next, text, attendee, capability: selection, refine, calendar: calendarContext() },
+        body: { id: intent, revision: next, text, attendee: calendar.attendee, capability: selection, refine, calendar: calendarContext() },
       });
       if (next !== revision || next === dismissed || result.revision !== next) return;
       const changed = card?.capability !== result.capability;
       const first = card === undefined;
       card = result;
       presentedText = text;
-      if (result.run) {
-        currentJob = result.run.key;
-        remember(result.run);
-        openWork(result.run, { preserve: true });
-        return;
-      }
-      if (result.card?.type === 'meeting') updateCalendar(result.card);
+      if (result.card?.type === 'meeting') updateCalendar(calendar, result.card);
       renderCard();
       if ((changed || first) && result.card) observe('open');
-      if (result.refine && !attendee && !calendar.week) preview(true);
+      if (result.refine && !calendar.attendee && !calendar.week) preview(true);
     } catch (error) {
-      if (error.name !== 'AbortError' && next === revision) report(error.message);
+      if (error.name === 'AbortError' || next !== revision) return;
+      if (calendar.loading) {
+        calendar.loading = false;
+        calendar.error = true;
+        renderCard();
+      } else {
+        report(error.message);
+      }
     }
   }, text.trim() ? (refine ? 300 : 150) : 0);
 }
@@ -327,15 +332,18 @@ function observe(kind, capability = card?.capability) {
 }
 
 function renderCard() {
-  if (work) return;
+  if (work && !work.card) {
+    context.hidden = true;
+    return;
+  }
   const focus = document.activeElement;
   const previousFocus = context.contains(focus) || jobPreview.contains(focus) ? focus.dataset.focus : undefined;
   context.replaceChildren();
   jobPreview.replaceChildren();
   context.hidden = !card?.card;
   const viewed = jobs.find(job => job.key === currentJob);
-  jobPreview.hidden = !currentJob || Boolean(viewed && scoped(viewed) && card?.card?.type === 'investigation');
-  examples.hidden = Boolean(card?.card || currentJob);
+  jobPreview.hidden = Boolean(work) || !currentJob || Boolean(viewed && scoped(viewed) && card?.card?.type === 'investigation');
+  examples.hidden = Boolean(work || card?.card || currentJob);
   if (card?.card) {
     const type = card.card.type;
     const panel = element('article', undefined, type === lastType ? 'context-card' : 'context-card enter');
@@ -346,7 +354,12 @@ function renderCard() {
       const heading = type === 'meeting' ? 'Meeting options' : type === 'presentations' ? 'Presentations' : names[card.capability];
       panel.append(suggestionHeading(marks[type], heading, sender && 'Shared by ' + sender.name));
     }
-    if (type === 'meeting') renderMeeting(panel, card.card);
+    if (type === 'meeting') renderMeeting(panel, card.card, calendar, {
+      editable: () => prompt.value === presentedText && !submitting,
+      render: renderCard,
+      refresh: refreshAvailability,
+      book: bookMeeting,
+    });
     if (type === 'presentations' || type === 'documents') renderDocuments(panel, card.card);
     if (type === 'meeting_brief') renderBriefChoice(panel, card.card);
     if (type === 'investigation') renderInvestigation(panel, card.card);
@@ -390,224 +403,36 @@ function suggestionHeading(mark, title, caption) {
   return header;
 }
 
-function choices(label) {
-  const fieldset = element('fieldset');
-  const options = element('div', undefined, 'filters');
-  fieldset.append(element('legend', label), options);
-  return [fieldset, options];
-}
-
-function option(name, id, selected, tag, callback) {
-  const item = button(name, callback, tag);
-  item.dataset.focus = id;
-  item.setAttribute('aria-pressed', String(selected));
-  return item;
-}
-
-function newCalendar() {
-  return { days: new Map(), week: undefined, allDay: false, allTimes: false, initialized: false, edited: false, suggested: undefined };
-}
-
 function calendarContext() {
   const now = new Date();
   const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(value => String(value).padStart(2, '0')).join('-');
   return { today, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', week: calendar.week };
 }
 
-function dateLabel(date, options) {
-  return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(new Date(date + 'T00:00:00Z'));
+function refreshAvailability() {
+  calendar.loading = true;
+  calendar.error = false;
+  selection = card.capability;
+  renderCard();
+  preview();
 }
 
-function shiftWeek(date, weeks) {
-  const day = new Date(date + 'T00:00:00Z');
-  day.setUTCDate(day.getUTCDate() + weeks * 7);
-  return day.toISOString().slice(0, 10);
-}
-
-function preferredTimes(day, hint) {
-  return calendar.allTimes || !hint ? day.times : day.suggested_times;
-}
-
-function updateCalendar(meeting) {
-  if (attendee && attendee !== meeting.attendee?.id) attendee = undefined;
-  const requested = meeting.week.requested_days;
-  const signature = JSON.stringify([meeting.week.start, requested, meeting.time_hint]);
-  if (!calendar.initialized || !calendar.edited && signature !== calendar.suggested) {
-    calendar.allDay = meeting.time_hint?.period === 'all_day';
-    const firstAvailable = meeting.week.days.find(day => calendar.allDay ? day.all_day : preferredTimes(day, meeting.time_hint).length);
-    const initial = requested.length ? requested : firstAvailable ? [firstAvailable.date] : [];
-    calendar.days = new Map(initial.map(date => [date, undefined]));
-    calendar.initialized = true;
-    calendar.suggested = signature;
-  }
-  const proposed = new Map(meeting.proposed_slots.map(slot => [slot.date, slot.id]));
-  for (const [date, selected] of calendar.days) {
-    const day = meeting.week.days.find(day => day.date === date);
-    if (calendar.allDay) {
-      if (day) calendar.days.set(date, day.all_day);
-      else if (proposed.has(date)) calendar.days.set(date, proposed.get(date));
-    } else if (day && !day.times.some(slot => slot.id === selected)) {
-      const preferred = preferredTimes(day, meeting.time_hint);
-      const timed = preferred.length === 1 && preferred[0].end ? preferred[0].id : undefined;
-      calendar.days.set(date, proposed.get(date) || timed);
-    } else if (!day && !selected && proposed.has(date)) {
-      calendar.days.set(date, proposed.get(date));
-    }
-  }
-
-}
-
-function renderAttendees(panel, meeting) {
-  if (meeting.people.length) {
-    const [people, options] = choices('Attendee');
-    for (const person of meeting.people) {
-      options.append(option(person.name + ' · ' + person.team, person.id, meeting.attendee?.id === person.id, 'person', () => {
-        attendee = person.id;
-        calendar.days = new Map(Array.from(calendar.days.keys(), day => [day, undefined]));
-        preview();
-      }));
-    }
-    panel.append(people);
-  } else if (!meeting.personal_only) {
-    const hint = meeting.name ? 'No attendee matches “' + meeting.name + '”.' : 'Enter an attendee name.';
-    panel.append(element('p', hint, 'meta'));
-  }
-}
-
-function renderWeek(panel, meeting) {
-  const { week } = meeting;
-  const controls = element('div', undefined, 'calendar-controls');
-  const lastDate = week.days.at(-1).date;
-  const spansYears = week.start.slice(0, 4) !== lastDate.slice(0, 4);
-  const first = dateLabel(week.start, spansYears
-    ? { day: 'numeric', month: 'short', year: 'numeric' }
-    : { day: 'numeric', month: 'short' });
-  const last = dateLabel(lastDate, { day: 'numeric', month: 'short', year: 'numeric' });
-  controls.append(element('h3', first + ' – ' + last));
-  const navigation = element('div', undefined, 'calendar-nav');
-  for (const [direction, label, arrow, limit] of [
-    [-1, 'Previous week', 'chevron-left', week.earliest_week], [1, 'Next week', 'chevron-right', week.latest_week],
-  ]) {
-    const move = button('', () => {
-      if (prompt.value !== presentedText) return;
-      calendar.edited = true;
-      calendar.week = shiftWeek(calendar.week || week.start, direction);
-      preview();
-    }, 'quiet calendar-arrow');
-    move.setAttribute('aria-label', label);
-    move.dataset.focus = label;
-    move.disabled = week.start === limit;
-    move.append(icon(arrow));
-    navigation.append(move);
-  }
-  controls.append(navigation);
-  panel.append(controls);
-  const days = element('div', undefined, 'calendar-week');
-  days.setAttribute('role', 'group');
-  days.setAttribute('aria-label', 'Dates');
-  for (const day of week.days) {
-    const selected = calendar.days.has(day.date);
-    const available = calendar.allDay ? day.all_day : day.times.length;
-    const control = option('', 'date-' + day.date, selected, 'calendar-day', () => {
-      if (prompt.value !== presentedText) return;
-      calendar.edited = true;
-      if (selected) calendar.days.delete(day.date);
-      else calendar.days.set(day.date, calendar.allDay ? day.all_day : undefined);
-      renderCard();
-    });
-    control.append(
-      element('span', dateLabel(day.date, { weekday: 'short' })),
-      element('strong', dateLabel(day.date, { day: 'numeric' })),
-    );
-    control.setAttribute('aria-label', dateLabel(day.date, { dateStyle: 'full' }));
-    control.disabled = day.date < week.today || !available && !selected || !selected && calendar.days.size >= 14;
-    if (day.date === week.today) control.setAttribute('aria-current', 'date');
-    days.append(control);
-  }
-  panel.append(days);
-}
-
-function slotLabel(slot) {
-  return slot.end ? slot.time + '–' + slot.end : slot.time;
-}
-
-function savedSlotLabel(id) {
-  return id.slice(11).split('-').map(time => time.replace(/^(..)(..)$/, '$1:$2')).join('–');
-}
-
-function renderTimes(panel, meeting) {
-  const tools = element('div', undefined, 'calendar-tools');
-  tools.append(option('All day', 'all-day', calendar.allDay, 'slot', () => {
-    calendar.edited = true;
-    calendar.allDay = !calendar.allDay;
-    const visible = new Map(meeting.week.days.map(day => [day.date, day.all_day]));
-    calendar.days = new Map(Array.from(calendar.days.keys()).filter(date => !calendar.allDay || visible.get(date))
-      .map(date => [date, calendar.allDay ? visible.get(date) : undefined]));
+async function bookMeeting(meeting, slots) {
+  const draft = calendar;
+  draft.saving = true;
+  renderCard();
+  const accepted = await perform('/book', {
+    id: intent, person: meeting.attendee?.id, slots: slots.map(slot => slot.id),
+    time_zone: meeting.week.time_zone, kind: meeting.kind,
+  });
+  if (calendar !== draft) return;
+  if (accepted) {
+    resetComposer();
+  } else {
+    draft.saving = false;
     renderCard();
-  }));
-  if (meeting.time_hint && !calendar.allDay && meeting.time_hint.period !== 'all_day') {
-    tools.append(option('Show all times', 'all-times', calendar.allTimes, 'slot', () => {
-      calendar.allTimes = !calendar.allTimes;
-      renderCard();
-    }));
+    context.querySelector('[data-focus="book"]')?.focus();
   }
-  if (meeting.time_hint?.source === 'previous') {
-    tools.append(element('span', 'From the last occurrence', 'meta'));
-  }
-  panel.append(tools);
-  const selected = Array.from(calendar.days.entries()).sort(([a], [b]) => a.localeCompare(b));
-  for (const [date, value] of selected) {
-    const label = dateLabel(date, { weekday: 'short', month: 'short', day: 'numeric' });
-    const day = meeting.week.days.find(day => day.date === date);
-    const [group, options] = choices(label);
-    if (calendar.allDay || !day) {
-      const label = value ? (calendar.allDay ? 'All day' : savedSlotLabel(value)) : 'Choose a time';
-      options.append(element('span', calendar.allDay && !value ? 'Unavailable' : label, 'meta'));
-    } else {
-      for (const time of preferredTimes(day, meeting.time_hint)) {
-        options.append(option(slotLabel(time), time.id, value === time.id, 'slot', () => {
-          calendar.edited = true;
-          calendar.days.set(date, time.id);
-          renderCard();
-        }));
-      }
-      if (!options.childNodes.length) options.append(element('span', 'Requested time unavailable.', 'meta'));
-      if (value && !preferredTimes(day, meeting.time_hint).some(time => time.id === value)) {
-        options.append(element('span', 'Selected ' + savedSlotLabel(value), 'meta'));
-      }
-    }
-    const remove = button('Remove', () => {
-      calendar.edited = true;
-      calendar.days.delete(date);
-      renderCard();
-    }, 'quiet calendar-remove');
-    remove.setAttribute('aria-label', 'Remove ' + label);
-    remove.dataset.focus = 'remove-' + date;
-    options.append(remove);
-    group.className = 'calendar-selection';
-    panel.append(group);
-  }
-}
-
-function renderMeeting(panel, meeting) {
-  renderAttendees(panel, meeting);
-  renderWeek(panel, meeting);
-  renderTimes(panel, meeting);
-  const slots = Array.from(calendar.days.values()).filter(Boolean);
-  const footer = element('div', undefined, 'calendar-controls calendar-footer');
-  footer.append(element('span', meeting.week.time_zone, 'meta'));
-  const label = meeting.personal_only ? 'Book on my calendar' : slots.length > 1 ? 'Book ' + slots.length + ' days' : 'Book meeting';
-  const booking = button(label, async () => {
-    if (prompt.value !== presentedText || attendee && attendee !== meeting.attendee?.id) return;
-    if (await perform('/book', {
-      id: intent, person: meeting.attendee?.id, slots, time_zone: calendarContext().time_zone, kind: meeting.kind,
-    })) resetComposer();
-  }, 'primary');
-  booking.dataset.focus = 'book';
-  booking.disabled = slots.length === 0 || slots.length !== calendar.days.size || slots.length > 14
-    || !meeting.personal_only && !meeting.attendee || Boolean(attendee && attendee !== meeting.attendee?.id);
-  footer.append(booking);
-  panel.append(footer);
 }
 
 function safeSourceLink(reference) {
@@ -868,7 +693,6 @@ function clearDraftState() {
   request?.abort();
   revision++;
   selection = undefined;
-  attendee = undefined;
   calendar = newCalendar();
   card = undefined;
   presentedText = undefined;
@@ -877,6 +701,7 @@ function clearDraftState() {
   documentFilters = {};
   selectedEvent = undefined;
   intent = newIntent();
+  if (work) work.card = false;
 }
 
 function scoped(job) {
@@ -912,6 +737,7 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
   }
   const prior = inputGroup.getBoundingClientRect();
   const homeDraft = work?.homeDraft ?? prompt.value;
+  if (work?.card) clearDraftState();
   if (work) saveWorkDraft();
   clearTimeout(timer);
   request?.abort();
@@ -956,6 +782,8 @@ function closeWork() {
   if (!work) return;
   const prior = inputGroup.getBoundingClientRect();
   const { homeDraft } = work;
+  const hadCard = work.card;
+  if (hadCard) clearDraftState();
   saveWorkDraft();
   work = undefined;
   prompt.value = homeDraft;
@@ -968,6 +796,7 @@ function closeWork() {
   welcome.hidden = false;
   for (const node of [home, workHistory, workPanel]) node.hidden = true;
   renderCard();
+  if (hadCard && homeDraft.trim()) preview();
   sizePrompt();
   animateComposer(prior);
   prompt.focus({ preventScroll: true });
@@ -1474,12 +1303,29 @@ async function sendFollowUp(text) {
   workHistory.scrollTop = workHistory.scrollHeight;
   sizePrompt();
   try {
-    const job = await api('/work/' + active.key + '/messages', { method: 'POST', body: { id: active.messageId, text } });
+    const result = await api('/work/' + active.key + '/messages', {
+      method: 'POST', body: messagePayload(active.messageId, text),
+    });
+    if (result.card) {
+      if (work === active) {
+        active.pending = undefined;
+        if (prompt.value === text) {
+          active.card = true;
+          showSubmittedCard(result, text);
+        }
+      }
+      return;
+    }
+    const job = result;
     remember(job);
     if (work !== active) return;
     active.job = job;
     active.messageId = newIntent();
-    if (prompt.value.trim() === text) prompt.value = '';
+    if (prompt.value === text) {
+      clearDraftState();
+      prompt.value = '';
+      renderCard();
+    }
     report();
     renderWork();
     loadWork(active);
@@ -1495,6 +1341,19 @@ async function sendFollowUp(text) {
       sizePrompt();
     }
   }
+}
+
+function messagePayload(id, text) {
+  return { id, text, revision, attendee: calendar.attendee, calendar: calendarContext() };
+}
+
+function showSubmittedCard(result, text) {
+  card = result;
+  presentedText = text;
+  selection = result.capability;
+  if (result.card.type === 'meeting') updateCalendar(calendar, result.card);
+  renderCard();
+  context.querySelector('button:not(:disabled)')?.focus();
 }
 
 home.addEventListener('click', closeWork);
@@ -1753,6 +1612,7 @@ async function showConnections() {
 }
 
 function connectionCaption(connection) {
+  if (new Set(connection.resources.map(resource => resource.connection)).size > 1) return 'Repository access across connected accounts';
   return connection.identity === 'delegated_user' ? 'Uses your GitHub account' : 'Uses the workspace’s GitHub installation';
 }
 
@@ -1764,7 +1624,7 @@ function renderConnections(connection, focusedRepository) {
   title.append(element('h2', 'GitHub'), element('p', connectionCaption(connection), 'meta'));
   identity.append(sectionMark('connections'), title);
   const badges = element('div', undefined, 'row-actions');
-  if (connection.fixture) badges.append(statusBadge('Local fixture', 'received'));
+  if (connection.fixture) badges.append(statusBadge('Simulation', 'received'));
   badges.append(statusBadge(
     connection.available ? 'Connected' : 'Unavailable',
     connection.available ? 'completed' : 'needs_review',
@@ -1798,8 +1658,11 @@ function renderConnections(connection, focusedRepository) {
     identity.append(element('strong', resource.repository),
       statusBadge(resource.active ? 'Active' : 'Paused', resource.active ? 'completed' : 'received'));
     name.append(identity);
+    if (resource.connection && resource.connection !== 'github') {
+      name.append(element('p', resource.connection.replace(/^github:/, '') + (resource.simulation ? ' · Simulation' : ''), 'meta'));
+    }
     const controls = element('div', undefined, 'row-actions');
-    if (resource.active && connection.available) {
+    if (resource.active && resource.available && connection.available) {
       const readChecks = button('Test read', async () => {
         const request = ++read;
         result.hidden = false;
@@ -1807,7 +1670,7 @@ function renderConnections(connection, focusedRepository) {
         resultStatus.textContent = 'Reading ' + resource.repository + '…';
         resultBody.replaceChildren();
         try {
-          const checks = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository } });
+          const checks = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository, connection: resource.connection } });
           if (request !== read || !card.isConnected) return;
           resultStatus.textContent = 'Read succeeded.';
           resultBody.replaceChildren(checks.checks.length ? checkResult(checks, 'Failed checks') :
@@ -1829,11 +1692,11 @@ function renderConnections(connection, focusedRepository) {
       reportWorkspace();
       try {
         const updated = await api('/connections/github/grant', {
-          method: 'PUT', body: { repository: resource.repository, active: !resource.active },
+          method: 'PUT', body: { repository: resource.repository, connection: resource.connection, active: !resource.active },
         });
         if (card.isConnected) {
           const stillFocused = restoreFocus && [change, document.body].includes(document.activeElement);
-          renderConnections(updated, stillFocused ? resource.repository : undefined);
+          renderConnections(updated, stillFocused ? resource : undefined);
         }
         renderCard();
         if (!work) preview();
@@ -1845,7 +1708,7 @@ function renderConnections(connection, focusedRepository) {
       }
     }, 'quiet');
     change.setAttribute('aria-label', change.textContent + ' for ' + resource.repository);
-    if (resource.repository === focusedRepository) focus = change;
+    if (resource.repository === focusedRepository?.repository && resource.connection === focusedRepository.connection) focus = change;
     controls.append(change);
     row.append(name, controls);
     resources.append(row);
@@ -1880,11 +1743,11 @@ function renderChecksPreview(panel, preview) {
   for (const resource of preview.resources) {
     const control = button(resource.repository, async () => {
       if (presentedText !== prompt.value) return;
-      const pending = { repository: resource.repository };
+      const pending = { repository: resource.repository, connection: resource.connection };
       draftCheck = pending;
       renderCard();
       try {
-        pending.result = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository } });
+        pending.result = await api('/checks/failed', { method: 'POST', body: { repository: resource.repository, connection: resource.connection } });
       } catch (error) {
         if (draftCheck === pending) {
           draftCheck = undefined;
@@ -1894,12 +1757,12 @@ function renderChecksPreview(panel, preview) {
         renderCard();
       }
     });
-    control.dataset.focus = 'ci-' + resource.repository;
-    control.disabled = draftCheck?.repository === resource.repository && !draftCheck.result;
+    control.dataset.focus = 'ci-' + resource.connection + '-' + resource.repository;
+    control.disabled = draftCheck?.repository === resource.repository && draftCheck.connection === resource.connection && !draftCheck.result;
     options.append(control);
   }
   panel.append(options);
-  if (preview.resources.some(resource => resource.repository === draftCheck?.repository)) {
+  if (preview.resources.some(resource => resource.repository === draftCheck?.repository && resource.connection === draftCheck.connection)) {
     if (draftCheck.result) panel.append(checkResult(draftCheck.result));
     else panel.append(progressIndicator('Reading failed checks'));
   }
@@ -1951,22 +1814,32 @@ async function showSettings() {
 }
 
 prompt.addEventListener('input', updatePrompt);
+function dismissCard() {
+  if (!card?.card || work && !work.card) return;
+  if (!work) observe('dismiss');
+  dismissed = revision;
+  card = undefined;
+  if (work) work.card = false;
+  renderCard();
+}
+
+context.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    dismissCard();
+    prompt.focus({ preventScroll: true });
+  }
+});
 prompt.addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     if (!send.disabled) document.querySelector('#composer').requestSubmit();
   }
-  if (event.key === 'Escape' && !work && card?.card) {
-    observe('dismiss');
-    dismissed = revision;
-    card = undefined;
-    renderCard();
-  }
+  if (event.key === 'Escape') dismissCard();
 });
 document.querySelector('#composer').addEventListener('submit', async event => {
   event.preventDefault();
-  const text = prompt.value.trim();
-  if (!text) return;
+  const text = prompt.value;
+  if (send.disabled) return;
   if (work) {
     await sendFollowUp(text);
     return;
@@ -1978,15 +1851,40 @@ document.querySelector('#composer').addEventListener('submit', async event => {
     return;
   }
   observe('submit');
-  if (!newWorkflow && card?.card && prompt.value === presentedText) {
-    context.querySelector('button')?.focus();
-    return;
-  }
-  if (await perform(newWorkflow ? '/workflows/propose' : '/chat', { id: intent, text }, { open: true })) {
-    // The submitted text is in the discussion, rather than a pending Home draft.
-    if (work) work.homeDraft = '';
-    clearDraftState();
-    currentJob = undefined;
+  clearTimeout(timer);
+  request?.abort();
+  const submitted = ++revision;
+  const sentIntent = intent;
+  submitting = true;
+  context.inert = true;
+  sizePrompt();
+  try {
+    const result = await api('/chat', {
+      method: 'POST', body: { ...messagePayload(intent, text), workflow: newWorkflow },
+    });
+    if (result.card) {
+      if (revision === submitted && !work && !workspaceView) {
+        context.inert = false;
+        showSubmittedCard(result, text);
+      }
+    } else {
+      const current = revision === submitted && !work && !workspaceView;
+      if (current) {
+        openWork(result, { preserve: true, submitted: true });
+        if (work) work.homeDraft = '';
+        clearDraftState();
+        currentJob = undefined;
+      } else if (intent === sentIntent) {
+        intent = newIntent();
+      }
+      remember(result);
+    }
+  } catch (error) {
+    if (revision === submitted) report(error.message);
+  } finally {
+    submitting = false;
+    context.inert = false;
+    sizePrompt();
   }
 });
 examples.addEventListener('click', event => {

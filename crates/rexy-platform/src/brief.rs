@@ -1,7 +1,7 @@
 use crate::{
     calendar,
     capabilities::{word, Card, Draft},
-    sources::{CalendarEvent, Document, MeetingNote, Query, Sources},
+    sources::{CalendarEvent, Document, MeetingNote, Sources},
     Result,
 };
 use chrono::{Days, Utc};
@@ -69,11 +69,9 @@ pub fn read(sources: &Sources, request: &Request) -> Result<Brief> {
     if matches.next().is_some() {
         return Err("The meeting identity is ambiguous".into());
     }
-    let mut documents: Vec<Document> = sources.read(&Query::Documents { sender: None })?;
+    let mut documents: Vec<Document> = sources.documents.documents(None)?;
     documents.retain(|doc| event.documents.contains(&doc.id));
-    let notes = sources.read(&Query::MeetingNotes {
-        event: event.id.clone(),
-    })?;
+    let notes = sources.documents.notes(&event.id)?;
     Ok(Brief {
         event,
         time_zone: request.time_zone.clone(),

@@ -21,7 +21,7 @@ Rexy opens in **Personal**. Select the current workspace at the top of the sideb
 | Try | What happens |
 |---|---|
 | Type “I want to book a meeting” and then “ with Jan” | The calendar opens while you type. Choose Jan Lind or Jan Berg, select a time, and confirm with **Book meeting**. |
-| Type “What’s causing all the errors” and then “ in production” | The investigation card resolves the team and services and reads current sources. Start Rexy from the card or enable automatic read-only investigations in Settings. |
+| Type “What’s causing all the errors” and then “ in production” | The investigation card resolves the team and services and reads current sources. Start from the card, or press Send with automatic read-only investigations enabled in Settings. |
 | Type “Find documents” or “Find the latest launch brief shared by Maya” | Filter documents, presentations, and spreadsheets. Open a match to see its preview and source. |
 | Type “Prepare me for my first meeting tomorrow” | Select an event to save a meeting brief with the agenda, attendees, related files, and recent decisions. Reopen it from Recent discussions. |
 
@@ -37,6 +37,8 @@ An investigation started from your draft opens a full-page work view. **Conversa
 
 For a background investigation, select **View investigation** in **Activity**. The work view includes the alert that triggered it.
 
+The investigation reads request metrics, baseline measurements, error logs, and release records through the workspace telemetry interface. **Sources** shows the individual observations, timestamps, and connection provenance. The simulation changes its samples as the clock advances. A request to refresh reads a new window and keeps the original investigation available. The offline provider can explain recorded measurements and suggest checks tied to the observed log entries.
+
 In a shared workspace, open **Activity → Improvements** to compare the active draft router with the document-lookup candidate. The report shows the request, expected route, each selected route, and the fixture digest. An operator can activate a qualifying comparison for the current generation or restore the previous revision. The comparison exercises deterministic card selection with seeded requests. It uses no connected accounts and makes no model calls.
 
 The JSON event and scheduling APIs use machine credentials in `connected-credentials.json` within the private state directory. Keep the host on loopback. The start page uses the local operator identity and accepts writes only from the same origin.
@@ -45,7 +47,9 @@ To clear the seeded state, stop the dev server and run `cargo run --locked -p re
 
 ## Models
 
-`make platform-dev` checks the process environment first, then reads `OPENAI_API_KEY` from the repository root's `.env`. With a key, it uses `gpt-6.2-sol` through the Responses API for chat and investigation summaries and `gpt-6-luna` through the Decisions API for bounded event routing.
+`make platform-dev` checks the process environment first, then reads `OPENAI_API_KEY` from the repository root's `.env`. With a key, it uses `gpt-6.2-sol` through the Responses API for chat and investigations and `gpt-6-luna` through the Decisions API for submitted messages and event routing.
+
+On Send, a confident card choice opens that card. If Decisions returns no card or is unavailable, the harness receives the original message. A follow-up continues in the same harness session. Card previews while typing do not start an investigation. When enabled in Settings, automatic investigations start only after Send and a scoped card choice with current sources.
 
 Run `make platform-dev REMOTE_DRAFTS=1` to send settled drafts to Decisions. A local preview appears first. Decisions can refine it or abstain. An uncertain event judgment requires review where it could change the action. Workspace policy and current source data determine which operations can proceed.
 
@@ -72,6 +76,8 @@ The platform records card opens, dismissals, corrections, and submits without st
 ## GitHub connections
 
 Open **Connections** to inspect the current context's GitHub identity and repository grants. **Test read** checks access to the selected repository and shows the result below the grant list. You can also ask for failed checks from the composer and select a repository from the card.
+
+Each workspace can have multiple GitHub accounts. Put additional account files at `github-connections/<name>.json` in that workspace’s state directory. Each file uses the same fields as the original configuration. Repositories from all active accounts appear in the same CI controls. Repository grants and saved reads retain the originating account. Offline seeds such as `101` also provision two named simulated CI accounts to exercise the same interface.
 
 For a host-provisioned connection, create `github-connection.json` in the workspace state directory. Set `token_env` to the name of the process environment variable that holds the token. Set `repositories` to an object whose keys are `owner/repository` names and whose values are their numeric GitHub IDs. Personal also needs `user_id`, the numeric ID of the delegated GitHub user. The shared workspace expects a GitHub App installation access token. Both need repository Actions read access. Provide or rotate the tokens in the host environment before starting the service.
 

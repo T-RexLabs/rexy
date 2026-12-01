@@ -115,6 +115,7 @@ impl TimeHint {
 pub struct Dates {
     pub days: Vec<NaiveDate>,
     pub week: Option<NaiveDate>,
+    pub alternatives: bool,
     flexible_week: bool,
 }
 
@@ -124,6 +125,7 @@ impl Dates {
             0 if self.week.is_some() => "window",
             0 => "unspecified",
             1 => "single",
+            _ if self.alternatives => "single",
             _ => "multiple",
         }
     }
@@ -199,7 +201,7 @@ impl Timing {
             .collect();
         let questions = [
             ChoiceQuestion {name:"day_count", instructions:"Identify whether the user wants one date, multiple dates, a window to find a single date, or has given no date preference. Do not copy the date of a past occurrence as a new booking date.", choices: &[
-                ("single","One date"),("multiple","Multiple dates for one booking"),
+                ("single","One date, including choosing one of several alternatives"),("multiple","Book each of several dates"),
                 ("window","A week to search without committing to specific dates"),("other","Unspecified or unclear"),
             ]},
             ChoiceQuestion {name:"dates", instructions:"Select the date, date set, date span, or search week that matches the request. A relative week without a named day is a search week. Do not select a specific date for an approximate week or for a request without a date preference.",choices:&date_choices},
@@ -349,7 +351,7 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
     } else {
         None
     };
-    let mut days: Vec<_> = words
+    let matches: Vec<_> = words
         .iter()
         .enumerate()
         .filter_map(|(index, word)| {
@@ -358,28 +360,40 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
             }
             if let Some((month, day)) = holiday(&words[index..]) {
                 let year = today.year() + i32::from((month, day) < (today.month(), today.day()));
-                return NaiveDate::from_ymd_opt(year, month, day);
+                return NaiveDate::from_ymd_opt(year, month, day).map(|day| (index, day));
             }
-            date(word).or_else(|| match *word {
-                "today" => Some(today),
-                "tomorrow" => Some(today + Days::new(1)),
-                word => weekday(word).map(|day| {
-                    if let Some(week) = week {
-                        return week + Days::new(u64::from(day.num_days_from_monday()));
-                    }
-                    let offset = day.days_since(today.weekday());
-                    today
-                        + Days::new(if offset == 0 && index > 0 && words[index - 1] == "next" {
-                            7
-                        } else {
-                            u64::from(offset)
-                        })
-                }),
-            })
+            date(word)
+                .or_else(|| match *word {
+                    "today" => Some(today),
+                    "tomorrow" => Some(today + Days::new(1)),
+                    word => weekday(word).map(|day| {
+                        if let Some(week) = week {
+                            return week + Days::new(u64::from(day.num_days_from_monday()));
+                        }
+                        let offset = day.days_since(today.weekday());
+                        today
+                            + Days::new(if offset == 0 && index > 0 && words[index - 1] == "next" {
+                                7
+                            } else {
+                                u64::from(offset)
+                            })
+                    }),
+                })
+                .map(|day| (index, day))
         })
-        .filter(|day| *day >= today)
+        .filter(|(_, day)| *day >= today)
         .take(MAX_DAYS)
         .collect();
+    let alternatives = if let [(first, _), .., (last, _)] = matches.as_slice() {
+        words[first + 1..*last].contains(&"or")
+            || (first
+                .checked_sub(1)
+                .is_some_and(|before| words[before] == "between")
+                && !words.iter().any(|word| matches!(*word, "each" | "every")))
+    } else {
+        false
+    };
+    let mut days: Vec<_> = matches.into_iter().map(|(_, day)| day).collect();
     if let [start, end] = days.as_slice() {
         let span = words.contains(&"through")
             || (words.contains(&"from") && words.contains(&"to"))
@@ -405,6 +419,7 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
     Dates {
         days,
         week,
+        alternatives,
         flexible_week: false,
     }
 }

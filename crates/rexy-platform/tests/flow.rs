@@ -66,10 +66,14 @@ impl Drop for Server {
 
 impl Server {
     fn start(directory: &Path) -> Result<Self> {
+        Self::start_seeded(directory, "42")
+    }
+
+    fn start_seeded(directory: &Path, seed: &str) -> Result<Self> {
         let child = Command::new(HOST)
             .arg("--state")
             .arg(directory)
-            .args(["serve", "--port", "0", "--offline", "--seed", "42"])
+            .args(["serve", "--port", "0", "--offline", "--seed", seed])
             .stdout(Stdio::piped())
             .spawn()?;
         let mut server = Self {
@@ -1227,6 +1231,7 @@ fn multi_day_draft_yields_a_bookable_interval_and_blocks_overlapping_bookings() 
         None,
     )?;
     let card = &draft["card"];
+    assert_eq!(card["week"]["book_each_date"], true);
     assert_eq!(
         card["week"]["requested_days"].as_array().map(Vec::len),
         Some(3)
@@ -1259,6 +1264,31 @@ fn multi_day_draft_yields_a_bookable_interval_and_blocks_overlapping_bookings() 
         "id":"adjacent","person":"jan-core","slots":[format!("{day}-1515-1600")],"time_zone":"Europe/Stockholm",
     }),202)?;
     server.wait(job(&adjacent)?, "completed")?;
+    Ok(())
+}
+
+#[test]
+fn calendar_alternative_dates_are_options_for_one_booking() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let draft = server.draft(
+        "alternatives",
+        1,
+        "book a meeting with Jan Berg next week on Tuesday or Thursday at 13:00",
+        None,
+    )?;
+    let week = &draft["card"]["week"];
+    assert_eq!(week["requested_days"].as_array().map(Vec::len), Some(2));
+    assert_eq!(week["book_each_date"], false);
+    let ordinary = server.draft("ordinary", 1, "book a meeting with Jan Berg", None)?;
+    let slots = ordinary["card"]["week"]["days"]
+        .as_array()
+        .ok_or("Missing calendar days")?;
+    let first = slots
+        .iter()
+        .find_map(|day| day["times"].as_array()?.first())
+        .ok_or("Missing time")?;
+    assert!(first["end"].is_string());
     Ok(())
 }
 
@@ -1362,7 +1392,7 @@ fn partial_calendar_outcome_remains_visible_after_restart() -> Result {
 }
 
 #[test]
-fn errors_preview_scopes_sources_and_runs_rexy_when_opted_in() -> Result {
+fn errors_preview_scopes_sources_and_submission_runs_rexy_when_opted_in() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;
     let preview = server.draft("errors", 1, "What's causing all the errors?", None)?;
@@ -1380,13 +1410,16 @@ fn errors_preview_scopes_sources_and_runs_rexy_when_opted_in() -> Result {
     let wrong_team = json!({"id":"wrong","scope":{"team":"Design","environment":"production","services":["gateway"]}});
     server.send("POST", "/investigate", &wrong_team, 403)?;
     server.policy(true, true, "start_page")?;
-    let next = server.draft(
-        "errors",
-        3,
-        "What's causing all the errors in production?",
-        None,
-    )?;
-    let first = job(&next["run"])?;
+    let text = "What's causing all the errors in production?";
+    let next = server.draft("errors", 3, text, None)?;
+    assert_eq!(next["card"]["type"], "investigation");
+    assert!(server
+        .get("/discussions")?
+        .as_array()
+        .is_some_and(Vec::is_empty));
+    let request = json!({"id":"errors","text":text});
+    let next = server.send("POST", "/chat", &request, 202)?;
+    let first = job(&next)?;
     let result = server.wait(first, "completed")?;
     assert!(result["detail"]
         .as_str()
@@ -1397,7 +1430,14 @@ fn errors_preview_scopes_sources_and_runs_rexy_when_opted_in() -> Result {
         "What's causing all the errors in production now?",
         None,
     )?;
-    assert_eq!(job(&repeat["run"])?, first);
+    assert_eq!(repeat["card"]["type"], "investigation");
+    assert_eq!(job(&server.send("POST", "/chat", &request, 202)?)?, first);
+    server.send(
+        "POST",
+        "/chat",
+        &json!({"id":"errors","text":"Different request"}),
+        409,
+    )?;
     server.send(
         "POST",
         "/draft",
@@ -2058,5 +2098,155 @@ fn shared_workspace_reviews_and_reverses_a_seeded_routing_change() -> Result {
         &json!({"action":"activate","generation":2,"trial":trial["id"]}),
         409,
     )?;
+    Ok(())
+}
+
+#[test]
+fn investigation_uses_normalized_observations_and_refreshes_the_simulated_window() -> Result {
+    let fixture = Fixture::new()?;
+    let server = Server::start_seeded(&fixture.directory, "101")?;
+    let sources = Connection::open(
+        fixture
+            .directory
+            .join("workspaces/checkout/connected-sources.sqlite"),
+    )?;
+    let time = 1_796_123_600_000_i64;
+    sources.execute("INSERT INTO simulation_clock VALUES (1,?1)", [time])?;
+    let receipt = server.send("POST", "/w/checkout/investigate", &json!({
+        "id":"grounded-investigation",
+        "request":"What’s causing all the errors in production?",
+        "scope":{"team":"Core Services","services":["gateway","search"],"environment":"production"},
+    }), 202)?;
+    let id = job(&receipt)?;
+    server.wait_in("/w/checkout", id, "completed")?;
+    let path = format!("/w/checkout/work/{id}");
+    let first = server.get(&path)?;
+    assert!(
+        first["findings_html"]
+            .as_str()
+            .is_some_and(|html| html.contains("requests failed")),
+        "{first}"
+    );
+    let records = first["findings_sources"]
+        .as_array()
+        .ok_or("Missing service measurements")?;
+    assert_eq!(records.len(), 2);
+    let evidence = &records[0]["evidence"];
+    assert_eq!(evidence[0]["value"]["type"], "requests");
+    assert_eq!(evidence[1]["value"]["type"], "logs");
+    assert_eq!(evidence[0]["kind"], "simulation");
+    assert_ne!(evidence[0]["detail"], evidence[1]["detail"]);
+    assert_eq!(evidence[0]["connection"], "workplace-simulation");
+    let follow_up = |turn, text| -> Result<Value> {
+        server.send(
+            "POST",
+            &format!("{path}/messages"),
+            &json!({"id":turn,"text":text}),
+            202,
+        )?;
+        server.wait_in("/w/checkout", id, "completed")?;
+        server.get(&path)
+    };
+    let actions = follow_up("next", "what can we do about it?")?;
+    let action_text = actions["messages"][0]["reply"]["html"]
+        .as_str()
+        .ok_or("Missing recommendations")?;
+    assert!(
+        action_text.contains("upstream logs") && action_text.contains("release timeline"),
+        "{actions}"
+    );
+    let procedure = follow_up("procedure", "how would I do that?")?;
+    assert_eq!(procedure["messages"][1]["text"], "how would I do that?");
+    assert!(procedure["messages"][1]["reply"]["output"].is_null());
+    assert_eq!(procedure["findings_html"], first["findings_html"]);
+    assert_eq!(procedure["messages"][0]["reply"]["html"], action_text);
+    let procedure = procedure["messages"][1]["reply"]["html"]
+        .as_str()
+        .ok_or("Missing procedure")?;
+    assert!(
+        procedure.contains("Divide failed requests by total requests"),
+        "{procedure}"
+    );
+    assert_ne!(procedure, action_text);
+    let explanation = follow_up("explain", "explain these errors")?;
+    let explanation = explanation["messages"][2]["reply"]["html"]
+        .as_str()
+        .ok_or("Missing explanation")?;
+    assert!(
+        explanation.contains("why the dependency failed"),
+        "{explanation}"
+    );
+    assert_ne!(action_text, explanation);
+    sources.execute(
+        "UPDATE simulation_clock SET at=?1 WHERE id=1",
+        [time + 900_000],
+    )?;
+    let refreshed = follow_up("refresh", "Refresh the investigation report")?;
+    assert_eq!(refreshed["findings_sources"], first["findings_sources"]);
+    let latest = &refreshed["messages"][3]["reply"];
+    assert_eq!(latest["output"], "investigation_revision", "{refreshed}");
+    assert_ne!(latest["sources"][0]["revision"], records[0]["revision"]);
+    assert_ne!(
+        latest["sources"][0]["evidence"][0]["observed_at"],
+        evidence[0]["observed_at"]
+    );
+    assert_ne!(
+        latest["sources"][0]["evidence"][0]["value"],
+        evidence[0]["value"]
+    );
+    Ok(())
+}
+
+#[test]
+fn multiple_simulated_ci_accounts_use_the_same_resource_and_read_controls() -> Result {
+    let fixture = Fixture::new()?;
+    let server = Server::start_seeded(&fixture.directory, "101")?;
+    let scope = "/w/checkout";
+    let view = server.get(&format!("{scope}/connections"))?;
+    let resources = view["resources"].as_array().ok_or("Missing repositories")?;
+    assert_eq!(resources.len(), 3, "{view}");
+    let read = format!("{scope}/checks/failed");
+    for account in ["simulation-payments", "simulation-observability"] {
+        let connection = format!("github:{account}");
+        let resource = resources
+            .iter()
+            .find(|row| row["connection"] == connection)
+            .ok_or("Missing account")?;
+        assert_eq!(resource["simulation"], true);
+        let report = server.send(
+            "POST",
+            &read,
+            &json!({"repository":resource["repository"], "branch":"main", "connection":connection}),
+            200,
+        )?;
+        assert_eq!(report["connection"], connection);
+        assert_eq!(
+            report["checks"].as_array().ok_or("Missing checks")?.len(),
+            1
+        );
+        assert_eq!(report["checks"][0]["branch"], "main");
+        let denied = server.send(
+            "POST",
+            &read,
+            &json!({"repository":resource["repository"], "connection":"github"}),
+            403,
+        )?;
+        assert!(denied.is_object());
+        let grant = format!("{scope}/connections/github/grant");
+        server.send(
+            "PUT",
+            &grant,
+            &json!({"repository":resource["repository"],"connection":connection,"active":false}),
+            200,
+        )?;
+        server.send(
+            "POST",
+            &read,
+            &json!({"repository":resource["repository"]}),
+            403,
+        )?;
+        let link = format!("{read}/{}", report["id"].as_str().ok_or("Missing report")?);
+        assert_eq!(server.request("GET", &link, &[], &Value::Null)?.0, 404);
+    }
     Ok(())
 }

@@ -4,8 +4,7 @@ use crate::{
     data::{Investigation, Notification, Plan, Policy},
     decision::{Decider, Prediction},
     sources::{
-        CalendarEvent, Document, DocumentKind, Effect, Event, Person, Query, Rsvp, Scope, Signal,
-        Sources,
+        CalendarEvent, Document, DocumentKind, Effect, Event, Person, Rsvp, Signal, Sources,
     },
     Result,
 };
@@ -191,6 +190,66 @@ pub fn route_draft(
     })
 }
 
+pub fn route_message(
+    draft: &Draft,
+    context: &DraftContext<'_>,
+    decider: Option<&Decider>,
+) -> Result<DraftRoute> {
+    let text = draft.text.to_lowercase();
+    let prediction = decider.map(|provider| {
+        let mut choices: Vec<_> = DRAFTS
+            .iter()
+            .map(|entry| (entry.id, entry.description))
+            .collect();
+        choices.push(("other", "Continue in conversation without a card."));
+        provider.predict(
+            &draft.text,
+            "Choose a card only when it directly serves the user's submitted request. Route explanations, references to prior replies, and requests to revise or create an output to conversation, unless the user clearly asks for a new action supported by a card.",
+            &choices,
+        )
+    });
+    let chosen = match &prediction {
+        Some(prediction) => prediction
+            .choice()
+            .and_then(|id| DRAFTS.iter().find(|entry| entry.id == id)),
+        None => offline_card(&text),
+    };
+    let card = chosen
+        .map(|entry| (entry.prepare)(draft, &text, context, decider))
+        .transpose()?;
+    let chosen = chosen.map(|entry| entry.id);
+    Ok(DraftRoute {
+        candidates: chosen.into_iter().collect(),
+        chosen,
+        prediction,
+        card,
+    })
+}
+
+fn offline_card(text: &str) -> Option<&'static DraftCapability> {
+    let words: Vec<_> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has = |choices: &[&str]| choices.iter().any(|choice| words.contains(choice));
+    if has(&["not", "never", "don"]) || crate::work::requested_output(text).is_some() {
+        return None;
+    }
+    DRAFTS.iter().find(|entry| {
+        (entry.matches)(text)
+            && match entry.id {
+                crate::brief::PREPARE => true,
+                "calendar.availability" => has(&["book", "schedule", "find"]),
+                "telemetry.investigate" => {
+                    has(&["investigate", "diagnose"])
+                        || (has(&["production", "staging"]) && has(&["causing"]))
+                }
+                "documents.find" | READ_FAILED_CHECKS => has(&["find", "search", "show", "list"]),
+                _ => false,
+            }
+    })
+}
+
 #[derive(Clone, Copy, Default)]
 pub enum Routing {
     #[default]
@@ -333,20 +392,15 @@ fn documents(
         .or_else(|| suffix(text, " sent by"))
         .or_else(|| suffix(text, " by "));
     let sender = sender_query
-        .map(|name| {
-            sources.read::<Vec<Person>>(&Query::People {
-                name: name.to_owned(),
-                team: None,
-            })
-        })
+        .map(|name| sources.directory.people(name, None))
         .transpose()?
         .and_then(|people| (people.len() == 1).then(|| people[0].clone()));
-    let mut documents: Vec<Document> = if sender_query.is_some() && sender.is_none() {
+    let mut documents = if sender_query.is_some() && sender.is_none() {
         Vec::new()
     } else {
-        sources.read(&Query::Documents {
-            sender: sender.as_ref().map(|person| person.id.clone()),
-        })?
+        sources
+            .documents
+            .documents(sender.as_ref().map(|person| person.id.as_str()))?
     };
     documents.sort_by(|left, right| {
         right
@@ -427,7 +481,7 @@ fn telemetry(
             sources: Vec::new(),
         });
     };
-    let team: Scope = sources.read(&Query::Scope)?;
+    let team = sources.telemetry.scope()?;
     let matching: Vec<_> = team
         .services
         .iter()
@@ -454,20 +508,15 @@ pub fn read_signals(sources: &Sources, scope: &Investigation) -> Result<Vec<Sign
         .services
         .iter()
         .map(|service| {
-            let signal: Signal = sources.read(&Query::Signal {
-                service: service.clone(),
-                environment: scope.environment.clone(),
-            })?;
-            if signal.service != *service || signal.environment != scope.environment {
-                return Err("Source does not match the investigation scope".into());
-            }
-            Ok(signal)
+            sources
+                .telemetry
+                .signal(&scope.team, service, &scope.environment)
         })
         .collect()
 }
 
 pub fn authorize_scope(sources: &Sources, scope: &Investigation) -> Result<bool> {
-    let current: Scope = sources.read(&Query::Scope)?;
+    let current = sources.telemetry.scope()?;
     Ok(current.team == scope.team
         && !scope.services.is_empty()
         && scope
@@ -576,7 +625,7 @@ fn latency(
     else {
         return Err("Unsupported latency event".into());
     };
-    let team: Scope = sources.read(&Query::Scope)?;
+    let team = sources.telemetry.scope()?;
     let scope = Investigation {
         team: team.team,
         services: vec![service.clone()],

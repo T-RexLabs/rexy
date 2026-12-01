@@ -2,7 +2,7 @@ use crate::{
     calendar_intent::{holiday, tokens, weekday, Period, TimeHint, Timing},
     capabilities::{Card, Draft},
     decision::Decider,
-    sources::{Availability, CalendarKind, CalendarSources, Person, Query, Slot, Sources},
+    sources::{Availability, CalendarKind, CalendarSources, Person, Slot, Sources},
     Result,
 };
 use chrono::{Datelike as _, Days, Local, NaiveDate};
@@ -12,7 +12,7 @@ pub const MAX_DAYS: usize = 14;
 pub const WEEKS_AHEAD: u64 = 8;
 const WEEK: u64 = 7;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CalendarContext {
     pub today: String,
@@ -28,6 +28,7 @@ struct WeekView {
     days: Vec<DateOptions>,
     requested_day: Option<String>,
     requested_days: Vec<String>,
+    book_each_date: bool,
     earliest_week: String,
     latest_week: String,
 }
@@ -52,6 +53,19 @@ pub struct Meeting {
     proposed_slots: Vec<Slot>,
 }
 
+fn connected_attendees(text: &str, sources: &Sources) -> Result<(Option<String>, Vec<Person>)> {
+    let Some((name, team)) = attendee_search(text) else {
+        return Ok((None, Vec::new()));
+    };
+    let label = team
+        .as_ref()
+        .map_or_else(|| name.clone(), |team| format!("{name} from {team}"));
+    Ok((
+        Some(label),
+        sources.directory.people(&name, team.as_deref())?,
+    ))
+}
+
 pub fn meeting(
     draft: &Draft,
     _: &str,
@@ -70,15 +84,7 @@ pub fn meeting(
         timing.refine(provider, &draft.text, today, &time_zone, &history);
     }
     let personal_only = !tokens(&draft.text).any(|word| word.eq_ignore_ascii_case("with"));
-    let (name, people): (_, Vec<Person>) = if let Some((name, team)) = attendee_search(&draft.text)
-    {
-        let label = team
-            .as_ref()
-            .map_or_else(|| name.clone(), |team| format!("{name} from {team}"));
-        (Some(label), sources.read(&Query::People { name, team })?)
-    } else {
-        (None, Vec::new())
-    };
+    let (name, people) = connected_attendees(&draft.text, sources)?;
     let attendee = people
         .iter()
         .find(|person| draft.attendee.as_deref() == Some(&person.id))
@@ -143,6 +149,7 @@ pub fn meeting(
         days,
         requested_day: requested.first().map(ToString::to_string),
         requested_days: requested.iter().map(ToString::to_string).collect(),
+        book_each_date: requested.len() > 1 && !timing.dates.alternatives,
         earliest_week: earliest.to_string(),
         latest_week: latest.to_string(),
     };
