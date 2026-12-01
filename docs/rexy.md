@@ -136,7 +136,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | F2 | Open command requests and their results. |
 | F3 | Open proposed edits and review their diffs. |
 | Ctrl+C | Request a pause at the next safe boundary. A model call already in progress can return before the pause takes effect. |
-| Ctrl+R | Resume a paused or stopped session. |
+| Ctrl+R | Resume a paused or stopped session. If the connection closed, restart the local server or reconnect to the attached server. |
 | Ctrl+Q | Quit. |
 
 The server keeps a separate database for each canonical workspace path. The default state directory is `$XDG_STATE_HOME/rexy` when that variable names an absolute path on Unix. Otherwise, it is `~/Library/Application Support/Rexy` on macOS, `~/.local/state/rexy` on Linux, and `%LOCALAPPDATA%\Rexy` on Windows. Use `--state-dir PATH` to select a different location.
@@ -156,6 +156,8 @@ Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter 
 Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider. Select a prompt or reply and press Enter to jump to it.
 
 When a reply is in progress, Enter queues the next prompt. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+_ restores any draft you had there before.
+
+If the server stops while the TUI is open, Ctrl+R brings back the session and any open queue edit. Rexy checks the current prompt revision before you can save the edit. For an attached session, start the server at the same endpoint before pressing Ctrl+R.
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 

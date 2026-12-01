@@ -34,7 +34,10 @@ pub(crate) struct Connection {
 }
 
 enum Owner {
-    Child(Child),
+    Child {
+        process: Child,
+        command: Command,
+    },
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Socket {
         stream: UnixStream,
@@ -63,6 +66,15 @@ impl Connection {
     }
 
     pub(crate) fn start(mut command: Command) -> io::Result<Self> {
+        let (process, requests, notices) = Self::spawn(&mut command)?;
+        Ok(Self {
+            owner: Some(Owner::Child { process, command }),
+            requests: Some(requests),
+            notices,
+        })
+    }
+
+    fn spawn(command: &mut Command) -> io::Result<(Child, SyncSender<Call>, Receiver<Notice>)> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -76,11 +88,7 @@ impl Connection {
             })?;
         let result = Self::pipes(&mut child);
         match result {
-            Ok((requests, notices)) => Ok(Self {
-                owner: Some(Owner::Child(child)),
-                requests: Some(requests),
-                notices,
-            }),
+            Ok((requests, notices)) => Ok((child, requests, notices)),
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -153,8 +161,25 @@ impl Connection {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn reconnect(&mut self) -> io::Result<()> {
+        if let Some(Owner::Child { process, command }) = &mut self.owner {
+            self.requests.take();
+            if process.try_wait()?.is_none() {
+                return Err(io::Error::other(
+                    "The previous server is still stopping. Press Ctrl+R to try again.",
+                ));
+            }
+            let (child, requests, notices) = Self::spawn(command)?;
+            *process = child;
+            self.requests = Some(requests);
+            self.notices = notices;
+            return Ok(());
+        }
+        self.reconnect_attached()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn reconnect_attached(&mut self) -> io::Result<()> {
         #[cfg(unix)]
         let Some(Owner::Socket { path, .. }) = &self.owner
         else {
@@ -172,7 +197,7 @@ impl Connection {
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    pub(crate) fn reconnect(&mut self) -> io::Result<()> {
+    fn reconnect_attached(&mut self) -> io::Result<()> {
         Self::attach(Path::new("")).map(|connection| *self = connection)
     }
 
@@ -245,7 +270,9 @@ impl Connection {
     pub(crate) fn close(&mut self) {
         self.requests.take();
         match self.owner.take() {
-            Some(Owner::Child(mut child)) => {
+            Some(Owner::Child {
+                process: mut child, ..
+            }) => {
                 // Give the stdio server time to record a safe pause on EOF.
                 let deadline = Instant::now() + Duration::from_millis(250);
                 while Instant::now() < deadline {

@@ -1780,7 +1780,13 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     let [hints, message] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let improvement_shortcuts;
-    let shortcuts = if app.edits.visible {
+    let shortcuts = if app.phase == Phase::Disconnected {
+        if app.mode == ConnectionMode::Attached {
+            "Ctrl+R Reconnect  Ctrl+Q Quit"
+        } else {
+            "Ctrl+R Restart server  Ctrl+Q Quit"
+        }
+    } else if app.edits.visible {
         app.edits.shortcuts()
     } else if app.commands.visible {
         command_shortcuts(app, area.width)
@@ -1816,12 +1822,6 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             "Alt+↑/↓ Turns  PgUp/PgDn Scroll  Esc Latest"
         } else {
             "PgUp/PgDn Scroll  Esc Latest"
-        }
-    } else if app.phase == Phase::Disconnected {
-        if app.mode == ConnectionMode::Attached {
-            "Ctrl+R Reconnect  Ctrl+Q Quit"
-        } else {
-            "Ctrl+Q Quit"
         }
     } else if app.commands.pending() != 0 && app.edits.pending() {
         "F2 Review command  F3 Review edit"

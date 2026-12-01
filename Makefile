@@ -1,4 +1,4 @@
-.PHONY: help build install uninstall tui tui-smoke platform-dev doctor check macos-sandbox macos-dev-sandbox windows-sandbox
+.PHONY: help build install uninstall tui tui-smoke tui-recovery platform-dev doctor check macos-sandbox macos-dev-sandbox windows-sandbox
 
 export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
 target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
@@ -15,6 +15,7 @@ help:
 		'  make uninstall Remove Rexy and its server from the install directory.' \
 		'  make tui     Open Rexy or set up a provider.' \
 		'  make tui-smoke  Try Rexy in a temporary offline workspace.' \
+		'  make tui-recovery  Check draft and queue recovery in tmux.' \
 		'  make platform-dev  Build and run the local platform.' \
 		'  make doctor  Check the local harness database.' \
 		'  make macos-sandbox  Build the native macOS command runner.' \
@@ -53,6 +54,9 @@ tui-smoke: build
 	printf '%s\n' 'Try hello or :read sample.txt. Press Ctrl+Q to quit.'; \
 	TMPDIR="$$fixture" "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" --offline --offline-delay-ms 1200 \
 		--workspace "$$fixture/project" --state-dir "$$fixture/state" --session smoke
+
+tui-recovery: build
+	python3 scripts/check-tui-recovery.py "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" "$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)"
 
 export PLATFORM_OFFLINE ?= 0
 export REMOTE_DRAFTS ?= 0

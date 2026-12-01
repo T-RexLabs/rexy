@@ -62,6 +62,7 @@ pub(crate) struct App {
     pub(crate) search: Option<Search>,
     pub(crate) context: Option<Context>,
     pub(crate) queue: Option<Queue>,
+    interrupted_queue: Option<(String, Queue)>,
     pub(crate) title: Option<String>,
     pub(crate) fallback_title: Option<String>,
     pub(crate) conversation: Option<rexy_protocol::Conversation>,
@@ -261,6 +262,7 @@ impl App {
             search: None,
             context: None,
             queue: None,
+            interrupted_queue: None,
             command_draft: None,
             return_palette: None,
             return_result: None,
@@ -335,7 +337,9 @@ impl App {
         self.models = None;
         self.search = None;
         self.context = None;
-        self.queue = None;
+        if let (Some(session), Some(queue)) = (&self.session, self.queue.take()) {
+            self.interrupted_queue = Some((session.clone(), queue));
+        }
         self.references = None;
         self.reference_target = None;
     }
@@ -450,12 +454,15 @@ impl App {
                     Call::SessionRename { .. } | Call::SessionTag { .. } => {
                         self.unanswered.remove(&Unanswered::SessionEdit);
                     }
-                    Call::SessionQueue { session } | Call::QueueRevise { session, .. }
-                        if self.session.as_ref() == Some(&session) =>
+                    Call::SessionQueue { ref session } | Call::QueueRevise { ref session, .. }
+                        if self.session.as_ref() == Some(session) =>
                     {
                         if let Some(queue) = &mut self.queue {
                             queue.waiting = false;
-                            queue.stale = error.code == -32004 && queue.editor.is_some();
+                            if queue.editor.is_some() {
+                                queue.stale |= error.code == -32004
+                                    || matches!(call, Call::SessionQueue { .. });
+                            }
                             queue.failure = Some(error.message);
                             return Ok(());
                         }
@@ -991,6 +998,12 @@ impl App {
     fn open_reply(&mut self, session: String, connection: &Connection) -> io::Result<()> {
         self.park_draft();
         self.recover_draft(&session);
+        self.requested_session = None;
+        self.queue = self
+            .interrupted_queue
+            .take()
+            .filter(|(owner, _)| owner == &session)
+            .map(|(_, queue)| queue);
         self.return_palette = None;
         self.session = Some(session);
         self.refresh_slash();
@@ -1011,7 +1024,6 @@ impl App {
         self.jump = None;
         self.search = None;
         self.context = None;
-        self.queue = None;
         self.transcript.clear();
         self.tasks.clear();
         self.references = None;
@@ -1028,6 +1040,14 @@ impl App {
         self.replaying = true;
         self.unanswered.remove(&Unanswered::Open);
         self.phase = Phase::Ready;
+        if let (Some(queue), Some(session)) = (&mut self.queue, &self.session) {
+            queue.waiting = true;
+            queue.failure = None;
+            queue.status = None;
+            connection.send(Call::SessionQueue {
+                session: session.clone(),
+            })?;
+        }
         self.refresh(connection)
     }
 
@@ -1219,7 +1239,7 @@ impl App {
             return Ok(());
         }
         self.info = Some(info);
-        if let Some(session) = self.requested_session.take() {
+        if let Some(session) = self.requested_session.clone() {
             self.open(session, connection)
         } else {
             connection.send(Call::List)
@@ -1952,8 +1972,13 @@ impl App {
         };
         if self.session.as_ref() == Some(&session) {
             if let Some(queue) = &mut self.queue {
-                queue.load(serde_json::from_value(result)?);
-                queue.status = status;
+                let rows = serde_json::from_value(result)?;
+                if let Some(status) = status {
+                    queue.load(rows);
+                    queue.status = Some(status);
+                } else {
+                    queue.refresh(rows);
+                }
             }
             self.refresh(connection)?;
         }
@@ -3142,6 +3167,46 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_keeps_the_session_and_draft_if_the_first_open_is_interrupted() -> io::Result<()> {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("original".into());
+        app.composer = Composer::from_draft("my draft".into(), 2);
+
+        for _ in 0..2 {
+            app.disconnected();
+            app.reconnect(&connection)?;
+            assert!(matches!(calls.try_recv(), Ok(Call::Initialize { .. })));
+
+            let info = ServerInfo {
+                provider: None,
+                account: None,
+                version: VERSION,
+                workspace: "workspace".into(),
+                model: "Offline".into(),
+                commands_unavailable: None,
+                sandbox: rexy_protocol::SandboxInfo {
+                    backend: "fixture".into(),
+                    output_publication: false,
+                    external_inputs: false,
+                    https_grants: false,
+                    unavailable: None,
+                },
+            };
+            app.accept_server(info, &connection)?;
+            assert!(matches!(
+                calls.try_recv(),
+                Ok(Call::Open { session }) if session == "original"
+            ));
+        }
+
+        app.open_reply("original".into(), &connection)?;
+        assert_eq!(app.composer.text, "my draft");
+        assert_eq!(app.composer.cursor, 2);
+        Ok(())
+    }
 
     #[test]
     fn applied_patch_colors_changed_rows_across_the_diff_area() -> io::Result<()> {

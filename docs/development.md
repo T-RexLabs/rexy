@@ -21,6 +21,8 @@ Run `cargo test --workspace` while editing for quick feedback. Run the complete 
 
 If you use mise to activate your development tools, run `mise exec -- make check build doctor` from the workspace root. Rustup selects the Rust version in `rust-toolchain.toml`.
 
+On macOS or Linux with a ready native sandbox, Python 3, and tmux, run `mise exec -- make tui-recovery`. The test uses an offline session in a temporary workspace. It restarts the server while a queue edit is open and checks the composer cursor, the queued follow-up, and the saved command output.
+
 CI also runs `bash scripts/check-bend.sh` with Bend 2.0.40. The script checks the assertion, goal-completion, and workspace file proofs. It then builds the checkers and compares the goal-completion model with the Rust and SQLite results. Run it locally with `BEND_BIN` set to the path of the pinned Bend executable. Use `bash scripts/setup-bend.sh PATH` to install the checksum-verified version into a new directory on macOS or Linux.
 
 - [Cargo workspace lint inheritance](https://doc.rust-lang.org/cargo/reference/workspaces.html#the-lints-table)

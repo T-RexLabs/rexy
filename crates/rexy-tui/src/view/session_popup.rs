@@ -440,12 +440,7 @@ fn queue_feedback(frame: &mut Frame, mut body: Rect, queue: &Queue) -> (Rect, bo
     let feedback = if let Some(error) = &queue.failure {
         Some((error.as_str(), Style::new().fg(Color::LightRed)))
     } else if queue.waiting {
-        let text = if queue.editor.is_some() {
-            "Saving…"
-        } else {
-            "Updating queue…"
-        };
-        Some((text, muted()))
+        Some(("Updating queue…", muted()))
     } else {
         queue
             .status

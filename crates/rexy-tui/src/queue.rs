@@ -38,6 +38,35 @@ impl Queue {
         self.stale = false;
     }
 
+    pub(crate) fn refresh(&mut self, rows: Vec<QueuedPrompt>) {
+        let Some(editor) = self.editor.take() else {
+            self.load(rows);
+            self.status = None;
+            return;
+        };
+        let was_stale = self.stale;
+        let (same_revision, same_text) = self
+            .selected()
+            .and_then(|previous| {
+                let row = rows.iter().find(|row| row.ordinal == previous.ordinal)?;
+                Some((row.revision == previous.revision, row.text == editor.text))
+            })
+            .unwrap_or_default();
+        self.load(rows);
+        self.status = None;
+
+        if !was_stale && !same_revision && same_text {
+            self.status = Some("Prompt updated");
+            return;
+        }
+        self.editor = Some(editor);
+        self.stale = was_stale || !same_revision;
+        if self.stale {
+            self.failure =
+                Some("The queued prompt changed or was delivered. Your edit is still here.".into());
+        }
+    }
+
     pub(crate) fn insert(&mut self, text: &str) {
         if self.waiting {
             return;
@@ -134,5 +163,71 @@ impl Queue {
             _ => {}
         }
         Action::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(ordinal: i64, revision: i64, text: &str) -> QueuedPrompt {
+        QueuedPrompt {
+            ordinal,
+            revision,
+            text: text.into(),
+        }
+    }
+
+    fn editing() -> Queue {
+        Queue {
+            rows: vec![row(10, 0, "original")],
+            editor: Some(Composer::from_draft("my edit".into(), 2)),
+            ..Queue::default()
+        }
+    }
+
+    #[test]
+    fn refresh_retains_an_edit_and_cursor_on_the_same_revision() {
+        let mut queue = editing();
+        queue.refresh(vec![row(4, 0, "earlier"), row(10, 0, "original")]);
+
+        assert_eq!(queue.selected().map(|row| row.ordinal), Some(10));
+        assert_eq!(
+            queue
+                .editor
+                .as_ref()
+                .map(|editor| (editor.text.as_str(), editor.cursor)),
+            Some(("my edit", 2))
+        );
+        assert!(!queue.stale);
+    }
+
+    #[test]
+    fn refresh_recognizes_a_saved_revision_when_its_reply_was_lost() {
+        let mut queue = editing();
+        queue.refresh(vec![row(10, 1, "my edit")]);
+
+        assert!(queue.editor.is_none());
+        assert_eq!(queue.status, Some("Prompt updated"));
+    }
+
+    #[test]
+    fn refresh_cannot_apply_a_stale_edit_to_another_prompt() {
+        let mut queue = editing();
+        queue.refresh(vec![row(10, 1, "another edit")]);
+        assert!(queue.stale);
+
+        for _ in 0..2 {
+            queue.refresh(vec![row(11, 0, "next prompt")]);
+            assert!(queue.stale);
+            assert!(matches!(
+                queue.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 80),
+                Action::None
+            ));
+        }
+        assert!(matches!(
+            queue.key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE), 80),
+            Action::UseDraft
+        ));
     }
 }

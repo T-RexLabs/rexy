@@ -463,8 +463,7 @@ fn terminal_input(
 ) -> io::Result<bool> {
     match event {
         Event::Key(key)
-            if app.mode == ConnectionMode::Attached
-                && app.phase == app::Phase::Disconnected
+            if app.phase == app::Phase::Disconnected
                 && key.kind != event::KeyEventKind::Release
                 && key.code == event::KeyCode::Char('r')
                 && key.modifiers.contains(event::KeyModifiers::CONTROL) =>
