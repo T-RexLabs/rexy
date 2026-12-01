@@ -1,37 +1,47 @@
-# Rust agent harness
+# Rexy
 
-A Rust framework for running agents with durable sessions, authorized tools, and verifiable outcomes. Embed the library crates in an application to supply model policy, tools, and verification for your workload. Use the CLI to run and inspect a local worker.
+Rexy is a Rust agent harness for work you want to resume, inspect, and verify. Use it from the terminal, try it in a local browser, or embed the harness in your own Rust application.
 
-## Start locally
+<img src="crates/rexy-platform/web/rexy-chart-desk.webp" width="220" alt="Rexy, a crowned dinosaur, at a desk with a map and lantern">
 
-Install Rustup, then run:
+## Try Rexy locally
+
+Install Git, Rustup, and Make. On macOS, install the Xcode Command Line Tools. On Linux, install Clang 14 or later and run `export CC=clang` before building. Rustup selects the Rust version in the repository.
 
 ```sh
-make
-make build
-make doctor
+git clone https://github.com/T-RexLabs/rexy.git
+cd rexy
 ```
 
-On Linux, install Clang 14 or later and run `export CC=clang` before building. The checker uses the C compiler to build the bundled Bend runtime. [Bundled component notices](THIRD_PARTY_NOTICES.md)
+### Terminal
 
-The default `make` target prints help. The CLI creates its SQLite database on first use. Use `--db PATH` to select a different database. For a provider-backed session, configure the key in the worker process environment and follow the [CLI guide](docs/cli.md). Git ignores local `.env` files.
+```sh
+make tui-smoke
+```
 
-Run `make tui` to open Rexy. The first launch offers provider setup and an offline session. Run `make tui-smoke` on macOS or Linux to open a temporary offline workspace with a sample file. See the [Rexy terminal guide](docs/rexy.md) for configuration and keyboard controls.
+This opens an offline session in a temporary workspace. Type `:read sample.txt` to see Rexy read a file. Press `Ctrl+Q` to exit. To work in your own workspace or configure a model, run `make tui`. [Terminal guide](docs/rexy.md) · [Install Rexy](docs/rexy.md#install-and-uninstall)
 
-Run `make install` to put Rexy, its server, and its task checker in `~/.local/bin`, then run `rexy` from your terminal. Use `make uninstall` to remove them. [Installation options](docs/rexy.md#install-and-uninstall)
+### Browser
 
-## Run Rexy Platform
+```sh
+make platform-dev PLATFORM_OFFLINE=1
+```
 
-Use the [platform guide](crates/rexy-platform/README.md) to start the local chat and search page, try connected events, and inspect results and proof.
+Open `http://127.0.0.1:8787` and try **Find a document** or **Book a meeting**. The preview uses simulated workplace data and needs no account or API key. [Platform guide](crates/rexy-platform/README.md#start-locally)
 
-## Integrate with an application
+## What Rexy does
 
-| Surface | Responsibility |
-|---|---|
-| [`harness-store`](crates/harness-store) | Persistent sessions, request admission, scheduling, action history, and contract verification |
-| [`harness-runtime`](crates/harness-runtime) | Worker, model adapters, capability gateway, and host-registered collectors |
-| [`harness-cli`](crates/harness-cli) | Local session commands, background worker, status, event history, and readiness |
+- **Resume work from saved history.** Rexy records messages, tool calls, and results in SQLite so you can reopen a session after a restart.
+- **Control changes to your workspace.** Inspect proposed file edits and approve commands. Commands require the native sandbox for your operating system. [Workspace tools and sandbox setup](docs/rexy.md#native-sandbox)
+- **Check the result.** For work with a defined outcome, Rexy can use Bend to check what changed against approved rules. You can inspect the conditions, observations, and verdict. [Task verification](docs/rexy.md#verify-work-automatically)
+- **Train a portable profile.** Describe a task with an observable file outcome. Rexy compares guidance on fresh cases and lets you export a passing profile for another machine to test. [TUI training](docs/rexy.md#train-a-portable-profile)
 
-Use the [integration guide](docs/integration.md) for host setup and the [architecture](docs/architecture.md) for responsibility boundaries. The distribution exposes Rust APIs and a local CLI. Applications that need an HTTP service supply their own authenticated transport around the host.
+## Embed the harness
 
-Run `make check` for repository checks. The [acceptance criteria](docs/acceptance.md) describe the shared behavior these checks protect.
+Use `harness-runtime` to run a worker and `harness-store` to save sessions, goals, and results. Your application supplies the model, tools, and completion rules. Use `harness-cli` to run and inspect a local worker from scripts. [Integration guide](docs/integration.md) · [CLI reference](docs/cli.md) · [Architecture](docs/architecture.md)
+
+## Help and contributions
+
+Rexy is maintained by T-Rex Labs. For a bug report, include the command or steps you tried, the expected result, and what happened. [GitHub Issues](https://github.com/T-RexLabs/rexy/issues)
+
+Run `make check` before submitting a change. If you use mise, run `mise exec -- make check`. [Contributor instructions](AGENTS.md) · [Development checks](docs/development.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
