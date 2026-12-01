@@ -20,6 +20,50 @@ pub struct CalendarContext {
     pub week: Option<String>,
 }
 
+/// The attendee and times shown at confirmation. Source proof establishes the outcome.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BookingReceipt {
+    attendee: Option<String>,
+    times: Vec<Slot>,
+}
+
+impl BookingReceipt {
+    pub fn matches(&mut self, effect: &crate::sources::Effect) -> bool {
+        let crate::sources::Effect::BookEvent { person, slots, .. } = effect else {
+            return false;
+        };
+        let attendee_valid = match &self.attendee {
+            None => person == crate::sources::CALENDAR_OWNER,
+            Some(name) => {
+                person != crate::sources::CALENDAR_OWNER
+                    && !name.trim().is_empty()
+                    && name.len() <= 160
+                    && !name.chars().any(char::is_control)
+            }
+        };
+        self.times.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        attendee_valid
+            && self.times.len() == slots.len()
+            && self.times.iter().zip(slots).all(|(time, id)| {
+                &time.id == id && date(&time.date).is_some() && valid_receipt_time(time)
+            })
+    }
+}
+
+fn valid_receipt_time(slot: &Slot) -> bool {
+    if slot.time == "all-day" {
+        return slot.end.is_none();
+    }
+    let parse = |clock: &str| chrono::NaiveTime::parse_from_str(clock, "%H:%M").ok();
+    let Some(start) = parse(&slot.time) else {
+        return false;
+    };
+    slot.end
+        .as_deref()
+        .is_none_or(|end| parse(end).is_some_and(|end| end > start))
+}
+
 #[derive(Serialize)]
 struct WeekView {
     start: String,

@@ -43,6 +43,8 @@ pub struct Plan {
     pub prediction: Option<crate::decision::Prediction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub booking: Option<crate::calendar::BookingReceipt>,
 }
 
 impl Plan {
@@ -56,6 +58,7 @@ impl Plan {
             detail: detail.to_owned(),
             prediction: None,
             request: None,
+            booking: None,
         })
     }
 }

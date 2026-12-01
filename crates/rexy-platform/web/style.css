@@ -589,6 +589,15 @@ body:not(.work-mode, .workspace-mode, .sign-in) .welcome-illustration { width: c
 .calendar-booking-dates li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
 .calendar-booking-dates .quiet { padding: 1px 5px; margin-left: -5px; min-height: 24px; }
 .calendar-status { min-height: 1.45em; }
+.booking-outcome {
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 20px;
+}
+.booking-outcome > * { margin-top: 0; }
+.booking-outcome-summary { display: grid; gap: 7px; }
+.booking-outcome-identity { display: flex; align-items: center; gap: 9px; }
+.booking-outcome-identity h2 { font-size: 1.52rem; }
+.booking-outcome-identity .section-mark { width: 26px; height: 26px; }
+.booking-outcome .calendar-booking-dates, .activity-detail .calendar-booking-dates { font-variant-numeric: tabular-nums; }
 
 .investigation-preview { padding: 12px 16px; }
 .preview-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }

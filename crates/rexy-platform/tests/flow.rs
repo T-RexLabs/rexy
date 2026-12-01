@@ -1244,16 +1244,22 @@ fn multi_day_draft_yields_a_bookable_interval_and_blocks_overlapping_bookings() 
     assert!(slots
         .iter()
         .all(|slot| slot["time"] == "14:00" && slot["end"] == "15:15"));
+    let receipt = json!({ "attendee": "Jan Lind", "times": slots });
     let response = server.send(
         "POST",
         "/book",
         &json!({
-            "id":"timed","person":"jan-core","slots":days,"time_zone":"Europe/Stockholm",
+            "id":"timed","person":"jan-core","slots":days,"time_zone":"Europe/Stockholm","receipt":receipt,
         }),
         202,
     )?;
     let proof = server.wait(job(&response)?, "completed")?;
     assert_eq!(proof["proofs"][0]["effect"]["slots"], json!(days));
+    drop(server);
+    let server = fixture.start()?;
+    let saved = server.get(&format!("/activity/{}", job(&response)?))?;
+    assert_eq!(saved["plan"]["booking"], receipt);
+    assert_eq!(saved["proofs"], proof["proofs"]);
 
     let day = slots[0]["date"].as_str().ok_or("No date")?;
     let overlap = server.send("POST","/book",&json!({

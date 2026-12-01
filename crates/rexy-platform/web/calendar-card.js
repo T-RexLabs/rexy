@@ -4,7 +4,7 @@ export function newCalendar(attendee) {
   return {
     attendee, week: undefined, date: undefined, requested: [], multiple: false, edited: false,
     browsing: false, details: false, allDay: false, loading: false, error: false,
-    timed: new Map(), fullDays: new Map(), saving: false,
+    timed: new Map(), fullDays: new Map(),
   };
 }
 
@@ -18,7 +18,7 @@ function shiftDate(date, offset) {
   return day.toISOString().slice(0, 10);
 }
 
-function weekStart(date) {
+export function weekStart(date) {
   const day = new Date(date + 'T00:00:00Z').getUTCDay();
   return shiftDate(date, -((day + 6) % 7));
 }
@@ -97,6 +97,19 @@ function timeLabel(slot) {
   return slot.end ? slot.time + '–' + slot.end : slot.time;
 }
 
+export function bookingSummary({ attendee, times }, zone) {
+  const summary = element('div', undefined, 'calendar-booking-summary');
+  const name = attendee || 'My calendar';
+  summary.append(element('p', zone ? name + ' · ' + zone.replaceAll('_', ' ') : name, 'meta'));
+  const dates = element('ul', undefined, 'calendar-booking-dates');
+  for (const slot of times.slice().sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time))) {
+    const day = dateLabel(slot.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    dates.append(element('li', day + ' · ' + timeLabel(slot)));
+  }
+  summary.append(dates);
+  return summary;
+}
+
 function control(label, key, action, style) {
   const item = button(label, action, style);
   item.dataset.focus = key;
@@ -126,7 +139,7 @@ function renderAttendees(panel, meeting, calendar, actions) {
   for (const person of meeting.people) {
     const active = calendar.attendee || meeting.attendee?.id;
     const item = toggle(person.name + ' · ' + person.team, person.id, active === person.id, () => {
-      if (!actions.editable() || calendar.loading || calendar.saving || person.id === meeting.attendee?.id && !calendar.error) return;
+      if (!actions.editable() || calendar.loading || person.id === meeting.attendee?.id && !calendar.error) return;
       calendar.attendee = person.id;
       if (calendar.timed.size || calendar.fullDays.size) calendar.edited = true;
       const [selected] = choicesForMode(calendar).keys();
@@ -141,7 +154,7 @@ function renderAttendees(panel, meeting, calendar, actions) {
 }
 
 function changeDate(calendar, meeting, date, actions) {
-  if (!actions.editable() || calendar.loading || calendar.saving) return;
+  if (!actions.editable() || calendar.loading) return;
   calendar.edited = true;
   calendar.date = date;
   if (weekStart(date) === meeting.week.start) {
@@ -166,7 +179,7 @@ function renderWeek(panel, meeting, calendar, actions) {
     [1, 'Next week', 'chevron-right', week.latest_week],
   ]) {
     const move = control('', name, () => {
-      if (!actions.editable() || calendar.loading || calendar.saving) return;
+      if (!actions.editable() || calendar.loading) return;
       calendar.edited = true;
       calendar.week = shiftDate(week.start, direction * 7);
       actions.refresh();
@@ -222,7 +235,7 @@ function renderTimes(panel, title, times, meeting, calendar, actions, showDate) 
   } else {
     for (const slot of times) {
       const item = toggle('', 'time-' + slot.id, chosen.get(slot.date)?.slot.id === slot.id, () => {
-        if (!actions.editable() || calendar.loading || calendar.error || calendar.saving) return;
+        if (!actions.editable() || calendar.loading || calendar.error) return;
         selectTime(calendar, meeting, slot);
         actions.render();
       }, showDate ? 'calendar-suggestion' : 'slot');
@@ -275,10 +288,10 @@ function renderBooking(panel, meeting, calendar, actions) {
   summary.append(dates.childElementCount ? dates : element('p', 'Choose a time to book.', 'meta'));
   const label = calendar.multiple ? 'Book all ' + calendar.requested.length + ' dates'
     : meeting.personal_only ? 'Book on my calendar' : 'Book meeting';
-  const book = control(calendar.saving ? 'Booking…' : label, 'book', () => {
-    if (actions.editable() && !calendar.saving && slots.length) actions.book(meeting, slots);
+  const book = control(label, 'book', () => {
+    if (actions.editable() && slots.length) actions.book(meeting, slots);
   }, 'primary');
-  book.disabled = slots.length === 0 || calendar.saving;
+  book.disabled = slots.length === 0;
   footer.append(summary, book);
   panel.append(footer);
 }
@@ -334,7 +347,7 @@ export function renderMeeting(panel, meeting, calendar, actions) {
   }
   if (calendar.details) {
     const allDay = toggle('All day', 'calendar-all-day', calendar.allDay, () => {
-      if (!actions.editable() || calendar.saving) return;
+      if (!actions.editable()) return;
       calendar.allDay = !calendar.allDay;
       calendar.edited = true;
       actions.render();

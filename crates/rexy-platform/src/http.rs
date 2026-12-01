@@ -616,6 +616,7 @@ struct Booking {
     slots: Option<Vec<String>>,
     time_zone: Option<String>,
     kind: Option<crate::sources::CalendarKind>,
+    receipt: Option<crate::calendar::BookingReceipt>,
 }
 
 impl Booking {
@@ -656,10 +657,17 @@ impl Booking {
 async fn book(
     State(app): State<Shared>,
     headers: HeaderMap,
-    Json(input): Json<Booking>,
+    Json(mut input): Json<Booking>,
 ) -> Api<(StatusCode, Json<Job>)> {
     local_write(&headers)?;
+    let mut receipt = input.receipt.take();
     let (id, effect) = input.effect()?;
+    if receipt
+        .as_mut()
+        .is_some_and(|receipt| !receipt.matches(&effect))
+    {
+        return Err(INVALID);
+    }
     let db = app.db()?;
     let mut plan = Plan::new(
         "confirmed",
@@ -668,6 +676,7 @@ async fn book(
     )?;
     let capability = effect.capability();
     plan.effects.push(effect);
+    plan.booking = receipt;
     let job = data::enqueue(
         &db,
         &format!("booking-{id}"),

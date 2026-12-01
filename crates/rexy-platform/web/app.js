@@ -1,4 +1,4 @@
-import { dateLabel, newCalendar, renderMeeting, updateCalendar } from './calendar-card.js';
+import { bookingSummary, dateLabel, newCalendar, renderMeeting, updateCalendar, weekStart } from './calendar-card.js';
 import { createSourceExplorer, sourceRecords } from './source-explorer.js';
 import { workflowBuilder } from './workflow-builder.js';
 import { button, element, icon, sectionMark, statusBadge } from './ui.js';
@@ -12,6 +12,7 @@ const inputGroup = document.querySelector('#input-group');
 const workHistory = document.querySelector('#work-history');
 const workPanel = document.querySelector('#work-panel');
 const workAnnouncement = document.querySelector('#work-announcement');
+const bookingAnnouncement = document.querySelector('#booking-announcement');
 const exploreSources = createSourceExplorer(document.querySelector('#source-explorer'));
 const welcome = document.querySelector('#welcome');
 const home = document.querySelector('#close-work');
@@ -43,6 +44,7 @@ let startingBrief = false;
 let jobs = [];
 let jobsReady = false;
 let currentJob;
+let booking;
 let dismissed;
 let work;
 const workDrafts = new Map();
@@ -104,7 +106,7 @@ async function api(path, { method = 'GET', body, signal } = {}) {
   }
   if (response.status === 204) return null;
   const value = await response.json();
-  if (!response.ok) throw new Error(value.error || 'The request could not be completed.');
+  if (!response.ok) throw Object.assign(new Error(value.error || 'The request could not be completed.'), { status: response.status });
   return value;
 }
 
@@ -257,6 +259,12 @@ function report(message = '') {
 
 function updatePrompt() {
   report();
+  const hadBooking = activeBooking();
+  if (hadBooking) {
+    dismissBooking();
+    clearDraftState();
+    renderCard();
+  }
   if (work) {
     if (work.card && prompt.value !== presentedText) {
       clearDraftState();
@@ -285,7 +293,7 @@ function updatePrompt() {
 
 function sizePrompt() {
   const value = prompt.value.trim();
-  send.disabled = submitting || !value || Boolean(work && (!canFollowUp(work) || value === work.original || work.sending));
+  send.disabled = Boolean(activeBooking()) || submitting || !value || Boolean(work && (!canFollowUp(work) || value === work.original || work.sending));
   prompt.style.height = 'auto';
   prompt.style.height = prompt.scrollHeight + 'px';
 }
@@ -332,7 +340,8 @@ function observe(kind, capability = card?.capability) {
 }
 
 function renderCard() {
-  if (work && !work.card) {
+  const outcome = activeBooking();
+  if (work && !work.card && !outcome) {
     context.hidden = true;
     return;
   }
@@ -340,11 +349,13 @@ function renderCard() {
   const previousFocus = context.contains(focus) || jobPreview.contains(focus) ? focus.dataset.focus : undefined;
   context.replaceChildren();
   jobPreview.replaceChildren();
-  context.hidden = !card?.card;
+  context.hidden = !outcome && !card?.card;
   const viewed = jobs.find(job => job.key === currentJob);
-  jobPreview.hidden = Boolean(work) || !currentJob || Boolean(viewed && scoped(viewed) && card?.card?.type === 'investigation');
-  examples.hidden = Boolean(work || card?.card || currentJob);
-  if (card?.card) {
+  jobPreview.hidden = Boolean(outcome || work) || !currentJob || Boolean(viewed && scoped(viewed) && card?.card?.type === 'investigation');
+  examples.hidden = Boolean(outcome || work || card?.card || currentJob);
+  if (outcome) {
+    renderBookingOutcome(outcome);
+  } else if (card?.card) {
     const type = card.card.type;
     const panel = element('article', undefined, type === lastType ? 'context-card' : 'context-card enter');
     lastType = type;
@@ -389,8 +400,10 @@ function renderCard() {
     } else jobPreview.append(element('p', 'Rexy is starting…', 'status'));
   }
   if (previousFocus) {
-    [...context.querySelectorAll('[data-focus]'), ...jobPreview.querySelectorAll('[data-focus]')]
-      .find(node => node.dataset.focus === previousFocus)?.focus({ preventScroll: true });
+    const replacement = [...context.querySelectorAll('[data-focus]'), ...jobPreview.querySelectorAll('[data-focus]')]
+      .find(node => node.dataset.focus === previousFocus);
+    (replacement || (outcome && context.querySelector('[data-focus="booking-status"]')))
+      ?.focus({ preventScroll: true });
   }
 }
 
@@ -418,21 +431,133 @@ function refreshAvailability() {
 }
 
 async function bookMeeting(meeting, slots) {
-  const draft = calendar;
-  draft.saving = true;
+  clearTimeout(timer);
+  request?.abort();
+  revision++;
+  currentJob = undefined;
+  const operation = {
+    key: 'booking-' + intent, owner: work, draft: calendar, text: prompt.value,
+    receipt: { attendee: meeting.attendee?.name || null, times: slots },
+    zone: meeting.week.time_zone,
+  };
+  booking = operation;
+  sizePrompt();
   renderCard();
-  const accepted = await perform('/book', {
-    id: intent, person: meeting.attendee?.id, slots: slots.map(slot => slot.id),
-    time_zone: meeting.week.time_zone, kind: meeting.kind,
-  });
-  if (calendar !== draft) return;
-  if (accepted) {
-    resetComposer();
-  } else {
-    draft.saving = false;
-    renderCard();
-    context.querySelector('[data-focus="book"]')?.focus();
+  try {
+    const job = await api('/book', {
+      method: 'POST',
+      body: {
+        id: intent, person: meeting.attendee?.id, slots: slots.map(slot => slot.id),
+        time_zone: operation.zone, kind: meeting.kind, receipt: operation.receipt,
+      },
+    });
+    remember(job, { preferObserved: true });
+  } catch (error) {
+    if (booking === operation && !operation.job) {
+      operation.issue = [400, 403, 422].includes(error.status) ? 'failed' : 'unknown';
+      renderCard();
+    }
   }
+}
+
+function activeBooking() {
+  return booking?.owner === work ? booking : undefined;
+}
+
+function dismissBooking() {
+  booking = undefined;
+  bookingAnnouncement.textContent = '';
+}
+
+function observeBooking(job) {
+  if (!job || booking?.key !== job.key) return;
+  const previous = booking.job;
+  if (previous && (previous.updated > job.updated || previous.status === 'completed')) return;
+  booking.job = job;
+  booking.issue = undefined;
+  if (job.status !== 'completed') return;
+  if (activeBooking() && calendar === booking.draft && prompt.value === booking.text) {
+    clearDraftState();
+    prompt.value = '';
+    sizePrompt();
+  }
+}
+
+async function checkBooking(operation) {
+  operation.checking = true;
+  renderCard();
+  try {
+    const path = '/activity/' + operation.key;
+    let job = await api(path);
+    if (canCheckBooking(job)) {
+      job = await api(path + '/retry', { method: 'POST' });
+    }
+    remember(job);
+  } catch {
+    operation.issue = 'unknown';
+  } finally {
+    operation.checking = false;
+    if (activeBooking() === operation) renderCard();
+  }
+}
+
+function canCheckBooking(job) {
+  return job?.status === 'needs_review' && job.detail.includes('could not confirm the outcome');
+}
+
+function chooseAnotherTime(operation) {
+  dismissBooking();
+  intent = newIntent();
+  const first = operation.receipt.times[0];
+  calendar.date = first.date;
+  calendar.week = weekStart(first.date);
+  calendar.browsing = true;
+  calendar.edited = true;
+  sizePrompt();
+  refreshAvailability();
+  context.querySelector('[data-focus="calendar-browse"]')?.focus({ preventScroll: true });
+}
+
+function renderBookingOutcome(operation) {
+  const panel = element('article', undefined, 'context-card booking-outcome');
+  const { job, issue } = operation;
+  const booked = job?.status === 'completed';
+  const failed = issue === 'failed' || job?.status === 'failed';
+  const uncertain = issue === 'unknown' || job?.status === 'needs_review';
+  const pending = operation.checking || !(booked || failed || uncertain);
+  const title = booked ? 'Meeting booked' : pending ? (operation.checking ? 'Checking booking…' : 'Booking meeting…')
+    : failed ? 'Could not book the selected time' : 'Booking not yet confirmed';
+  const identity = element('div', undefined, 'booking-outcome-identity');
+  const heading = element('h2', title);
+  heading.tabIndex = -1;
+  heading.dataset.focus = 'booking-status';
+  identity.append(pending ? progressCompass(true) : sectionMark(booked ? 'check' : 'calendar'), heading);
+  const summary = element('div', undefined, 'booking-outcome-summary');
+  summary.append(identity, bookingSummary(job?.plan?.booking || operation.receipt, operation.zone));
+  if (uncertain && !pending) summary.append(element('p', 'Check the booking before choosing another time.', 'meta'));
+  panel.append(summary);
+  const actions = element('div', undefined, 'row-actions');
+  function add(label, focus, action, style) {
+    const control = button(label, action, style);
+    control.dataset.focus = focus;
+    actions.append(control);
+  }
+  if (booked) {
+    add('View booking', 'view-booking', () => showWorkspace('activity', operation.key), 'secondary');
+    add('Dismiss', 'dismiss-booking', () => {
+      dismissBooking();
+      sizePrompt();
+      renderCard();
+      prompt.focus({ preventScroll: true });
+    }, 'quiet');
+  } else if (failed && !pending) {
+    add('Choose another time', 'choose-booking-time', () => chooseAnotherTime(operation), 'secondary');
+  } else if (uncertain && !pending && (issue === 'unknown' || canCheckBooking(job))) {
+    add('Check booking status', 'check-booking', () => checkBooking(operation), 'secondary');
+  }
+  if (actions.childElementCount) panel.append(actions);
+  context.append(panel);
+  if (!workspaceView && bookingAnnouncement.textContent !== title) bookingAnnouncement.textContent = title;
 }
 
 function safeSourceLink(reference) {
@@ -673,8 +798,10 @@ async function perform(path, body, options = {}) {
   }
 }
 
-function remember(job) {
+function remember(job, { preferObserved = false } = {}) {
+  if (preferObserved) job = jobs.find(item => item.key === job.key) || job;
   jobs = [job, ...jobs.filter(item => item.key !== job.key)];
+  observeBooking(job);
   renderCard();
   updateActivity();
 }
@@ -736,7 +863,8 @@ function openWork(job, { preserve = false, submitted = false } = {}) {
     return;
   }
   const prior = inputGroup.getBoundingClientRect();
-  const homeDraft = work?.homeDraft ?? prompt.value;
+  const homeDraft = work?.homeDraft ?? (activeBooking() ? '' : prompt.value);
+  if (activeBooking()) dismissBooking();
   if (work?.card) clearDraftState();
   if (work) saveWorkDraft();
   clearTimeout(timer);
@@ -783,6 +911,7 @@ function closeWork() {
   const prior = inputGroup.getBoundingClientRect();
   const { homeDraft } = work;
   const hadCard = work.card;
+  if (activeBooking()) dismissBooking();
   if (hadCard) clearDraftState();
   saveWorkDraft();
   work = undefined;
@@ -1375,6 +1504,29 @@ function activityTitle(job) {
 }
 
 function activityDetails(item, job) {
+  if (['calendar.book', 'calendar.book_event'].includes(job.capability)) {
+    const zone = job.plan?.effects.find(effect => effect.type === 'book_event')?.time_zone;
+    if (job.plan?.booking) item.append(bookingSummary(job.plan.booking, zone));
+    else if (job.status === 'completed') item.append(element('p', 'Meeting booked.'));
+    if (job.status === 'failed') item.append(element('p', 'Could not book the selected time.', 'meta'));
+    if (busyStates.includes(job.status)) item.append(progressIndicator('Checking the booking'));
+    if (canCheckBooking(job)) {
+      item.append(element('p', 'The calendar has yet to confirm this booking.', 'meta'));
+      const check = button('Check booking status', async () => {
+        check.disabled = true;
+        try {
+          remember(await api('/activity/' + job.key + '/retry', { method: 'POST' }));
+        } catch (error) {
+          reportWorkspace(error.message);
+        } finally {
+          check.disabled = false;
+        }
+      });
+      check.dataset.focus = job.key + '-retry';
+      item.append(check);
+    }
+    return;
+  }
   if (job.capability === 'chat.respond' && busyStates.includes(job.status)) {
     item.append(progressIndicator(job.status === 'running' ? 'Writing the answer' : statusLabel(job.status)));
   }
@@ -1975,6 +2127,7 @@ function refreshHistory() {
 function updateJobs(current) {
   jobs = current;
   jobsReady = true;
+  if (booking) observeBooking(jobs.find(job => job.key === booking.key));
   const selected = work && jobs.find(job => job.key === work.key);
   if (selected && (selected.status !== work.job.status || selected.updated !== work.job.updated)) loadWork(work);
   renderCard();
