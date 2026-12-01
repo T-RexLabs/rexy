@@ -96,9 +96,8 @@ fn request(
     let mut reader = BufReader::new((&mut *stream).take(8192));
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let url = match target(origin, &line) {
-        Some(url) => url,
-        None => return respond(stream, 400, b"Expected GET with an absolute path."),
+    let Some(url) = target(origin, &line) else {
+        return respond(stream, 400, b"Expected GET with an absolute path.");
     };
     // Consume this bounded header block. Nothing from it reaches the upstream.
     loop {
@@ -116,9 +115,9 @@ fn request(
     if stopping.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let response = match agent.get(url.as_str()).call() {
-        Ok(response) | Err(ureq::Error::Status(_, response)) => response,
-        Err(_) => return respond(stream, 502, b"HTTPS request failed."),
+    let (Ok(response) | Err(ureq::Error::Status(_, response))) = agent.get(url.as_str()).call()
+    else {
+        return respond(stream, 502, b"HTTPS request failed.");
     };
     let status = response.status();
     if !(200..300).contains(&status) {

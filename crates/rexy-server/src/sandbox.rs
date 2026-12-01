@@ -139,6 +139,10 @@ pub(crate) const DEVELOPMENT_TIMEOUT_MS: u32 = 600_000;
 pub(crate) const VERIFICATION_POLICY_PREFIX: &str = "Apple Virtualization Rust verification v1 · ";
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(
+    target_os = "linux",
+    expect(clippy::unnecessary_wraps, reason = "macOS policy lookup can fail")
+)]
 pub(crate) fn verification_policy() -> io::Result<String> {
     #[cfg(target_os = "macos")]
     if let Some(policy) = macos::verification_policy()? {
@@ -158,6 +162,10 @@ pub(crate) fn verification_development_enabled() -> bool {
     false
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(clippy::unnecessary_wraps, reason = "macOS policy lookup can fail")
+)]
 pub(crate) fn automatic_policy() -> io::Result<String> {
     #[cfg(target_os = "macos")]
     if let Some(policy) = macos::development_policy()? {

@@ -14,7 +14,7 @@ use std::{
 pub(crate) enum Transport {
     Stdio,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Socket(unix::Socket),
+    Socket(Box<unix::Socket>),
     #[cfg(windows)]
     Pipe(Box<rexy_protocol::windows_local::Listener>),
 }
@@ -23,7 +23,7 @@ impl Transport {
     pub(crate) fn prepare(path: Option<&Path>) -> io::Result<Self> {
         if let Some(path) = path {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            return Ok(Self::Socket(unix::Socket::bind(path)?));
+            return Ok(Self::Socket(Box::new(unix::Socket::bind(path)?)));
             #[cfg(windows)]
             return Ok(Self::Pipe(Box::new(
                 rexy_protocol::windows_local::Listener::bind(path)?,

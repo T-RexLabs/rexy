@@ -1914,6 +1914,13 @@ impl TaskCase {
         }
     }
 
+    #[cfg_attr(
+        target_os = "linux",
+        expect(
+            clippy::unused_self,
+            reason = "Only macOS has the bundled Rust fixture"
+        )
+    )]
     fn rust(self) -> bool {
         #[cfg(target_os = "macos")]
         return self == Self::BundledRust;

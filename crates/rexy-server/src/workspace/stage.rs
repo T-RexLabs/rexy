@@ -14,8 +14,14 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 384 * 1024 * 1024;
 
 pub(crate) struct Snapshot {
-    // The private root stays alive until execution and result collection finish.
-    _root: TempDir,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Owns the staged files until result collection ends"
+        )
+    )]
+    root: TempDir,
     path: PathBuf,
     stamp: String,
     #[cfg(target_os = "macos")]
@@ -29,7 +35,7 @@ impl Snapshot {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn relay_socket(&self) -> std::path::PathBuf {
-        self._root.path().join("https.sock")
+        self.root.path().join("https.sock")
     }
 
     pub(crate) fn external_input(&self) -> std::path::PathBuf {
@@ -89,7 +95,7 @@ impl Workspace {
         staging.directory(&self.root, ".", &path)?;
         let stamp = staging.stamp();
         Ok(Snapshot {
-            _root: root,
+            root,
             path,
             stamp,
             #[cfg(target_os = "macos")]
