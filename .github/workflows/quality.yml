@@ -46,6 +46,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          lean_archive="$RUNNER_TEMP/lean-4.34.0-linux.tar.zst"
+          lean_dir="$RUNNER_TEMP/rexy-lean"
+          curl --proto '=https' --fail --silent --show-error --location --retry 2 \
+            https://github.com/leanprover/lean4/releases/download/v4.34.0/lean-4.34.0-linux.tar.zst \
+            --output "$lean_archive"
+          printf '%s  %s\n' caaa98356098c85dc0fcbbd28e1ec66f39eb6551829972b752ff20e1286b646b \
+            "$lean_archive" | sha256sum --check
+          mkdir -p "$lean_dir"
+          tar --extract --zstd --file "$lean_archive" --directory "$lean_dir" --strip-components=1
+          rm -- "$lean_archive"
+          export PATH="$lean_dir/bin:$PATH"
+          lean --version
+
           bash scripts/setup-bend.sh "$RUNNER_TEMP/rexy-bend"
           BEND_BIN="$RUNNER_TEMP/rexy-bend/bin/bend" bash scripts/check-bend.sh 2>&1 | tee build/verification/bend.log
 
