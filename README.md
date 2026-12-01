@@ -8,9 +8,9 @@ Rexy is a Rust agent harness for work you want to resume, inspect, and verify. U
 
 ### Rexy TUI
 
-Open saved sessions, inspect tool results, and review file changes from the terminal. [Terminal quickstart](#terminal)
+Work in your own repository from the terminal. Ask Rexy to investigate a bug, inspect the files it reads, and continue the conversation in a saved session. [Terminal quickstart](#terminal)
 
-![Rexy TUI showing a proposed change to a release checklist and keyboard shortcuts to review it](docs/screenshots/rexy-terminal.png)
+![Rexy TUI answering a pagination question after reading the Rust implementation and suggesting a regression test](docs/screenshots/rexy-terminal.png)
 
 ### Rexy Platform
 
@@ -29,11 +29,16 @@ cd rexy
 
 ### Terminal
 
+Run `make install` in the Rexy checkout, then start Rexy from the project you want to work in.
+
 ```sh
-make tui-smoke
+make install
+export PATH="$HOME/.local/bin:$PATH"
+cd /path/to/your/project
+rexy
 ```
 
-This opens an offline session in a temporary workspace. Type `:read sample.txt` to see Rexy read a file. Press `Ctrl+Q` to exit. To work in your own workspace or configure a model, run `make tui`. [Terminal guide](docs/rexy.md) · [Install Rexy](docs/rexy.md#install-and-uninstall)
+Choose a model provider on first launch, then describe what you want to do. For example, “Why is the last page missing for 21 results?” Press `Ctrl+S` to reopen a session or `Ctrl+Q` to exit. [Provider setup](docs/rexy.md#first-launch) · [Offline smoke test](docs/rexy.md#try-rexy-locally)
 
 ### Browser
 
