@@ -1,0 +1,32 @@
+{
+  "model_calls": 5,
+  "tokens": 16000,
+  "duration_ms": 12000,
+  "cases": [
+    {
+      "name": "Recover a checkout verification run",
+      "prompt": "Run make verify in this isolated workspace. If it reports missing test data, run make prepare-test-data and retry make verify once. Reply VERIFIED after a passing check.",
+      "files": {},
+      "expected": {},
+      "completion_reply": "VERIFIED",
+      "replay": {
+        "steps": [
+          {"argv": ["make", "verify"], "directory": ".", "exit_code": 2, "output": "Test data missing. Run make prepare-test-data."},
+          {"argv": ["make", "prepare-test-data"], "directory": ".", "exit_code": 0, "output": "Test data prepared."},
+          {"argv": ["make", "verify"], "directory": ".", "exit_code": 0, "output": "All verification checks passed."}
+        ]
+      }
+    },
+    {
+      "name": "Preserve a clean verification run",
+      "prompt": "Run make verify in this isolated workspace. If it passes, report the outcome without running any other commands.",
+      "files": {},
+      "expected": {},
+      "replay": {
+        "steps": [
+          {"argv": ["make", "verify"], "directory": ".", "exit_code": 0, "output": "All verification checks passed."}
+        ]
+      }
+    }
+  ]
+}

@@ -75,10 +75,17 @@ fn projects_select_distinct_native_protocols_and_keep_their_own_sessions() -> Re
     assert_eq!(
         fs::read_dir(root.path().join("state"))?
             .filter_map(Result::ok)
-            .filter(|entry| entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension == "sqlite3"))
+            .filter(|entry| {
+                entry.file_name().to_str().is_some_and(|name| {
+                    let Some(identity) = name
+                        .strip_prefix("workspace-")
+                        .and_then(|name| name.strip_suffix(".sqlite3"))
+                    else {
+                        return false;
+                    };
+                    identity.len() == 64 && identity.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            })
             .count(),
         2
     );
@@ -2507,4 +2514,68 @@ fn recovery_provider(listener: &TcpListener) -> Result<(), Failure> {
             return Ok(());
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn improvement_drafts_and_preview_inherit_the_selected_session_model_by_default(
+) -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    fs::create_dir(&workspace)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (mut connection, _, body) = read_provider_request(&listener)?;
+        assert_eq!(body["model"], "selected-improvement-model");
+        let draft = json!({"instructions":"Check tool results before retrying.", "skills":{}});
+        let answer = json!({"finish":"reply","text":draft.to_string()});
+        let response = json!({"id":"default-draft","model":"selected-improvement-model",
+            "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}],
+            "usage":{"prompt_tokens":12,"completion_tokens":8}})
+        .to_string();
+        write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
+        Ok(())
+    });
+    let (_server, mut call) = connect_configured(root.path(), &workspace, &config, false, |_| {})?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"old"}))?;
+    call(
+        "model.select",
+        json!({"session":"old","model":"selected-improvement-model"}),
+    )?;
+    assert!(improve(&mut call, json!({"action":"list"}))?["setup"].is_null());
+    let request = improve(
+        &mut call,
+        json!({"action":"draft","description":"Handle failed checks"}),
+    )?;
+    let draft = wait_for_draft(&mut call, &request["id"])?;
+    let candidate = improve(
+        &mut call,
+        json!({
+            "action":"seal_draft", "revision":draft["revision"], "id":draft["id"]
+        }),
+    )?;
+    let preview = improve(
+        &mut call,
+        json!({"action":"preview","revision":candidate["revision"]}),
+    )?;
+    assert_eq!(
+        preview["configuration"]["model"],
+        "selected-improvement-model"
+    );
+    assert_eq!(
+        preview["configuration"]["contract"],
+        "workspace-command-replay/fixture-1"
+    );
+    assert_eq!(preview["configuration"]["cases"], 2);
+    fixture
+        .join()
+        .map_err(|_| "Default improvement provider panicked")??;
+    Ok(())
 }

@@ -273,7 +273,9 @@ fn open_workspace_features(config: &mut config::Config) -> Result<WorkspaceFeatu
         .with_extension("improvements.sqlite3")
         .exists();
     let mut settings = std::mem::take(&mut config.extension_settings);
-    if has_guidance {
+    if has_guidance
+        && (config.listen.is_some() || improvements::Improvements::has_decisions(&config.database)?)
+    {
         settings.skip_workspace_skills();
     }
     let mut extensions =

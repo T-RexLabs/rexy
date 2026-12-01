@@ -33,7 +33,7 @@ use std::{
 pub(super) struct Driver {
     pub(super) profile: ModelProfile,
     pub(super) model: String,
-    pub(super) registry: PathBuf,
+    pub(super) registry: Option<PathBuf>,
     pub(super) contract: String,
     pub(super) required_replays: Vec<i64>,
 }
@@ -97,7 +97,7 @@ impl Driver {
             bundle,
             limits,
             provider,
-            (&self.registry, &self.contract),
+            (self.registry.as_deref(), &self.contract),
             stop,
         )
     }
@@ -108,7 +108,7 @@ fn run_case(
     bundle: &Bundle,
     limits: Limits,
     provider: Box<dyn Provider + Send>,
-    verification: (&std::path::Path, &str),
+    verification: (Option<&std::path::Path>, &str),
     stop: &AtomicBool,
 ) -> Result<Execution, Failure> {
     let started = Instant::now();
@@ -287,7 +287,7 @@ fn admit_fixture(store: &mut Store, case: &Case) -> Result<(), Failure> {
 
 fn grade(
     case: &Case,
-    verification: (&std::path::Path, &str),
+    verification: (Option<&std::path::Path>, &str),
     workspace: Arc<Workspace>,
     database: &std::path::Path,
     replay_progress: &super::replay::Progress,
@@ -308,7 +308,12 @@ fn grade(
         return Ok(verdict);
     }
     let (registry, contract) = verification;
-    let mut checks = crate::goals::FixtureChecks::open(registry, database, workspace, contract)?;
+    let mut checks = crate::goals::FixtureChecks::open(
+        registry.ok_or("The file trial has no approved checker")?,
+        database,
+        workspace,
+        contract,
+    )?;
     for (path, expected) in &case.expected {
         if stop.load(Ordering::Relaxed) || started.elapsed() >= remaining {
             return Err("Trial stopped before grading completed".into());
@@ -437,7 +442,6 @@ impl TurnTool for Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[derive(Default)]
     struct Recovery {
@@ -548,7 +552,7 @@ mod tests {
                 &bundle,
                 limits,
                 Box::<Recovery>::default(),
-                (Path::new("."), ""),
+                (None, ""),
                 &stop,
             )
         };

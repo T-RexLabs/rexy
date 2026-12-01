@@ -28,6 +28,7 @@ use std::{
     fmt::Write as _,
     io,
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 pub(crate) enum Input {
@@ -88,6 +89,8 @@ pub(crate) struct App {
     pub(crate) edits: Edits,
     pub(crate) activity: Activity,
     pub(crate) improvement_suggestion: Option<i64>,
+    improvement_poll: Option<(String, i64)>,
+    next_improvement_poll: Instant,
     requested_session: Option<String>,
     cursor: i64,
     pub(crate) replaying: bool,
@@ -280,6 +283,8 @@ impl App {
             reference_target: None,
             activity: Activity::new(ui.tools, ui.activity_notices),
             improvement_suggestion: None,
+            improvement_poll: None,
+            next_improvement_poll: Instant::now(),
             ui,
             show_workspace: false,
             commands: CommandPanel::default(),
@@ -302,6 +307,7 @@ impl App {
             self.requested_session = Some(session);
         }
         self.unanswered.clear();
+        self.improvement_poll = None;
         self.error = None;
         self.replaying = false;
         self.phase = Phase::Connecting;
@@ -348,8 +354,40 @@ impl App {
                 })?;
                 self.unanswered.insert(Unanswered::History);
             }
+            if self.phase != Phase::Disconnected
+                && self.improvement_poll.is_none()
+                && Instant::now() >= self.next_improvement_poll
+            {
+                if let Some(id) = self.watched_draft() {
+                    connection.send(Call::Improvement {
+                        session: session.clone(),
+                        request: ImprovementCall::DraftStatus { id },
+                    })?;
+                    self.improvement_poll = Some((session.clone(), id));
+                    self.next_improvement_poll = Instant::now() + Duration::from_secs(1);
+                }
+            }
         }
         Ok(())
+    }
+
+    fn watched_draft(&self) -> Option<i64> {
+        self.result.as_ref()?.improvement_actions.watched_draft
+    }
+
+    fn take_improvement_poll(&mut self, session: &str, request: &ImprovementCall) -> Option<i64> {
+        let ImprovementCall::DraftStatus { id } = request else {
+            return None;
+        };
+        if self
+            .improvement_poll
+            .as_ref()
+            .is_some_and(|(owner, draft)| owner == session && draft == id)
+        {
+            self.improvement_poll = None;
+            return Some(*id);
+        }
+        None
     }
 
     pub(crate) fn notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
@@ -361,13 +399,16 @@ impl App {
     fn handle_notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
         match notice {
             Notice::Reply(Call::Improvement { session, request }, result) => {
-                if self.session.as_ref() == Some(&session) {
+                let poll = self.take_improvement_poll(&session, &request);
+                if self.session.as_ref() == Some(&session)
+                    && poll.is_none_or(|id| self.watched_draft() == Some(id))
+                {
                     self.improvement_reply(&request, &result, connection)?;
                 }
                 Ok(())
             }
-            Notice::Rejected(Call::Improvement { .. }, error) if error.code == -32601 => {
-                self.error = Some("This Rexy server does not support improvements.".into());
+            Notice::Rejected(Call::Improvement { session, request }, error) => {
+                self.improvement_rejected(&session, &request, error);
                 Ok(())
             }
             Notice::Reply(Call::Goal { session, request }, result) => {
@@ -662,6 +703,10 @@ impl App {
             self.error = Some("Open Rexy locally to manage improvements.".into());
             return Ok(false);
         }
+        if matches!(&request, ImprovementCall::DraftStatus { id } if self.improvement_poll.as_ref().is_some_and(|(owner, draft)| owner == &session && draft == id))
+        {
+            return Ok(true);
+        }
         connection.send(Call::Improvement { session, request })?;
         Ok(true)
     }
@@ -700,13 +745,42 @@ impl App {
                 improvement_actions: crate::improvements::Actions::for_reply(request, value),
             });
         } else {
-            self.show_result("Improvements", crate::improvements::result(value)?);
+            if let Some(text) = crate::improvements::draft_result(request, value) {
+                self.show_result("Improvement draft", text);
+            } else {
+                self.show_result("Improvements", crate::improvements::result(value)?);
+            }
             if let Some(result) = &mut self.result {
                 result.improvement_actions =
                     crate::improvements::Actions::for_reply(request, value);
             }
         }
         Ok(())
+    }
+
+    fn improvement_rejected(
+        &mut self,
+        session: &str,
+        request: &ImprovementCall,
+        error: rexy_protocol::RemoteError,
+    ) {
+        let poll = self.take_improvement_poll(session, request);
+        if self.session.as_deref() != Some(session)
+            || poll.is_some_and(|id| self.watched_draft() != Some(id))
+        {
+            return;
+        }
+        if poll.is_some() {
+            if let Some(result) = &mut self.result {
+                result.improvement_actions.watched_draft = None;
+                result.text = "Could not refresh the draft. Press R to try again.".into();
+            }
+        }
+        self.error = Some(if error.code == -32601 {
+            "This Rexy server does not support improvements.".into()
+        } else {
+            error.message
+        });
     }
 
     fn send_reply(&mut self, reply: &Value, connection: &Connection) -> io::Result<()> {

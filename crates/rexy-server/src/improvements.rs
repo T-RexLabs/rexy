@@ -77,9 +77,9 @@ struct Settings {
 }
 
 struct Management {
-    fixtures: PathBuf,
-    registry: PathBuf,
-    evaluation: Option<Evaluation>,
+    fixtures: Result<Option<PathBuf>, String>,
+    registry: Result<Option<PathBuf>, String>,
+    evaluation: Result<Option<Evaluation>, String>,
 }
 
 struct Evaluation {
@@ -130,9 +130,8 @@ impl Suite {
         }
     }
 
-    fn read(path: &Path) -> Result<(Self, String), Failure> {
-        let bytes = bounded_read(path, MAX_SUITE_BYTES)?;
-        let suite: Self = serde_json::from_slice(&bytes)?;
+    fn read(bytes: &[u8]) -> Result<(Self, String), Failure> {
+        let suite: Self = serde_json::from_slice(bytes)?;
         if suite.cases.is_empty()
             || suite.cases.len() > 16
             || !(1..=8).contains(&suite.model_calls)
@@ -164,7 +163,7 @@ impl Suite {
                 return Err("Invalid fixture path, name, prompt or text".into());
             }
         }
-        Ok((suite, digest(&bytes)))
+        Ok((suite, digest(bytes)))
     }
 }
 
@@ -192,6 +191,16 @@ impl Plan {
 }
 
 impl Improvements {
+    pub(crate) fn has_decisions(database: &Path) -> Result<bool, Failure> {
+        let path = database.with_extension("improvements.sqlite3");
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(epoch(&connection)? != 0)
+    }
+
     pub(crate) fn start(
         workspace: &Path,
         database: &Path,
@@ -249,21 +258,26 @@ impl Improvements {
                  WHERE d.suggestion IS NOT NULL;",
             )?;
         }
-        if active(&tx).optional()?.is_none() {
+        let existing = active(&tx).optional()?;
+        if existing.is_none() || local_management && epoch(&tx)? == 0 {
             let initial = Guidance {
                 instructions: settings.conversation.instructions().to_owned(),
                 skills: registry.workspace_skill_sources(),
             };
             let first = store_bundle(&tx, &initial)?;
             tx.execute(
-                "INSERT INTO active_revision VALUES (1, ?1, NULL, ?1)",
+                "INSERT INTO active_revision VALUES (1, ?1, NULL, ?1)
+                 ON CONFLICT(slot) DO UPDATE SET current=excluded.current, original=excluded.original
+                 WHERE active_revision.current<>excluded.current",
                 [&first],
             )?;
-            for session in existing_sessions()? {
-                tx.execute(
-                    "INSERT INTO session_revisions SELECT ?1, original FROM active_revision WHERE slot=1
-                     ON CONFLICT(session) DO NOTHING", [&session],
-                )?;
+            if existing.is_none() {
+                for session in existing_sessions()? {
+                    tx.execute(
+                        "INSERT INTO session_revisions SELECT ?1, original FROM active_revision WHERE slot=1
+                         ON CONFLICT(session) DO NOTHING", [&session],
+                    )?;
+                }
             }
         }
         tx.execute("UPDATE trials SET status='interrupted', failure='Server restarted' WHERE status='running'", [])?;
@@ -537,9 +551,8 @@ impl Improvements {
         }
         let (suite, digest) = self.settings.read_suite()?;
         let required_replays = replay::required(&self.connection, candidate, &suite)?;
-        let settings = self.settings.management()?;
-        let contract = crate::goals::contract_digest(&settings.registry)?;
-        let (profile, model) = settings.evaluation.as_ref().map_or_else(
+        let (registry, contract) = self.settings.verifier(&suite)?;
+        let (profile, model) = self.settings.evaluation()?.map_or_else(
             || (&self.settings.conversation, model),
             |evaluation| (&evaluation.profile, evaluation.profile.default_model()),
         );
@@ -561,7 +574,7 @@ impl Improvements {
         let driver = trial::Driver {
             profile: profile.clone(),
             model: model.to_owned(),
-            registry: settings.registry.clone(),
+            registry,
             contract,
             required_replays,
         };
@@ -652,7 +665,7 @@ impl Improvements {
 
     fn promote(&mut self, trial: i64, revision: &str) -> Result<Value, Failure> {
         let (fixtures, suite) = self.settings.read_suite()?;
-        let contract = crate::goals::contract_digest(&self.settings.management()?.registry)?;
+        let (_, contract) = self.settings.verifier(&fixtures)?;
         let configuration = self.settings.configuration_digest()?;
         let tx = self
             .connection
@@ -749,16 +762,13 @@ impl Management {
         if !local {
             return Err("Open Rexy locally to manage improvements".into());
         }
-        if !cfg!(any(target_os = "macos", target_os = "linux")) {
-            return Err("Workspace improvement trials require a supported file checker".into());
-        }
-        let fixtures = trusted_path("REXY_IMPROVEMENT_SUITE", workspace)?
-            .ok_or("Set REXY_IMPROVEMENT_SUITE to draft and evaluate guidance changes")?;
-        let registry = trusted_path("REXY_GOAL_REGISTRY", workspace)?
-            .ok_or("Install the workspace file contract before enabling improvements")?;
-        let evaluation = trusted_path("REXY_EVALUATION_CONFIG", workspace)?
-            .map(Evaluation::open)
-            .transpose()?;
+        let fixtures =
+            trusted_path("REXY_IMPROVEMENT_SUITE", workspace).map_err(|error| error.to_string());
+        let registry =
+            trusted_path("REXY_GOAL_REGISTRY", workspace).map_err(|error| error.to_string());
+        let evaluation = trusted_path("REXY_EVALUATION_CONFIG", workspace)
+            .and_then(|path| path.map(Evaluation::open).transpose())
+            .map_err(|error| error.to_string());
         Ok(Self {
             fixtures,
             registry,
@@ -775,15 +785,53 @@ impl Settings {
     }
 
     fn read_suite(&self) -> Result<(Suite, String), Failure> {
-        let fixtures = &self.management()?.fixtures;
-        if fixtures.canonicalize()?.starts_with(&self.workspace) {
+        let path = self.management()?.fixtures.as_ref().map_err(Clone::clone)?;
+        let Some(path) = path else {
+            return Suite::read(include_bytes!("improvements/default-suite.json"));
+        };
+        if path.canonicalize()?.starts_with(&self.workspace) {
             return Err("Keep evaluation fixtures outside the workspace".into());
         }
-        Suite::read(fixtures)
+        Suite::read(&bounded_read(path, MAX_SUITE_BYTES)?)
+    }
+
+    fn verifier(&self, suite: &Suite) -> Result<(Option<PathBuf>, String), Failure> {
+        let management = self.management()?;
+        let file_checks = suite.cases.iter().any(|case| !case.expected.is_empty());
+        if file_checks
+            || management
+                .fixtures
+                .as_ref()
+                .map_err(Clone::clone)?
+                .is_some()
+        {
+            if let Some(registry) = management.registry.as_ref().map_err(Clone::clone)? {
+                if registry.canonicalize()?.starts_with(&self.workspace) {
+                    return Err("Keep the goal registry outside the workspace".into());
+                }
+                return Ok((
+                    Some(registry.clone()),
+                    crate::goals::contract_digest(registry)?,
+                ));
+            }
+        }
+        if file_checks {
+            return Err("Configure the workspace file contract to evaluate file fixtures".into());
+        }
+        Ok((None, "workspace-command-replay/fixture-1".into()))
+    }
+
+    fn evaluation(&self) -> Result<Option<&Evaluation>, Failure> {
+        Ok(self
+            .management()?
+            .evaluation
+            .as_ref()
+            .map_err(Clone::clone)?
+            .as_ref())
     }
 
     fn configuration_digest(&self) -> Result<String, Failure> {
-        if let Some(evaluation) = &self.management()?.evaluation {
+        if let Some(evaluation) = self.evaluation()? {
             if evaluation.path.canonicalize()?.starts_with(&self.workspace)
                 || evaluation.digest != digest(&bounded_read(&evaluation.path, MAX_GUIDANCE_BYTES)?)
             {

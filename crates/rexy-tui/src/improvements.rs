@@ -174,6 +174,42 @@ pub(crate) fn result(value: &Value) -> io::Result<String> {
     Ok(serde_json::to_string_pretty(value)?)
 }
 
+pub(crate) fn draft_result(request: &ImprovementCall, value: &Value) -> Option<String> {
+    if !matches!(
+        request,
+        ImprovementCall::Draft { .. } | ImprovementCall::DraftStatus { .. }
+    ) {
+        return None;
+    }
+    let id = value["id"].as_i64()?;
+    let (label, detail) = match value["status"].as_str()? {
+        "running" => (
+            "Drafting",
+            "Rexy is preparing the proposed guidance. This view updates automatically.",
+        ),
+        "ready" => (
+            "Ready for review",
+            "Review the proposed changes below. Press Enter to seal the draft.",
+        ),
+        "failed" => ("Draft failed", "Rexy could not prepare the draft."),
+        "interrupted" => ("Draft interrupted", "Start a new draft when you are ready."),
+        _ => return None,
+    };
+    let mut text = format!("Draft #{id} · {label}\n\n{detail}");
+    if let Some(reason) = value["reason"].as_str() {
+        let _ = write!(text, "\n\n{reason}");
+    }
+    if value["status"] == "ready" {
+        let diff = value["diff"].as_str().filter(|diff| !diff.is_empty());
+        let _ = write!(
+            text,
+            "\n\n{}",
+            diff.unwrap_or("The draft contains no changes.")
+        );
+    }
+    Some(text)
+}
+
 fn write_trial(text: &mut String, trial: &Value, full: bool) {
     let _ = writeln!(
         text,
@@ -250,7 +286,10 @@ fn write_trial(text: &mut String, trial: &Value, full: bool) {
 type Shortcut = (crossterm::event::KeyCode, &'static str, ImprovementCall);
 
 #[derive(Default)]
-pub(crate) struct Actions(Vec<Shortcut>);
+pub(crate) struct Actions {
+    shortcuts: Vec<Shortcut>,
+    pub(crate) watched_draft: Option<i64>,
+}
 
 impl Actions {
     pub(crate) fn for_reply(request: &ImprovementCall, value: &Value) -> Self {
@@ -273,7 +312,14 @@ impl Actions {
             };
             actions.push((Char('r'), "R Refresh", refresh));
         }
-        Self(actions)
+        let watched_draft = (matches!(request, Draft { .. } | DraftStatus { .. })
+            && value["status"] == "running")
+            .then(|| value["id"].as_i64())
+            .flatten();
+        Self {
+            shortcuts: actions,
+            watched_draft,
+        }
     }
 
     pub(crate) fn request(&self, code: crossterm::event::KeyCode) -> Option<ImprovementCall> {
@@ -283,14 +329,14 @@ impl Actions {
             }
             other => other,
         };
-        self.0
+        self.shortcuts
             .iter()
             .find(|(key, _, _)| *key == code)
             .map(|(_, _, action)| action.clone())
     }
 
     pub(crate) fn hints(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.iter().map(|(_, title, _)| *title)
+        self.shortcuts.iter().map(|(_, title, _)| *title)
     }
 }
 
@@ -403,6 +449,35 @@ mod tests {
     use super::*;
     use crossterm::event::KeyCode;
     use serde_json::json;
+
+    #[test]
+    fn drafting_shows_progress_then_the_review_action() {
+        let request = ImprovementCall::DraftStatus { id: 1 };
+        let initial = ImprovementCall::Draft {
+            description: "Use plain language".into(),
+        };
+        let running = json!({"id":1,"status":"running","review":"/improvements review-draft 1"});
+        let text = draft_result(&initial, &running).unwrap_or_default();
+        assert!(text.contains("Draft #1 · Drafting"));
+        assert!(!text.contains("review-draft"));
+        let actions = Actions::for_reply(&initial, &running);
+        assert_eq!(actions.watched_draft, Some(1));
+        assert!(actions.request(KeyCode::Enter).is_none());
+        let ready =
+            json!({"id":1,"status":"ready","revision":"candidate","diff":"+Use plain language"});
+        assert!(
+            draft_result(&request, &ready).is_some_and(|text| text.contains("+Use plain language"))
+        );
+        let actions = Actions::for_reply(&request, &ready);
+        assert_eq!(actions.watched_draft, None);
+        assert!(
+            matches!(actions.request(KeyCode::Enter), Some(ImprovementCall::SealDraft { id: 1, revision }) if revision == "candidate")
+        );
+        let failed = json!({"id":1,"status":"failed","reason":"Provider unavailable"});
+        assert!(draft_result(&request, &failed)
+            .is_some_and(|text| text.contains("Provider unavailable")));
+        assert_eq!(Actions::for_reply(&request, &failed).watched_draft, None);
+    }
 
     #[test]
     fn review_keys_use_the_displayed_candidate_and_current_generation() {
