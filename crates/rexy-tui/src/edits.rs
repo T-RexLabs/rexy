@@ -1,12 +1,12 @@
 use crate::{diff::Diff, theme::MarkdownColors};
 use crossterm::event::KeyCode;
-use ratatui::{
+use ratatui_core::{
     layout::Rect,
     style::{Color, Modifier, Style},
+    terminal::Frame,
     text::Line,
-    widgets::{Paragraph, Wrap},
-    Frame,
 };
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use rexy_protocol::{CommandSummary, EditState, EditSummary};
 
 #[derive(Default)]
@@ -269,9 +269,9 @@ impl Edits {
             ),
             Line::raw(path),
         ];
-        let [title, contents] = ratatui::layout::Layout::vertical([
-            ratatui::layout::Constraint::Length(2),
-            ratatui::layout::Constraint::Min(1),
+        let [title, contents] = ratatui_core::layout::Layout::vertical([
+            ratatui_core::layout::Constraint::Length(2),
+            ratatui_core::layout::Constraint::Min(1),
         ])
         .areas(body);
         frame.render_widget(Paragraph::new(header), title);

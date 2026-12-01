@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn theme_overrides_keep_defaults_and_invalid_themes_fall_back() -> io::Result<()> {
-        use ratatui::style::Color;
+        use ratatui_core::style::Color;
 
         let file = tempfile::NamedTempFile::new()?;
         std::fs::write(

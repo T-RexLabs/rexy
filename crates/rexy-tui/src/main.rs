@@ -37,13 +37,16 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use ratatui::DefaultTerminal;
+use ratatui_core::terminal::Terminal;
+use ratatui_crossterm::CrosstermBackend;
 use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{Duration, Instant},
 };
+
+type AppTerminal = Terminal<CrosstermBackend<io::Stdout>>;
 
 #[derive(Clone, Parser)]
 #[command(name = "rexy", version, about = "Work with a local coding agent")]
@@ -197,18 +200,14 @@ fn run(args: &Args) -> io::Result<()> {
         return Err(io::Error::other("Run Rexy in an interactive terminal."));
     }
     let mut screen = Screen::enter()?;
-    let mut terminal = DefaultTerminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let result = run_client(&mut terminal, &mut screen, args.clone());
     drop(terminal);
     drop(screen);
     result
 }
 
-fn run_client(
-    terminal: &mut DefaultTerminal,
-    screen: &mut Screen,
-    mut args: Args,
-) -> io::Result<()> {
+fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -> io::Result<()> {
     loop {
         let mut connection = if let Some(path) = &args.attach {
             Connection::attach(path)?
@@ -283,7 +282,7 @@ impl Screen {
         screen.and(mode)
     }
 
-    fn read(&mut self, terminal: &mut DefaultTerminal) -> io::Result<Option<Event>> {
+    fn read(&mut self, terminal: &mut AppTerminal) -> io::Result<Option<Event>> {
         debug_assert!(self.active);
         #[cfg(not(unix))]
         let _ = terminal;
@@ -308,7 +307,7 @@ impl Screen {
     }
 
     #[cfg(unix)]
-    fn suspend(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+    fn suspend(&mut self, terminal: &mut AppTerminal) -> io::Result<()> {
         use rustix::{
             process::{getpgrp, kill_process_group, Signal},
             termios::tcgetpgrp,
@@ -338,7 +337,7 @@ impl Drop for Screen {
 }
 
 fn interact(
-    terminal: &mut DefaultTerminal,
+    terminal: &mut AppTerminal,
     screen: &mut Screen,
     app: &mut App,
     connection: &mut Connection,
@@ -441,7 +440,7 @@ fn interact(
 }
 
 fn draw_frame(
-    terminal: &mut DefaultTerminal,
+    terminal: &mut AppTerminal,
     app: &mut App,
     selection: &mut selection::Selection,
 ) -> io::Result<()> {
@@ -499,7 +498,7 @@ fn terminal_input(
             app.input(Input::Paste(text), connection)
         }
         Event::Mouse(mouse) => {
-            let point = ratatui::layout::Position::new(mouse.column, mouse.row);
+            let point = ratatui_core::layout::Position::new(mouse.column, mouse.row);
             match mouse.kind {
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                     selection.clear();

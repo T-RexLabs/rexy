@@ -8,13 +8,18 @@ use crate::{
     history::{Context, Search},
     queue::Queue,
 };
-use chrono::Local;
-use ratatui::{
+use jiff::Zoned;
+use ratatui_core::{
     layout::Rect,
     style::{Color, Modifier, Style},
+    terminal::Frame,
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
-    Frame,
+};
+use ratatui_widgets::{
+    block::Block,
+    borders::Borders,
+    clear::Clear,
+    paragraph::{Paragraph, Wrap},
 };
 use rexy_protocol::ContextRecord;
 use unicode_width::UnicodeWidthStr;
@@ -221,7 +226,7 @@ fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
     }
     let (list, preview_area) = preview_layout(content, preview_rows);
     let window = list_window(messages.len(), search.position, list.height);
-    let today = Local::now().date_naive();
+    let today = Zoned::now().date();
     let lines = window
         .map(|index| {
             let message = messages[index];

@@ -1,11 +1,11 @@
 use super::{centered, muted, trim_menu_text, ACCENT, SEARCH_BG, SURFACE_TEXT};
-use ratatui::{
+use ratatui_core::{
     layout::Rect,
     style::Style,
+    terminal::Frame,
     text::{Line, Span},
-    widgets::{Block, Paragraph},
-    Frame,
 };
+use ratatui_widgets::{block::Block, paragraph::Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 

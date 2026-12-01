@@ -16,11 +16,14 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{Datelike as _, Days, NaiveDate, Weekday};
 use fake::{
     faker::name::en::Name,
     rand::{rngs::StdRng, SeedableRng},
     Fake,
+};
+use jiff::{
+    civil::{Date, Weekday},
+    ToSpan as _,
 };
 use rusqlite::{params, Connection, OptionalExtension as _, TransactionBehavior};
 use serde_json::{json, Value};
@@ -286,7 +289,7 @@ fn documents(seed: u64) -> Vec<Document> {
     .collect()
 }
 
-fn meeting_events(seed: u64, date: NaiveDate) -> Vec<CalendarEvent> {
+fn meeting_events(seed: u64, date: Date) -> Vec<CalendarEvent> {
     [
         (
             "release-review",
@@ -398,7 +401,7 @@ fn label(time: u16) -> String {
     format!("{:02}:{:02}", time / 60, time % 60)
 }
 
-fn slot_date_and_time(id: &str) -> Option<(NaiveDate, Interval)> {
+fn slot_date_and_time(id: &str) -> Option<(Date, Interval)> {
     let (day, time) = match id {
         "mon-0930" => ("2026-11-30", "0930"),
         "mon-1100" => ("2026-11-30", "1100"),
@@ -423,7 +426,7 @@ fn slot_date_and_time(id: &str) -> Option<(NaiveDate, Interval)> {
     Some((day, range))
 }
 
-fn reserved(db: &Connection) -> Result<Vec<(NaiveDate, Interval)>> {
+fn reserved(db: &Connection) -> Result<Vec<(Date, Interval)>> {
     let mut query = db.prepare("SELECT id FROM slots")?;
     let rows = query.query_map([], |row| row.get::<_, String>(0))?;
     let booked = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -438,18 +441,18 @@ fn overlaps(first: Interval, second: Interval) -> bool {
 }
 
 fn free(
-    date: NaiveDate,
+    date: Date,
     time: Interval,
     person: Option<&str>,
-    booked: &[(NaiveDate, Interval)],
+    booked: &[(Date, Interval)],
     workplace: Option<&Workplace>,
 ) -> bool {
     let day = date.weekday();
     let busy = match (day, person) {
-        (Weekday::Mon, Some("jan-core")) => Some((660, 690)),
-        (Weekday::Mon, Some("jan-design")) => Some((570, 600)),
-        (Weekday::Thu, Some("jan-design")) => Some((720, 750)),
-        (Weekday::Wed, _) => Some((750, 780)),
+        (Weekday::Monday, Some("jan-core")) => Some((660, 690)),
+        (Weekday::Monday, Some("jan-design")) => Some((570, 600)),
+        (Weekday::Thursday, Some("jan-design")) => Some((720, 750)),
+        (Weekday::Wednesday, _) => Some((750, 780)),
         _ => None,
     };
     if busy.is_some_and(|busy| overlaps(time, busy)) {
@@ -465,7 +468,7 @@ fn free(
     }) {
         return false;
     }
-    if time != ALL_DAY && matches!(day, Weekday::Sat | Weekday::Sun) {
+    if time != ALL_DAY && matches!(day, Weekday::Saturday | Weekday::Sunday) {
         return false;
     }
     !booked
@@ -476,7 +479,7 @@ fn free(
 fn week_availability(
     db: &Connection,
     person: Option<&str>,
-    start: NaiveDate,
+    start: Date,
     preferred: Option<&CalendarInterval>,
     workplace: Option<&Workplace>,
 ) -> Result<Vec<Slot>> {
@@ -486,7 +489,7 @@ fn week_availability(
         .transpose()?;
     let mut slots = Vec::new();
     for offset in 0..7 {
-        let day = start + Days::new(offset);
+        let day = start + offset.days();
         let mut day_slots = Vec::new();
         for &(code, time) in TIMES.iter().chain([&("all-day", "all-day")]) {
             let id = format!("{day}-{code}");
@@ -518,7 +521,7 @@ fn week_availability(
     Ok(slots)
 }
 
-fn interval_slot(day: NaiveDate, (from, to): Interval) -> Slot {
+fn interval_slot(day: Date, (from, to): Interval) -> Slot {
     let time = label(from);
     let end = label(to);
     let id = format!("{day}-{}-{}", time.replace(':', ""), end.replace(':', ""));
@@ -533,7 +536,7 @@ fn interval_slot(day: NaiveDate, (from, to): Interval) -> Slot {
 fn calendar_history(
     db: &Connection,
     kind: CalendarKind,
-    before: NaiveDate,
+    before: Date,
     zone: &str,
 ) -> Result<Vec<CalendarOccurrence>> {
     let mut statement = db.prepare("SELECT body FROM effects ORDER BY rowid DESC LIMIT 128")?;
@@ -563,7 +566,7 @@ fn calendar_history(
     }
     if occurrences.is_empty() && kind == CalendarKind::StandUp {
         for offset in [1, 2] {
-            let date = before - Days::new(offset);
+            let date = before - offset.days();
             occurrences.push(CalendarOccurrence {
                 date: date.to_string(),
                 start: "09:15".to_owned(),

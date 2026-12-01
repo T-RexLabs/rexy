@@ -8,7 +8,6 @@ build = "../rexy-server/build.rs"
 
 [dependencies]
 axum = { version = "=0.8.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.5.28", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 futures-util = { version = "0.3", default-features = false }
 fake = "=5.1.0"
@@ -17,6 +16,7 @@ harness-runtime = { path = "../harness-runtime" }
 harness-store = { path = "../harness-store" }
 hex = "0.4.3"
 hmac = "0.12.1"
+jiff.workspace = true
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 rusqlite.workspace = true
 serde = { version = "1", features = ["derive"] }
@@ -25,7 +25,7 @@ sha2 = "0.10.9"
 subtle = "2.6"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "=1.52.3", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
 ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 
 [build-dependencies]

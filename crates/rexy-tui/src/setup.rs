@@ -1,15 +1,16 @@
+use crate::AppTerminal;
 use crate::{
     app::clean,
     composer::{self, Composer},
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::{
+use ratatui_core::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
+    terminal::Frame,
     text::Line,
-    widgets::{Paragraph, Wrap},
-    DefaultTerminal, Frame,
 };
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use rexy_protocol::{ChatGptModel, RemoteError, SETUP_REQUIRED};
 use std::{
     io::{self, Read},
@@ -105,7 +106,7 @@ enum Action {
 }
 
 pub(crate) fn run(
-    terminal: &mut DefaultTerminal,
+    terminal: &mut AppTerminal,
     screen: &mut crate::Screen,
     server: &Path,
     workspace: &Path,

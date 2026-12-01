@@ -1,11 +1,11 @@
 use crate::{app::clean, commands::CommandPanel};
-use ratatui::{
+use ratatui_core::{
     layout::Rect,
     style::{Color, Modifier, Style},
+    terminal::Frame,
     text::Line,
-    widgets::{Paragraph, Wrap},
-    Frame,
 };
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use rexy_protocol::{CommandState, CommandSummary};
 
 pub(crate) fn draw(frame: &mut Frame, panel: &CommandPanel, area: Rect) -> Option<u16> {

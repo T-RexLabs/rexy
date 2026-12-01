@@ -4,8 +4,8 @@ use crate::{
     sources::{CalendarEvent, Document, MeetingNote, Sources},
     Result,
 };
-use chrono::{Days, Utc};
 use harness_store::{EventKind, Store};
+use jiff::{tz::TimeZone, Timestamp, ToSpan as _};
 use serde::{Deserialize, Serialize};
 
 pub const PREPARE: &str = "calendar.prepare_brief";
@@ -39,14 +39,17 @@ pub fn preview(draft: &Draft, text: &str, sources: &Sources) -> Result<Card> {
     let (today, time_zone) = if calendar::valid_zone(&time_zone) {
         (today, time_zone)
     } else {
-        (Utc::now().date_naive(), "UTC".to_owned())
+        (
+            Timestamp::now().to_zoned(TimeZone::UTC).date(),
+            "UTC".to_owned(),
+        )
     };
     let date = text
         .split_whitespace()
         .find_map(|part| calendar::date(part.trim_matches(|ch: char| !ch.is_ascii_digit())))
         .or_else(|| {
             word(text, "tomorrow")
-                .then(|| today.checked_add_days(Days::new(1)))
+                .then(|| today.checked_add(1.day()).ok())
                 .flatten()
         })
         .unwrap_or(today);

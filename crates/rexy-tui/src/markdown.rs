@@ -1,6 +1,6 @@
 use crate::{app::clean, diff::Diff, theme::MarkdownColors};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use ratatui::{
+use ratatui_core::{
     style::{Modifier, Style},
     text::{Line, Span},
 };

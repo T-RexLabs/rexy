@@ -14,7 +14,7 @@ nix = { version = "=0.29.0", default-features = false, features = ["socket", "us
 
 [target.'cfg(windows)'.dependencies]
 interprocess = { version = "=2.4.8", features = ["tokio"] }
-tokio = { version = "=1.52.3", features = ["io-util", "net", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "time"] }
 widestring = "=1.2.1"
 
 [lints]

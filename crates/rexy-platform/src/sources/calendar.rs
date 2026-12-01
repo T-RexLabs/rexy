@@ -3,11 +3,11 @@ use super::{
     Query, Slot,
 };
 use crate::Result;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use std::{collections::HashSet, sync::Arc};
 
 pub struct Availability<'a> {
-    pub week: NaiveDate,
+    pub week: Date,
     pub time_zone: &'a str,
     pub person: Option<&'a str>,
     pub interval: Option<&'a CalendarInterval>,
@@ -20,12 +20,12 @@ pub(super) trait CalendarReader: Send + Sync {
     fn history(
         &self,
         kind: CalendarKind,
-        before: NaiveDate,
+        before: Date,
         time_zone: &str,
     ) -> Result<Vec<CalendarOccurrence>>;
 
     fn invites(&self, ids: &[String]) -> Result<Vec<Invite>>;
-    fn events(&self, date: NaiveDate, time_zone: &str) -> Result<Vec<CalendarEvent>>;
+    fn events(&self, date: Date, time_zone: &str) -> Result<Vec<CalendarEvent>>;
 }
 
 #[derive(Clone)]
@@ -63,7 +63,7 @@ impl CalendarSources {
     pub fn history(
         &self,
         kind: CalendarKind,
-        before: NaiveDate,
+        before: Date,
         time_zone: &str,
     ) -> Result<Vec<CalendarOccurrence>> {
         self.primary.history(kind, before, time_zone)
@@ -73,7 +73,7 @@ impl CalendarSources {
         self.primary.invites(ids)
     }
 
-    pub fn events(&self, date: NaiveDate, time_zone: &str) -> Result<Vec<CalendarEvent>> {
+    pub fn events(&self, date: Date, time_zone: &str) -> Result<Vec<CalendarEvent>> {
         let mut events = self.primary.events(date, time_zone)?;
         for calendar in &self.other_calendars {
             events.extend(calendar.events(date, time_zone)?);
@@ -106,7 +106,7 @@ impl CalendarReader for SimulationCalendar {
     fn history(
         &self,
         kind: CalendarKind,
-        before: NaiveDate,
+        before: Date,
         time_zone: &str,
     ) -> Result<Vec<CalendarOccurrence>> {
         self.0.read(&Query::CalendarHistory {
@@ -120,7 +120,7 @@ impl CalendarReader for SimulationCalendar {
         self.0.read(&Query::Invites { ids: ids.to_vec() })
     }
 
-    fn events(&self, date: NaiveDate, time_zone: &str) -> Result<Vec<CalendarEvent>> {
+    fn events(&self, date: Date, time_zone: &str) -> Result<Vec<CalendarEvent>> {
         self.0.read(&Query::CalendarEvents {
             date: date.to_string(),
             time_zone: time_zone.to_owned(),
@@ -150,12 +150,7 @@ mod tests {
             }
         }
 
-        fn history(
-            &self,
-            _: CalendarKind,
-            _: NaiveDate,
-            _: &str,
-        ) -> Result<Vec<CalendarOccurrence>> {
+        fn history(&self, _: CalendarKind, _: Date, _: &str) -> Result<Vec<CalendarOccurrence>> {
             Ok(Vec::new())
         }
 
@@ -163,7 +158,7 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn events(&self, _: NaiveDate, _: &str) -> Result<Vec<CalendarEvent>> {
+        fn events(&self, _: Date, _: &str) -> Result<Vec<CalendarEvent>> {
             Ok(Vec::new())
         }
     }

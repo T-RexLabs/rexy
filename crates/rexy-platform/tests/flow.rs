@@ -1,5 +1,8 @@
 //! Exercise the offline platform over real loopback HTTP.
-use chrono::{Datelike as _, Days, Local, Weekday};
+use jiff::{
+    civil::{Date, Weekday},
+    ToSpan as _, Zoned,
+};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
@@ -1046,9 +1049,9 @@ fn meeting_opens_while_typing_and_only_explicit_booking_reserves_a_slot() -> Res
 fn drafts_resolve_relative_dates_and_suggest_available_lunch_times() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;
-    let today = Local::now().date_naive();
-    let offset = Weekday::Thu.days_since(today.weekday());
-    let thursday = today + Days::new(if offset == 0 { 7 } else { u64::from(offset) });
+    let today = Zoned::now().date();
+    let offset = today.weekday().until(Weekday::Thursday);
+    let thursday = today + (if offset == 0 { 7 } else { offset }).days();
     let read = |revision, text, attendee| {
         server.send(
             "POST",
@@ -1070,8 +1073,7 @@ fn drafts_resolve_relative_dates_and_suggest_available_lunch_times() -> Result {
     assert!(preview["card"]["attendee"].is_null());
 
     let preview = read(2, "book lunch with jan next week", Some("jan-design"))?;
-    let next_monday =
-        today - Days::new(u64::from(today.weekday().num_days_from_monday())) + Days::new(7);
+    let next_monday = today - today.weekday().to_monday_zero_offset().days() + 7.days();
     assert_eq!(preview["card"]["week"]["start"], next_monday.to_string());
     assert_eq!(preview["card"]["attendee"]["name"], "Jan Berg");
     assert_eq!(preview["card"]["time_hint"]["period"], "lunch");
@@ -1087,10 +1089,10 @@ fn drafts_resolve_relative_dates_and_suggest_available_lunch_times() -> Result {
 fn christmas_eve_draft_resolves_the_date_team_and_lunch_window() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;
-    let today = Local::now().date_naive();
-    let eve = chrono::NaiveDate::from_ymd_opt(today.year(), 12, 24).ok_or("Invalid date")?;
+    let today = Zoned::now().date();
+    let eve = Date::new(today.year(), 12, 24)?;
     let eve = if eve < today {
-        eve.with_year(today.year() + 1).ok_or("Invalid date")?
+        eve.with().year(today.year() + 1).build()?
     } else {
         eve
     };
@@ -1106,7 +1108,7 @@ fn christmas_eve_draft_resolves_the_date_team_and_lunch_window() -> Result {
     assert_eq!(card["people"].as_array().map(Vec::len), Some(1));
     assert_eq!(card["time_hint"]["start"], "12:00");
     assert_eq!(card["time_hint"]["end"], "13:00");
-    if eve.weekday() == Weekday::Thu {
+    if eve.weekday() == Weekday::Thursday {
         assert_eq!(card["proposed_slots"][0]["id"], format!("{eve}-1230-1330"));
     }
 
@@ -1149,9 +1151,9 @@ fn approximate_lunch_and_learn_opens_the_target_week_and_can_use_own_calendar() 
     let text = "let's book a lunch and learn event in about two weeks";
     let draft = server.draft("two-weeks", 1, text, None)?;
     let card = &draft["card"];
-    let today = Local::now().date_naive();
-    let monday = today - Days::new(u64::from(today.weekday().num_days_from_monday()));
-    assert_eq!(card["week"]["start"], (monday + Days::new(14)).to_string());
+    let today = Zoned::now().date();
+    let monday = today - today.weekday().to_monday_zero_offset().days();
+    assert_eq!(card["week"]["start"], (monday + 14.days()).to_string());
     assert_eq!(card["week"]["requested_days"], json!([]));
     assert_eq!(card["personal_only"], true);
     assert!(card["attendee"].is_null());

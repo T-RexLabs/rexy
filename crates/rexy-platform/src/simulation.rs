@@ -1,9 +1,12 @@
 use crate::sources::{CalendarEvent, Document, DocumentKind, MeetingNote, Person};
-use chrono::{Datelike as _, Days, NaiveDate};
 use fake::{
     faker::name::en::{FirstName, LastName},
     rand::{rngs::StdRng, seq::SliceRandom as _, RngExt as _, SeedableRng},
     Fake,
+};
+use jiff::{
+    civil::{date, Date},
+    ToSpan as _,
 };
 
 pub const VERSION: &str = "workplace-1";
@@ -69,7 +72,8 @@ impl Workplace {
             let key = format!("project-{seed}-{index}");
             let owner = colleague(format!("{key}-lead"), team, &mut rng);
             let attendee = colleague(format!("{key}-partner"), team, &mut rng);
-            let modified = (epoch() - Days::new(rng.random_range(1..=16))).to_string();
+            let offset = rng.random_range(1_u64..=16);
+            let modified = (epoch() - i64::try_from(offset).unwrap_or_default().days()).to_string();
             let documents = [
                 document(
                     &key,
@@ -108,7 +112,7 @@ impl Workplace {
 }
 
 impl Project {
-    pub fn event(&self, date: NaiveDate) -> Option<CalendarEvent> {
+    pub fn event(&self, date: Date) -> Option<CalendarEvent> {
         self.scheduled(date).then(|| {
             let id = format!("{}-{date}", self.key);
             CalendarEvent {
@@ -125,13 +129,14 @@ impl Project {
         })
     }
 
-    pub fn occupied(&self, date: NaiveDate, person: &str) -> Option<(&str, &str)> {
+    pub fn occupied(&self, date: Date, person: &str) -> Option<(&str, &str)> {
         (self.scheduled(date) && (self.owner.id == person || self.attendee.id == person))
             .then_some((self.start, self.end))
     }
 
-    fn scheduled(&self, date: NaiveDate) -> bool {
-        date >= epoch() && date.weekday().num_days_from_monday() == self.weekday
+    fn scheduled(&self, date: Date) -> bool {
+        date >= epoch()
+            && i64::from(date.weekday().to_monday_zero_offset()) == i64::from(self.weekday)
     }
 
     pub fn notes(&self, event: &str) -> Option<MeetingNote> {
@@ -148,8 +153,8 @@ impl Project {
     }
 }
 
-fn epoch() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 11, 30).unwrap_or(NaiveDate::MIN)
+fn epoch() -> Date {
+    date(2026, 11, 30)
 }
 
 fn colleague(id: String, team: &str, rng: &mut StdRng) -> Person {

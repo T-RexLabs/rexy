@@ -9,13 +9,18 @@ use crate::{
     theme::ActivityColors,
     ui::{ModelAlignment, Panel, Placement, Ui, UserAlignment},
 };
-use chrono::{DateTime, Local, NaiveDate};
-use ratatui::{
+use jiff::{civil::Date, tz::TimeZone, Timestamp, Zoned};
+use ratatui_core::{
     layout::{Alignment, Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
+    terminal::Frame,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
-    Frame,
+};
+use ratatui_widgets::{
+    block::Block,
+    borders::{BorderType, Borders},
+    clear::Clear,
+    paragraph::{Paragraph, Wrap},
 };
 use rexy_protocol::CommandState;
 use std::{borrow::Cow, fmt::Write as _};
@@ -75,13 +80,13 @@ impl Viewport {
     pub(crate) fn edit_at(&self, column: u16, row: u16) -> Option<i64> {
         self.edits
             .iter()
-            .find(|(area, _)| area.contains(ratatui::layout::Position::new(column, row)))
+            .find(|(area, _)| area.contains(ratatui_core::layout::Position::new(column, row)))
             .map(|(_, id)| *id)
     }
 }
 
 pub(crate) fn draw(frame: &mut Frame, app: &App) -> Viewport {
-    draw_at(frame, app, chrono::Utc::now().timestamp_millis())
+    draw_at(frame, app, Timestamp::now().as_millisecond())
 }
 
 fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
@@ -1153,7 +1158,7 @@ impl TranscriptBlock {
         area: Rect,
         ui: &Ui,
         tool_count: Option<usize>,
-        today: NaiveDate,
+        today: Date,
     ) -> Self {
         if let Some(preview) = &entry.edit {
             return Self::applied_edit(preview, area, ui);
@@ -1274,7 +1279,7 @@ fn transcript_width(kind: LineKind, area: Rect, max_width: Option<u16>) -> u16 {
 
 fn message_details(
     metadata: MessageMetadata,
-    today: NaiveDate,
+    today: Date,
     tool_count: Option<usize>,
     color: Color,
 ) -> Option<Line<'static>> {
@@ -1304,15 +1309,15 @@ fn message_details(
     (!parts.is_empty()).then(|| Line::styled(parts.join("  ·  "), Style::new().fg(color)))
 }
 
-fn message_time(metadata: MessageMetadata, today: NaiveDate) -> Option<String> {
-    let timestamp = DateTime::from_timestamp_millis(metadata.at_ms?)?;
-    let local = timestamp.with_timezone(&Local);
-    let format = if local.date_naive() == today {
+fn message_time(metadata: MessageMetadata, today: Date) -> Option<String> {
+    let timestamp = Timestamp::from_millisecond(metadata.at_ms?).ok()?;
+    let local = timestamp.to_zoned(TimeZone::system());
+    let format = if local.date() == today {
         "%H:%M"
     } else {
         "%Y-%m-%d %H:%M"
     };
-    Some(local.format(format).to_string())
+    Some(local.strftime(format).to_string())
 }
 
 fn text_rows(text: &str) -> Vec<Line<'static>> {
@@ -1348,7 +1353,7 @@ fn transcript_blocks(
         area,
         app.ui.max_width,
     ));
-    let today = Local::now().date_naive();
+    let today = Zoned::now().date();
     let mut messages: Vec<_> = app
         .transcript
         .iter()
@@ -2195,24 +2200,27 @@ fn activity_style(tone: Tone, colors: &ActivityColors) -> Style {
 mod tests {
     use super::*;
     use crate::app::Line as TranscriptLine;
-    use ratatui::{backend::TestBackend, Terminal};
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
 
     fn screen(app: &App, width: u16, height: u16) -> io::Result<String> {
-        screen_at(app, width, height, chrono::Utc::now().timestamp_millis())
+        screen_at(app, width, height, Timestamp::now().as_millisecond())
     }
 
     fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<String> {
-        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
-        terminal.draw(|frame| {
-            draw_at(frame, app, now_ms);
-        })?;
+        let mut terminal =
+            Terminal::new(TestBackend::new(width, height)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| {
+                draw_at(frame, app, now_ms);
+            })
+            .map_err(io::Error::other)?;
         let buffer = terminal.backend().buffer();
         Ok(buffer
             .content
             .chunks(usize::from(width))
             .map(|line| {
                 line.iter()
-                    .map(ratatui::buffer::Cell::symbol)
+                    .map(ratatui_core::buffer::Cell::symbol)
                     .collect::<String>()
             })
             .collect::<Vec<_>>()
@@ -2319,10 +2327,12 @@ mod tests {
             app.ui.theme.markdown,
         ));
 
-        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
-        terminal.draw(|frame| {
-            draw(frame, &app);
-        })?;
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| {
+                draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
         let buffer = terminal.backend().buffer();
         for (label, color) in [
             ("Saved heading", Color::Rgb(202, 135, 240)),
@@ -2401,17 +2411,19 @@ mod tests {
             "{compact}"
         );
 
-        let mut terminal = Terminal::new(TestBackend::new(212, 64))?;
-        terminal.draw(|frame| {
-            draw(frame, &app);
-        })?;
+        let mut terminal = Terminal::new(TestBackend::new(212, 64)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| {
+                draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
         let buffer = terminal.backend().buffer();
         let rows: Vec<_> = buffer
             .content
             .chunks(212)
             .map(|row| {
                 row.iter()
-                    .map(ratatui::buffer::Cell::symbol)
+                    .map(ratatui_core::buffer::Cell::symbol)
                     .collect::<String>()
             })
             .collect();
@@ -2455,16 +2467,19 @@ mod tests {
         ));
 
         for (width, height) in [(212, 64), (44, 14)] {
-            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).map_err(io::Error::other)?;
             let mut initial = None;
             for query in ["", "Short target 13", "Long target", "No matching text", ""] {
                 let mut search = crate::history::Search::new(14, 14);
                 search.insert(query);
                 app.search = Some(search);
-                terminal.draw(|frame| {
-                    draw(frame, &app);
-                })?;
-                let cursor = terminal.get_cursor_position()?;
+                terminal
+                    .draw(|frame| {
+                        draw(frame, &app);
+                    })
+                    .map_err(io::Error::other)?;
+                let cursor = terminal.get_cursor_position().map_err(io::Error::other)?;
                 let bounds: Vec<_> = terminal
                     .backend()
                     .buffer()
@@ -2767,7 +2782,7 @@ mod tests {
 
     #[test]
     fn clipped_message_padding_does_not_leave_an_empty_user_card() -> io::Result<()> {
-        let mut terminal = Terminal::new(TestBackend::new(40, 1))?;
+        let mut terminal = Terminal::new(TestBackend::new(40, 1)).map_err(io::Error::other)?;
         let block = TranscriptBlock::new(
             text_rows("A user message"),
             LineKind::User,
@@ -2775,7 +2790,9 @@ mod tests {
             &Ui::default(),
         );
         let skip = block.height() - 1;
-        terminal.draw(|frame| block.draw(frame, frame.area(), skip, false))?;
+        terminal
+            .draw(|frame| block.draw(frame, frame.area(), skip, false))
+            .map_err(io::Error::other)?;
         assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), " ");
         Ok(())
     }
@@ -2990,9 +3007,11 @@ mod tests {
         use crate::app::Input;
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-        let mut terminal = Terminal::new(TestBackend::new(100, 24))?;
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).map_err(io::Error::other)?;
         let mut viewport = Viewport::default();
-        terminal.draw(|frame| viewport = draw(frame, app))?;
+        terminal
+            .draw(|frame| viewport = draw(frame, app))
+            .map_err(io::Error::other)?;
         let (area, _) = *viewport
             .activity
             .last()
@@ -3003,7 +3022,9 @@ mod tests {
             connection,
         )?;
         assert!(screen(app, 100, 24)?.contains("Failed: Path unavailable"));
-        terminal.draw(|frame| app.viewport = draw(frame, app))?;
+        terminal
+            .draw(|frame| app.viewport = draw(frame, app))
+            .map_err(io::Error::other)?;
         let (expanded, _) = *app
             .viewport
             .activity
@@ -3191,8 +3212,10 @@ mod tests {
         assert!(latest.contains("Saved reply 100"), "{latest}");
         assert!(!latest.contains("Saved reply 050"), "{latest}");
 
-        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
-        terminal.draw(|frame| app.viewport = draw(frame, &app))?;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| app.viewport = draw(frame, &app))
+            .map_err(io::Error::other)?;
         app.scroll_height = app.viewport.height;
         app.scroll_through = 100;
         app.scroll = 100;
@@ -3228,16 +3251,13 @@ mod tests {
 
     #[test]
     fn markdown_and_generation_details_fit_the_conversation_column() -> io::Result<()> {
-        use chrono::TimeZone;
-
         let mut app = App::new(None, crate::ui::Ui::default());
         app.phase = Phase::Ready;
-        let stamp = Local
-            .with_ymd_and_hms(2024, 4, 5, 16, 7, 0)
-            .single()
-            .ok_or_else(|| io::Error::other("fixture time unavailable"))?;
+        let stamp = jiff::civil::datetime(2024, 4, 5, 16, 7, 0, 0)
+            .to_zoned(TimeZone::system())
+            .map_err(io::Error::other)?;
         let metadata = MessageMetadata {
-            at_ms: Some(stamp.timestamp_millis()),
+            at_ms: Some(stamp.timestamp().as_millisecond()),
             generation: Some(rexy_protocol::Generation {
                 output_tokens: 75,
                 duration_ms: Some(2500),
@@ -3283,7 +3303,7 @@ mod tests {
             .ok_or_else(|| io::Error::other("missing reply details"))?;
         assert!(rows[details - 1].trim().is_empty(), "{display}");
         assert!(rows[details - 2].contains("run();"), "{display}");
-        let today = message_details(metadata, stamp.date_naive(), None, app.ui.theme.metadata)
+        let today = message_details(metadata, stamp.date(), None, app.ui.theme.metadata)
             .ok_or_else(|| io::Error::other("missing metadata"))?;
         assert!(today.to_string().starts_with("16:07  ·"));
         Ok(())
@@ -3291,7 +3311,7 @@ mod tests {
 
     #[test]
     fn reply_token_count_stays_visible_when_speed_is_unavailable() -> io::Result<()> {
-        let today = Local::now().date_naive();
+        let today = Zoned::now().date();
         for duration_ms in [None, Some(0)] {
             let details = message_details(
                 MessageMetadata {
@@ -3600,14 +3620,16 @@ mod tests {
         }]);
         app.commands.key(KeyCode::Enter);
 
-        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
         let mut render = |app: &mut App| -> io::Result<bool> {
             let mut viewport = Viewport::default();
-            terminal.draw(|frame| viewport = draw_at(frame, app, 0))?;
+            terminal
+                .draw(|frame| viewport = draw_at(frame, app, 0))
+                .map_err(io::Error::other)?;
             app.update_viewport(viewport);
             Ok(terminal.backend().buffer().content.chunks(80).any(|row| {
                 row.iter()
-                    .map(ratatui::buffer::Cell::symbol)
+                    .map(ratatui_core::buffer::Cell::symbol)
                     .collect::<String>()
                     .contains("Snapshot SHA-256")
             }))

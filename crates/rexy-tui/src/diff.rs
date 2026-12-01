@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use ratatui::{
+use ratatui_core::{
     style::{Modifier, Style},
     text::Line,
 };

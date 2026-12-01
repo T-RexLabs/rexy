@@ -2,10 +2,10 @@
 
 use std::io::{self, Write};
 
-use ratatui::{
+use ratatui_core::{
     layout::{Position, Rect},
     style::Modifier,
-    Frame,
+    terminal::Frame,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -243,30 +243,36 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::{backend::TestBackend, Terminal};
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
 
     #[test]
     fn reverse_drag_copies_visible_rows_and_wide_glyphs() -> io::Result<()> {
-        let mut terminal = Terminal::new(TestBackend::new(6, 2))?;
+        let mut terminal = Terminal::new(TestBackend::new(6, 2)).map_err(io::Error::other)?;
         let mut selection = Selection::default();
         let render = |terminal: &mut Terminal<TestBackend>, selection: &mut Selection| {
             terminal
                 .draw(|frame| {
                     let area = frame.area();
-                    frame
-                        .buffer_mut()
-                        .set_string(0, 0, "a界", ratatui::style::Style::default());
-                    frame
-                        .buffer_mut()
-                        .set_string(0, 1, "xyz", ratatui::style::Style::default());
+                    frame.buffer_mut().set_string(
+                        0,
+                        0,
+                        "a界",
+                        ratatui_core::style::Style::default(),
+                    );
+                    frame.buffer_mut().set_string(
+                        0,
+                        1,
+                        "xyz",
+                        ratatui_core::style::Style::default(),
+                    );
                     selection.draw(frame, &[area]);
                 })
                 .map(|_| ())
         };
-        render(&mut terminal, &mut selection)?;
+        render(&mut terminal, &mut selection).map_err(io::Error::other)?;
         selection.down(Position::new(1, 1));
         assert!(!selection.up(Position::new(2, 0)));
-        render(&mut terminal, &mut selection)?;
+        render(&mut terminal, &mut selection).map_err(io::Error::other)?;
         assert_eq!(selection.text().as_deref(), Some("界\nxy"));
         Ok(())
     }

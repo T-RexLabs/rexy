@@ -3360,7 +3360,7 @@ mod tests {
 
     #[test]
     fn applied_patch_colors_changed_rows_across_the_diff_area() -> io::Result<()> {
-        use ratatui::{backend::TestBackend, buffer::Cell, Terminal};
+        use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
 
         let mut app = App::new(None, Ui::default());
         app.phase = Phase::Ready;
@@ -3368,10 +3368,13 @@ mod tests {
         app.add_edit_diff(Some(patch.into()), None, 1, 1);
 
         for columns in [52, 96] {
-            let mut terminal = Terminal::new(TestBackend::new(columns, 24))?;
-            terminal.draw(|frame| {
-                crate::view::draw(frame, &app);
-            })?;
+            let mut terminal =
+                Terminal::new(TestBackend::new(columns, 24)).map_err(io::Error::other)?;
+            terminal
+                .draw(|frame| {
+                    crate::view::draw(frame, &app);
+                })
+                .map_err(io::Error::other)?;
             let buffer = terminal.backend().buffer();
             let row = |text| {
                 buffer
@@ -3404,7 +3407,7 @@ mod tests {
 
     #[test]
     fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
-        use ratatui::{backend::TestBackend, buffer::Cell, Terminal};
+        use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
         use serde_json::json;
 
         let (connection, calls) = Connection::test_requests();
@@ -3432,9 +3435,11 @@ mod tests {
             ]}
         });
         app.events(serde_json::from_value(history)?, &connection)?;
-        let mut terminal = Terminal::new(TestBackend::new(80, 30))?;
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).map_err(io::Error::other)?;
         let mut viewport = Viewport::default();
-        terminal.draw(|frame| viewport = crate::view::draw(frame, &app))?;
+        terminal
+            .draw(|frame| viewport = crate::view::draw(frame, &app))
+            .map_err(io::Error::other)?;
         app.viewport = viewport;
 
         let first_link = (0..30)
@@ -3446,9 +3451,11 @@ mod tests {
         let fetch = calls.try_recv().map_err(io::Error::other)?;
         assert!(matches!(fetch, Call::EditDiff { id: 12, .. }));
         app.notice(Notice::Reply(fetch, json!(first)), &connection)?;
-        terminal.draw(|frame| {
-            crate::view::draw(frame, &app);
-        })?;
+        terminal
+            .draw(|frame| {
+                crate::view::draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
         let display: String = terminal
             .backend()
             .buffer()
@@ -3480,7 +3487,7 @@ mod tests {
 
     #[test]
     fn latest_transcript_shows_reply_after_applied_edit() -> io::Result<()> {
-        use ratatui::{backend::TestBackend, Terminal};
+        use ratatui_core::{backend::TestBackend, terminal::Terminal};
 
         let (connection, calls) = Connection::test_requests();
         let mut app = App::new(None, Ui::default());
@@ -3513,15 +3520,17 @@ mod tests {
         });
         app.notice(Notice::Reply(next_page, reply), &connection)?;
 
-        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
-        let frame = terminal.draw(|frame| {
-            crate::view::draw(frame, &app);
-        })?;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+        let frame = terminal
+            .draw(|frame| {
+                crate::view::draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
         let display: String = frame
             .buffer
             .content()
             .iter()
-            .map(ratatui::buffer::Cell::symbol)
+            .map(ratatui_core::buffer::Cell::symbol)
             .collect();
         let diff = display.find("Changed line");
         let reply = display.find("Notes are ready");
@@ -3536,7 +3545,7 @@ mod tests {
 
     #[test]
     fn task_verdict_updates_one_row_and_retains_prior_attempts() -> io::Result<()> {
-        use ratatui::{backend::TestBackend, Terminal};
+        use ratatui_core::{backend::TestBackend, terminal::Terminal};
 
         let (connection, _) = Connection::test_requests();
         let mut app = App::new(None, Ui::default());
@@ -3565,15 +3574,17 @@ mod tests {
         app.events(page, &connection)?;
         assert_eq!(app.transcript.len(), 1);
 
-        let mut terminal = Terminal::new(TestBackend::new(96, 25))?;
-        let frame = terminal.draw(|frame| {
-            crate::view::draw(frame, &app);
-        })?;
+        let mut terminal = Terminal::new(TestBackend::new(96, 25)).map_err(io::Error::other)?;
+        let frame = terminal
+            .draw(|frame| {
+                crate::view::draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
         assert!(frame
             .buffer
             .content()
             .iter()
-            .map(ratatui::buffer::Cell::symbol)
+            .map(ratatui_core::buffer::Cell::symbol)
             .collect::<String>()
             .contains("Task #2 · Verified · attempt 2"));
         app.composer = Composer::at_end("/task-result 2".into());
@@ -3780,7 +3791,7 @@ mod tests {
 
     #[test]
     fn page_down_moves_immediately_after_repeated_page_up_at_the_start() -> io::Result<()> {
-        use ratatui::{backend::TestBackend, buffer::Cell, Terminal};
+        use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
 
         let (connection, _) = Connection::test_requests();
         let mut app = App::new(None, Ui::default());
@@ -3796,10 +3807,12 @@ mod tests {
             ));
         }
         app.cursor = 16;
-        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
         let draw = |app: &mut App, terminal: &mut Terminal<TestBackend>| -> io::Result<String> {
             let mut viewport = Viewport::default();
-            let frame = terminal.draw(|frame| viewport = crate::view::draw(frame, app))?;
+            let frame = terminal
+                .draw(|frame| viewport = crate::view::draw(frame, app))
+                .map_err(io::Error::other)?;
             app.update_viewport(viewport);
             Ok(frame.buffer.content().iter().map(Cell::symbol).collect())
         };

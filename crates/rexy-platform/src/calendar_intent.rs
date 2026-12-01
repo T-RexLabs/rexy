@@ -3,7 +3,10 @@ use crate::{
     decision::{ChoiceQuestion, Decider},
     sources::{CalendarInterval, CalendarKind, CalendarOccurrence, Slot},
 };
-use chrono::{Datelike as _, Days, NaiveDate, NaiveTime, Weekday};
+use jiff::{
+    civil::{Date, Time, Weekday},
+    SignedDuration, ToSpan as _,
+};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
@@ -55,12 +58,12 @@ impl TimeHint {
         let end = if let Some(end) = &self.end {
             end.clone()
         } else {
-            let time = NaiveTime::parse_from_str(start, "%H:%M").ok()?;
-            let (end, overflow) = time.overflowing_add_signed(chrono::TimeDelta::minutes(30));
-            if overflow != 0 {
-                return None;
-            }
-            end.format("%H:%M").to_string()
+            let start = Time::strptime("%H:%M", start).ok()?;
+            start
+                .checked_add(SignedDuration::from_mins(30))
+                .ok()?
+                .strftime("%H:%M")
+                .to_string()
         };
         Some(CalendarInterval {
             start: start.clone(),
@@ -113,8 +116,8 @@ impl TimeHint {
 
 #[derive(Clone, Default)]
 pub struct Dates {
-    pub days: Vec<NaiveDate>,
-    pub week: Option<NaiveDate>,
+    pub days: Vec<Date>,
+    pub week: Option<Date>,
     pub alternatives: bool,
     flexible_week: bool,
 }
@@ -139,7 +142,7 @@ pub struct Timing {
 }
 
 impl Timing {
-    pub fn from_draft(text: &str, today: NaiveDate) -> Self {
+    pub fn from_draft(text: &str, today: Date) -> Self {
         let lower = text.to_lowercase();
         let words: Vec<_> = tokens(&lower).collect();
         let dates = dates(&words, today);
@@ -185,7 +188,7 @@ impl Timing {
         &mut self,
         provider: &Decider,
         draft: &str,
-        today: NaiveDate,
+        today: Date,
         zone: &str,
         history: &[CalendarOccurrence],
     ) {
@@ -242,7 +245,7 @@ impl Timing {
     }
 }
 
-fn date_options(today: NaiveDate, parsed: &Dates) -> Vec<(String, String, Dates)> {
+fn date_options(today: Date, parsed: &Dates) -> Vec<(String, String, Dates)> {
     let mut options = vec![(
         "other".to_owned(),
         "No date preference".to_owned(),
@@ -266,7 +269,7 @@ fn date_options(today: NaiveDate, parsed: &Dates) -> Vec<(String, String, Dates)
     }
     if parsed.days.is_empty() && parsed.week.is_none() {
         for offset in 0..=crate::calendar::WEEKS_AHEAD {
-            let week = monday(today) + Days::new(offset * 7);
+            let week = monday(today) + (offset * 7).days();
             options.push((
                 format!("week_of_{week}"),
                 format!("Search week of {week}"),
@@ -281,11 +284,11 @@ fn date_options(today: NaiveDate, parsed: &Dates) -> Vec<(String, String, Dates)
         let first = parsed.week.map_or(today, |week| week.max(today));
         let end = parsed
             .week
-            .map_or(today + Days::new(14), |week| week + Days::new(7));
-        for day in first.iter_days().take_while(|day| *day < end) {
+            .map_or(today + 14.days(), |week| week + 7.days());
+        for day in first.series(1.day()).take_while(|day| *day < end) {
             options.push((
                 day.to_string(),
-                format!("{} ({})", day, day.weekday()),
+                format!("{} ({})", day, day.strftime("%a")),
                 Dates {
                     days: vec![day],
                     ..Dates::default()
@@ -335,7 +338,7 @@ fn time_options(
     options
 }
 
-fn dates(words: &[&str], today: NaiveDate) -> Dates {
+fn dates(words: &[&str], today: Date) -> Dates {
     let relative = relative_date(words, today);
     let week = if let Some(relative) = &relative {
         relative.week
@@ -343,9 +346,9 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
         .windows(3)
         .any(|pair| pair == ["week", "after", "next"])
     {
-        Some(monday(today) + Days::new(14))
+        Some(monday(today) + 14.days())
     } else if words.windows(2).any(|pair| pair == ["next", "week"]) {
-        Some(monday(today) + Days::new(7))
+        Some(monday(today) + 7.days())
     } else if words.windows(2).any(|pair| pair == ["this", "week"]) {
         Some(monday(today))
     } else {
@@ -359,24 +362,20 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
                 return None;
             }
             if let Some((month, day)) = holiday(&words[index..]) {
-                let year = today.year() + i32::from((month, day) < (today.month(), today.day()));
-                return NaiveDate::from_ymd_opt(year, month, day).map(|day| (index, day));
+                let year = today.year() + i16::from((month, day) < (today.month(), today.day()));
+                return Date::new(year, month, day).ok().map(|day| (index, day));
             }
             date(word)
                 .or_else(|| match *word {
                     "today" => Some(today),
-                    "tomorrow" => Some(today + Days::new(1)),
+                    "tomorrow" => Some(today + 1.days()),
                     word => weekday(word).map(|day| {
                         if let Some(week) = week {
-                            return week + Days::new(u64::from(day.num_days_from_monday()));
+                            return week + day.to_monday_zero_offset().days();
                         }
-                        let offset = day.days_since(today.weekday());
-                        today
-                            + Days::new(if offset == 0 && index > 0 && words[index - 1] == "next" {
-                                7
-                            } else {
-                                u64::from(offset)
-                            })
+                        let offset = today.weekday().until(day);
+                        let next = offset == 0 && index > 0 && words[index - 1] == "next";
+                        today + (if next { 7 } else { offset }).days()
                     }),
                 })
                 .map(|day| (index, day))
@@ -399,13 +398,9 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
             || (words.contains(&"from") && words.contains(&"to"))
             || (words.contains(&"between") && words.contains(&"and"));
         if span && end >= start {
-            let count = (*end - *start).num_days();
-            if let Ok(count) = u64::try_from(count) {
-                if count < 14 {
-                    days = (0..=count)
-                        .map(|offset| *start + Days::new(offset))
-                        .collect();
-                }
+            let count = end.duration_since(*start).as_hours() / 24;
+            if count < 14 {
+                days = (0..=count).map(|offset| *start + offset.days()).collect();
             }
         }
     }
@@ -424,7 +419,7 @@ fn dates(words: &[&str], today: NaiveDate) -> Dates {
     }
 }
 
-pub fn holiday(words: &[&str]) -> Option<(u32, u32)> {
+pub fn holiday(words: &[&str]) -> Option<(i8, i8)> {
     match words {
         ["christmas", "eve", ..] => Some((12, 24)),
         ["christmas", "day", ..] => Some((12, 25)),
@@ -434,7 +429,7 @@ pub fn holiday(words: &[&str]) -> Option<(u32, u32)> {
     }
 }
 
-fn relative_date(words: &[&str], today: NaiveDate) -> Option<Dates> {
+fn relative_date(words: &[&str], today: Date) -> Option<Dates> {
     for (index, word) in words.iter().enumerate() {
         if !["in", "about", "around", "roughly", "approximately"].contains(word) {
             continue;
@@ -464,7 +459,7 @@ fn relative_date(words: &[&str], today: NaiveDate) -> Option<Dates> {
         if offset > 366 {
             continue;
         }
-        let day = today.checked_add_days(Days::new(offset))?;
+        let day = today.checked_add(i64::try_from(offset).ok()?.days()).ok()?;
         return if window {
             Some(Dates {
                 week: Some(monday(day)),
@@ -562,14 +557,15 @@ fn clock(word: &str, suffix: Option<&str>) -> Option<String> {
         hour = hour % 12 + if meridiem == "pm" { 12 } else { 0 };
     }
     Some(
-        NaiveTime::from_hms_opt(hour, minute, 0)?
-            .format("%H:%M")
+        Time::new(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0)
+            .ok()?
+            .strftime("%H:%M")
             .to_string(),
     )
 }
 
 fn valid_span(start: &str, end: &str) -> bool {
-    matches!((NaiveTime::parse_from_str(start,"%H:%M"),NaiveTime::parse_from_str(end,"%H:%M")), (Ok(start),Ok(end)) if start < end)
+    matches!((Time::strptime("%H:%M", start), Time::strptime("%H:%M", end)), (Ok(start),Ok(end)) if start < end)
 }
 
 fn history_hint(last: &CalendarOccurrence) -> TimeHint {
@@ -626,13 +622,30 @@ pub fn tokens(text: &str) -> impl Iterator<Item = &str> {
 
 pub fn weekday(word: &str) -> Option<Weekday> {
     match word {
-        "mon" | "monday" => Some(Weekday::Mon),
-        "tue" | "tuesday" => Some(Weekday::Tue),
-        "wed" | "wednesday" => Some(Weekday::Wed),
-        "thu" | "thursday" => Some(Weekday::Thu),
-        "fri" | "friday" => Some(Weekday::Fri),
-        "sat" | "saturday" => Some(Weekday::Sat),
-        "sun" | "sunday" => Some(Weekday::Sun),
+        "mon" | "monday" => Some(Weekday::Monday),
+        "tue" | "tuesday" => Some(Weekday::Tuesday),
+        "wed" | "wednesday" => Some(Weekday::Wednesday),
+        "thu" | "thursday" => Some(Weekday::Thursday),
+        "fri" | "friday" => Some(Weekday::Friday),
+        "sat" | "saturday" => Some(Weekday::Saturday),
+        "sun" | "sunday" => Some(Weekday::Sunday),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_reservation_stays_on_the_selected_date() -> Result<(), &'static str> {
+        let last = exact_time(&["at", "23:29"]).ok_or("Missing time hint")?;
+        let interval = last.reservation().ok_or("Missing same-day interval")?;
+        assert_eq!(interval.start, "23:29");
+        assert_eq!(interval.end, "23:59");
+
+        let midnight = exact_time(&["at", "23:30"]).ok_or("Missing time hint")?;
+        assert!(midnight.reservation().is_none());
+        Ok(())
     }
 }

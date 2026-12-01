@@ -5,12 +5,15 @@ use crate::{
     sources::{Availability, CalendarKind, CalendarSources, Person, Slot, Sources},
     Result,
 };
-use chrono::{Datelike as _, Days, Local, NaiveDate};
+use jiff::{
+    civil::{Date, Time},
+    SignedDuration, ToSpan as _, Zoned,
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DAYS: usize = 14;
-pub const WEEKS_AHEAD: u64 = 8;
-const WEEK: u64 = 7;
+pub const WEEKS_AHEAD: i32 = 8;
+const WEEK: i32 = 7;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +58,7 @@ fn valid_receipt_time(slot: &Slot) -> bool {
     if slot.time == "all-day" {
         return slot.end.is_none();
     }
-    let parse = |clock: &str| chrono::NaiveTime::parse_from_str(clock, "%H:%M").ok();
+    let parse = |clock: &str| Time::strptime("%H:%M", clock).ok();
     let Some(start) = parse(&slot.time) else {
         return false;
     };
@@ -142,13 +145,13 @@ pub fn meeting(
         .copied()
         .map(monday)
         .chain(timing.dates.week)
-        .fold(earliest + Days::new(WEEKS_AHEAD * 7), NaiveDate::max);
+        .fold(earliest + (WEEKS_AHEAD * 7).days(), Date::max);
     let requested: Vec<_> = timing
         .dates
         .days
         .iter()
         .copied()
-        .filter(|day| (earliest..=latest + Days::new(6)).contains(day))
+        .filter(|day| (earliest..=latest + 6.days()).contains(day))
         .collect();
     let start = selected_week
         .or_else(|| requested.first().copied().map(monday))
@@ -209,13 +212,13 @@ pub fn meeting(
     })))
 }
 
-pub(crate) fn context(input: Option<&CalendarContext>) -> (NaiveDate, String, Option<NaiveDate>) {
-    let current = Local::now().date_naive();
+pub(crate) fn context(input: Option<&CalendarContext>) -> (Date, String, Option<Date>) {
+    let current = Zoned::now().date();
     let Some(input) = input else {
         return (current, "Local time".to_owned(), None);
     };
     let today = date(&input.today)
-        .filter(|local| (*local - current).num_days().abs() <= 2)
+        .filter(|local| local.duration_since(current).abs() <= SignedDuration::from_hours(48))
         .unwrap_or(current);
     let zone = if valid_zone(&input.time_zone) {
         input.time_zone.clone()
@@ -237,25 +240,20 @@ pub fn valid_zone(zone: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"/_+-".contains(&byte))
 }
 
-pub fn date(value: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+pub fn date(value: &str) -> Option<Date> {
+    Date::strptime("%Y-%m-%d", value)
         .ok()
         .filter(|day| (2000..=2100).contains(&day.year()) && day.to_string() == value)
 }
 
-pub fn monday(date: NaiveDate) -> NaiveDate {
-    date - Days::new(u64::from(date.weekday().num_days_from_monday()))
+pub fn monday(date: Date) -> Date {
+    date - date.weekday().to_monday_zero_offset().days()
 }
 
-fn days(
-    start: NaiveDate,
-    today: NaiveDate,
-    slots: &[Slot],
-    hint: Option<&TimeHint>,
-) -> Vec<DateOptions> {
+fn days(start: Date, today: Date, slots: &[Slot], hint: Option<&TimeHint>) -> Vec<DateOptions> {
     (0..WEEK)
         .map(|offset| {
-            let day = start + Days::new(offset);
+            let day = start + offset.days();
             let date = day.to_string();
             let times: Vec<_> = slots
                 .iter()
@@ -361,7 +359,7 @@ fn attendee_prefix(words: &[&str]) -> usize {
 fn availability(
     calendars: &CalendarSources,
     attendee: Option<&Person>,
-    start: NaiveDate,
+    start: Date,
     time_zone: &str,
     hint: Option<&TimeHint>,
 ) -> Result<Vec<Slot>> {
@@ -374,7 +372,7 @@ fn availability(
     })
 }
 
-fn proposed(slots: &[Slot], days: &[NaiveDate], hint: Option<&TimeHint>) -> Vec<Slot> {
+fn proposed(slots: &[Slot], days: &[Date], hint: Option<&TimeHint>) -> Vec<Slot> {
     let Some(hint) =
         hint.filter(|hint| hint.period == Period::AllDay || hint.reservation().is_some())
     else {

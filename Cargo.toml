@@ -8,7 +8,9 @@ edition = "2021"
 rust-version = "1.89"
 
 [workspace.dependencies]
+jiff = "=0.2.39"
 rusqlite = { version = "=0.41.0", features = ["bundled"] }
+tokio = "=1.54.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
