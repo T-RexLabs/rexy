@@ -18,6 +18,12 @@ pub struct Task {
     pub rules: Vec<Rule>,
     /// Digest of the evaluator artifact selected by the approved contract.
     pub evaluator_digest: String,
+    /// Recorded probe environment for new task contract revisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_policy: Option<String>,
+    /// Positions of evaluator-only rules kept out of model requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_rules: Vec<usize>,
 }
 
 /// One required condition with a durable reference to its source.
@@ -33,7 +39,7 @@ pub struct Rule {
 }
 
 /// Collection target and expected result for one condition.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Predicate {
     /// Compare exact UTF-8 bytes in a workspace file.
@@ -50,7 +56,7 @@ pub enum Predicate {
         /// Project-relative working directory.
         directory: String,
         /// Optional build command. Put build products in private scratch.
-        #[serde(default)]
+        #[serde(default, alias = "build_argv")]
         build: Vec<String>,
         /// Expected exit code.
         exit_code: i32,

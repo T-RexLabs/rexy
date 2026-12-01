@@ -47,7 +47,13 @@ impl TaskCollector<'_> {
                     directory,
                     build,
                     ..
-                } => self.run_probe(&snapshot, directory, argv, build),
+                } => self.run_probe(
+                    &snapshot,
+                    directory,
+                    argv,
+                    build,
+                    task.probe_policy.as_deref(),
+                ),
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok((snapshot.stamp().into(), values))
@@ -72,6 +78,7 @@ impl TaskCollector<'_> {
         directory: &str,
         argv: &[String],
         build: &[String],
+        policy: Option<&str>,
     ) -> Result<Value, &'static str> {
         if self.stopped() {
             return Err("task_time_limit");
@@ -81,7 +88,7 @@ impl TaskCollector<'_> {
             argv: probe_command(argv, build),
             directory: directory.into(),
             snapshot: snapshot.stamp().into(),
-            policy: sandbox::AUTOMATIC_POLICY.into(),
+            policy: policy.unwrap_or(sandbox::AUTOMATIC_POLICY).into(),
             edit_id: None,
             state: CommandState::Approved,
         };

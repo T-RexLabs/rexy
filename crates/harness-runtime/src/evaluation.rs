@@ -69,8 +69,24 @@ pub struct RunEvidence {
     pub records: Vec<Evidence>,
     /// Elapsed milliseconds, when measured.
     pub elapsed_ms: Option<u64>,
+    /// Time spent checking the outcome, when measured separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_ms: Option<u64>,
+    /// Independent grade of the response or decision, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<Precision>,
 }
 
+/// One versioned precision rubric and its observed score.
+#[derive(Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct Precision {
+    /// Rubric identity.
+    pub rubric: String,
+    /// Number of satisfied criteria.
+    pub passed: u32,
+    /// Number of evaluated criteria.
+    pub total: u32,
+}
 /// A paired result with the evidence retained independently for each version.
 #[derive(Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct CaseComparison {

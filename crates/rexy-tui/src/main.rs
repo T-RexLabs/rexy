@@ -22,6 +22,7 @@ mod sessions;
 mod setup;
 mod task_result;
 mod theme;
+mod training;
 mod ui;
 mod view;
 

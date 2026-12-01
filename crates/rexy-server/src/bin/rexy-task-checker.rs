@@ -5,7 +5,12 @@ use harness_store::{
     Verdict,
 };
 use rexy_server::task_rules::{Measurements, CHECK};
-use std::{io, process::ExitCode};
+use sha2::{Digest, Sha256};
+use std::{
+    io,
+    path::Path,
+    process::{Command, ExitCode},
+};
 
 fn main() -> ExitCode {
     match check() {
@@ -28,11 +33,7 @@ fn check() -> Result<(), Box<dyn std::error::Error>> {
         {
             let measurements: Measurements =
                 serde_json::from_value(serde_json::Value::Object(observation.observations))?;
-            match measurements.matches() {
-                Some(true) => Verdict::Pass,
-                Some(false) => Verdict::Fail,
-                None => Verdict::NeedsReview,
-            }
+            verdict(&measurements)?
         }
         _ => Verdict::NeedsReview,
     };
@@ -53,4 +54,37 @@ fn check() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     Ok(())
+}
+
+fn verdict(measurements: &Measurements) -> Result<Verdict, Box<dyn std::error::Error>> {
+    let Some(matches) = measurements.matches() else {
+        return Ok(Verdict::NeedsReview);
+    };
+    let bend = Path::new("./task-bend");
+    if !bend.try_exists()? {
+        return Ok(if matches {
+            Verdict::Pass
+        } else {
+            Verdict::Fail
+        });
+    }
+
+    // Bind each pair to the canonical typed value. The Bend checker receives
+    // fixed-length hex digests, including for probe output containing NULs.
+    let mut command = Command::new(bend);
+    for (expected, observed) in measurements.expected.iter().zip(&measurements.observed) {
+        for value in [expected, observed] {
+            command.arg(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)));
+        }
+    }
+    let output = command.env_clear().output()?;
+    if !output.status.success() {
+        return Err("Bend task checker failed".into());
+    }
+    match (output.stdout.as_slice(), matches) {
+        (b"pass\n", true) => Ok(Verdict::Pass),
+        (b"fail\n", false) => Ok(Verdict::Fail),
+        (b"needs_review\n", _) => Ok(Verdict::NeedsReview),
+        _ => Err("Bend task checker returned an invalid verdict".into()),
+    }
 }

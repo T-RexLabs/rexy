@@ -24,7 +24,7 @@ The default install directory is `~/.local/bin`. Include it in your `PATH` to ru
 
 Set `PREFIX` to change the installation prefix, or set `BINDIR` to choose the executable directory directly. Use the same values for install and uninstall. For a staged installation, set `DESTDIR` to the staging root.
 
-The install and uninstall targets manage the two executables. Follow the [native sandbox setup](#native-sandbox) and [file verification setup](#verify-workspace-files) to enable those features. For an installed server on macOS or Windows, set the platform's sandbox directory variable to the absolute path of the built runner.
+The install and uninstall targets manage the client, server, and task checker. Follow the [native sandbox setup](#native-sandbox) for command probes and the [file verification setup](#verify-workspace-files) for explicit file checks. For an installed server on macOS or Windows, set the platform's sandbox directory variable to the absolute path of the built runner.
 
 ## Try Rexy locally
 
@@ -341,7 +341,7 @@ export REXY_MACOS_DEV_CACHE_DIR="$HOME/.cache/rexy/macos-dev"
 ./target/debug/rexy --workspace "$PWD" --state-dir "$HOME/.local/state/rexy-dev"
 ```
 
-Keep the standard sandbox installed. Use a fresh or restarted broker for the new environment settings. Automatic commands can now run `mise exec -- cargo test --locked -p rexy-tui` in the development guest. The guest has no network and receives a read-only workspace snapshot. Its private build disk has a 4 GiB limit and reuses Cargo outputs for the same workspace, source snapshot, and guest identity. A changed snapshot or interrupted run starts with a clean build disk. A command with an approved external input uses a disposable disk. Commands requested for explicit review and trusted verification use the standard guest.
+Keep the standard sandbox installed. Use a fresh or restarted broker for the new environment settings. Automatic commands can run `mise exec -- cargo test --locked -p rexy-tui` in the development guest. The guest has no network and receives a read-only workspace snapshot. Its private build disk has a 4 GiB limit and reuses Cargo outputs for the same workspace, source snapshot, and guest identity. A changed snapshot or interrupted run starts with a clean build disk. A command with an approved external input uses a disposable disk. Commands requested for explicit review use the standard guest. Bundled task probes can use the development image with a fresh disk for each probe.
 
 On Windows, run `powershell -NoProfile -File ./scripts/build-windows-sandbox.ps1` from a Visual Studio developer shell with the Windows SDK. The script places `launcher.exe` under `target/debug/rexy-windows-sandbox`. Set `REXY_WINDOWS_SANDBOX_DIR` to use a different build location. Rexy checks the AppContainer with a temporary project and a host loopback listener before it offers command execution. The launcher grants read and execute access to the staged project and write access to private scratch. It creates a profile with zero network capabilities and uses a Job Object to control the process tree.
 
@@ -417,12 +417,18 @@ Rexy reads the file within the workspace and compares its SHA-256 digest with th
 
 ## Verify work automatically
 
-On macOS and Linux, a workspace operator can enable autonomous task verification. Supply an evaluator that you trust to check whether proposed conditions cover the user’s request. Install the evaluator and checker in a new registry directory outside the workspace.
+On macOS and Linux, Rexy enables task verification by default for sessions with a configured model provider. A separate model request reviews the proposed rules with the bundled review instructions. The task checker uses a Bend executable built from pinned compiler output. It checks observed file contents or CLI results against the qualified rules. Keep the state directory outside the workspace.
+
+On macOS, if a development image is next to the standard image, new CLI tasks record its identity for verification. That guest uses fresh build storage and verifies its image bytes before each probe. A substitute image cannot verify an existing task.
+
+To supply your own approved evaluator and registry, use:
 
 ```sh
 bash scripts/setup-task-verification.sh /absolute/path/to/task-registry approval-reference /absolute/path/to/evaluator
 REXY_TASK_REGISTRY=/absolute/path/to/task-registry make tui
 ```
+
+Set `REXY_TASK_VERIFICATION=off` to disable the bundled verifier for a broker. An explicit task registry still selects its own approved contracts.
 
 Ask Rexy to change a file or fix a local command-line program. Rexy proposes rules before applying direct edits. The evaluator can accept, refine, or reject those rules. Rexy checks the saved file or runs approved probes in a private workspace copy. Repository probes require a working native sandbox. Build commands must leave any products in private scratch, such as `/tmp` in the sandbox.
 
@@ -441,7 +447,7 @@ Return `{"accepted":false}` when intent or coverage is unclear. To accept, retur
 
 Rexy shows **Improvement suggested** above the input box when the same approved command exits with an error three times in a row in the same working directory. The workspace command history supplies the evidence. Detection uses no model calls and needs no evaluation setup. Successful executions break the sequence. Commands against staged edits, timeouts, and cancellations do not count as failed exits.
 
-Press F6 to review the evidence and the suggested change. Press D to dismiss the suggestion for this workspace. Open **Improvements** from Ctrl+P to find other pending suggestions. When drafting is configured, press Enter in the review to draft a change. Press R to refresh the same suggestion and see its draft diff and the result of any trial you run for it. Drafting, trials, and promotion each start with an explicit action.
+The local broker drafts guidance automatically for saved suggestions and starts a matched trial when an approved replay matches the recorded command, directory, exit code, and error signature. Press F6 to see the draft, trial, or reason the comparison needs review. Press D to dismiss the suggestion. **Improvements** in Ctrl+P shows saved comparisons and lets you activate or roll back guidance. Set `REXY_IMPROVEMENT_AUTOMATION=off` to start these jobs manually.
 
 Improvement drafts use the session’s selected provider and model. The same selection runs comparisons by default. Set `REXY_EVALUATION_CONFIG` to an operator-managed Rexy Lua file to select a different provider or model for comparisons.
 
@@ -473,6 +479,16 @@ A fixture can set `completion_reply` to an exact final reply token advertised in
 Rexy sends trial prompts and disposable fixture contents to the selected provider. The checker keeps the expected contents separate. Each run can read its fixture and edit its declared file targets. It runs with an empty memory context and its own database. Promotion requires every candidate check to pass and at least one baseline failure to become a pass.
 
 Rexy records the workspace instructions and skills as the initial baseline. Until the first activation, new sessions use the workspace configuration loaded at startup. After activation, new sessions use the approved revision. Use the improvement workflow to update that revision. Promotion and rollback apply to new sessions. Existing sessions keep their pinned revision. Changes to provider settings, plugins, and tool permissions use their existing configuration paths.
+
+### Train a portable profile
+
+In a local TUI session with a configured model, enter a task with a specific file outcome. For example, enter `/train Update a release handoff note so it contains the release version, owner, and next action`. Rexy generates two disposable cases. It uses one case to draft guidance and keeps the other case out of that draft request.
+
+Rexy runs the original and revised guidance from identical starting files for each case. The report shows model and tool calls, token use, elapsed time, the completion-response grade, and the Bend verdict for the expected file contents. Use `/train` to find the run number, `/train review RUN` to reopen its report, or `/train cancel RUN` to stop it.
+
+Use `/train export RUN DIRECTORY` to save a verified profile and its cases in a new directory. Copy that directory to another machine and enter `/train import DIRECTORY`. Rexy checks the bundle and repeats the cases using that machine's settings. Use `/train use RUN` with the local run number to open a new session with the verified profile. This leaves the workspace's approved guidance unchanged.
+
+This mode checks exact text-file contents on macOS and Linux. It uses the checker supplied with Rexy. It requires a working model connection but no separate Bend installation. Case preparation, drafting, and replay can make model calls. The generated case files and prompts go to the configured provider.
 
 ### Inspect Git repositories
 

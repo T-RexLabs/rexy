@@ -16,6 +16,8 @@ pub use goal::{
     FileExpectation, FileGoal, GoalCall, GoalReply, TaskCondition, TaskState, TaskUpdate,
 };
 pub use improvement::{Guidance, ImprovementCall, ImprovementSuggestion};
+pub use training::{TrainingCase, TrainingCases, TrainingProfile};
+mod training;
 
 mod workspace_history;
 pub use workspace_history::{

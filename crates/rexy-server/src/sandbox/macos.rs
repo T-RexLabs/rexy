@@ -98,7 +98,7 @@ impl Artifacts {
 struct Development {
     artifacts: Artifacts,
     identity: String,
-    cache_root: PathBuf,
+    cache_root: Option<PathBuf>,
 }
 
 impl Development {
@@ -106,7 +106,38 @@ impl Development {
         let Some(directory) = env::var_os("REXY_MACOS_DEV_SANDBOX_DIR") else {
             return Ok(None);
         };
-        let directory = PathBuf::from(directory).canonicalize()?;
+        let cache_root = env::var_os("REXY_MACOS_DEV_CACHE_DIR").ok_or_else(|| {
+            io::Error::other("Set REXY_MACOS_DEV_CACHE_DIR to a private cache directory.")
+        })?;
+        let cache_root = PathBuf::from(cache_root).canonicalize()?;
+        let metadata = fs::metadata(&cache_root)?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "The development cache directory must be private (mode 0700).",
+            ));
+        }
+        Self::open(&PathBuf::from(directory), Some(cache_root)).map(Some)
+    }
+
+    fn verification() -> io::Result<Option<Self>> {
+        let directory = if let Some(path) = env::var_os("REXY_MACOS_DEV_SANDBOX_DIR") {
+            PathBuf::from(path)
+        } else {
+            let standard = Artifacts::locate()?;
+            standard
+                .launcher
+                .parent()
+                .ok_or_else(|| io::Error::other("Missing standard guest directory"))?
+                .with_file_name("rexy-macos-dev-sandbox")
+        };
+        if !directory.try_exists()? {
+            return Ok(None);
+        }
+        Self::open(&directory, None).map(Some)
+    }
+
+    fn open(directory: &Path, cache_root: Option<PathBuf>) -> io::Result<Self> {
+        let directory = directory.canonicalize()?;
         let marker = directory.join("development");
         let identity = fs::symlink_metadata(&marker)
             .ok()
@@ -120,27 +151,22 @@ impl Development {
                 "Build the development guest with make macos-dev-sandbox.",
             ));
         }
-        let cache_root = env::var_os("REXY_MACOS_DEV_CACHE_DIR").ok_or_else(|| {
-            io::Error::other("Set REXY_MACOS_DEV_CACHE_DIR to a private cache directory.")
-        })?;
-        let cache_root = PathBuf::from(cache_root).canonicalize()?;
-        let metadata = fs::metadata(&cache_root)?;
-        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::other(
-                "The development cache directory must be private (mode 0700).",
-            ));
-        }
-        Ok(Some(Self {
+        Ok(Self {
             artifacts: Artifacts::in_directory(&directory)?,
             identity: identity.into(),
             cache_root,
-        }))
+        })
     }
 }
 
 pub(super) fn development_policy() -> io::Result<Option<String>> {
     Ok(Development::selected()?
         .map(|profile| format!("{}{}", super::DEVELOPMENT_POLICY_PREFIX, profile.identity)))
+}
+
+pub(super) fn verification_policy() -> io::Result<Option<String>> {
+    Ok(Development::verification()?
+        .map(|profile| format!("{}{}", super::VERIFICATION_POLICY_PREFIX, profile.identity)))
 }
 
 pub(super) fn development_readiness() -> Result<(), String> {
@@ -186,10 +212,17 @@ pub(super) fn execute_development(
     policy: &str,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<RunOutput> {
-    let mut profile = Development::selected()?
-        .filter(|profile| {
-            policy.strip_prefix(super::DEVELOPMENT_POLICY_PREFIX) == Some(profile.identity.as_str())
-        })
+    let (selected, identity) =
+        if let Some(identity) = policy.strip_prefix(super::VERIFICATION_POLICY_PREFIX) {
+            (Development::verification()?, Some(identity))
+        } else {
+            (
+                Development::selected()?,
+                policy.strip_prefix(super::DEVELOPMENT_POLICY_PREFIX),
+            )
+        };
+    let mut profile = selected
+        .filter(|profile| identity == Some(profile.identity.as_str()))
         .ok_or_else(|| io::Error::other("The recorded development guest is unavailable."))?;
     let workspace = snapshot.workspace().canonicalize()?;
     if profile
@@ -206,12 +239,11 @@ pub(super) fn execute_development(
     }
     profile.artifacts.verify()?;
     let scratch = tempfile::tempdir()?;
-    let mut disk = cache::Disk::for_workspace(
-        &profile.cache_root,
-        snapshot,
-        &profile.identity,
-        scratch.path(),
-    )?;
+    let mut disk = if let Some(cache_root) = &profile.cache_root {
+        cache::Disk::for_workspace(cache_root, snapshot, &profile.identity, scratch.path())?
+    } else {
+        cache::Disk::scratch(scratch.path())?
+    };
     profile.artifacts.development = Some(DevelopmentLaunch {
         cache: disk.path().into(),
         expected_identity: profile.identity,

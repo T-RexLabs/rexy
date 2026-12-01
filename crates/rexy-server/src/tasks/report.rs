@@ -150,12 +150,20 @@ pub(super) fn repair_reason(store: &Store, certificate: &Certificate) -> Result<
     if let EvidenceBody::Observed { observation } = observation.body {
         let values: Measurements =
             serde_json::from_value(serde_json::Value::Object(observation.observations))?;
-        for (rule, actual) in task.rules.iter().zip(&values.observed) {
+        let mut private_failed = false;
+        for (index, (rule, actual)) in task.rules.iter().zip(&values.observed).enumerate() {
             if rule.predicate.expected() != *actual {
+                if task.private_rules.contains(&index) {
+                    private_failed = true;
+                    continue;
+                }
                 let condition = safe_text(&rule.condition);
                 let observed = display(actual);
                 let _ = write!(report, "\n{condition}. Observed: {observed}");
             }
+        }
+        if private_failed {
+            report.push_str("\nAn independent check failed. Check whether the implementation generalizes beyond the examples in the request.");
         }
     }
     Ok(truncate(&report, 1500).into())

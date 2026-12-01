@@ -89,6 +89,15 @@ impl ReplyWork {
 }
 
 impl Server {
+    pub(crate) fn advance_improvements(&mut self) -> Result<(), crate::Failure> {
+        let Ok(improvements) = &mut self.workspace.improvements else {
+            return Ok(());
+        };
+        let suggestions = self.commands.suggestions()?;
+        let history = &self.workspace.history;
+        improvements.advance_automatic(&suggestions, |id| history.draft_context(id))
+    }
+
     pub(crate) fn new(
         store: Store,
         commands: Commands,
@@ -805,6 +814,18 @@ impl Server {
                 "Open Rexy locally to manage improvements",
             ));
         }
+        if let ImprovementCall::TrainingUse { id, target } = &request {
+            require_id(target)?;
+            let improvements = self
+                .workspace
+                .improvements
+                .as_ref()
+                .map_err(|reason| rpc_error(-32002, reason))?;
+            improvements
+                .use_training(&mut self.store, *id, target)
+                .map_err(|error| rpc_error(-32002, &error.to_string()))?;
+            return Ok(json!({"training_session":target}));
+        }
         let setup = match &self.workspace.improvements {
             Ok(improvements) => improvements.setup_needed(),
             Err(reason) => Some(reason.as_str()),
@@ -838,7 +859,7 @@ impl Server {
             .map_err(|reason| rpc_error(-32002, reason))?;
         match request {
             ImprovementCall::List => {
-                let result = improvements.call(&model, request)?;
+                let result = improvements.call(session, &model, request)?;
                 self.improvement_list(result)
             }
             ImprovementCall::DraftSuggestion { id } => {
@@ -871,7 +892,7 @@ impl Server {
                     .map_err(|error| rpc_error(-32002, &error.to_string()))?;
                 self.suggestion_review(id, None)
             }
-            _ => improvements.call(&model, request),
+            _ => improvements.call(session, &model, request),
         }
     }
 
@@ -890,16 +911,21 @@ impl Server {
             .suggestion(id)
             .map_err(|error| command_error(&error))?
             .ok_or_else(|| rpc_error(-32004, "Improvement suggestion unavailable"))?;
-        let (draft, trial) = self
+        let (draft, trial, automation) = self
             .workspace
             .improvements
             .as_ref()
             .ok()
-            .map(|improvements| improvements.suggestion_review(id))
+            .map(|improvements| -> Result<_, crate::Failure> {
+                let (draft, trial) = improvements.suggestion_review(id)?;
+                Ok((draft, trial, improvements.automation_review(id)?))
+            })
             .transpose()
             .map_err(|error| rpc_error(-32002, &error.to_string()))?
             .unwrap_or_default();
-        Ok(json!({"suggestion": suggestion, "draft": draft, "trial": trial, "setup": setup}))
+        Ok(
+            json!({"suggestion": suggestion, "draft": draft, "trial": trial, "setup": setup, "automation": automation}),
+        )
     }
 
     fn file_goal(

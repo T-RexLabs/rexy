@@ -125,6 +125,7 @@ fn serve_workspace(
     let memory_scope = config.memory_scope;
     let worker_scope = memory_scope.clone();
     let worker = worker_for(config.run_budget_ms, config.worker)?;
+    let task_profile = config.model_profile.clone();
     let models = models::State::new(config.provider.selection(), config.model_profile);
     let mut providers = models::Pool::new(models.clone(), config.provider);
     let mut triage = config.triage;
@@ -137,7 +138,13 @@ fn serve_workspace(
     let stop = Arc::new(AtomicBool::new(false));
     let command_worker = commands.worker(workspace.clone(), stop.clone(), history.clone())?;
     let worker_stop = stop.clone();
-    let mut tasks = tasks::Tasks::open(workspace.clone(), enabled, stop.clone())?;
+    let mut tasks = tasks::Tasks::open(
+        workspace.clone(),
+        enabled,
+        stop.clone(),
+        &config.database,
+        task_profile,
+    )?;
     let access = Arc::new(access::Access::new(
         stop.clone(),
         config.workspace_path.clone(),
@@ -226,10 +233,51 @@ fn serve_workspace(
             local_improvement_review: config.listen.is_none(),
         },
     )));
-    let result = transport.serve(&server, &stop);
-    stop_workers(&stop, command_worker, handle)?;
+    let automation =
+        start_improvement_worker(!config.offline && config.listen.is_none(), &server, &stop);
+    let result = match &automation {
+        Ok(_) => transport.serve(&server, &stop),
+        Err(_) => Ok(()),
+    };
+    let stopped = stop_workers(&stop, command_worker, handle);
+    if let Some(worker) = automation? {
+        worker.thread().unpark();
+        worker
+            .join()
+            .map_err(|_| "improvement scheduling stopped unexpectedly")?;
+    }
+    stopped?;
     result?;
     Ok(())
+}
+
+fn start_improvement_worker(
+    enabled: bool,
+    server: &Arc<Mutex<app::Server>>,
+    stop: &Arc<AtomicBool>,
+) -> std::io::Result<Option<thread::JoinHandle<()>>> {
+    if !enabled
+        || std::env::var_os("REXY_IMPROVEMENT_AUTOMATION").is_some_and(|value| value == "off")
+    {
+        return Ok(None);
+    }
+    let server = Arc::clone(server);
+    let stop = Arc::clone(stop);
+    thread::Builder::new()
+        .name("rexy-improvement-scheduler".into())
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let Ok(mut server) = server.lock() else {
+                    return;
+                };
+                if let Err(error) = server.advance_improvements() {
+                    eprintln!("Could not advance automatic improvement: {error}");
+                }
+                drop(server);
+                thread::park_timeout(Duration::from_secs(2));
+            }
+        })
+        .map(Some)
 }
 
 fn route_provider<'a>(
@@ -356,7 +404,7 @@ fn worker_for(
     };
     if let Some(budget) = run_budget_ms {
         limits.duration_ms = budget;
-    } else if sandbox::development_enabled() {
+    } else if sandbox::development_enabled() || sandbox::verification_development_enabled() {
         limits.duration_ms = sandbox::DEVELOPMENT_TIMEOUT_MS;
     }
     if settings.tokens.is_some() || settings.tool_calls.is_some() {

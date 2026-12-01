@@ -1,7 +1,9 @@
 //! Workspace revisions and operator-controlled matched trials.
 
+mod automation;
 mod draft;
 mod replay;
+mod training;
 mod trial;
 
 use crate::{app::rpc_error, config::ModelProfile, extensions::Registry, now_ms, Failure};
@@ -61,6 +63,13 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS revision_decisions (
         id INTEGER PRIMARY KEY, kind TEXT NOT NULL, previous TEXT NOT NULL, revision TEXT NOT NULL,
         trial INTEGER REFERENCES trials(id), at_ms INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS automation_review (
+        suggestion INTEGER PRIMARY KEY, reason TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS training_runs (
+        id INTEGER PRIMARY KEY, task TEXT NOT NULL, status TEXT NOT NULL, stage TEXT NOT NULL,
+        result TEXT, failure TEXT
     );";
 
 pub(crate) struct Improvements {
@@ -68,10 +77,12 @@ pub(crate) struct Improvements {
     path: PathBuf,
     settings: Settings,
     running: Option<Running>,
+    training: Option<Running>,
 }
 
 struct Settings {
     workspace: PathBuf,
+    task_registry: PathBuf,
     conversation: ModelProfile,
     management: Result<Management, String>,
 }
@@ -219,6 +230,7 @@ impl Improvements {
         }
         let settings = Settings {
             workspace: workspace.to_owned(),
+            task_registry: database.with_extension("task-contracts"),
             conversation: profile
                 .ok_or("Configure a conversation provider to load pinned guidance")?
                 .clone(),
@@ -282,12 +294,14 @@ impl Improvements {
         }
         tx.execute("UPDATE trials SET status='interrupted', failure='Server restarted' WHERE status='running'", [])?;
         tx.execute("UPDATE drafts SET status='interrupted', failure='Server restarted' WHERE status='running'", [])?;
+        tx.execute("UPDATE training_runs SET status='interrupted', failure='Server restarted' WHERE status='running'", [])?;
         tx.commit()?;
         Ok(Self {
             connection,
             path,
             settings,
             running: None,
+            training: None,
         })
     }
 
@@ -324,13 +338,14 @@ impl Improvements {
 
     pub(crate) fn call(
         &mut self,
+        session: &str,
         current_model: &str,
         request: ImprovementCall,
     ) -> Result<Value, RemoteError> {
         if let Err(reason) = &self.settings.management {
             return Err(rpc_error(-32002, reason));
         }
-        self.operate(current_model, request)
+        self.operate(session, current_model, request)
             .map_err(|error| rpc_error(-32002, &error.to_string()))
     }
 
@@ -363,7 +378,7 @@ impl Improvements {
         Ok((Some(draft), trial))
     }
 
-    fn operate(&mut self, model: &str, request: ImprovementCall) -> Result<Value, Failure> {
+    fn reap_trial(&mut self) {
         if self
             .running
             .as_ref()
@@ -373,7 +388,27 @@ impl Improvements {
                 let _ = job.handle.join();
             }
         }
+    }
+
+    fn operate(
+        &mut self,
+        session: &str,
+        model: &str,
+        request: ImprovementCall,
+    ) -> Result<Value, Failure> {
+        self.reap_trial();
         match request {
+            ImprovementCall::Train { task } => self.start_training(session, model, task, None),
+            ImprovementCall::TrainingImport { profile, cases } => {
+                self.start_training(session, model, profile.task.clone(), Some((profile, cases)))
+            }
+            ImprovementCall::TrainingList => self.training_list(),
+            ImprovementCall::TrainingStatus { id } => self.training_status(id),
+            ImprovementCall::TrainingExport { id } => self.training_export(id),
+            ImprovementCall::TrainingCancel { id } => self.cancel_training(id),
+            ImprovementCall::TrainingUse { .. } => {
+                Err("Open a new session with the training profile".into())
+            }
             ImprovementCall::List => self.list(),
             ImprovementCall::Draft { description } => {
                 self.start_draft(model, &description, None, Value::Null)
@@ -549,8 +584,8 @@ impl Improvements {
         if baseline != base || candidate == baseline {
             return Err("The candidate must be sealed against the current active revision".into());
         }
-        let (suite, digest) = self.settings.read_suite()?;
-        let required_replays = replay::required(&self.connection, candidate, &suite)?;
+        let (mut suite, digest) = self.settings.read_suite()?;
+        let required_replays = replay::required(&self.connection, candidate, &mut suite)?;
         let (registry, contract) = self.settings.verifier(&suite)?;
         let (profile, model) = self.settings.evaluation()?.map_or_else(
             || (&self.settings.conversation, model),
@@ -664,7 +699,7 @@ impl Improvements {
     }
 
     fn promote(&mut self, trial: i64, revision: &str) -> Result<Value, Failure> {
-        let (fixtures, suite) = self.settings.read_suite()?;
+        let (mut fixtures, suite) = self.settings.read_suite()?;
         let (_, contract) = self.settings.verifier(&fixtures)?;
         let configuration = self.settings.configuration_digest()?;
         let tx = self
@@ -682,7 +717,7 @@ impl Improvements {
                 .as_deref()
                 .ok_or("The comparison is incomplete or out of date")?,
         )?;
-        let required = replay::required(&tx, revision, &fixtures)?;
+        let required = replay::required(&tx, revision, &mut fixtures)?;
         if !required.is_empty() && report.required_replays != required {
             return Err("Run the comparison with the linked failure replays".into());
         }
@@ -719,6 +754,13 @@ impl Improvements {
 
 impl Drop for Improvements {
     fn drop(&mut self) {
+        if let Some(training) = self.training.take() {
+            training.stop.store(true, Ordering::Relaxed);
+            let _ = self.connection.execute(
+                "UPDATE training_runs SET status='interrupted', failure='Server stopped' WHERE id=?1 AND status='running'",
+                [training.id],
+            );
+        }
         if let Some(running) = self.running.take() {
             running.stop.store(true, Ordering::Relaxed);
             let _ = self.connection.execute(

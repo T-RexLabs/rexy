@@ -9,7 +9,7 @@ use crate::{
 use harness_runtime::{
     evaluation::{
         self, CaseComparison, ComparisonReport, CompletionClaim, Evidence,
-        Observation as ResultSummary, RunEvidence,
+        Observation as ResultSummary, Precision, RunEvidence,
     },
     gateway::{Capability, Gateway, Outcome as ToolResult, TurnContext, TurnTool},
     model::{self, Provider},
@@ -38,10 +38,31 @@ pub(super) struct Driver {
     pub(super) required_replays: Vec<i64>,
 }
 
-struct Execution {
-    observation: ResultSummary,
+pub(super) struct Execution {
+    pub(super) observation: ResultSummary,
     tokens: u64,
     evidence: RunEvidence,
+}
+
+pub(super) fn matched(case: &Case, baseline: Execution, candidate: Execution) -> CaseComparison {
+    CaseComparison {
+        name: case.name.clone(),
+        suggestion: case.replay.as_ref().and_then(|replay| replay.suggestion),
+        comparison: evaluation::MatchedTrial {
+            baseline: baseline.observation,
+            candidate: candidate.observation,
+        },
+        baseline_tokens: baseline.tokens,
+        candidate_tokens: candidate.tokens,
+        baseline_evidence: baseline.evidence,
+        candidate_evidence: candidate.evidence,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Verification<'a> {
+    Existing(Option<&'a std::path::Path>, &'a str),
+    Bundled(&'a std::path::Path, &'a str),
 }
 
 impl Driver {
@@ -56,18 +77,7 @@ impl Driver {
         for case in &suite.cases {
             let baseline = self.run(case, baseline, suite.limits(), stop)?;
             let candidate = self.run(case, candidate, suite.limits(), stop)?;
-            cases.push(CaseComparison {
-                name: case.name.clone(),
-                suggestion: case.replay.as_ref().and_then(|replay| replay.suggestion),
-                comparison: evaluation::MatchedTrial {
-                    baseline: baseline.observation,
-                    candidate: candidate.observation,
-                },
-                baseline_tokens: baseline.tokens,
-                candidate_tokens: candidate.tokens,
-                baseline_evidence: baseline.evidence,
-                candidate_evidence: candidate.evidence,
-            });
+            cases.push(matched(case, baseline, candidate));
         }
         Ok(ComparisonReport {
             eligible: evaluation::qualifies(&cases, &self.required_replays),
@@ -97,18 +107,18 @@ impl Driver {
             bundle,
             limits,
             provider,
-            (self.registry.as_deref(), &self.contract),
+            Verification::Existing(self.registry.as_deref(), &self.contract),
             stop,
         )
     }
 }
 
-fn run_case(
+pub(super) fn run_case(
     case: &Case,
     bundle: &Bundle,
     limits: Limits,
     provider: Box<dyn Provider + Send>,
-    verification: (Option<&std::path::Path>, &str),
+    verification: Verification<'_>,
     stop: &AtomicBool,
 ) -> Result<Execution, Failure> {
     let started = Instant::now();
@@ -173,7 +183,8 @@ fn run_case(
     {
         return Err(format!("Trial did not finish within its budget: {outcome:?}").into());
     }
-    let verdict = grade(
+    let verification_started = Instant::now();
+    let (verdict, proof) = grade(
         case,
         verification,
         workspace,
@@ -182,7 +193,9 @@ fn run_case(
         stop,
         time_limit.saturating_sub(started.elapsed()),
     )?;
-    let (tool_actions, records) = retain_evidence(&store, verdict)?;
+    let verification_ms = u64::try_from(verification_started.elapsed().as_millis()).ok();
+    let (tool_actions, mut records) = retain_evidence(&store, verdict)?;
+    records.extend(proof);
     let completion = match (metered.completion_reply, metered.claimed) {
         (None, _) => CompletionClaim::Unobserved,
         (Some(_), true) => CompletionClaim::Claimed,
@@ -200,6 +213,12 @@ fn run_case(
             completion,
             records,
             elapsed_ms: u64::try_from(started.elapsed().as_millis()).ok(),
+            verification_ms,
+            precision: case.completion_reply.as_ref().map(|_| Precision {
+                rubric: "completion-response-v1".into(),
+                passed: u32::from(metered.claimed == (verdict == Verdict::Pass)),
+                total: 1,
+            }),
         },
     })
 }
@@ -287,13 +306,31 @@ fn admit_fixture(store: &mut Store, case: &Case) -> Result<(), Failure> {
 
 fn grade(
     case: &Case,
-    verification: (Option<&std::path::Path>, &str),
+    verification: Verification<'_>,
     workspace: Arc<Workspace>,
     database: &std::path::Path,
     replay_progress: &super::replay::Progress,
     stop: &AtomicBool,
     remaining: Duration,
-) -> Result<Verdict, Failure> {
+) -> Result<(Verdict, Option<Evidence>), Failure> {
+    if let Verification::Bundled(registry, contract) = verification {
+        let certificate = crate::tasks::fixture::verify(
+            registry,
+            contract,
+            database,
+            &workspace,
+            &case.expected,
+            remaining,
+            stop,
+        )?;
+        let record = Evidence {
+            reference: "verification".into(),
+            kind: "bend_certificate".into(),
+            detail: serde_json::to_string(&certificate)?,
+            digest: Some(certificate.evidence_digest.clone()),
+        };
+        return Ok((certificate.verdict, Some(record)));
+    }
     let started = Instant::now();
     let mut verdict = if case
         .replay
@@ -305,9 +342,11 @@ fn grade(
         Verdict::Pass
     };
     if case.expected.is_empty() {
-        return Ok(verdict);
+        return Ok((verdict, None));
     }
-    let (registry, contract) = verification;
+    let Verification::Existing(registry, contract) = verification else {
+        return Err("Missing legacy file checker".into());
+    };
     let mut checks = crate::goals::FixtureChecks::open(
         registry.ok_or("The file trial has no approved checker")?,
         database,
@@ -328,7 +367,7 @@ fn grade(
     if stop.load(Ordering::Relaxed) || started.elapsed() >= remaining {
         return Err("Trial stopped before grading completed".into());
     }
-    Ok(verdict)
+    Ok((verdict, None))
 }
 
 struct Metered<'a> {
@@ -552,7 +591,7 @@ mod tests {
                 &bundle,
                 limits,
                 Box::<Recovery>::default(),
-                (None, ""),
+                Verification::Existing(None, ""),
                 &stop,
             )
         };

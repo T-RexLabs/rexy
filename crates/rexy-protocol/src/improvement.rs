@@ -28,6 +28,42 @@ pub struct ImprovementSuggestion {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImprovementCall {
+    /// Generate cases and evaluate guidance for a task.
+    Train {
+        /// Natural-language task.
+        task: String,
+    },
+    /// List training runs in this workspace.
+    TrainingList,
+    /// Open a training run and its saved results.
+    TrainingStatus {
+        /// Training run number.
+        id: i64,
+    },
+    /// Cancel an isolated training run.
+    TrainingCancel {
+        /// Training run number.
+        id: i64,
+    },
+    /// Request the profile and cases for export.
+    TrainingExport {
+        /// Training run number.
+        id: i64,
+    },
+    /// Start a new session pinned to a verified training profile.
+    TrainingUse {
+        /// Training run number.
+        id: i64,
+        /// New session identifier.
+        target: String,
+    },
+    /// Evaluate an exported profile against its companion cases.
+    TrainingImport {
+        /// Imported profile.
+        profile: crate::TrainingProfile,
+        /// Imported cases.
+        cases: crate::TrainingCases,
+    },
     /// Read the active revision and recent trial results.
     List,
     /// Read a detected issue and any linked draft and trial.

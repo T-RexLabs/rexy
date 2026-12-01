@@ -16,7 +16,7 @@ The default `make` target prints help. The CLI creates its SQLite database on fi
 
 Run `make tui` to open Rexy. The first launch offers provider setup and an offline session. Run `make tui-smoke` on macOS or Linux to open a temporary offline workspace with a sample file. See the [Rexy terminal guide](docs/rexy.md) for configuration and keyboard controls.
 
-Run `make install` to put `rexy` and `rexy-server` in `~/.local/bin`, then run `rexy` from your terminal. Use `make uninstall` to remove the two executables. [Installation options](docs/rexy.md#install-and-uninstall)
+Run `make install` to put Rexy, its server, and its task checker in `~/.local/bin`, then run `rexy` from your terminal. Use `make uninstall` to remove them. [Installation options](docs/rexy.md#install-and-uninstall)
 
 ## Run Rexy Platform
 

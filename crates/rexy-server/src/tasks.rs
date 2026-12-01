@@ -1,6 +1,9 @@
 //! Qualifies task rules under a trusted policy and drives verification and repair.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod bundled;
 mod collect;
+pub(crate) mod fixture;
 mod report;
 
 pub(crate) use report::project;
@@ -37,7 +40,10 @@ pub(crate) struct Tasks {
     registry: Registry,
     workspace: Arc<Workspace>,
     sandbox: bool,
+    bundled: bool,
     stopping: Arc<AtomicBool>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    profile: Option<crate::config::ModelProfile>,
 }
 
 impl Tasks {
@@ -45,22 +51,43 @@ impl Tasks {
         workspace: Arc<Workspace>,
         sandbox: bool,
         stopping: Arc<AtomicBool>,
+        database: &Path,
+        profile: Option<crate::config::ModelProfile>,
     ) -> Result<Option<Self>, Failure> {
-        let Some(path) = std::env::var_os("REXY_TASK_REGISTRY") else {
-            return Ok(None);
+        let configured = std::env::var_os("REXY_TASK_REGISTRY");
+        let registry = if let Some(path) = &configured {
+            if !cfg!(unix) {
+                return Err("Task verification is unavailable on this platform".into());
+            }
+            let path = Path::new(path);
+            if !path.is_absolute() || path.canonicalize()?.starts_with(workspace.path()) {
+                return Err("Use an absolute task registry path outside the workspace".into());
+            }
+            Registry::open(path)?
+        } else {
+            if profile.is_none()
+                || std::env::var_os("REXY_TASK_VERIFICATION").is_some_and(|value| value == "off")
+            {
+                return Ok(None);
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                bundled::open(database, &workspace)?
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                let _ = database;
+                return Ok(None);
+            }
         };
-        if !cfg!(unix) {
-            return Err("Task verification is unavailable on this platform".into());
-        }
-        let path = Path::new(&path);
-        if !path.is_absolute() || path.canonicalize()?.starts_with(workspace.path()) {
-            return Err("Use an absolute task registry path outside the workspace".into());
-        }
         let tasks = Self {
-            registry: Registry::open(path)?,
+            registry,
             workspace,
             sandbox,
+            bundled: configured.is_none(),
             stopping,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            profile: profile.filter(|_| configured.is_none()),
         };
         tasks.contract()?;
         Ok(Some(tasks))
@@ -136,11 +163,7 @@ impl Tasks {
             "proposed": proposed,
         }))
         .map_err(|_| "invalid_task_rules")?;
-        let output = self
-            .registry
-            .evaluate(pin, EVALUATOR, input, remaining(deadline_ms)?)?;
-        let response: Evaluation =
-            serde_json::from_slice(&output).map_err(|_| "invalid_task_evaluation")?;
+        let mut response = self.review_rules(pin, input, deadline_ms)?;
         if !response.accepted {
             return Err("task_requirements_need_review");
         }
@@ -153,14 +176,53 @@ impl Tasks {
             return Err("task_rule_source_unavailable");
         }
         qualify_controls(&response)?;
+        let probe_policy = self.probe_policy(&response.rules)?;
+        let private_rules = if self.bundled {
+            private_rules(proposed, &mut response.rules)
+        } else {
+            Vec::new()
+        };
         Ok(Qualified {
             task: Task {
                 source_sequence: sequence,
                 rules: response.rules,
                 evaluator_digest: evaluator_digest.into(),
+                probe_policy,
+                private_rules,
             },
             contract_digest: pin.digest.into(),
         })
+    }
+
+    fn probe_policy(&self, rules: &[Rule]) -> Result<Option<String>, &'static str> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.profile.is_some()
+            && rules
+                .iter()
+                .any(|rule| matches!(rule.predicate, Predicate::Cli { .. }))
+        {
+            return crate::sandbox::verification_policy()
+                .map(Some)
+                .map_err(|_| "task_probe_environment_unavailable");
+        }
+        let _ = rules;
+        Ok(None)
+    }
+
+    fn review_rules(
+        &self,
+        pin: ContractPin<'_>,
+        input: Vec<u8>,
+        deadline_ms: i64,
+    ) -> Result<Evaluation, &'static str> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(profile) = &self.profile {
+            return bundled::evaluate(profile, input, remaining(deadline_ms, 60)?);
+        }
+        let output = self
+            .registry
+            .evaluate(pin, EVALUATOR, input, remaining(deadline_ms, 20)?)?;
+        serde_json::from_slice(&output).map_err(|_| "invalid_task_evaluation")
     }
 
     fn finish_tasks(
@@ -210,7 +272,7 @@ impl Tasks {
                 continue;
             }
             if goal.status != GoalStatus::Failed {
-                let Ok(timeout) = remaining(deadline_ms) else {
+                let Ok(timeout) = remaining(deadline_ms, 20) else {
                     return Ok(false);
                 };
                 let mut collector = collect::TaskCollector {
@@ -266,7 +328,9 @@ impl Finalizer for Tasks {
             .task
             .rules
             .iter()
-            .map(|rule| &rule.condition)
+            .enumerate()
+            .filter(|(index, _)| !qualified.task.private_rules.contains(index))
+            .map(|(_, rule)| &rule.condition)
             .collect();
         let brief = serde_json::to_vec(&json!({
             "task": "Implement the accepted conditions. Reply when ready for verification.",
@@ -338,6 +402,21 @@ impl Finalizer for Tasks {
 struct Qualified {
     task: Task,
     contract_digest: String,
+}
+
+fn private_rules(proposed: &[Rule], accepted: &mut [Rule]) -> Vec<usize> {
+    let mut private = Vec::new();
+    for (index, rule) in accepted.iter_mut().enumerate() {
+        if let Some(public) = proposed
+            .iter()
+            .find(|original| original.predicate == rule.predicate)
+        {
+            rule.condition.clone_from(&public.condition);
+        } else {
+            private.push(index);
+        }
+    }
+    private
 }
 
 #[derive(Deserialize)]
@@ -444,12 +523,12 @@ fn valid_argv(argv: &[String]) -> bool {
         && argv.iter().all(|arg| !arg.contains('\0'))
 }
 
-fn remaining(deadline: i64) -> Result<Duration, &'static str> {
+fn remaining(deadline: i64, max_seconds: u64) -> Result<Duration, &'static str> {
     let remaining = u64::try_from(deadline.saturating_sub(now_ms())).unwrap_or_default();
     if remaining == 0 {
         return Err("task_time_limit");
     }
-    Ok(Duration::from_millis(remaining).min(Duration::from_secs(20)))
+    Ok(Duration::from_millis(remaining).min(Duration::from_secs(max_seconds)))
 }
 
 fn task_key(session: &str, sequence: i64) -> String {

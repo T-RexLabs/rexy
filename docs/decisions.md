@@ -62,13 +62,17 @@ Rexy keeps command requests in a separate SQLite ledger for each workspace and p
 
 One runner holds an operating system file lock for the workspace ledger. It marks a claim running, releases the database operation, and then stages and checks the workspace. It records an output only after the sandbox exits. The next lock holder settles abandoned claims as interrupted. Approved requests that were never claimed remain eligible.
 
-On macOS, the operator can opt into a separate Linux development image for automatic commands. Provision mise, the pinned Rust toolchain, and locked dependencies before execution. The guest receives a read-only project snapshot and a private build disk with a fixed capacity. The cache lease covers the launcher lifetime. The broker binds reuse to the workspace, snapshot, and image identity, and clears that binding before launch. The guest syncs the disk before it returns a result. An interrupted launch or changed binding starts from an empty disk. External inputs use disposable storage. This lets ordinary development commands reuse build products while reviewed commands and trusted probes continue to use the standard guest. Existing command rows retain their recorded standard policy. Development command rows record their image identity in the policy field.
+On macOS, the operator can opt into a separate Linux development image for automatic commands. Provision mise, the pinned Rust toolchain, and locked dependencies before execution. The guest receives a read-only project snapshot and a private build disk with a fixed capacity. The cache lease covers the launcher lifetime. The broker binds reuse to the workspace, snapshot, and image identity, and clears that binding before launch. The guest syncs the disk before it returns a result. An interrupted launch or changed binding starts from an empty disk. External inputs use disposable storage. Reviewed commands use the standard guest. Existing command rows retain their recorded standard policy. Development command rows record their image identity in the policy field.
+
+## Bundled task verification
+
+The default workspace task contract uses a separate model request for rule review, a typed observation collector, and a compiled Bend verdict checker. A new task pins the checker, review policy, and probe environment. The broker retains earlier installed contracts in local state. Operator registries keep their original approval and verifier path. New macOS task probes can use the provisioned Rust image with private, disposable build storage. The rules remain data. The host checks both the rule controls and the observed result.
 
 ## Improvement suggestions
 
 The command runner records a suggestion with the third matching failed exit in the same workspace, working directory, and sandbox policy. It saves the three command IDs and the suggestion in the same transaction as the last command outcome. This rule uses the local command ledger and needs no evaluation suite or provider request. It reports the observed pattern as a possible guidance change. The operator can dismiss it or request a draft.
 
-The command ledger adds a suggestion table and indexes when it opens. Existing command records retain their IDs and can supply prior failures when the runner records a new outcome. The improvement database adds an optional suggestion ID to its drafts. Older drafts remain available with no suggestion link. Trials still require the approved contract, fixture suite, and explicit run request. Promotion still records the operator decision against a qualifying trial.
+The command ledger adds a suggestion table and indexes when it opens. Existing command records retain their IDs and can supply prior failures when the runner records a new outcome. Older drafts remain available with no suggestion link. The local scheduler uses saved draft and trial state to advance suggestions. It can bind an unassigned approved replay by exact failure identity. It retries an interrupted stage once and records why a trial cannot start. Promotion still records the operator decision against a qualifying trial.
 
 ## Reviewed workspace edits
 
@@ -125,3 +129,7 @@ The turn gateway registers a single Git capability with typed, read-only operati
 The interactive host can admit a goal from the latest owned user message under the active session lease. The owner approves the task contract and the evaluator executable together. The evaluator checks intent and coverage. The task checker compares actual observations with the qualified rules. This keeps rule generation open to the working model and keeps the completion decision in the coordinator. The host requires typed file or CLI predicates so a generated rule cannot run an arbitrary checker on the host.
 
 The admission transaction saves the qualified rules and a separate model brief. Repair reuses the brief and the original contract pin. The recorded verdict and the idempotent repair schedule use existing SQLite records. Recovery under a new lease can schedule a missing repair from a saved failure. Session pages add an optional task event projection. Existing file checks keep their contract and storage.
+
+## Training sessions
+
+The server owns training jobs and stores paired observations. The model generates prompts and proposed guidance. The host chooses the checker and gives each trial its own starting files. A portable profile names the case and contract identities. Import runs the same cases again before the profile can be used. The pinned revision belongs to the new session.

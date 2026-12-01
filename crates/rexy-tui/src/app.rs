@@ -92,6 +92,9 @@ pub(crate) struct App {
     pub(crate) activity: Activity,
     pub(crate) improvement_suggestion: Option<i64>,
     improvement_poll: Option<(String, i64)>,
+    training_poll: Option<(String, i64)>,
+    training_export: Option<(String, i64, std::path::PathBuf)>,
+    opening_training_profile: Option<(String, i64)>,
     next_improvement_poll: Instant,
     requested_session: Option<String>,
     cursor: i64,
@@ -288,6 +291,9 @@ impl App {
             activity: Activity::new(ui.tools, ui.activity_notices),
             improvement_suggestion: None,
             improvement_poll: None,
+            training_poll: None,
+            training_export: None,
+            opening_training_profile: None,
             next_improvement_poll: Instant::now(),
             ui,
             show_workspace: false,
@@ -312,6 +318,8 @@ impl App {
         }
         self.unanswered.clear();
         self.improvement_poll = None;
+        self.training_poll = None;
+        self.training_export = None;
         self.error = None;
         self.replaying = false;
         self.phase = Phase::Connecting;
@@ -362,6 +370,7 @@ impl App {
             }
             if self.phase != Phase::Disconnected
                 && self.improvement_poll.is_none()
+                && self.training_poll.is_none()
                 && Instant::now() >= self.next_improvement_poll
             {
                 if let Some(id) = self.watched_draft() {
@@ -371,6 +380,13 @@ impl App {
                     })?;
                     self.improvement_poll = Some((session.clone(), id));
                     self.next_improvement_poll = Instant::now() + Duration::from_secs(1);
+                } else if let Some(id) = self.watched_training() {
+                    connection.send(Call::Improvement {
+                        session: session.clone(),
+                        request: ImprovementCall::TrainingStatus { id },
+                    })?;
+                    self.training_poll = Some((session.clone(), id));
+                    self.next_improvement_poll = Instant::now() + Duration::from_secs(1);
                 }
             }
         }
@@ -379,6 +395,25 @@ impl App {
 
     fn watched_draft(&self) -> Option<i64> {
         self.result.as_ref()?.improvement_actions.watched_draft
+    }
+
+    fn watched_training(&self) -> Option<i64> {
+        self.result.as_ref()?.improvement_actions.watched_training
+    }
+
+    fn take_training_poll(&mut self, session: &str, request: &ImprovementCall) -> Option<i64> {
+        let ImprovementCall::TrainingStatus { id } = request else {
+            return None;
+        };
+        if self
+            .training_poll
+            .as_ref()
+            .is_some_and(|(owner, run)| owner == session && run == id)
+        {
+            self.training_poll = None;
+            return Some(*id);
+        }
+        None
     }
 
     fn take_improvement_poll(&mut self, session: &str, request: &ImprovementCall) -> Option<i64> {
@@ -405,13 +440,7 @@ impl App {
     fn handle_notice(&mut self, notice: Notice, connection: &Connection) -> io::Result<()> {
         match notice {
             Notice::Reply(Call::Improvement { session, request }, result) => {
-                let poll = self.take_improvement_poll(&session, &request);
-                if self.session.as_ref() == Some(&session)
-                    && poll.is_none_or(|id| self.watched_draft() == Some(id))
-                {
-                    self.improvement_reply(&request, &result, connection)?;
-                }
-                Ok(())
+                self.receive_improvement(&session, &request, &result, connection)
             }
             Notice::Rejected(Call::Improvement { session, request }, error) => {
                 self.improvement_rejected(&session, &request, error);
@@ -447,6 +476,7 @@ impl App {
                     }
                     Call::Open { .. } | Call::SessionFork { .. } => {
                         self.unanswered.remove(&Unanswered::Open);
+                        self.opening_training_profile = None;
                     }
                     Call::List | Call::SessionCatalog => {
                         self.unanswered.remove(&Unanswered::List);
@@ -700,6 +730,45 @@ impl App {
         self.request_improvement(request, connection)
     }
 
+    fn training(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
+        match crate::training::command(arguments) {
+            Ok(crate::training::Command::Request(request)) => {
+                self.request_improvement(*request, connection)
+            }
+            Ok(crate::training::Command::Use(id)) => self.request_improvement(
+                ImprovementCall::TrainingUse {
+                    id,
+                    target: format!("trained-{}", identifier(5)?),
+                },
+                connection,
+            ),
+            Ok(crate::training::Command::Export { id, path }) => {
+                if self
+                    .training_export
+                    .as_ref()
+                    .is_some_and(|(owner, _, _)| Some(owner) != self.session.as_ref())
+                {
+                    self.training_export = None;
+                }
+                if self.training_export.is_some() {
+                    self.error = Some("A profile export is already pending.".into());
+                    return Ok(false);
+                }
+                if self.request_improvement(ImprovementCall::TrainingExport { id }, connection)? {
+                    if let Some(owner) = self.session.clone() {
+                        self.training_export = Some((owner, id, path));
+                    }
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            Err(reason) => {
+                self.error = Some(reason);
+                Ok(false)
+            }
+        }
+    }
+
     fn request_improvement(
         &mut self,
         request: ImprovementCall,
@@ -716,8 +785,30 @@ impl App {
         {
             return Ok(true);
         }
+        if matches!(&request, ImprovementCall::TrainingStatus { id } if self.training_poll.as_ref().is_some_and(|(owner, run)| owner == &session && run == id))
+        {
+            return Ok(true);
+        }
         connection.send(Call::Improvement { session, request })?;
         Ok(true)
+    }
+
+    fn receive_improvement(
+        &mut self,
+        session: &str,
+        request: &ImprovementCall,
+        value: &Value,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        let poll = self.take_improvement_poll(session, request);
+        let training = self.take_training_poll(session, request);
+        if self.session.as_deref() == Some(session)
+            && poll.is_none_or(|id| self.watched_draft() == Some(id))
+            && training.is_none_or(|id| self.watched_training() == Some(id))
+        {
+            self.improvement_reply(request, value, connection)?;
+        }
+        Ok(())
     }
 
     fn improvement_reply(
@@ -727,6 +818,48 @@ impl App {
         connection: &Connection,
     ) -> io::Result<()> {
         self.error = None;
+        if let ImprovementCall::TrainingUse { id, .. } = request {
+            if let Some(session) = value["training_session"].as_str() {
+                self.open(session.to_owned(), connection)?;
+                self.opening_training_profile = Some((session.to_owned(), *id));
+            }
+            return Ok(());
+        }
+        if let ImprovementCall::TrainingExport { id } = request {
+            if self
+                .training_export
+                .as_ref()
+                .is_some_and(|(owner, run, _)| Some(owner) == self.session.as_ref() && run == id)
+            {
+                if let Some((_, _, path)) = self.training_export.take() {
+                    match crate::training::export(value, &path) {
+                        Ok(()) => self.show_result(
+                            "Training export",
+                            format!("Saved profile.json and cases.json in {}", path.display()),
+                        ),
+                        Err(error) => self.show_result(
+                            "Training export",
+                            format!("Could not export to {}. {error}", path.display()),
+                        ),
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if let Some(text) = crate::training::summary(value) {
+            let scroll = self
+                .result
+                .as_ref()
+                .filter(|view| view.title == "Training")
+                .map_or(0, |view| view.scroll);
+            self.show_result("Training", text);
+            if let Some(result) = &mut self.result {
+                result.scroll = scroll;
+                result.improvement_actions =
+                    crate::improvements::Actions::for_reply(request, value);
+            }
+            return Ok(());
+        }
         if let ImprovementCall::DismissSuggestion { id } = request {
             if self.improvement_suggestion == Some(*id) {
                 self.improvement_suggestion = None;
@@ -774,10 +907,21 @@ impl App {
         error: rexy_protocol::RemoteError,
     ) {
         let poll = self.take_improvement_poll(session, request);
+        let training = self.take_training_poll(session, request);
+        if matches!(request, ImprovementCall::TrainingExport { id } if self.training_export.as_ref().is_some_and(|(owner, run, _)| owner == session && run == id))
+        {
+            self.training_export = None;
+        }
         if self.session.as_deref() != Some(session)
             || poll.is_some_and(|id| self.watched_draft() != Some(id))
+            || training.is_some_and(|id| self.watched_training() != Some(id))
         {
             return;
+        }
+        if training.is_some() {
+            if let Some(result) = &mut self.result {
+                result.improvement_actions.watched_training = None;
+            }
         }
         if poll.is_some() {
             if let Some(result) = &mut self.result {
@@ -996,6 +1140,10 @@ impl App {
     }
 
     fn open_reply(&mut self, session: String, connection: &Connection) -> io::Result<()> {
+        let profile = self
+            .opening_training_profile
+            .take()
+            .filter(|(target, _)| target == &session);
         self.park_draft();
         self.recover_draft(&session);
         self.requested_session = None;
@@ -1013,7 +1161,8 @@ impl App {
         self.conversation = None;
         self.result = None;
         self.return_result = None;
-        self.status = None;
+        self.status =
+            profile.map(|(_, id)| format!("Training profile {id} is active in this session."));
         self.submission = Submission::Idle;
         self.current_model = None;
         self.models = None;
@@ -2546,6 +2695,7 @@ impl App {
             Action::Improvements | Action::DraftImprovement => {
                 return self.improvements("", connection)
             }
+            Action::Train => return self.training(arguments, connection),
             Action::VerifyFile | Action::FileChecks => {
                 return self.file_goal(command.action, arguments, connection)
             }

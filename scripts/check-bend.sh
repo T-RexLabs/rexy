@@ -22,6 +22,7 @@ check_proof() {
 assertion=crates/harness-runtime/tests/fixtures/assertion
 completion=crates/harness-store/tests/fixtures/goal_completion
 file=contracts/workspace-file
+task=contracts/workspace-task
 discussions=contracts/platform-discussions
 grants=contracts/platform-grants
 workflows=contracts/platform-workflows
@@ -29,6 +30,7 @@ delivery=contracts/platform-delivery
 check_proof "$assertion"
 check_proof "$completion"
 check_proof "$file"
+check_proof "$task"
 check_proof "$discussions"
 check_proof "$grants"
 check_proof "$workflows"
@@ -36,6 +38,13 @@ check_proof "$delivery"
 
 build_dir=$(mktemp -d)
 trap 'rm -rf -- "$build_dir"' EXIT
+"$bend" "$task/check.bend" -o "$build_dir/task-generated.c"
+cmp "$task/generated.c" "$build_dir/task-generated.c"
+"$bend" "$task/check.bend" -o "$build_dir/task-check"
+[[ $("$build_dir/task-check" file file cli cli) == pass ]]
+[[ $("$build_dir/task-check" file file cli wrong) == fail ]]
+[[ $("$build_dir/task-check" file wrong cli) == needs_review ]]
+
 "$bend" "$assertion/check.bend" -o "$build_dir/assertion"
 [[ $("$build_dir/assertion" 1 0) == pass ]]
 [[ $("$build_dir/assertion" 0 1) == fail ]]

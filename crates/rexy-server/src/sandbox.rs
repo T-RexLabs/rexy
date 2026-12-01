@@ -135,9 +135,27 @@ pub(crate) const OUTPUT_PUBLICATION_SUPPORTED: bool = cfg!(target_os = "linux");
 pub(crate) const AUTOMATIC_POLICY: &str = "Native sandbox v2 · isolated workspace · network off";
 pub(crate) const DEVELOPMENT_POLICY_PREFIX: &str = "Apple Virtualization Rust development v1 · ";
 pub(crate) const DEVELOPMENT_TIMEOUT_MS: u32 = 600_000;
+#[cfg(target_os = "macos")]
+pub(crate) const VERIFICATION_POLICY_PREFIX: &str = "Apple Virtualization Rust verification v1 · ";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn verification_policy() -> io::Result<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(policy) = macos::verification_policy()? {
+        return Ok(policy);
+    }
+    Ok(AUTOMATIC_POLICY.into())
+}
 
 pub(crate) fn development_enabled() -> bool {
     cfg!(target_os = "macos") && std::env::var_os("REXY_MACOS_DEV_SANDBOX_DIR").is_some()
+}
+
+pub(crate) fn verification_development_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::verification_policy().is_ok_and(|policy| policy.is_some());
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 pub(crate) fn automatic_policy() -> io::Result<String> {
@@ -180,7 +198,9 @@ pub(crate) fn run_approved(
             stopping,
         )?;
         #[cfg(target_os = "macos")]
-        let output = if command.policy.starts_with(DEVELOPMENT_POLICY_PREFIX) {
+        let output = if command.policy.starts_with(DEVELOPMENT_POLICY_PREFIX)
+            || command.policy.starts_with(VERIFICATION_POLICY_PREFIX)
+        {
             macos::execute_development(
                 snapshot,
                 &command.directory,

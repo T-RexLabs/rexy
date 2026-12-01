@@ -314,6 +314,8 @@ fn connect_configured(
         .arg("--config")
         .arg(config)
         .env("REXY_TEST_PROVIDER_KEY", "fixture-key")
+        .env("REXY_TASK_VERIFICATION", "off")
+        .env("REXY_IMPROVEMENT_AUTOMATION", "off")
         .env("REXY_MACOS_SANDBOX_DIR", root.join("absent"))
         .env("REXY_WINDOWS_SANDBOX_DIR", root.join("absent"))
         .env_remove("OPENAI_API_KEY")
@@ -405,7 +407,14 @@ fn reply_with_model(listener: &TcpListener, provider: &str, model: &str) -> Resu
 }
 
 fn read_provider_request(listener: &TcpListener) -> Result<(TcpStream, String, Value), Failure> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    read_provider_request_within(listener, Duration::from_secs(10))
+}
+
+fn read_provider_request_within(
+    listener: &TcpListener,
+    timeout: Duration,
+) -> Result<(TcpStream, String, Value), Failure> {
+    let deadline = Instant::now() + timeout;
     let connection = loop {
         match listener.accept() {
             Ok((connection, _)) => break connection,
@@ -1857,6 +1866,21 @@ fn autonomous_repository_task_rejects_a_hardcoded_cli_and_repairs_it() -> Result
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn default_bend_task_repairs_and_reopens_a_verified_result() -> Result<(), Failure> {
+    autonomous_task(TaskCase::BundledFile)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn default_bend_task_builds_a_rust_regression_in_the_private_guest() -> Result<(), Failure> {
+    if std::env::var_os("REXY_TEST_TASK_SANDBOX").is_none() {
+        return Ok(());
+    }
+    autonomous_task(TaskCase::BundledRust)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn autonomous_task_with_an_unreadable_target_goes_to_review() -> Result<(), Failure> {
     autonomous_task(TaskCase::Missing)
 }
@@ -1872,19 +1896,54 @@ fn autonomous_task_exhausts_its_repair_budget() -> Result<(), Failure> {
 enum TaskCase {
     FileRepair,
     CliRepair,
+    BundledFile,
+    #[cfg(target_os = "macos")]
+    BundledRust,
     Missing,
     Exhausted,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+impl TaskCase {
+    fn bundled(self) -> bool {
+        match self {
+            Self::BundledFile => true,
+            #[cfg(target_os = "macos")]
+            Self::BundledRust => true,
+            _ => false,
+        }
+    }
+
+    fn rust(self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self == Self::BundledRust;
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    fn cli(self) -> bool {
+        self.rust() || self == Self::CliRepair
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
-    let cli = case == TaskCase::CliRepair;
+    let cli = case.cli();
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
     fs::create_dir(&workspace)?;
     let registry = root.path().join("task-registry");
-    write_autonomous_task_registry(&registry)?;
-    let (prompt, path, before, after) = if cli {
+    if !case.bundled() {
+        write_autonomous_task_registry(&registry)?;
+    }
+    let (prompt, path, before, after) = if case.rust() {
+        (
+            "Fix price.rs to print the price passed as its argument.",
+            "price.rs",
+            "fn main() { println!(\"1200\"); }\n",
+            "fn main() { if let Some(price) = std::env::args().nth(1) { println!(\"{price}\"); } }\n",
+        )
+    } else if cli {
         (
             "Fix price.sh to return the price passed as its argument.",
             "price.sh",
@@ -1913,7 +1972,13 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     let fixture = thread::spawn(move || task_provider(&listener, case, path, before, after));
     let start = || {
         connect_configured(root.path(), &workspace, &config, false, |command| {
-            command.env("REXY_TASK_REGISTRY", &registry);
+            if case.bundled() {
+                command
+                    .env_remove("REXY_TASK_VERIFICATION")
+                    .env_remove("REXY_TASK_REGISTRY");
+            } else {
+                command.env("REXY_TASK_REGISTRY", &registry);
+            }
             if let Some(sandbox) = std::env::var_os("REXY_TEST_TASK_SANDBOX").filter(|_| cli) {
                 command.env("REXY_MACOS_SANDBOX_DIR", sandbox);
             }
@@ -1947,7 +2012,7 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
             );
             assert_eq!(fs::read_to_string(workspace.join(path))?, before);
         }
-        TaskCase::CliRepair | TaskCase::FileRepair => {
+        _ => {
             assert_task_repair(&states, cli)?;
             assert_eq!(fs::read_to_string(workspace.join(path))?, after);
         }
@@ -1960,6 +2025,29 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     reopened("initialize", json!({"version":VERSION}))?;
     reopened("session.open", json!({"session":"shared"}))?;
     assert_eq!(collect_task_updates(&mut reopened)?, states);
+    if case.bundled() {
+        assert_bundled_registry(&root.path().join("state"))?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_bundled_registry(state: &Path) -> Result<(), Failure> {
+    let directory = fs::read_dir(state)?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "task-contracts")
+        })
+        .ok_or("Missing default task registry")?;
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("registry.json"))?)?;
+    assert_eq!(
+        manifest["contracts"][0]["artifacts"][0]["runtime_name"],
+        "task-bend"
+    );
     Ok(())
 }
 
@@ -1972,6 +2060,12 @@ fn task_provider(
     after: &str,
 ) -> Result<(), Failure> {
     use sha2::{Digest, Sha256};
+    let after_probes = || {
+        read_provider_request_within(
+            listener,
+            Duration::from_secs(if case.rust() { 90 } else { 15 }),
+        )
+    };
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?;
     assert_eq!(work_state(&projection)?["task_rules_available"], true);
@@ -1982,7 +2076,9 @@ fn task_provider(
         .find(|item| item["kind"] == "message")
         .ok_or("Missing user request")?["sequence"]
         .clone();
-    let predicate = if case == TaskCase::CliRepair {
+    let predicate = if case.rust() {
+        task_rust_predicate("1200")
+    } else if case == TaskCase::CliRepair {
         json!({"kind":"cli","argv":["/bin/sh","price.sh","1200"],"directory":".","exit_code":0,"stdout":"1200\n"})
     } else {
         json!({"kind":"file_text","path":path,"expected":after})
@@ -1990,7 +2086,19 @@ fn task_provider(
     let proposal = json!({"finish":"task_request","source_sequence":source,"rules":[
         {"condition":"Meet the requested result","source_sequence":source,"predicate":predicate}
     ]});
-    write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+    let mut submitted = proposal.clone();
+    if case.rust() {
+        let predicate = submitted["rules"][0]["predicate"]
+            .as_object_mut()
+            .ok_or("Missing Rust predicate")?;
+        let build = predicate.remove("build").ok_or("Missing build command")?;
+        predicate.insert("build_argv".into(), build);
+    }
+    write_openai_stream(connection, "openai-fixture", &submitted.to_string())?;
+
+    if case.bundled() {
+        task_provider_review(listener, case, &source, &proposal, before, after)?;
+    }
 
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?.to_string();
@@ -2023,7 +2131,7 @@ fn task_provider(
         return Ok(());
     }
 
-    let (connection, _, body) = read_provider_request(listener)?;
+    let (connection, _, body) = after_probes()?;
     let projection = model_projection(&body)?.to_string();
     assert!(
         projection.contains("Repair the failed conditions"),
@@ -2047,15 +2155,65 @@ fn task_provider(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn task_provider_review(
+    listener: &TcpListener,
+    case: TaskCase,
+    source: &Value,
+    proposal: &Value,
+    before: &str,
+    after: &str,
+) -> Result<(), Failure> {
+    let (connection, _, body) = read_provider_request(listener)?;
+    let review = model_projection(&body)?;
+    assert_eq!(review["session"], "task-rule-review");
+    assert!(body["messages"][0]["content"]
+        .as_str()
+        .is_some_and(|text| text.contains("Independently review")));
+    let request: Value = serde_json::from_str(
+        review["messages"][0]["text"]
+            .as_str()
+            .ok_or("Missing criteria")?,
+    )?;
+    assert_eq!(&request["source_sequence"], source);
+    assert_eq!(
+        request["proposed"][0]["predicate"],
+        proposal["rules"][0]["predicate"]
+    );
+    let review = if case.rust() {
+        let observation =
+            |value| json!({"kind":"process","exit_code":0,"stdout":format!("{value}\n")});
+        json!({"accepted":true,"rules":[
+            {"condition":"Preserve the first price","source_sequence":source,"predicate":task_rust_predicate("1200")},
+            {"condition":"Return 1737 for the private input","source_sequence":source,"predicate":task_rust_predicate("1737")}
+        ],"passing":[observation("1200"),observation("1737")],
+        "counterexamples":[[observation("1200"),observation("1200")],[observation("0"),observation("0")]]})
+    } else {
+        json!({"accepted":true,"rules":proposal["rules"],
+            "passing":[{"kind":"file","text":after}],
+            "counterexamples":[[{"kind":"file","text":before}]]})
+    };
+    let answer = json!({"finish":"reply","text":review.to_string()});
+    write_fixture_reply(connection, &body, &answer)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn task_rust_predicate(value: &str) -> Value {
+    json!({"kind":"cli","argv":["/tmp/rexy-price",value],"directory":".",
+        "build":["mise","exec","--","rustc","price.rs","-o","/tmp/rexy-price"],
+        "exit_code":0,"stdout":format!("{value}\n")})
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn task_updates(call: &mut Call, case: TaskCase) -> Result<Vec<Value>, Failure> {
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let deadline = Instant::now() + Duration::from_secs(if case.rust() { 240 } else { 90 });
     loop {
         let states = collect_task_updates(call)?;
         if let Some(update) = states.last() {
             let finished = match case {
                 TaskCase::Missing => update["state"] == "needs_review",
                 TaskCase::Exhausted => update["state"] == "failed" && update["attempt"] == 3,
-                TaskCase::CliRepair | TaskCase::FileRepair => update["state"] == "verified",
+                _ => update["state"] == "verified",
             };
             if finished {
                 return Ok(states);
@@ -2175,6 +2333,159 @@ const CHECKOUT_COMMAND: [&str; 2] = ["/bin/sh", "./scripts/checkout-check.sh"];
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn default_improvement_worker_compares_saved_failures_and_recovers_its_report(
+) -> Result<(), Failure> {
+    let Some(sandbox) = std::env::var_os("REXY_TEST_TASK_SANDBOX") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    fs::create_dir_all(workspace.join("scripts"))?;
+    fs::write(
+        workspace.join("scripts/checkout-check.sh"),
+        "printf 'Checkout fixtures are missing\\n' >&2\nexit 12\n",
+    )?;
+    let suite = root.path().join("suite.json");
+    fs::write(
+        &suite,
+        serde_json::to_vec(&recovery_suite(&Value::Null, 271, 881))?,
+    )?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (draft_started, draft_request) = mpsc::channel();
+    let (server_stopped, restart) = mpsc::channel();
+    let first_draft = move || -> Result<(), Failure> {
+        draft_started.send(())?;
+        restart.recv_timeout(Duration::from_secs(30))?;
+        Ok(())
+    };
+    let fixture = thread::spawn(move || recovery_provider(&listener, Some(first_draft)));
+    let start = || {
+        connect_configured(root.path(), &workspace, &config, false, |command| {
+            command
+                .env_remove("REXY_TASK_VERIFICATION")
+                .env_remove("REXY_TASK_REGISTRY")
+                .env_remove("REXY_IMPROVEMENT_AUTOMATION")
+                .env("REXY_MACOS_SANDBOX_DIR", &sandbox)
+                .env("REXY_IMPROVEMENT_SUITE", &suite);
+        })
+    };
+
+    let (server, mut call) = start()?;
+    let info = call("initialize", json!({"version":VERSION}))?;
+    assert!(info["commands_unavailable"].is_null(), "{info}");
+    call("session.open", json!({"session":"old"}))?;
+    let active = improve(&mut call, json!({"action":"list"}))?["active"].clone();
+    observe_checkout_failures(&mut call)?;
+    draft_request.recv_timeout(Duration::from_secs(30))?;
+    drop(call);
+    drop(server);
+    server_stopped.send(())?;
+
+    let (server, mut call) = start()?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"old"}))?;
+    wait_for_automatic_trial(&root.path().join("state"), &mut call)?;
+    let result = wait_for_trial(&mut call)?;
+    assert_eq!(result["results"]["eligible"], true, "{result}");
+    assert_eq!(result["results"]["required_replays"], json!([3]));
+    assert_eq!(
+        result["results"]["cases"][0]["comparison"]["baseline"]["verdict"],
+        "fail"
+    );
+    assert_eq!(
+        result["results"]["cases"][0]["comparison"]["candidate"]["verdict"],
+        "pass"
+    );
+    assert_eq!(
+        result["results"]["cases"][3]["comparison"]["baseline"]["verdict"],
+        "pass"
+    );
+    drop(call);
+    drop(server);
+
+    let (_server, mut call) = start()?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"old"}))?;
+    let saved = improve(&mut call, json!({"action":"list"}))?;
+    assert_eq!(saved["active"], active);
+    assert_eq!(saved["trials"], json!([result]));
+    let drafts = saved["drafts"].as_array().ok_or("Missing drafts")?;
+    assert_eq!(drafts.len(), 2);
+    assert!(drafts.iter().any(|draft| draft["status"] == "interrupted"));
+    assert!(drafts.iter().any(|draft| draft["status"] == "ready"));
+    check_promotion_and_rollback(&mut call, &result["candidate"], &active, &result["id"])?;
+    fixture.join().map_err(|_| "Recovery fixture panicked")??;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn observe_checkout_failures(call: &mut Call) -> Result<(), Failure> {
+    for index in 0..3 {
+        let session = format!("observed-{index}");
+        call("session.open", json!({"session":session}))?;
+        call(
+            "session.send",
+            json!({"session":session,"message_id":"check","text":"Run the checkout verification."}),
+        )?;
+        let command = wait_for_command(call, &session, "pending")?;
+        call(
+            "command.decide",
+            json!({
+                "session":session,"id":command["id"],"snapshot":command["snapshot"],"decision":"approve"
+            }),
+        )?;
+        wait_for_command(call, &session, "failed")?;
+    }
+
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_automatic_trial(state: &Path, call: &mut Call) -> Result<(), Failure> {
+    // Watch durable state directly. No improvement RPC starts the work.
+    let database = fs::read_dir(state)?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".improvements.sqlite3")
+        })
+        .ok_or("Missing improvement database")?;
+    let database = rusqlite::Connection::open_with_flags(
+        database.path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let completed: i64 = database.query_row(
+            "SELECT count(*) FROM trials WHERE status='completed'",
+            [],
+            |row| row.get(0),
+        )?;
+        if completed == 1 {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "Automatic trial missing: {}",
+                improve(call, json!({"action":"list"}))?
+            )
+            .into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 #[allow(
     clippy::too_many_lines,
     reason = "Keep the review and activation sequence in one proof"
@@ -2219,7 +2530,8 @@ fn observed_command_failure_qualifies_a_reviewed_guidance_change() -> Result<(),
         return Ok(());
     }
 
-    let fixture = thread::spawn(move || recovery_provider(&listener));
+    let fixture =
+        thread::spawn(move || recovery_provider(&listener, None::<fn() -> Result<(), Failure>>));
     call("session.open", json!({"session":"old"}))?;
     let active = improve(&mut call, json!({"action":"list"}))?;
     let mut ids = Vec::new();
@@ -2414,9 +2726,12 @@ fn recovery_suite(suggestion: &Value, first: u64, second: u64) -> Value {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn recovery_provider(listener: &TcpListener) -> Result<(), Failure> {
+fn recovery_provider(
+    listener: &TcpListener,
+    mut interrupt_draft: Option<impl FnOnce() -> Result<(), Failure>>,
+) -> Result<(), Failure> {
     loop {
-        let (mut connection, _, body) = read_provider_request(listener)?;
+        let (connection, _, body) = read_provider_request(listener)?;
         let system = body["messages"][0]["content"]
             .as_str()
             .ok_or("Missing system")?;
@@ -2452,6 +2767,10 @@ fn recovery_provider(listener: &TcpListener) -> Result<(), Failure> {
                     json!(CHECKOUT_COMMAND)
                 );
                 assert!(!text.to_string().contains("billing-271"));
+                if let Some(interrupt) = interrupt_draft.take() {
+                    interrupt()?;
+                    continue;
+                }
                 reply(json!({"instructions":RECOVERY_GUIDANCE,"skills":{}}).to_string())
             }
             "old" | "new" | "restored" => {
@@ -2501,19 +2820,33 @@ fn recovery_provider(listener: &TcpListener) -> Result<(), Failure> {
             }
             _ => return Err(format!("Unexpected fixture session {session}").into()),
         };
-        if body["stream"] == true {
-            write_openai_stream_with_usage(connection, "openai-fixture", &answer.to_string(), 12)?;
-        } else {
-            let response = json!({"id":"recovery-proof","model":"openai-fixture",
-            "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}],
-            "usage":{"prompt_tokens":12,"completion_tokens":8}})
-            .to_string();
-            write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
-        }
+        write_fixture_reply(connection, &body, &answer)?;
         if session == "restored" {
             return Ok(());
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn write_fixture_reply(
+    mut connection: TcpStream,
+    body: &Value,
+    answer: &Value,
+) -> Result<(), Failure> {
+    if body["stream"] == true {
+        return write_openai_stream_with_usage(
+            connection,
+            "openai-fixture",
+            &answer.to_string(),
+            12,
+        );
+    }
+    let response = json!({"id":"recovery-proof","model":"openai-fixture",
+        "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}],
+        "usage":{"prompt_tokens":12,"completion_tokens":8}})
+    .to_string();
+    write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

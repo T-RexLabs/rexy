@@ -1,4 +1,4 @@
-.PHONY: help build install uninstall tui tui-smoke tui-recovery platform-dev doctor check macos-sandbox macos-dev-sandbox windows-sandbox
+.PHONY: help build install uninstall tui tui-smoke tui-recovery tui-training platform-dev doctor check macos-sandbox macos-dev-sandbox windows-sandbox
 
 export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
 target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
@@ -16,6 +16,7 @@ help:
 		'  make tui     Open Rexy or set up a provider.' \
 		'  make tui-smoke  Try Rexy in a temporary offline workspace.' \
 		'  make tui-recovery  Check draft and queue recovery in tmux.' \
+		'  make tui-training  Check training, export, and import in tmux.' \
 		'  make platform-dev  Build and run the local platform.' \
 		'  make doctor  Check the local harness database.' \
 		'  make macos-sandbox  Build the native macOS command runner.' \
@@ -29,11 +30,13 @@ build:
 install: build
 	install -d -- "$$REXY_INSTALL_BIN_DIR"
 	install -m 755 -- "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" \
-		"$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR"
+		"$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)" \
+		"$$REXY_BUILD_BIN_DIR/rexy-task-checker$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR"
 
 uninstall:
 	@test -n "$$REXY_INSTALL_BIN_DIR" || { printf '%s\n' 'Set BINDIR to the install directory.' >&2; exit 1; }
-	rm -f -- "$$REXY_INSTALL_BIN_DIR/rexy$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR/rexy-server$(exe_suffix)"
+	rm -f -- "$$REXY_INSTALL_BIN_DIR/rexy$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR/rexy-server$(exe_suffix)" \
+		"$$REXY_INSTALL_BIN_DIR/rexy-task-checker$(exe_suffix)"
 
 tui: build
 	"$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)"
@@ -57,6 +60,9 @@ tui-smoke: build
 
 tui-recovery: build
 	python3 scripts/check-tui-recovery.py "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" "$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)"
+
+tui-training: build
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-tui-training.py "$$REXY_BUILD_BIN_DIR"
 
 export PLATFORM_OFFLINE ?= 0
 export REMOTE_DRAFTS ?= 0

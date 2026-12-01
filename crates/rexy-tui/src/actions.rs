@@ -10,6 +10,7 @@ pub(crate) enum Action {
     RenameSession,
     VerifyFile,
     Improvements,
+    Train,
     DraftImprovement,
     FileChecks,
     TaskResult,
@@ -56,6 +57,12 @@ use Action::{
 };
 
 pub(crate) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        action: Action::Train,
+        name: "train",
+        description: "Test a task and train a portable profile",
+        arguments: Some("TASK"),
+    },
     Builtin {
         action: Action::Improvements,
         name: "improvements",
@@ -307,6 +314,7 @@ impl From<&Builtin> for Entry {
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
             Action::DraftImprovement => ("Draft improvement", "Review", None),
             Action::Improvements => ("Improvements", "Review", None),
+            Action::Train => ("Train", "Review", None),
             Action::VerifyFile => ("Verify workspace file", "Review", None),
             Action::FileChecks => ("File checks", "Review", None),
             Action::TaskResult => ("Task result", "Review", None),

@@ -1466,6 +1466,7 @@ dependencies = [
  "base64",
  "cap-fs-ext",
  "cap-std",
+ "cc",
  "clap",
  "ctrlc",
  "getrandom 0.3.4",

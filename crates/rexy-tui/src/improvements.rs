@@ -53,6 +53,9 @@ pub(crate) fn suggestion_review(value: &Value) -> io::Result<(String, Suggestion
         text.push('\n');
         write_trial(&mut text, &value["trial"], true);
     }
+    if let Some(reason) = value["automation"].as_str() {
+        let _ = write!(text, "\n\nAutomatic trial needs review\n{reason}");
+    }
     let draft = &value["draft"];
     if let Some(status) = draft["status"].as_str() {
         let _ = write!(text, "\n\nGuidance draft · {status}");
@@ -289,6 +292,7 @@ type Shortcut = (crossterm::event::KeyCode, &'static str, ImprovementCall);
 pub(crate) struct Actions {
     shortcuts: Vec<Shortcut>,
     pub(crate) watched_draft: Option<i64>,
+    pub(crate) watched_training: Option<i64>,
 }
 
 impl Actions {
@@ -297,6 +301,40 @@ impl Actions {
         use ImprovementCall::{Draft, DraftStatus, List, ReviewSuggestion, ReviewTrial};
 
         let mut actions = Vec::new();
+        if let Some(id) = value["training"].as_i64() {
+            let running = value["status"] == "running";
+            actions.push((
+                Char('r'),
+                "R Refresh",
+                ImprovementCall::TrainingStatus { id },
+            ));
+            if running {
+                actions.push((
+                    Char('c'),
+                    "C Cancel training",
+                    ImprovementCall::TrainingCancel { id },
+                ));
+            }
+            return Self {
+                shortcuts: actions,
+                watched_training: running.then_some(id),
+                ..Self::default()
+            };
+        }
+        if value["training_runs"].is_array() {
+            if let Some(id) = value["training_runs"][0]["id"].as_i64() {
+                actions.push((
+                    Enter,
+                    "Enter Review latest",
+                    ImprovementCall::TrainingStatus { id },
+                ));
+            }
+            actions.push((Char('r'), "R Refresh", ImprovementCall::TrainingList));
+            return Self {
+                shortcuts: actions,
+                ..Self::default()
+            };
+        }
         if let Some((label, action)) = next_step(value) {
             actions.push((Enter, label, action));
         } else if let Some(id) = value["suggestions"][0]["id"].as_i64() {
@@ -319,6 +357,7 @@ impl Actions {
         Self {
             shortcuts: actions,
             watched_draft,
+            watched_training: None,
         }
     }
 
@@ -341,8 +380,14 @@ impl Actions {
 }
 
 fn next_step(value: &Value) -> Option<(&'static str, ImprovementCall)> {
-    use ImprovementCall::{Preview, Run, SealDraft};
+    use ImprovementCall::{Preview, ReviewTrial, Run, SealDraft};
 
+    let suggestion_trial = value["trial"]["id"]
+        .as_i64()
+        .filter(|_| value["suggestion"].is_object());
+    if let Some(id) = suggestion_trial {
+        return Some(("Enter Review trial", ReviewTrial { id }));
+    }
     let draft = if value["draft"].is_object() {
         &value["draft"]
     } else {
@@ -485,6 +530,15 @@ mod tests {
         let actions = Actions::for_reply(&ImprovementCall::ReviewSuggestion { id: 2 }, &draft);
         assert!(matches!(actions.request(KeyCode::Enter),
             Some(ImprovementCall::SealDraft { id: 7, revision }) if revision == "candidate"));
+
+        let mut automatic = draft;
+        automatic["suggestion"] = json!({"id":2});
+        automatic["trial"] = json!({"id":11,"candidate":"candidate","status":"completed"});
+        let actions = Actions::for_reply(&ImprovementCall::ReviewSuggestion { id: 2 }, &automatic);
+        assert!(matches!(
+            actions.request(KeyCode::Enter),
+            Some(ImprovementCall::ReviewTrial { id: 11 })
+        ));
 
         let preview = json!({"plan":"reviewed-plan","configuration":{"candidate":"candidate"}});
         let actions = Actions::for_reply(
