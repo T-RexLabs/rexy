@@ -1,8 +1,39 @@
-# Harness architecture
+# Rexy architecture
 
-Read [the system vision](vision.md) for the domain model and long-term module boundaries. This page describes the runtime and its host boundary. [Runtime design](runtime-design.md) gives scheduling detail, and [verification model](verification-model.md) gives the proof boundary.
+Rexy is a Rust framework for running agents with durable history, controlled tool use, and independent checks of outcomes. The terminal client and browser platform are reference implementations that show two ways to host the same framework.
 
-The product is a general-purpose agent harness written in Rust. It accepts requests from people and systems. A goal represents the outcome that the requester wants. One session can hold several goals, and one goal can span several agent runs. Hosts provide workload behavior through the Rust integration interfaces. [Workload boundary](decisions.md#workload-boundary)
+```mermaid
+flowchart TD
+    TUI["Rexy TUI"] -->|"Local JSON-RPC"| Server["Rexy server"]
+    Browser["Platform browser UI"] -->|"HTTP and server-sent events"| Platform["Rexy Platform host"]
+    Server --> Runtime["harness-runtime"]
+    Platform --> Runtime
+    CLI["harness-cli or your Rust host"] --> Runtime
+    Runtime --> Store["harness-store and SQLite"]
+    Store --> Core["harness-core domain types"]
+```
+
+Each host opens its own store. The diagram shows shared crates, not a shared server or database. The Platform embeds the framework in its own process. The TUI sends requests to a separate local process that embeds it.
+
+| If you want to understand | Start here |
+|---|---|
+| How a terminal message reaches the worker and how local changes are controlled | [TUI architecture](tui-architecture.md) |
+| How a browser draft, connected event, or workflow reaches execution | [Platform architecture](platform-architecture.md) |
+| How to embed the worker and store in a Rust application | [Framework integration](integration.md) |
+| How a run resumes and uncertain effects are handled | [Durable execution](runtime-design.md) |
+| How observations, Bend proofs, and completion certificates fit together | [Verification model](verification-model.md) |
+
+## Framework and host responsibilities
+
+| Component | Responsibility |
+|---|---|
+| [`harness-core`](../crates/harness-core/src/lib.rs) | Defines goal identity, contract pins, and lifecycle states. |
+| [`harness-store`](../crates/harness-store/src/lib.rs) | Persists requests, events, activations, leases, actions, and verification certificates in SQLite. |
+| [`harness-runtime`](../crates/harness-runtime/src/lib.rs) | Projects context, calls the selected model, dispatches validated tool calls, and invokes the host's finalizer where configured. |
+| Host application | Authenticates actors, selects capabilities and contracts, supplies tools and collectors, and chooses how to present the result. |
+| [`harness-cli`](../crates/harness-cli) | Provides a local command-line host for running and inspecting the framework from scripts. |
+
+A session holds the conversation and can contain several goals. A run is one period during which a worker holds the session lease. A goal is a checkable outcome and can span several runs or attempts. An ordinary conversation reply can finish a run without creating a goal. [System vision](vision.md)
 
 ## Core records
 
@@ -20,20 +51,7 @@ Treat model context as a view of the event history. Keep the event history durab
 
 `harness-core` defines goal identity, pinned contract revisions, and lifecycle states. The SQLite store records a verification certificate, event, and goal transition in one transaction. The approved coordinator owns this write path.
 
-## Components and interfaces
-
-| Component | Input | Output |
-|---|---|---|
-| API | User message, system event, scheduled request | Goal or inbox message |
-| Control plane | Inbox update, timer, child result | Activation |
-| Scheduler | Activation and worker availability | Exclusive run claim |
-| Agent worker | Session history, pending messages, selected tools | Model and tool events |
-| Tool gateway | Typed action and caller identity | Tool result and audit event |
-| Evidence collector | Goal type, target system, action IDs | Typed observed result |
-| Verifier coordinator | Approved contract and observed result | Pass, fail, or needs review |
-| Evaluation service | Scenario, seed, harness version | Trial trace and grades |
-
-The model may propose plans, tool calls, messages, and candidate extensions. The control plane owns scheduling. The tool gateway owns permission checks and action IDs. The verifier coordinator loads an approved contract. No agent-written completion message directly changes a goal to Completed.
+The model can propose a reply or tool call. The host chooses which tools to expose, and the gateway validates each call. If a goal needs verification, the approved contract determines what the collector observes and what the checker judges. The resulting certificate identifies the evidence and contract for that attempt. [Workload boundary](decisions.md#workload-boundary)
 
 ## Scheduling and recovery
 
@@ -59,8 +77,6 @@ The host selects a model provider, request policy, approved contract registry, a
 
 ## Extension boundary
 
-A later plugin system can add tools, context providers, goal templates, and evidence collectors. Each extension will declare a version and capability set. The Rust gateway will invoke it with typed requests, action IDs, and per-goal authority. Version changes enter evaluation as candidate changes. The agent may propose a change to the harness or an extension. The running verifier uses an approved version to assess that proposal.
-
-Register tools and collectors by name and revision. The host can use a separate constrained process for extensions that require isolation. The manifest, gateway, and process boundaries are specified in [implementation-spec.md](implementation-spec.md).
+Hosts register tools and collectors through the Rust interfaces. In the terminal host, skills can supply context and configured MCP servers can supply allowed read-only tools. The host controls which extensions it loads. The [implementation specification](implementation-spec.md#extensions-and-self-change) describes the broader extension and promotion design. [Terminal extension configuration](rexy.md#skills-plugins-and-mcp)
 
 When implementing the coordinator, review the code that persists intent, dispatches a tool and records the result as distinct operations. The [Rust review examples](intent-integration.md) explain how to check transaction lifetimes at this boundary.

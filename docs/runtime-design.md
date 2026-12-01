@@ -10,12 +10,25 @@ A new message to a busy session is appended to the inbox. The worker imports unc
 
 ## Worker loop
 
-```text
-claim session -> read history and inbox -> append imported messages
-              -> build context projection -> call model
-              -> record response -> validate tool requests
-              -> record intent -> execute tool -> record result
-              -> check budgets and pending messages -> continue or suspend
+```mermaid
+sequenceDiagram
+    participant H as Host
+    participant S as Store
+    participant W as Harness worker
+    participant M as Model provider
+    participant T as Tool gateway
+    H->>S: Admit request and activate session
+    W->>S: Claim lease and import pending messages
+    W->>M: Send context projected from history
+    M-->>W: Return a reply or tool proposals
+    W->>S: Save model result
+    opt Validated tool call
+        W->>S: Save action intent
+        W->>T: Dispatch using stable action ID
+        T-->>W: Return observed outcome
+        W->>S: Save tool result
+    end
+    W->>S: Continue, finish, or suspend the run
 ```
 
 Persist complete event records before a dependent operation. Save a stable context projection reference for every model call. A summary can be part of that projection, while earlier raw events remain accessible for replay. A model stop message closes a run only. A goal closes after the verification coordinator records a terminal result.

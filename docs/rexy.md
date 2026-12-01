@@ -1,8 +1,10 @@
 # Rexy terminal client
 
+See [TUI architecture](tui-architecture.md) for the client and server boundary, workspace tools, and verification path.
+
 ## First launch
 
-Run `make tui`. When Rexy needs a model, it opens a setup screen.
+Run `rexy` from the directory you want to work in. To run from the Rexy checkout before installing, use `make tui`. When Rexy needs a model, it opens a setup screen.
 
 - **Try offline** opens the current workspace with a local test provider. Type `hello` to try a reply without an account or API key. Offline sessions have separate storage.
 - **OpenAI or Anthropic** uses an exported API key or a `.env` file you choose from the current workspace. Enter the model ID for your provider. The saved settings contain the model and the credential source. The key stays in the environment or the selected file.

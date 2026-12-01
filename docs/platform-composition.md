@@ -1,5 +1,7 @@
 # Platform capability composition
 
+This page describes the design for composing capabilities across providers. See [Platform architecture](platform-architecture.md) for the routes, source adapters, and workflow operations that the current implementation exercises.
+
 Register connections by what they can do. Calendar accounts supply calendar operations, including availability and event lookup. Document sources supply search and retrieval. Observability sources supply signal queries. A connection can supply several interfaces. Each interface has its own typed inputs and results. Adapters translate provider identifiers, time zones, permissions, and supported operations into those interfaces.
 
 ## Resolve connections for the current user

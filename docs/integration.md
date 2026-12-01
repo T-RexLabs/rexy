@@ -2,6 +2,12 @@
 
 Use the harness as a Rust framework. Your application is the host. It decides how to authenticate actors, interpret requests, and select approved contracts and tools. The harness runs authorized work and records the result in SQLite.
 
+| Reference implementation | What to use as an example |
+|---|---|
+| [Harness CLI](cli.md) | A small scriptable host for local sessions, a worker, and status inspection. |
+| [Rexy TUI](tui-architecture.md) | A local client and server for persistent conversations, workspace tools, and checkable tasks. |
+| [Rexy Platform](platform-architecture.md) | An embedded HTTP host that adds workspace routing, source adapters, and durable workflows. |
+
 ## Add the framework
 
 Add both crates as path dependencies. If your application is in another repository, point the paths at your checkout of this repository.
@@ -26,7 +32,7 @@ A custom listener, job queue, SDK wrapper, or HTTP endpoint can call the same Ru
 The [host integration test](../crates/harness-runtime/tests/host_workload.rs) shows the complete setup with a custom goal type, configured tool, independent target state, approved checker, and a saved certificate. Run it with:
 
 ```sh
-cargo test --locked -p harness-runtime --test host_workload
+mise exec -- cargo test --locked -p harness-runtime --test host_workload
 ```
 
 ## Read results

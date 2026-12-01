@@ -36,7 +36,23 @@ For self-modifying harness work, the target of evaluation is a candidate build. 
 
 ## Bend integration decision
 
-Bend offers laws and paired proofs in its current guide. The `--verdict` mode provides a stronger check over Bend terms and excludes foreign code. Pin the compiler and verify the exact invocation in the first vertical slice. Keep a typed process boundary between Rust and a built verifier so the harness can inspect input, output, timeout, and failure. A future Lean checker can implement the same verifier protocol if a goal calls for it.
+CI uses Bend 2.0.40 and Lean 4.34.0 to check the repository's Bend laws with `--verdict`. It also compares the bundled task checker's generated C with the compiler output and checks the Rust and SQLite behavior against reference cases. During a task, Rust runs the installed checker as a separate process. The checker receives typed input and returns a verdict. The TUI install includes the checker. [Development checks](development.md) · [Bundled task contract](../contracts/workspace-task) · [Checker entry point](../crates/rexy-server/src/bin/rexy-task-checker.rs)
 
-- [Bend laws and verdict](https://github.com/bendlang/bend/blob/main/guide/GUIDE.md)
-- [Bend stated limitations](https://github.com/bendlang/bend/blob/main/README.md)
+## Example: verify a TUI file task
+
+In the bundled-checker integration test, the request asks Rexy to write `Approved` and a trailing newline to `note.txt`. The fixture starts with `Pending`. A scripted model claims it is done before the file changes. The worker asks the host finalizer to check the outcome. The collector reads the file and the checker rejects the first attempt. The model then edits the file, the collector reads it again, and the checker passes. The test reopens the session and checks that the saved results are identical. [Provider integration test](../crates/rexy-server/tests/providers.rs)
+
+```mermaid
+flowchart TD
+    Request["File task and proposed conditions"] --> Qualify["Trusted evaluator qualifies conditions"]
+    Qualify --> Goal["Save goal with approved contract pin"]
+    Goal --> Ready["Worker asks to verify"]
+    Ready --> Observe["Rust collector reads the file"]
+    Observe --> Check["Bundled Bend checker evaluates observation"]
+    Check -->|"First read: Pending"| Fail["Record failed attempt"]
+    Fail --> Edit["Worker repairs the file"]
+    Edit --> Ready
+    Check -->|"Next read: Approved"| Pass["Record passing certificate and complete goal"]
+```
+
+The evaluator checks that the proposed rule accepts a passing example and rejects counterexamples. The collector supplies the actual observation for each attempt. A missing observation or an uncertain action can require review. The certificate records the approved contract and observed evidence for that attempt. The fixture demonstrates the running integration and its failure path. The formal proof covers the modeled Bend rules. [Task finalizer](../crates/rexy-server/src/tasks.rs) · [Observation collector](../crates/rexy-server/src/tasks/collect.rs) · [Bend laws and verdict](https://github.com/bendlang/bend/blob/v2.0.40/guide/GUIDE.md)

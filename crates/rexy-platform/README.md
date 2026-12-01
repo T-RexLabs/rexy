@@ -2,7 +2,7 @@
 
 Rexy routes chat drafts and connected events to a preview, a bounded action, a read-only investigation, or no action. Activity shows the saved decision and any proof returned by the connected source.
 
-See [platform capability composition](../../docs/platform-composition.md) for the connection interfaces and the workflow design.
+See [Platform architecture](../../docs/platform-architecture.md) for request routing, workspace storage, and durable workflows. See [capability composition](../../docs/platform-composition.md) for source interfaces and how they fit together.
 
 For browser UI changes, see the [platform UX guide](docs/ux.md) and [browser review procedure](docs/ux-review.md).
 

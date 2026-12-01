@@ -2,19 +2,19 @@
 
 Rexy is a Rust agent harness for work you want to resume, inspect, and verify. Use it from the terminal, try it in a local browser, or embed the harness in your own Rust application.
 
-[Try Rexy locally](#try-rexy-locally) · [Embed the harness](#embed-the-harness)
+[Try Rexy locally](#try-rexy-locally) · [Architecture](docs/architecture.md) · [Embed the harness](#embed-the-harness)
 
 ## Reference implementations
 
 ### Rexy TUI
 
-Work in your own repository from the terminal. Ask Rexy to investigate a bug, inspect the files it reads, and continue the conversation in a saved session. [Terminal quickstart](#terminal)
+Work in your own repository from the terminal. Ask Rexy to investigate a bug, inspect the files it reads, and continue the conversation in a saved session. [Terminal quickstart](#terminal) · [TUI architecture](docs/tui-architecture.md)
 
 ![Rexy TUI answering a pagination question after reading the Rust implementation and suggesting a regression test](docs/screenshots/rexy-terminal.png)
 
 ### Rexy Platform
 
-Ask Rexy to find documents, preview a meeting, or investigate service signals in a browser workspace. [Platform quickstart](#browser)
+Ask Rexy to find documents, preview a meeting, or investigate service signals in a browser workspace. [Platform quickstart](#browser) · [Platform architecture](docs/platform-architecture.md)
 
 ![Rexy Platform showing a meeting preview with a selected attendee and time in a simulated workspace](docs/screenshots/rexy-platform.jpg)
 
