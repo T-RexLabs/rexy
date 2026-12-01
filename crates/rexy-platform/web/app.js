@@ -20,6 +20,7 @@ const send = document.querySelector('#send');
 
 const names = {
   'calendar.availability': 'Book a meeting',
+  'calendar.prepare_brief': 'Meeting brief',
   'documents.find': 'Documents',
   'telemetry.investigate': 'Investigation',
   'ci.failed_checks': 'Failed checks',
@@ -36,6 +37,8 @@ let card;
 let lastType;
 let presentedText;
 let documentFilters = {};
+let selectedEvent;
+let startingBrief = false;
 let jobs = [];
 let jobsReady = false;
 let currentJob;
@@ -258,6 +261,7 @@ function updatePrompt() {
   }
   draftCheck = undefined;
   documentFilters = {};
+  selectedEvent = undefined;
   selection = undefined;
   calendar = newCalendar();
   dismissed = undefined;
@@ -335,7 +339,7 @@ function renderCard() {
     const type = card.card.type;
     const panel = element('article', undefined, type === lastType ? 'context-card' : 'context-card enter');
     lastType = type;
-    const marks = { meeting: 'calendar', documents: 'records', presentations: 'slides', failed_checks: 'workflows' };
+    const marks = { meeting: 'calendar', meeting_brief: 'calendar', documents: 'records', presentations: 'slides', failed_checks: 'workflows' };
     if (type !== 'investigation') {
       const sender = card.card.sender;
       const heading = type === 'meeting' ? 'Meeting options' : type === 'presentations' ? 'Presentations' : names[card.capability];
@@ -343,6 +347,7 @@ function renderCard() {
     }
     if (type === 'meeting') renderMeeting(panel, card.card);
     if (type === 'presentations' || type === 'documents') renderDocuments(panel, card.card);
+    if (type === 'meeting_brief') renderBriefChoice(panel, card.card);
     if (type === 'investigation') renderInvestigation(panel, card.card);
     if (type === 'failed_checks') renderChecksPreview(panel, card.card);
     const alternatives = card.candidates.filter(id => id !== card.capability);
@@ -362,8 +367,12 @@ function renderCard() {
     lastType = undefined;
   }
   if (!jobPreview.hidden) {
-    if (viewed) jobPreview.append(activityItem(viewed));
-    else jobPreview.append(element('p', 'Rexy is starting…', 'status'));
+    if (viewed) {
+      const receipt = element('article', undefined, 'context-card');
+      receipt.append(element('h2', activityTitle(viewed)), element('p', statusLabel(viewed.status), 'meta'));
+      activityDetails(receipt, viewed);
+      jobPreview.append(receipt);
+    } else jobPreview.append(element('p', 'Rexy is starting…', 'status'));
   }
   if (previousFocus) {
     [...context.querySelectorAll('[data-focus]'), ...jobPreview.querySelectorAll('[data-focus]')]
@@ -667,6 +676,47 @@ function renderDocuments(panel, { documents, type }) {
   panel.append(filters, results);
 }
 
+function renderBriefChoice(panel, { events, date, time_zone }) {
+  panel.append(element('p', dateLabel(date, { weekday: 'long', month: 'short', day: 'numeric' }) + ' · ' + time_zone, 'meta'));
+  if (!events.length) {
+    panel.append(element('p', 'No meetings on this date. Try another date.'));
+    return;
+  }
+  const list = element('div', undefined, 'brief-meetings');
+  list.setAttribute('role', 'group');
+  list.setAttribute('aria-label', 'Choose a meeting');
+  for (const event of events) {
+    const option = button(event.title, () => {
+      selectedEvent = event.id;
+      renderCard();
+    }, 'secondary brief-meeting');
+    option.dataset.focus = 'meeting-brief-' + event.id;
+    option.setAttribute('aria-pressed', String(event.id === selectedEvent));
+    option.append(element('span', `${event.start}–${event.end}`, 'meta'));
+    list.append(option);
+  }
+  const prepare = button(startingBrief ? 'Starting…' : 'Prepare brief', async () => {
+    if (prompt.value !== presentedText || startingBrief) return;
+    startingBrief = true;
+    renderCard();
+    try {
+      if (await perform('/meeting-brief', { id: intent, text: prompt.value.trim(), event: selectedEvent, date, time_zone }, { open: true })) {
+        work.homeDraft = '';
+        clearDraftState();
+        currentJob = undefined;
+      }
+    } finally {
+      startingBrief = false;
+      if (!work) renderCard();
+    }
+  }, 'primary');
+  prepare.disabled = startingBrief || !events.some(event => event.id === selectedEvent);
+  prepare.dataset.focus = 'prepare-brief';
+  const footer = element('div', undefined, 'preview-footer');
+  footer.append(element('span', 'Read-only', 'meta'), prepare);
+  panel.append(list, footer);
+}
+
 function displayName(value) {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : '';
 }
@@ -787,8 +837,8 @@ async function perform(path, body, options = {}) {
   try {
     const job = await api(path, { method: 'POST', body });
     currentJob = job.key;
-    remember(job);
     if (options.open) openWork(job, { preserve: true, submitted: true });
+    remember(job);
     report();
     return true;
   } catch (error) {
@@ -824,6 +874,7 @@ function clearDraftState() {
   dismissed = undefined;
   draftCheck = undefined;
   documentFilters = {};
+  selectedEvent = undefined;
   intent = newIntent();
 }
 
@@ -832,7 +883,7 @@ function scoped(job) {
 }
 
 function conversational(job) {
-  return ['chat.respond', 'workflow.propose'].includes(job.capability);
+  return ['chat.respond', 'workflow.propose', 'calendar.prepare_brief'].includes(job.capability);
 }
 
 function animateComposer(before) {
@@ -981,7 +1032,11 @@ function renderChat(job, view) {
   if (work.pending && !messages.some(message => message.id === work.pending.id)) messages.push(work.pending);
   const thread = element('ol', undefined, 'work-thread');
   thread.append(conversationTurn(view?.request || 'Conversation', 'You', answer => {
-    if (view?.findings_html) answer.append(resultText('', view.findings_html));
+    if (view?.brief) {
+      answer.append(resultText(job.detail), button('Open meeting brief', () => {
+        workPanel.querySelector('#work-title')?.focus();
+      }, 'output-link'));
+    } else if (view?.findings_html) answer.append(resultText('', view.findings_html));
     else if (busyStates.includes(job.status) || !view) answer.append(progressIndicator('Preparing reply'));
     else answer.append(resultText(job.detail || statusLabel(job.status)));
   }));
@@ -994,6 +1049,14 @@ function renderChat(job, view) {
   const heading = element('header', undefined, 'conversation-heading');
   heading.append(element('h2', 'Conversation'));
   workHistory.replaceChildren(heading, thread);
+  if (view?.brief) {
+    if (!work.visibleBrief) {
+      renderMeetingBrief(view.brief);
+      work.visibleBrief = true;
+    }
+    workPanel.hidden = false;
+    document.body.classList.remove('chat-mode');
+  }
   if (workspacePath && job.capability === 'workflow.propose' && view?.workflow) {
     const workflow = view.workflow;
     const version = workflow.draft_revision;
@@ -1015,6 +1078,53 @@ function renderChat(job, view) {
   }
   if (nearEnd) workHistory.scrollTop = workHistory.scrollHeight;
   workAnnouncement.textContent = busyStates.includes(job.status) ? 'Preparing reply' : statusLabel(job.status);
+}
+
+function renderMeetingBrief({ event, time_zone, documents, notes }) {
+  const report = element('article', undefined, 'work-report');
+  const header = element('header', undefined, 'work-heading');
+  const title = element('h2', event.title);
+  title.id = 'work-title';
+  title.tabIndex = -1;
+  const metadata = element('div', undefined, 'output-heading');
+  const date = dateLabel(event.date, { weekday: 'long', month: 'short', day: 'numeric' });
+  metadata.append(title, element('p', `Meeting brief · ${date} · ${event.start}–${event.end} · ${time_zone}`, 'meta'));
+  const related = documents.map(documentRecord);
+  const records = [
+    { name: event.title, connector: 'Calendar', service: '', reference: event.reference, summary: event.agenda },
+    ...related,
+    ...notes.map((note, index) => ({ name: 'Decision ' + (index + 1), connector: note.source, service: '', reference: note.reference, summary: note.text })),
+  ].map((record, id) => ({ ...record, id, href: safeSourceLink(record.reference) }));
+  header.append(metadata, sourceControl('Sources · ' + records.length, records, 'brief-sources'));
+  const body = element('div', undefined, 'work-body');
+  function section(label) {
+    const section = element('section', undefined, 'work-card brief-section');
+    section.append(element('h3', label));
+    body.append(section);
+    return section;
+  }
+  section('Agenda').append(element('p', event.agenda || 'The calendar event has no agenda.', 'prose'));
+  section('Attendees').append(element('p', event.attendees.map(person => person.name).join(', ') || 'No attendees listed.', 'prose'));
+  const decisions = section('Recent decisions');
+  if (!notes.length) decisions.append(element('p', 'No related decisions found.', 'meta'));
+  for (const [index, note] of notes.entries()) {
+    decisions.append(element('p', note.text, 'prose'), sourceControl(note.source, records, 'brief-note-' + index, { citation: index + related.length + 1 }));
+  }
+  const files = section('Related documents');
+  if (!related.length) files.append(element('p', 'No linked documents found.', 'meta'));
+  else {
+    const list = element('ul', undefined, 'list suggestion-documents');
+    for (const record of related) {
+      const row = element('li');
+      const content = element('div');
+      content.append(sourceControl(record.name, related, 'brief-file-' + record.id, { citation: record.id, documents: true }), element('p', record.connector, 'meta'));
+      row.append(icon('records'), content);
+      list.append(row);
+    }
+    files.append(list);
+  }
+  report.append(header, body);
+  workPanel.replaceChildren(report);
 }
 
 function workOutputs(job, view, scope) {

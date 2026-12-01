@@ -3,7 +3,10 @@ use crate::{
     connections::{self, ResourceGrant, READ_FAILED_CHECKS},
     data::{Investigation, Notification, Plan, Policy},
     decision::{Decider, Prediction},
-    sources::{Document, DocumentKind, Effect, Event, Person, Query, Rsvp, Scope, Signal, Sources},
+    sources::{
+        CalendarEvent, Document, DocumentKind, Effect, Event, Person, Query, Rsvp, Scope, Signal,
+        Sources,
+    },
     Result,
 };
 use rusqlite::Connection;
@@ -34,6 +37,11 @@ pub enum Card {
         documents: Vec<Document>,
         sender: Option<Person>,
     },
+    MeetingBrief {
+        date: String,
+        time_zone: String,
+        events: Vec<CalendarEvent>,
+    },
     Investigation {
         scope: Option<Investigation>,
         sources: Vec<Signal>,
@@ -58,26 +66,33 @@ pub struct DraftCapability {
 
 pub const DRAFTS: &[DraftCapability] = &[
     DraftCapability {
+        id: crate::brief::PREPARE,
+        description: "Prepare a brief for an existing calendar meeting.",
+        matches: crate::brief::matches,
+        prepare: |draft, text, context, _| crate::brief::preview(draft, text, context.sources),
+    },
+    DraftCapability {
         id: "calendar.availability",
         description: "Find a person and available dates for a meeting.",
         matches: |text| {
-            [
-                "meeting",
-                "lunch",
-                "lunchtime",
-                "appointment",
-                "offsite",
-                "standup",
-                "afterwork",
-            ]
-            .iter()
-            .any(|kind| word(text, kind))
-                || text.contains("stand-up")
-                || text.contains("stand up")
-                || text.contains("after work")
-                || text.contains("after-work")
-                || (word(text, "event") && (word(text, "book") || word(text, "schedule")))
-                || (word(text, "time") && word(text, "with") && word(text, "find"))
+            !crate::brief::matches(text)
+                && ([
+                    "meeting",
+                    "lunch",
+                    "lunchtime",
+                    "appointment",
+                    "offsite",
+                    "standup",
+                    "afterwork",
+                ]
+                .iter()
+                .any(|kind| word(text, kind))
+                    || text.contains("stand-up")
+                    || text.contains("stand up")
+                    || text.contains("after work")
+                    || text.contains("after-work")
+                    || (word(text, "event") && (word(text, "book") || word(text, "schedule")))
+                    || (word(text, "time") && word(text, "with") && word(text, "find")))
         },
         prepare: |draft, text, context, decider| {
             calendar::meeting(draft, text, context.sources, decider)
@@ -211,7 +226,7 @@ pub fn route_draft(
     })
 }
 
-fn word(text: &str, expected: &str) -> bool {
+pub(crate) fn word(text: &str, expected: &str) -> bool {
     text.split(|char: char| !char.is_alphanumeric())
         .any(|value| value == expected)
 }

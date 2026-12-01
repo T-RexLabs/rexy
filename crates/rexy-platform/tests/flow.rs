@@ -1819,6 +1819,52 @@ fn document_search_finds_more_than_presentations_and_retains_source_identity() -
 }
 
 #[test]
+fn a_meeting_brief_uses_the_selected_event_and_reopens_after_restart() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let text = "Prepare me for my first meeting tomorrow";
+    let preview = server.draft("meeting-brief", 1, text, None)?;
+    assert_eq!(preview["capability"], "calendar.prepare_brief");
+    let card = &preview["card"];
+    let events = card["events"].as_array().ok_or("Missing events")?;
+    assert_eq!(events.len(), 2);
+    assert_eq!(server.get("/discussions")?, json!([]));
+    let mut request = json!({"id":"meeting-brief","text":text,"event":events[1]["id"],"date":card["date"],"time_zone":card["time_zone"]});
+    let receipt = server.send("POST", "/meeting-brief", &request, 202)?;
+    let id = job(&receipt)?;
+    server.wait(id, "completed")?;
+    let path = format!("/work/{id}");
+    let view = server.get(&path)?;
+    let brief = &view["brief"];
+    assert_eq!(view["request"], text);
+    assert_eq!(brief["event"]["title"], "Checkout design review");
+    assert_eq!(brief["documents"].as_array().map(Vec::len), Some(2));
+    assert_eq!(brief["documents"][1]["title"], "Design review notes");
+    assert_eq!(brief["notes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(server.get("/discussions")?[0]["title"], text);
+    assert_eq!(
+        server.send("POST", "/meeting-brief", &request, 202)?["key"],
+        id
+    );
+    request["event"] = events[0]["id"].clone();
+    server.send("POST", "/meeting-brief", &request, 409)?;
+    request["id"] = json!("stale-meeting");
+    request["event"] = json!("missing-event");
+    let stale = server.send("POST", "/meeting-brief", &request, 202)?;
+    server.wait(job(&stale)?, "needs_review")?;
+    assert!(server.get(&format!("/work/{}", job(&stale)?))?["brief"].is_null());
+    assert_eq!(
+        server
+            .request("GET", &format!("/w/checkout{path}"), &[], &Value::Null)?
+            .0,
+        404
+    );
+    drop(server);
+    assert_eq!(fixture.start()?.get(&path)?["brief"], *brief);
+    Ok(())
+}
+
+#[test]
 fn machine_api_and_signed_webhook_have_separate_stable_receipts() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;

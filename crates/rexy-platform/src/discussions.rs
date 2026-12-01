@@ -24,7 +24,7 @@ pub fn recent(db: &Connection, store: &Store, limit: usize) -> Result<Vec<Discus
             .as_ref()
             .and_then(|plan| plan.request.clone())
             .or_else(|| match job.capability.as_str() {
-                "chat.respond" => session
+                "chat.respond" | crate::brief::PREPARE => session
                     .preview
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
                 crate::workflows::PROPOSE => crate::workflows::title(db, &job.key).ok().flatten(),

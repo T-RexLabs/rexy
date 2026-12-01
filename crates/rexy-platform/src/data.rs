@@ -85,7 +85,7 @@ impl Job {
     pub fn is_discussion(&self) -> bool {
         matches!(
             self.capability.as_str(),
-            "chat.respond" | crate::workflows::PROPOSE
+            "chat.respond" | crate::workflows::PROPOSE | crate::brief::PREPARE
         ) || self.is_investigation()
     }
 }
@@ -191,6 +191,7 @@ pub enum Input<'a> {
     Event(&'a Event),
     Plan(&'a Plan),
     Chat(&'a str),
+    MeetingBrief(&'a crate::brief::Request),
 }
 
 pub fn enqueue(
@@ -212,6 +213,7 @@ pub fn enqueue(
             },
         ),
         Input::Chat(text) => (Some(serde_json::to_string(text)?), None, "queued"),
+        Input::MeetingBrief(request) => (Some(serde_json::to_string(request)?), None, "queued"),
     };
     let fingerprint = match input {
         Input::Plan(plan) => digest(&serde_json::to_vec(&(
@@ -241,6 +243,20 @@ pub fn next(db: &Connection) -> Result<Option<(Job, Option<String>)>> {
         row.get(0)
     })?;
     Ok(job(db, &key)?.map(|job| (job, input)))
+}
+
+pub fn meeting_brief_request(db: &Connection, key: &str) -> Result<Option<crate::brief::Request>> {
+    let input: Option<String> = db
+        .query_row(
+            "SELECT input FROM jobs WHERE key=?1 AND capability=?2",
+            params![key, crate::brief::PREPARE],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    input
+        .map(|text| serde_json::from_str(&text).map_err(Into::into))
+        .transpose()
 }
 
 pub fn save_plan(db: &Connection, key: &str, plan: &Plan, status: &str) -> Result<()> {

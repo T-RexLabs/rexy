@@ -521,6 +521,12 @@ body:not(.work-mode, .workspace-mode, .sign-in) .welcome-illustration { width: c
   background: var(--background); color: var(--text); font-size: .82rem;
 }
 .suggestion-documents .source-link { color: var(--text); text-align: start; }
+.brief-meetings { display: grid; gap: 6px; }
+.brief-meeting { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; text-align: start; }
+.brief-meeting[aria-pressed="true"] { background: var(--fill); border-color: var(--accent); }
+.brief-meeting .meta { white-space: nowrap; }
+.brief-section { display: grid; gap: 6px; }
+.brief-section > .source-link { justify-self: start; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
 }

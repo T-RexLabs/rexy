@@ -86,6 +86,26 @@ pub enum DocumentKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CalendarEvent {
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub start: String,
+    pub end: String,
+    pub agenda: String,
+    pub attendees: Vec<Person>,
+    pub documents: Vec<String>,
+    pub reference: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MeetingNote {
+    pub text: String,
+    pub source: String,
+    pub reference: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Signal {
     pub service: String,
     pub environment: String,
@@ -214,6 +234,13 @@ pub enum Query {
     },
     Documents {
         sender: Option<String>,
+    },
+    CalendarEvents {
+        date: String,
+        time_zone: String,
+    },
+    MeetingNotes {
+        event: String,
     },
     Scope,
     Signal {

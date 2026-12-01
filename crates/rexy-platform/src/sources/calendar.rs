@@ -1,4 +1,6 @@
-use super::{CalendarInterval, CalendarKind, CalendarOccurrence, Fixture, Invite, Query, Slot};
+use super::{
+    CalendarEvent, CalendarInterval, CalendarKind, CalendarOccurrence, Fixture, Invite, Query, Slot,
+};
 use crate::Result;
 use chrono::NaiveDate;
 use std::{collections::HashSet, sync::Arc};
@@ -22,6 +24,7 @@ pub(super) trait CalendarReader: Send + Sync {
     ) -> Result<Vec<CalendarOccurrence>>;
 
     fn invites(&self, ids: &[String]) -> Result<Vec<Invite>>;
+    fn events(&self, date: NaiveDate, time_zone: &str) -> Result<Vec<CalendarEvent>>;
 }
 
 #[derive(Clone)]
@@ -68,6 +71,19 @@ impl CalendarSources {
     pub fn invites(&self, ids: &[String]) -> Result<Vec<Invite>> {
         self.primary.invites(ids)
     }
+
+    pub fn events(&self, date: NaiveDate, time_zone: &str) -> Result<Vec<CalendarEvent>> {
+        let mut events = self.primary.events(date, time_zone)?;
+        for calendar in &self.other_calendars {
+            events.extend(calendar.events(date, time_zone)?);
+        }
+        events.sort_by(|left, right| {
+            left.start
+                .cmp(&right.start)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(events)
+    }
 }
 
 fn window(slot: &Slot) -> (&str, &str, Option<&str>) {
@@ -101,6 +117,13 @@ impl CalendarReader for FixtureCalendar {
 
     fn invites(&self, ids: &[String]) -> Result<Vec<Invite>> {
         self.0.read(&Query::Invites { ids: ids.to_vec() })
+    }
+
+    fn events(&self, date: NaiveDate, time_zone: &str) -> Result<Vec<CalendarEvent>> {
+        self.0.read(&Query::CalendarEvents {
+            date: date.to_string(),
+            time_zone: time_zone.to_owned(),
+        })
     }
 }
 
@@ -136,6 +159,10 @@ mod tests {
         }
 
         fn invites(&self, _: &[String]) -> Result<Vec<Invite>> {
+            Ok(Vec::new())
+        }
+
+        fn events(&self, _: NaiveDate, _: &str) -> Result<Vec<CalendarEvent>> {
             Ok(Vec::new())
         }
     }

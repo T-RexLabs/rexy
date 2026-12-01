@@ -164,6 +164,7 @@ pub fn router(app: Shared) -> Router {
         .route("/operator/logout", post(logout))
         .route("/draft", post(draft))
         .route("/chat", post(chat))
+        .route("/meeting-brief", post(meeting_brief))
         .route("/book", post(book))
         .route("/investigate", post(investigate))
         .route("/workspaces", get(workspaces))
@@ -504,6 +505,31 @@ async fn chat(
         "chat.respond",
         "Chat",
         Input::Chat(input.text.trim()),
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn meeting_brief(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<crate::brief::Request>,
+) -> Api<(StatusCode, Json<Job>)> {
+    local_write(&headers)?;
+    if !key(&input.id)
+        || !key(&input.event)
+        || input.text.trim().is_empty()
+        || input.text.len() > 2000
+        || crate::calendar::date(&input.date).is_none()
+        || !crate::calendar::valid_zone(&input.time_zone)
+    {
+        return Err(INVALID);
+    }
+    let job = data::enqueue(
+        &app.db()?,
+        &format!("brief-{}", input.id),
+        crate::brief::PREPARE,
+        "Meeting brief",
+        Input::MeetingBrief(&input),
     )?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }

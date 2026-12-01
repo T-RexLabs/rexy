@@ -11,7 +11,7 @@
 
 The journey is desktop-first. Size the Home illustration to the window. Keep the heading and composer in place while the user types and when a suggestion or receipt appears or clears below the input. Keep the composer and selected output reachable at narrower widths. On an investigation in progress, show the current step and keep earlier output available. When evidence is unavailable, state that plainly and show a next action only if one is available. Use the same names for an action and its outcome wherever the user returns to it.
 
-Document search shows three matches at most below the composer. Let users filter by type, who shared the file, and activity date. Open the full list and selected document preview in the explorer.
+Document search shows three matches at most below the composer. Let users filter by type, who shared the file, and activity date. Open the full list and selected document preview in the explorer. Meeting brief asks the user to select a calendar event before starting a discussion. Keep the agenda, attendees, decisions, and related files in the saved output beside the conversation. Use Sources to show where those details came from.
 
 ## Workspace management
 

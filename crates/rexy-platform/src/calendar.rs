@@ -158,7 +158,7 @@ pub fn meeting(
     })))
 }
 
-fn context(input: Option<&CalendarContext>) -> (NaiveDate, String, Option<NaiveDate>) {
+pub(crate) fn context(input: Option<&CalendarContext>) -> (NaiveDate, String, Option<NaiveDate>) {
     let current = Local::now().date_naive();
     let Some(input) = input else {
         return (current, "Local time".to_owned(), None);

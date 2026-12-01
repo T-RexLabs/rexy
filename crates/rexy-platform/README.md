@@ -23,8 +23,9 @@ Rexy opens in **Personal**. Select the current workspace at the top of the sideb
 | Type “I want to book a meeting” and then “ with Jan” | The calendar opens while you type. Choose Jan Lind or Jan Berg, select a time, and confirm with **Book meeting**. |
 | Type “What’s causing all the errors” and then “ in production” | The investigation card resolves the team and services and reads current sources. Start Rexy from the card or enable automatic read-only investigations in Settings. |
 | Type “Find documents” or “Find the latest launch brief shared by Maya” | Filter documents, presentations, and spreadsheets. Open a match to see its preview and source. |
+| Type “Prepare me for my first meeting tomorrow” | Select an event to save a meeting brief with the agenda, attendees, related files, and recent decisions. Reopen it from Recent discussions. |
 
-Document search uses the seeded files in the local preview.
+Document search and meeting briefs use the seeded calendar, file, and message sources in the local preview.
 
 The calendar shows one week at a time. Select more than one date to book an event over several days. Choose a time for each date or turn on **All day**. Rexy checks all selected dates before it books the event.
 

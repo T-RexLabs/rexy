@@ -1,8 +1,9 @@
 use crate::{
     calendar::{self, MAX_DAYS},
     sources::{
-        Apply, CalendarInterval, CalendarKind, CalendarOccurrence, Delivery, Document,
-        DocumentKind, Effect, Event, Invite, Person, Proof, Query, Scenario, Scope, Signal, Slot,
+        Apply, CalendarEvent, CalendarInterval, CalendarKind, CalendarOccurrence, Delivery,
+        Document, DocumentKind, Effect, Event, Invite, MeetingNote, Person, Proof, Query, Scenario,
+        Scope, Signal, Slot,
     },
     Result,
 };
@@ -149,6 +150,14 @@ impl Mock {
                 .iter()
                 .filter(|doc| sender.as_ref().is_none_or(|id| &doc.shared_by.id == id))
                 .collect::<Vec<_>>())),
+            Query::CalendarEvents { date, time_zone } => {
+                let date = calendar::date(&date).ok_or("Invalid event date")?;
+                if !calendar::valid_zone(&time_zone) {
+                    return Err("Invalid time zone".into());
+                }
+                Ok(json!(meeting_events(self.seed, date)))
+            }
+            Query::MeetingNotes { event } => Ok(json!(meeting_notes(&event))),
             Query::Scope => Ok(json!(Scope {
                 team: "Core Services".to_owned(),
                 services: vec!["gateway".to_owned(), "search".to_owned()],
@@ -221,6 +230,60 @@ fn documents(seed: u64) -> Vec<Document> {
         },
     )
     .collect()
+}
+
+fn meeting_events(seed: u64, date: NaiveDate) -> Vec<CalendarEvent> {
+    [
+        (
+            "release-review",
+            "Checkout release review",
+            "09:30",
+            "10:00",
+            "Review rollout readiness, owners, and the rollback plan.",
+            person("mark", "Mark Olsen", "Core Services"),
+            ["launch-brief", "release"],
+        ),
+        (
+            "design-review",
+            "Checkout design review",
+            "14:00",
+            "14:45",
+            "Review the checkout changes and confirm the next design test.",
+            person("jan-design", "Jan Berg", "Design"),
+            ["notes", "roadmap"],
+        ),
+    ]
+    .into_iter()
+    .map(|(key, title, start, end, agenda, attendee, documents)| {
+        let id = format!("{key}-{date}");
+        CalendarEvent {
+            reference: format!("mock://calendar/{id}"),
+            id,
+            title: title.to_owned(),
+            date: date.to_string(),
+            start: start.to_owned(),
+            end: end.to_owned(),
+            agenda: agenda.to_owned(),
+            attendees: vec![attendee],
+            documents: documents.map(|doc| format!("{doc}-{seed}")).into(),
+        }
+    })
+    .collect()
+}
+
+fn meeting_notes(event: &str) -> Vec<MeetingNote> {
+    let text = if event.starts_with("release-review-") {
+        "The team agreed to start with pilot merchants. Mark will bring the rollback owner and outstanding checks to the review."
+    } else if event.starts_with("design-review-") {
+        "The design team agreed to test the payment step with keyboard navigation before the next rollout."
+    } else {
+        return Vec::new();
+    };
+    vec![MeetingNote {
+        text: text.to_owned(),
+        source: "Workplace chat".to_owned(),
+        reference: format!("mock://messages/{event}"),
+    }]
 }
 
 fn availability(db: &Connection, person: Option<&str>) -> Result<Vec<Slot>> {

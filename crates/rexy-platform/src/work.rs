@@ -24,6 +24,8 @@ pub struct View {
     steps: Vec<Step>,
     messages: Vec<Note>,
     workflow: Option<workflows::Workflow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brief: Option<crate::brief::Brief>,
 }
 
 #[derive(Serialize)]
@@ -138,6 +140,13 @@ pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
     } else {
         None
     };
+    let brief = if current.capability == crate::brief::PREPARE
+        && (current.status == "completed" || !saved.is_empty())
+    {
+        crate::brief::saved(store, &current.key)?
+    } else {
+        None
+    };
     Ok(View {
         job: current,
         findings_html,
@@ -149,10 +158,14 @@ pub fn view(db: &Connection, store: &Store, job: &Job) -> Result<View> {
         steps,
         messages,
         workflow,
+        brief,
     })
 }
 
 fn original_request(db: &Connection, store: &Store, job: &Job) -> Result<Option<String>> {
+    if job.capability == crate::brief::PREPARE {
+        return Ok(data::meeting_brief_request(db, &job.key)?.map(|request| request.text));
+    }
     if !matches!(job.capability.as_str(), "chat.respond" | workflows::PROPOSE) {
         return Ok(job.plan.as_ref().and_then(|plan| plan.request.clone()));
     }

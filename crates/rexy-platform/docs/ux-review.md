@@ -128,9 +128,11 @@ Original wide editorial spot illustration for Rexy, a desktop assistant. A tiny 
 - In the previous Night preview at 1280 × 720, opening Meeting options moved the top of the composer from about 337 to 180 pixels and shrank the artwork. In the revised preview with offline seed 42, entering and clearing the same prompt kept the composer and artwork in place. Selecting Jan Berg and noon by keyboard enabled the booking button within the viewport. No booking was submitted.
 - In Day, the presentation shortcut opened two fixture results below the same composer position. In a 560-pixel frame, the meeting suggestion opened and cleared with the composer at the same coordinates and the artwork at 185 pixels wide. Clearing the prompt kept keyboard focus in the composer.
 
-### Document search
+### Document search and meeting brief
 
 - Offline seed 42, desktop Browser. The previous Home showed no suggestion for “Find the latest launch brief shared by Maya.” The candidate returned Checkout launch brief. The general search showed three results and six matches. Enter opened the document explorer, searching for Maya returned two records, and Escape returned focus to Browse all matches. In a 560-pixel Day frame, the filters and result list fit the card, and the explorer stacked the preview below the list.
+- The meeting preview showed two events and enabled Prepare brief only after a keyboard selection. The first Browser run saved the brief but exposed a missing receipt renderer during navigation. The saved brief reopened from Recent discussions with the agenda, attendees, related documents, and four source records. Automated Browser review denied a second submission after the renderer fix, so the final automatic transition remains unverified in the Browser.
+- The loopback integration suite saved the selected meeting, rejected reuse of its request ID for another event, returned Needs review for an unavailable event, refused access to the result from the other workspace, and recovered the original brief after restart.
 
 ## Open the component showcase
 
