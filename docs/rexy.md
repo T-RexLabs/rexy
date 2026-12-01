@@ -173,6 +173,8 @@ Press Ctrl+T or run `/activity` to inspect turns in the current session. Select 
 
 Use `/rename TITLE` to name the active session. Run `/rename` or select **Rename session** in the command palette to open the title editor. The session ID stays the same. Before you save a title, Rexy uses a short label from the first few delivered prompts. It skips greetings and marked code blocks. The picker shows a short prompt excerpt below the title.
 
+Run `/copy-session-info` or select **Copy session info** in the command palette to copy diagnostic details for the active session. The summary includes the session ID, workspace name, model, mode, status, and last event number. It omits the transcript, full workspace path, and account label. Copying requires a terminal that supports OSC 52.
+
 Use `/tag NAME` and `/untag NAME` to label the active session. To edit tags on any session in the picker, select it and press Ctrl+T. Type a tag name, or use the arrow keys and Tab to complete a tag from the workspace. Enter adds the tag or removes it if already assigned. Search with `tag:ux scroll` to find sessions tagged `ux` that also match `scroll`. Each workspace stores its own tags.
 
 Use `/share-session ABSOLUTE_DIRECTORY` to send a read-only snapshot of the current conversation to another workspace under the same state directory. The recipient runs `/shared` to get the snapshot ID, then `/read-shared ID` to read it. New messages stay in the source session. Use `/unshare-session ABSOLUTE_DIRECTORY` in the source session to revoke access. The recipient cannot resume the source session or act on its command and edit requests.

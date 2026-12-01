@@ -2692,6 +2692,7 @@ impl App {
             Action::Sessions => self.request_session_catalog(connection)?,
             Action::NewSession => self.new_session(connection)?,
             Action::RenameSession => return self.rename_active(arguments, connection),
+            Action::CopySessionInfo => return Ok(self.copy_session_info()),
             Action::Improvements | Action::DraftImprovement => {
                 return self.improvements("", connection)
             }
@@ -2940,6 +2941,52 @@ impl App {
             Switch::Workspace(path)
         });
         true
+    }
+
+    fn copy_session_info(&mut self) -> bool {
+        let Some(summary) = self.session_info() else {
+            self.error = Some("Open a session before copying its information.".into());
+            return false;
+        };
+        match crate::selection::copy(&summary) {
+            Ok(()) => self.status = Some("Sent session info to the terminal clipboard.".into()),
+            Err(error) => {
+                self.error = Some(format!("Could not copy session info: {error}"));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn session_info(&self) -> Option<String> {
+        let session = self.session.as_deref()?;
+        let info = self.info.as_ref()?;
+        let one_line = |text: &str| clean(text).split_whitespace().collect::<Vec<_>>().join(" ");
+        let workspace = PathBuf::from(&info.workspace);
+        let workspace = workspace
+            .file_name()
+            .and_then(|part| part.to_str())
+            .unwrap_or("Unknown");
+        let model = self.current_model.as_deref().unwrap_or(&info.model);
+        let model = model
+            .split_once(" (ChatGPT: ")
+            .map_or(model, |(model, _)| model);
+        let mode = match self.workspace_mode {
+            Some(rexy_protocol::WorkspaceMode::Plan) => "Plan",
+            Some(rexy_protocol::WorkspaceMode::Work) => "Work",
+            None => "Unknown",
+        };
+        let status = match &self.phase {
+            Phase::Stopped(reason) => format!("Stopped ({})", one_line(reason)),
+            _ => self.phase.label().into(),
+        };
+        Some(format!(
+            "Rexy {} ({} {})\nProtocol: {}\nWorkspace: {}\nSession: {}\nProvider: {}\nModel: {}\nMode: {}\nStatus: {}\nLast event: {}",
+            env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH,
+            info.version, one_line(workspace), one_line(session),
+            one_line(info.provider.as_deref().unwrap_or("Unknown")), one_line(model), mode,
+            status, self.cursor,
+        ))
     }
 
     pub(crate) fn update_ui(&mut self, columns: u16, rows: u16) {

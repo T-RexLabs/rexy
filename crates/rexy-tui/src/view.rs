@@ -1745,6 +1745,9 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
             }
             "provider_rate_limit" => "Provider usage limit reached. Retry when available.",
             "provider_deadline" => "The model request timed out. Press Ctrl+R to retry it.",
+            "provider_output_shape" => {
+                "The provider returned an invalid response. Press Ctrl+R to retry."
+            }
             "provider_http_status" | "provider_response_failed" | "provider_transport" => {
                 "Provider request failed. Press Ctrl+R to retry."
             }

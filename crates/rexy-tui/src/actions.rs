@@ -8,6 +8,7 @@ pub(crate) enum Action {
     Sessions,
     NewSession,
     RenameSession,
+    CopySessionInfo,
     VerifyFile,
     Improvements,
     Train,
@@ -127,6 +128,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         action: Action::RenameSession,
         name: "rename",
         description: "Rename the current session",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::CopySessionInfo,
+        name: "copy-session-info",
+        description: "Copy diagnostics for the current session",
         arguments: None,
     },
     Builtin {
@@ -320,6 +327,7 @@ impl From<&Builtin> for Entry {
             Action::TaskResult => ("Task result", "Review", None),
             Action::NewSession => ("New session", "Session", Some("Ctrl+N")),
             Action::RenameSession => ("Rename session", "Session", None),
+            Action::CopySessionInfo => ("Copy session info", "Session", None),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
             Action::WorkspaceHistory => ("Search workspace history", "Workspace", None),
             Action::OpenFinding => ("Open history result", "Workspace", None),
