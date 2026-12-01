@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 bend=${BEND_BIN:-bend}
-if [[ $("$bend" version) != 'bend 2.0.40' ]]; then
+if ! version=$("$bend" version) || [[ $version != 'bend 2.0.40' ]]; then
     printf '%s\n' 'The proof checks require Bend 2.0.40.' >&2
     exit 1
 fi
