@@ -6,11 +6,19 @@ pub(crate) struct CommandPanel {
     pub(crate) visible: bool,
     pub(crate) items: Vec<CommandSummary>,
     pub(crate) selected: Option<i64>,
-    pub(crate) reviewing: bool,
+    view: PanelView,
     pub(crate) scroll: u16,
     pub(crate) output: Option<CommandOutput>,
     requested_output: Option<i64>,
     pub(crate) deciding: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PanelView {
+    #[default]
+    List,
+    WaitingForPending,
+    Review,
 }
 
 pub(crate) enum Action {
@@ -26,15 +34,13 @@ pub(crate) enum Action {
 impl CommandPanel {
     pub(crate) fn open(&mut self) {
         self.visible = true;
-        self.reviewing = false;
+        self.view = PanelView::WaitingForPending;
         self.validate_selection();
-        if let Some(command) = self
-            .items
-            .iter()
-            .find(|row| row.state == CommandState::Pending)
-        {
-            self.select(Some(command.id));
-        }
+        self.select_pending();
+    }
+
+    pub(crate) fn reviewing(&self) -> bool {
+        self.view == PanelView::Review
     }
 
     pub(crate) fn pending(&self) -> usize {
@@ -52,6 +58,9 @@ impl CommandPanel {
     pub(crate) fn update(&mut self, rows: Vec<CommandSummary>) -> Action {
         self.items = rows;
         self.validate_selection();
+        if self.visible && self.view == PanelView::WaitingForPending {
+            self.select_pending();
+        }
         self.fetch()
     }
 
@@ -63,22 +72,20 @@ impl CommandPanel {
 
     pub(crate) fn key(&mut self, key: KeyCode) -> Action {
         if matches!(key, KeyCode::Esc | KeyCode::F(2)) {
-            if self.reviewing && key == KeyCode::Esc {
-                self.reviewing = false;
-            } else {
+            if !self.reviewing() || key == KeyCode::F(2) {
                 self.visible = false;
-                self.reviewing = false;
             }
+            self.view = PanelView::List;
             return Action::None;
         }
-        if self.reviewing {
+        if self.reviewing() {
             return self.review_key(key);
         }
         match key {
             KeyCode::Up => self.move_selection(false),
             KeyCode::Down => self.move_selection(true),
             KeyCode::Enter if self.selected.is_some() => {
-                self.reviewing = true;
+                self.view = PanelView::Review;
                 self.scroll = 0;
                 return self.fetch();
             }
@@ -124,6 +131,7 @@ impl CommandPanel {
             .iter()
             .position(|row| Some(row.id) == self.selected)
         {
+            self.view = PanelView::List;
             let to = if down {
                 (position + 1).min(self.items.len() - 1)
             } else {
@@ -136,7 +144,21 @@ impl CommandPanel {
     fn validate_selection(&mut self) {
         if self.selected().is_none() {
             self.select(self.items.first().map(|command| command.id));
-            self.reviewing = false;
+            if self.reviewing() {
+                self.view = PanelView::List;
+            }
+        }
+    }
+
+    fn select_pending(&mut self) {
+        if let Some(id) = self
+            .items
+            .iter()
+            .find(|row| row.state == CommandState::Pending)
+            .map(|row| row.id)
+        {
+            self.select(Some(id));
+            self.view = PanelView::List;
         }
     }
 
@@ -149,7 +171,7 @@ impl CommandPanel {
     }
 
     fn fetch(&mut self) -> Action {
-        if self.visible && self.reviewing {
+        if self.visible && self.reviewing() {
             if let Some(command) = self.selected() {
                 let id = command.id;
                 if command.state.settled() && self.requested_output != Some(id) {
@@ -159,5 +181,58 @@ impl CommandPanel {
             }
         }
         Action::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(id: i64, state: CommandState) -> CommandSummary {
+        CommandSummary {
+            id,
+            argv: vec!["/bin/sh".into()],
+            directory: ".".into(),
+            snapshot: "a".repeat(64),
+            policy: "Native sandbox".into(),
+            edit_id: None,
+            state,
+        }
+    }
+
+    #[test]
+    fn open_list_selects_pending_command_on_first_refresh() {
+        let mut panel = CommandPanel::default();
+        let completed = command(1, CommandState::Succeeded);
+        panel.update(vec![completed.clone()]);
+        panel.open();
+        assert_eq!(panel.selected, Some(1));
+
+        panel.update(vec![command(2, CommandState::Pending), completed]);
+        assert_eq!(panel.selected, Some(2));
+        panel.key(KeyCode::Enter);
+        assert!(matches!(
+            panel.key(KeyCode::Char('a')),
+            Action::Decide {
+                id: 2,
+                decision: CommandDecision::Approve,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn pending_command_does_not_replace_a_selected_history_row() {
+        let mut panel = CommandPanel::default();
+        let first = command(2, CommandState::Succeeded);
+        let selected = command(1, CommandState::Failed);
+        panel.update(vec![first.clone(), selected.clone()]);
+        panel.open();
+        panel.key(KeyCode::Down);
+
+        panel.update(vec![command(3, CommandState::Pending), first, selected]);
+        assert_eq!(panel.selected, Some(1));
+        assert!(matches!(panel.key(KeyCode::Enter), Action::Fetch(1)));
+        assert!(matches!(panel.key(KeyCode::Char('a')), Action::None));
     }
 }

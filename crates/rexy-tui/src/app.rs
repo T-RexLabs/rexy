@@ -2788,6 +2788,9 @@ impl App {
         if let Some(scroll) = viewport.rendered_scroll {
             self.scroll = scroll;
         }
+        if let Some(scroll) = viewport.rendered_command_scroll {
+            self.commands.scroll = scroll;
+        }
         self.viewport = viewport;
     }
 

@@ -51,6 +51,7 @@ pub(crate) struct Viewport {
     pub(crate) height: Option<u16>,
     pub(crate) transcript: Option<Rect>,
     pub(crate) rendered_scroll: Option<usize>,
+    pub(crate) rendered_command_scroll: Option<u16>,
     activity: Vec<(Rect, i64)>,
     edits: Vec<(Rect, i64)>,
 }
@@ -145,7 +146,7 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
         app.edits
             .draw(frame, &app.commands.items, review, app.ui.theme.markdown);
     } else if app.commands.visible {
-        crate::command_view::draw(frame, &app.commands, review);
+        viewport.rendered_command_scroll = crate::command_view::draw(frame, &app.commands, review);
     } else if app.show_workspace {
         if let Some(info) = &app.info {
             workspace_view(frame, info, app, body);
@@ -1865,7 +1866,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn command_shortcuts(app: &App, width: u16) -> &'static str {
-    if !app.commands.reviewing {
+    if !app.commands.reviewing() {
         return "↑↓ Move   Enter Review   Esc Back";
     }
     let state = app.commands.selected().map(|command| command.state);
@@ -3579,6 +3580,51 @@ mod tests {
         assert!(display.contains("#17  Needs approval"), "{display}");
         assert!(display.contains("1  \"two words\""));
         assert!(display.contains("A Approve") && display.contains("R Reject"));
+        Ok(())
+    }
+
+    #[test]
+    fn command_review_pages_up_immediately_after_repeated_page_down() -> io::Result<()> {
+        use crossterm::event::KeyCode;
+
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.commands.open();
+        app.commands.update(vec![rexy_protocol::CommandSummary {
+            id: 17,
+            argv: (0..64).map(|index| format!("argument-{index}")).collect(),
+            directory: ".".into(),
+            policy: "Bubblewrap · network off".into(),
+            edit_id: None,
+            snapshot: "a".repeat(64),
+            state: CommandState::Pending,
+        }]);
+        app.commands.key(KeyCode::Enter);
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        let mut render = |app: &mut App| -> io::Result<bool> {
+            let mut viewport = Viewport::default();
+            terminal.draw(|frame| viewport = draw_at(frame, app, 0))?;
+            app.update_viewport(viewport);
+            Ok(terminal.backend().buffer().content.chunks(80).any(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+                    .contains("Snapshot SHA-256")
+            }))
+        };
+
+        assert!(!render(&mut app)?, "review should start above the snapshot");
+        for _ in 0..32 {
+            app.commands.key(KeyCode::PageDown);
+            render(&mut app)?;
+        }
+        assert!(render(&mut app)?, "review should be at the bottom");
+
+        app.commands.key(KeyCode::PageUp);
+        assert!(
+            !render(&mut app)?,
+            "the first Page Up should leave the bottom",
+        );
         Ok(())
     }
 

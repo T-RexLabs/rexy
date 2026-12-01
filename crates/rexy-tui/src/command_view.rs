@@ -8,8 +8,8 @@ use ratatui::{
 };
 use rexy_protocol::{CommandState, CommandSummary};
 
-pub(crate) fn draw(frame: &mut Frame, panel: &CommandPanel, area: Rect) {
-    if let Some(command) = panel.selected().filter(|_| panel.reviewing) {
+pub(crate) fn draw(frame: &mut Frame, panel: &CommandPanel, area: Rect) -> Option<u16> {
+    if let Some(command) = panel.selected().filter(|_| panel.reviewing()) {
         let detail = if let Some([left, _, right]) = crate::view::review_areas(area) {
             let rows = crate::view::section(frame, left, "Commands");
             list(frame, panel, rows);
@@ -18,10 +18,11 @@ pub(crate) fn draw(frame: &mut Frame, panel: &CommandPanel, area: Rect) {
             area
         };
         let inner = crate::view::section(frame, detail, "Review command");
-        review(frame, panel, command, inner);
+        Some(review(frame, panel, command, inner))
     } else {
         let inner = crate::view::section(frame, area, "Commands");
         list(frame, panel, inner);
+        None
     }
 }
 
@@ -68,7 +69,7 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect) {
     frame.render_widget(Paragraph::new(rows), area);
 }
 
-fn review(frame: &mut Frame, panel: &CommandPanel, command: &CommandSummary, area: Rect) {
+fn review(frame: &mut Frame, panel: &CommandPanel, command: &CommandSummary, area: Rect) -> u16 {
     let mut lines = vec![
         Line::styled(
             format!("#{}  {}", command.id, command.state.label()),
@@ -117,6 +118,7 @@ fn review(frame: &mut Frame, panel: &CommandPanel, command: &CommandSummary, are
         .scroll
         .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
     frame.render_widget(paragraph.scroll((scroll, 0)), area);
+    scroll
 }
 
 fn append_output(lines: &mut Vec<Line<'static>>, heading: &'static str, text: &str) {
