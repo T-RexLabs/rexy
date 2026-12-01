@@ -19,6 +19,8 @@ Run `cargo test --workspace` while editing for quick feedback. Run the complete 
 
 `make build`, `make tui`, `make tui-smoke`, and `make doctor` share one Cargo build. Cargo compiles missing or changed build units before the launch targets run their binaries. Set `CARGO_TARGET_DIR` to use a different build directory. `make check` also builds the test and documentation outputs.
 
+If you use mise to activate your development tools, run `mise exec -- make check build doctor` from the workspace root. Rustup selects the Rust version in `rust-toolchain.toml`.
+
 CI also runs `bash scripts/check-bend.sh` with Bend 2.0.40. The script checks the assertion, goal-completion, and workspace file proofs. It then builds the checkers and compares the goal-completion model with the Rust and SQLite results. Run it locally with `BEND_BIN` set to the path of the pinned Bend executable. Use `bash scripts/setup-bend.sh PATH` to install the checksum-verified version into a new directory on macOS or Linux.
 
 - [Cargo workspace lint inheritance](https://doc.rust-lang.org/cargo/reference/workspaces.html#the-lints-table)

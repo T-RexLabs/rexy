@@ -1971,6 +1971,40 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
         id: command.id,
     })?;
     assert_eq!(output["stdout"], "approved input");
+
+    let cursor = page.through;
+    server.send(
+        "automatic",
+        "failed-command",
+        &format!(":exec {}", json!({"argv": ["/bin/sh", "-c", "exit 7"]})),
+    )?;
+    let page = server
+        .until("automatic", cursor, |page, _| {
+            page.activity.as_ref().is_some_and(|activity| {
+                activity.records.iter().any(|record| {
+                    matches!(&record.item,
+                        ActivityItem::Tool { name, .. } if name == "workspace.command"
+                    )
+                })
+            })
+        })?
+        .0;
+    let activity = server
+        .history("automatic", cursor)?
+        .activity
+        .ok_or("Missing command activity")?;
+    assert!(page > cursor);
+    let dispatch = activity
+        .tool_calls
+        .iter()
+        .find(|call| call.name == "workspace.command")
+        .ok_or("Missing command dispatch")?;
+    assert_eq!(dispatch.label.as_deref(), Some("Run /bin/sh"));
+    assert!(activity.records.iter().any(|record| matches!(&record.item,
+        ActivityItem::Tool { name, outcome: ToolOutcome::Failed, call_id, summary }
+            if name == "workspace.command" && call_id.as_ref() == Some(&dispatch.id)
+                && summary.as_deref() == Some("Exit code 7")
+    )));
     Ok(())
 }
 

@@ -155,7 +155,7 @@ impl TurnTool for Propose {
     }
 
     fn description(&self) -> &'static str {
-        "Run a command in a private native sandbox with network off. Pass an argv array and preview=false to run now. If the platform supports output publication, list workspace-relative text files in outputs to publish after a successful run in Work mode. Omit outputs for a read-only workspace. On supported platforms, set external_input to an absolute file or directory to request a read-only copy mounted at /workspace/.rexy-input for this command. Set preview=true and pass edit_id only to review a command against a pending edit."
+        "Run a command in a private native sandbox with network off. It uses the sandbox's executables and PATH. On macOS, the Linux guest cannot use host-installed development tools such as mise. Use workspace.read and workspace.search for source inspection. Pass an argv array and preview=false to run now. If the platform supports output publication, list workspace-relative text files in outputs to publish after a successful run in Work mode. Omit outputs for a read-only workspace. On supported platforms, set external_input to an absolute file or directory to request a read-only copy mounted at /workspace/.rexy-input for this command. Set preview=true and pass edit_id only to review a command against a pending edit."
     }
 
     fn argument_schema(&self) -> Value {

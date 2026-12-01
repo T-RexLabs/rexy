@@ -406,11 +406,7 @@ impl Turn<'_> {
                 "workspace.list" => count(amount, "directory listing", "directory listings"),
                 "workspace.search" => count(amount, "search", "searches"),
                 "workspace.git" => count(amount, "Git inspection", "Git inspections"),
-                "workspace.command" => count(
-                    amount,
-                    "Command review requested",
-                    "Command reviews requested",
-                ),
+                "workspace.command" => count(amount, "command call", "command calls"),
                 "workspace.edit" => count(amount, "Edit proposed", "Edits proposed"),
                 "workspace.command_result" => format!(
                     "Checked {}",
@@ -514,7 +510,7 @@ fn tool_label(name: &str) -> &str {
         "workspace.list" => "Listed workspace files",
         "workspace.search" => "Searched workspace files",
         "workspace.git" => "Inspected Git repository",
-        "workspace.command" => "Requested command approval",
+        "workspace.command" => "Workspace command",
         "workspace.edit" => "Proposed workspace edit",
         "workspace.command_result" => "Read command outcome",
         "session.tool_result" => "Retrieved saved tool result",

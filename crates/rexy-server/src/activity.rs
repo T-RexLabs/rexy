@@ -92,13 +92,14 @@ pub(crate) fn project(
             let turn = store
                 .tool_source(session, id)
                 .map_err(|error| store_error(&error))?;
+            let (outcome, summary) = result_activity(store, event, name, *outcome)?;
             (
                 turn.unwrap_or(sequence),
                 ActivityItem::Tool {
                     name: name.clone(),
-                    outcome: *outcome,
+                    outcome,
                     call_id: Some(id.clone()),
-                    summary: result_summary(store, event, name, *outcome)?,
+                    summary,
                 },
             )
         }
@@ -187,9 +188,14 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
             format!("Git {} in {}", short_text(operation), short_text(directory))
         }),
         "workspace.edit" => path().map(|path| format!("Propose edit to {path}")),
-        "workspace.command" => args["argv"][0]
-            .as_str()
-            .map(|program| format!("Request command review for {}", short_text(program))),
+        "workspace.command" => args["argv"][0].as_str().map(|program| {
+            let program = short_text(program);
+            if args["preview"] == false {
+                format!("Run {program}")
+            } else {
+                format!("Request command review for {program}")
+            }
+        }),
         "workspace.command_result" => args["id"]
             .as_i64()
             .map(|id| format!("Read command #{id} result")),
@@ -206,12 +212,12 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
     Ok(label)
 }
 
-fn result_summary(
+fn result_activity(
     store: &Store,
     event: &Event,
     name: &str,
     outcome: ToolOutcome,
-) -> Result<Option<String>, RemoteError> {
+) -> Result<(ToolOutcome, Option<String>), RemoteError> {
     let workspace_read = matches!(
         name,
         "workspace.list" | "workspace.read" | "workspace.search"
@@ -223,14 +229,17 @@ fn result_summary(
             "workspace.command" | "workspace.command_result" | "workspace.edit"
         )
     {
-        return Ok(None);
+        return Ok((outcome, None));
     }
     let bytes = store
         .payload(&event.payload_digest)
         .map_err(|error| store_error(&error))?;
     let Ok(result) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(None);
+        return Ok((outcome, None));
     };
+    if matches!(outcome, ToolOutcome::Succeeded) && name == "workspace.command" {
+        return Ok(command_activity(&result));
+    }
     let summary = match outcome {
         ToolOutcome::Failed | ToolOutcome::Unknown => {
             result["code"].as_str().map(|code| match code {
@@ -243,17 +252,56 @@ fn result_summary(
         }
         ToolOutcome::Succeeded if workspace_read => workspace_summary(name, &result),
         ToolOutcome::Succeeded => match name {
-            "workspace.edit" | "workspace.command" => Some("Review requested".into()),
+            "workspace.edit" => Some("Review requested".into()),
             "workspace.command_result" => result["state"].as_str().map(short_text),
             _ => None,
         },
     };
-    Ok(summary)
+    Ok((outcome, summary))
+}
+
+fn command_activity(result: &Value) -> (ToolOutcome, Option<String>) {
+    let output = &result["output"];
+    let exit_code = output["exit_code"].as_i64();
+    match (
+        result["approval_required"].as_bool(),
+        result["state"].as_str(),
+    ) {
+        (Some(true), _) => (ToolOutcome::Succeeded, Some("Review requested".into())),
+        (Some(false), Some("failed")) => {
+            let detail = output["detail"].as_str();
+            let summary = match (exit_code, detail) {
+                (Some(code), Some(crate::sandbox::COMMAND_EXIT_ERROR) | None) if code != 0 => {
+                    Some(format!("Exit code {code}"))
+                }
+                (_, detail) => detail.map(short_text),
+            };
+            (ToolOutcome::Failed, summary)
+        }
+        (Some(false), Some("cancelled")) => (ToolOutcome::Failed, Some("Command cancelled".into())),
+        (Some(false), Some("succeeded")) => (ToolOutcome::Succeeded, Some("Exit code 0".into())),
+        _ => (ToolOutcome::Succeeded, None),
+    }
 }
 
 fn workspace_summary(name: &str, result: &Value) -> Option<String> {
-    let items = result["items"].as_array()?;
-    let summary = match (name, items.as_slice()) {
+    let summary = if name == "workspace.read" && result["text"].is_string() {
+        match (result["first"].as_u64(), result["last"].as_u64()) {
+            (Some(first), Some(last)) if first != last => format!("Lines {first}–{last}"),
+            (Some(line), Some(_)) => format!("Line {line}"),
+            _ => "No lines returned".into(),
+        }
+    } else {
+        item_summary(name, result["items"].as_array()?)?
+    };
+    if result["truncated"] == true {
+        return Some(format!("{summary} (partial result)"));
+    }
+    Some(summary)
+}
+
+fn item_summary(name: &str, items: &[Value]) -> Option<String> {
+    Some(match (name, items) {
         ("workspace.read", []) => "No lines returned".into(),
         ("workspace.read", [line]) => format!("Line {}", line["line"].as_u64()?),
         ("workspace.read", [first, .., last]) => {
@@ -267,11 +315,7 @@ fn workspace_summary(name: &str, result: &Value) -> Option<String> {
         ("workspace.list", _) => format!("{} entries", items.len()),
         (_, [_]) => "1 match".into(),
         (_, _) => format!("{} matches", items.len()),
-    };
-    if result["truncated"] == true {
-        return Some(format!("{summary} (partial result)"));
-    }
-    Some(summary)
+    })
 }
 
 fn short_text(text: &str) -> String {
@@ -331,4 +375,27 @@ fn memory_context(
         turn: if turn > 0 { turn } else { event.sequence },
         item: ActivityItem::MemoryContext { count },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_failure_prefers_a_runner_diagnostic_to_an_exit_code() {
+        let output = serde_json::json!({
+            "approval_required": false,
+            "state": "failed",
+            "output": {
+                "exit_code": 0,
+                "detail": "Command completed but output publication stopped.",
+            },
+        });
+        let (outcome, summary) = command_activity(&output);
+        assert!(matches!(outcome, ToolOutcome::Failed));
+        assert_eq!(
+            summary.as_deref(),
+            Some("Command completed but output publication stopped.")
+        );
+    }
 }

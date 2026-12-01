@@ -27,7 +27,7 @@ const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_SEARCH_BYTES: usize = 8 * MAX_FILE_BYTES;
 const MAX_SCAN_ENTRIES: usize = 4_096;
 const MAX_LIST_ITEMS: usize = 40;
-const MAX_READ_LINES: usize = 40;
+pub(crate) const MAX_READ_LINES: usize = 120;
 const MAX_SEARCH_HITS: usize = 16;
 const MAX_LINE_BYTES: usize = 320;
 
