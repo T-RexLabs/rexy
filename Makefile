@@ -11,12 +11,12 @@ export REXY_INSTALL_BIN_DIR = $(DESTDIR)$(BINDIR)
 help:
 	@printf '%s\n' 'Harness commands' \
 		'  make build   Build Rexy and the harness CLI.' \
-		'  make install   Install Rexy and its server to ~/.local/bin by default.' \
-		'  make uninstall Remove Rexy and its server from the install directory.' \
+		'  make install   Install Rexy, its server, and its checker to ~/.local/bin.' \
+		'  make uninstall Remove Rexy, its server, and its checker from the install directory.' \
 		'  make tui     Open Rexy or set up a provider.' \
 		'  make tui-smoke  Try Rexy in a temporary offline workspace.' \
 		'  make tui-recovery  Check draft and queue recovery in tmux.' \
-		'  make tui-training  Check training, export, and import in tmux.' \
+		'  make tui-training  Test the installed client, server, and checker in tmux.' \
 		'  make platform-dev  Build and run the local platform.' \
 		'  make doctor  Check the local harness database.' \
 		'  make macos-sandbox  Build the native macOS command runner.' \
@@ -61,8 +61,17 @@ tui-smoke: build
 tui-recovery: build
 	python3 scripts/check-tui-recovery.py "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" "$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)"
 
-tui-training: build
-	PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-tui-training.py "$$REXY_BUILD_BIN_DIR"
+tui-training:
+	@set -eu; \
+	fixture=$$(mktemp -d "$${TMPDIR:-/tmp}/rexy-install.XXXXXXXX"); \
+	trap 'rm -rf -- "$$fixture"' EXIT; \
+	$(MAKE) install DESTDIR="$$fixture" BINDIR=/bin; \
+	"$$fixture/bin/rexy$(exe_suffix)" --version; \
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-tui-training.py "$$fixture/bin"; \
+	$(MAKE) uninstall DESTDIR="$$fixture" BINDIR=/bin; \
+	test ! -e "$$fixture/bin/rexy$(exe_suffix)"; \
+	test ! -e "$$fixture/bin/rexy-server$(exe_suffix)"; \
+	test ! -e "$$fixture/bin/rexy-task-checker$(exe_suffix)"
 
 export PLATFORM_OFFLINE ?= 0
 export REMOTE_DRAFTS ?= 0

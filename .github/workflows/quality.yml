@@ -13,6 +13,8 @@ jobs:
   acceptance:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CC: clang-18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -22,6 +24,11 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install 1.89.0 --profile minimal --component rustfmt --component clippy
+          "$CC" --version
+          if ! command -v tmux; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends tmux
+          fi
 
       - name: Test and build the base harness
         shell: bash
@@ -45,6 +52,12 @@ jobs:
       - name: Check platform browser modules
         run: bash crates/rexy-platform/scripts/check-web.sh
 
+      - name: Test the installed TUI and bundled checker
+        shell: bash
+        run: |
+          set -o pipefail
+          make tui-training 2>&1 | tee build/verification/tui-training.log
+
       - name: Audit locked Rust dependencies
         if: always()
         shell: bash
@@ -60,3 +73,19 @@ jobs:
           path: |
             build/verification/
             build/advisory/
+
+  macos-install:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install pinned tools
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          command -v tmux || brew install tmux
+
+      - name: Test the installed TUI and bundled checker
+        run: make tui-training

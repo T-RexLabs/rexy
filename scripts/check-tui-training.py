@@ -140,10 +140,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rexy-train-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         root = Path(directory)
-        programs = root / "app"
-        programs.mkdir()
-        for name in ("rexy", "rexy-server", "rexy-task-checker"):
-            shutil.copy2(args.bin_dir / name, programs / name)
+        programs = args.bin_dir.resolve(strict=True)
         provider.errors = []
         provider.generation_calls = 0
         threading.Thread(target=provider.serve_forever, daemon=True).start()

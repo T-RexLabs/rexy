@@ -4,6 +4,8 @@
 
 The Rust toolchain is pinned in rust-toolchain.toml. All crates inherit workspace lints. The workspace forbids unsafe code, treats missing public documentation as a warning, enables Clippy's all and pedantic groups, and denies unwrap, expect, and explicit panic. CI raises every warning to an error.
 
+On Linux, use Clang 14 or later for the bundled Bend checker. Set `CC=clang` for local checks. The Ubuntu workflow sets `CC=clang-18`.
+
 Run these commands from the workspace root on each change:
 
 ```sh
@@ -23,7 +25,7 @@ If you use mise to activate your development tools, run `mise exec -- make check
 
 On macOS or Linux with a ready native sandbox, Python 3, and tmux, run `mise exec -- make tui-recovery`. The test uses an offline session in a temporary workspace. It restarts the server while a queue edit is open and checks the composer cursor, the queued follow-up, and the saved command output.
 
-On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-training`. The test starts the bundled client, server, and checker with a scripted provider. It exercises a false completion, a passing candidate on both cases, portable export and import, and profile use in a fresh session. The client runs with an empty executable search path.
+On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-training`. The target installs Rexy into a temporary directory, runs the installed client, server, and checker with a scripted provider, then verifies uninstall. It exercises a false completion, a passing candidate on both cases, portable export and import, and profile use in a fresh session. The client runs with an empty executable search path.
 
 On a macOS host with both guests built, run `REXY_TEST_TASK_SANDBOX="$PWD/target/debug/rexy-macos-sandbox" mise exec -- cargo test --locked -p rexy-server --test providers default_`. This checks rejection of a hardcoded Rust result, repair without access to the private probe, and reopening the saved verdict. It also checks recovery from a server restart during an automatic guidance draft, one paired trial with held-out cases, and review and rollback.
 
