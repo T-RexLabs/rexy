@@ -90,6 +90,10 @@ body.sign-in { --nav-width: 0px; padding-inline-start: 0; }
 }
 .nav-entry .icon { color: var(--muted); }
 .nav-entry[aria-current] .icon { color: var(--accent); }
+.nav-ask { font-weight: 650; }
+.nav-ask:not([aria-current]) { border-color: var(--border); background: var(--surface); }
+.nav-ask:not([aria-current]):hover { border-color: var(--control-border); background: var(--surface-subtle); }
+.nav-ask .icon { color: var(--accent); }
 .platform-nav-content { display: flex; min-height: 0; flex: 1; flex-direction: column; border-top: 1px solid var(--border); }
 .workspace-switcher { position: relative; margin-top: 10px; }
 .workspace-switch.nav-entry {
@@ -587,7 +591,8 @@ body:not(.work-mode, .workspace-mode, .sign-in) .welcome-illustration { width: c
 
 
 #input-group { transform-origin: top left; }
-body:not(.work-mode) .work-workspace { display: none; }
+body:not(.work-mode, .shared-context) .work-workspace { display: none; }
+.shared-context:not(.work-mode) .topbar { justify-content: flex-start; }
 .work-workspace { color: var(--muted); font-size: .82rem; }
 .new-discussion { font-size: .84rem; }
 .work-mode .topbar {

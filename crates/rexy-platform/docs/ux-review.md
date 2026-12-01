@@ -99,6 +99,11 @@ The `f92c77a` preview exposed Workflows and Scenarios in Personal. Activity open
 - A fresh offline workspace showed empty activity, discussion, and workflow sections with its configured GitHub grant. Switching to Personal opened its composer.
 - At 560 CSS pixels in light mode, the sections stacked below the workspace name and Ask Rexy remained visible with the sidebar collapsed.
 
+### Workspace composer navigation
+
+- On `0b516b2`, Checkout Engineering Connections offered no direct route to the composer. The Overview header contained the Ask Rexy action. In the revised seed 42 preview at 1280 × 720, Enter on the sidebar action opened and focused the shared composer from Connections, Workflows, Activity, and Settings. The draft stayed in Checkout Engineering and remained available after returning from Workflows. Personal kept its Home entry.
+- After opening Activity from a seeded discussion, Ask Rexy opened the composer. Browser Back restored Activity and its Back to conversation button reopened the original discussion. In a 560-pixel light frame, the collapsed sidebar kept the labelled Ask Rexy icon and the composer showed the workspace name.
+
 ### Day and Night design review
 
 - The previous Home deferred to the browser color scheme and showed the chart behind the wordmark. The desktop candidate adds a chart-desk illustration and exposes System, Day, and Night in Appearance.

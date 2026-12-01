@@ -50,6 +50,7 @@ const currentWorkspacePath = workspacePath || '/';
 const operatorSession = sessionStorage.getItem('rexy-operator');
 const discussionList = document.querySelector('#discussion-list');
 const discussionEmpty = document.querySelector('#discussion-empty');
+const askNav = document.querySelector('#ask-button');
 const navHome = document.querySelector('#nav-home');
 const navToggle = document.querySelector('#nav-toggle');
 const navProfile = document.querySelector('#settings-button');
@@ -68,7 +69,6 @@ const workspaceStatus = document.querySelector('#workspace-status');
 const workspaceContent = document.querySelector('#workspace-content');
 const workspaceReturn = document.querySelector('#workspace-return');
 const workspaceWorkflows = document.querySelector('#workspace-workflows');
-const workspaceAsk = document.querySelector('#workspace-ask');
 const startPage = document.querySelector('.start');
 let discussionVersion = 0;
 let discussionSnapshot;
@@ -126,11 +126,12 @@ function markDiscussion() {
     if (!workspaceView && link.dataset.key === work?.key) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  const active = workspaceView || (!work && !workspacePath ? 'home' : '');
+  const active = workspaceView || (work ? '' : 'home');
   const navigation = [
     [workspacePath ? 'overview' : 'home', navHome], ['workspaces', workspacesNav], ['activity', activityNav],
     ['connections', connectionsNav], ['workflows', workflowsNav], ['settings', navProfile],
   ];
+  if (workspacePath) navigation.push(['home', askNav]);
   for (const [name, control] of navigation) {
     if (active === name) control.setAttribute('aria-current', 'page');
     else control.removeAttribute('aria-current');
@@ -1604,7 +1605,6 @@ function renderWorkspace(view, id) {
   workspaceTitle.textContent = title;
   workspacePageIcon.setAttribute('href', '#icon-' + mark);
   workspaceWorkflows.hidden = view !== 'workflows' || !id;
-  workspaceAsk.hidden = view !== 'overview';
   workspaceReturn.hidden = !new URL(location.href).searchParams.has('discussion');
   workspaceContent.replaceChildren(progressIndicator('Loading ' + workspaceTitle.textContent.toLowerCase()));
   reportWorkspace();
@@ -1667,12 +1667,10 @@ async function syncWorkspaceLocation() {
 function showComposer() {
   openingDiscussion++;
   const url = discussionLink();
+  if (url.href !== location.href) history.pushState(null, '', url);
   closeWorkspace({ restoreUrl: false });
   if (work) closeWork();
-  else {
-    if (url.href !== location.href) history.pushState(null, '', url);
-    prompt.focus({ preventScroll: true });
-  }
+  else prompt.focus({ preventScroll: true });
 }
 
 async function showActivity(id) {
@@ -2015,13 +2013,15 @@ workspacesNav.addEventListener('click', () => {
   } else showWorkspace('workspaces');
 });
 workspaceWorkflows.addEventListener('click', () => showWorkspace('workflows'));
-workspaceAsk.addEventListener('click', showComposer);
+askNav.addEventListener('click', showComposer);
 workspaceReturn.addEventListener('click', previousConversation);
 navProfile.addEventListener('click', () => showWorkspace('settings'));
 navToggle.addEventListener('click', () => setNavCollapsed(navToggle.getAttribute('aria-expanded') === 'true'));
 navHome.addEventListener('click', () => workspacePath ? showWorkspace('overview') : showComposer());
 
 if (workspacePath) {
+  document.body.classList.add('shared-context');
+  askNav.hidden = false;
   navHome.querySelector('.nav-copy').textContent = 'Overview';
   navHome.setAttribute('aria-label', 'Overview');
   navHome.title = 'Overview';
