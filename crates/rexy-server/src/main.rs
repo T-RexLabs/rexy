@@ -356,6 +356,8 @@ fn worker_for(
     };
     if let Some(budget) = run_budget_ms {
         limits.duration_ms = budget;
+    } else if sandbox::development_enabled() {
+        limits.duration_ms = sandbox::DEVELOPMENT_TIMEOUT_MS;
     }
     if settings.tokens.is_some() || settings.tool_calls.is_some() {
         eprintln!("Rexy ignores the legacy worker.tokens and worker.tool_calls settings in interactive sessions");

@@ -7,7 +7,7 @@ use std::{
 };
 
 pub(super) fn write_request(
-    base: &Path,
+    copy_base: impl FnOnce(&mut BufWriter<File>) -> io::Result<u64>,
     destination: &Path,
     snapshot: &Snapshot,
     directory: &str,
@@ -21,7 +21,7 @@ pub(super) fn write_request(
         .mode(0o600)
         .open(destination)?;
     let mut file = BufWriter::new(destination);
-    let base_size = io::copy(&mut File::open(base)?, &mut file)?;
+    let base_size = copy_base(&mut file)?;
     pad(
         &mut file,
         usize::try_from(base_size % 4).unwrap_or_default(),

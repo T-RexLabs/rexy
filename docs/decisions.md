@@ -62,6 +62,8 @@ Rexy keeps command requests in a separate SQLite ledger for each workspace and p
 
 One runner holds an operating system file lock for the workspace ledger. It marks a claim running, releases the database operation, and then stages and checks the workspace. It records an output only after the sandbox exits. The next lock holder settles abandoned claims as interrupted. Approved requests that were never claimed remain eligible.
 
+On macOS, the operator can opt into a separate Linux development image for automatic commands. Provision mise, the pinned Rust toolchain, and locked dependencies before execution. The guest receives a read-only project snapshot and a private build disk with a fixed capacity. The cache lease covers the launcher lifetime. The broker binds reuse to the workspace, snapshot, and image identity, and clears that binding before launch. The guest syncs the disk before it returns a result. An interrupted launch or changed binding starts from an empty disk. External inputs use disposable storage. This lets ordinary development commands reuse build products while reviewed commands and trusted probes continue to use the standard guest. Existing command rows retain their recorded standard policy. Development command rows record their image identity in the policy field.
+
 ## Improvement suggestions
 
 The command runner records a suggestion with the third matching failed exit in the same workspace, working directory, and sandbox policy. It saves the three command IDs and the suggestion in the same transaction as the last command outcome. This rule uses the local command ledger and needs no evaluation suite or provider request. It reports the observed pattern as a possible guidance change. The operator can dismiss it or request a draft.

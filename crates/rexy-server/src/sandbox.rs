@@ -33,7 +33,16 @@ pub(crate) fn status() -> SandboxInfo {
     #[cfg(target_os = "linux")]
     let (backend, unavailable) = ("Bubblewrap", linux::readiness().err());
     #[cfg(target_os = "macos")]
-    let (backend, unavailable) = ("Apple Virtualization", macos::readiness().err());
+    let (backend, unavailable) = (
+        if development_enabled() {
+            "Apple Virtualization (Rust development)"
+        } else {
+            "Apple Virtualization"
+        },
+        macos::readiness()
+            .and_then(|()| macos::development_readiness())
+            .err(),
+    );
     #[cfg(windows)]
     let (backend, unavailable) = ("Windows AppContainer", windows::readiness().err());
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -101,7 +110,12 @@ fn qualify(sandbox: &SandboxInfo, checks: &mut Vec<&'static str>) -> io::Result<
     }
     #[cfg(target_os = "macos")]
     {
-        macos::qualify(&snapshot, &outside, checks)
+        macos::qualify(&snapshot, &outside, checks)?;
+        if development_enabled() {
+            checks.push("isolated development guest runs the provisioned mise and Cargo");
+            macos::qualify_development(checks)?;
+        }
+        Ok(())
     }
     #[cfg(windows)]
     {
@@ -119,6 +133,24 @@ pub(crate) const EXTERNAL_INPUT_SUPPORTED: bool =
     cfg!(any(target_os = "linux", target_os = "macos"));
 pub(crate) const OUTPUT_PUBLICATION_SUPPORTED: bool = cfg!(target_os = "linux");
 pub(crate) const AUTOMATIC_POLICY: &str = "Native sandbox v2 · isolated workspace · network off";
+pub(crate) const DEVELOPMENT_POLICY_PREFIX: &str = "Apple Virtualization Rust development v1 · ";
+pub(crate) const DEVELOPMENT_TIMEOUT_MS: u32 = 600_000;
+
+pub(crate) fn development_enabled() -> bool {
+    cfg!(target_os = "macos") && std::env::var_os("REXY_MACOS_DEV_SANDBOX_DIR").is_some()
+}
+
+pub(crate) fn automatic_policy() -> io::Result<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(policy) = macos::development_policy()? {
+        return Ok(policy);
+    }
+    Ok(AUTOMATIC_POLICY.into())
+}
+
+pub(crate) fn automatic(policy: &str) -> bool {
+    policy == AUTOMATIC_POLICY || policy.starts_with(DEVELOPMENT_POLICY_PREFIX)
+}
 
 pub(crate) fn run_approved(
     snapshot: &crate::workspace::Snapshot,
@@ -147,16 +179,26 @@ pub(crate) fn run_approved(
             writable,
             stopping,
         )?;
-        #[cfg(any(target_os = "macos", windows))]
-        let execute = {
-            #[cfg(target_os = "macos")]
-            let execute = macos::execute;
-            #[cfg(windows)]
-            let execute = windows::execute;
-            execute
+        #[cfg(target_os = "macos")]
+        let output = if command.policy.starts_with(DEVELOPMENT_POLICY_PREFIX) {
+            macos::execute_development(
+                snapshot,
+                &command.directory,
+                &argv,
+                &command.policy,
+                stopping,
+            )?
+        } else {
+            macos::execute(
+                snapshot,
+                &command.directory,
+                &argv,
+                Duration::from_secs(120),
+                stopping,
+            )?
         };
-        #[cfg(any(target_os = "macos", windows))]
-        let output = execute(
+        #[cfg(windows)]
+        let output = windows::execute(
             snapshot,
             &command.directory,
             &argv,

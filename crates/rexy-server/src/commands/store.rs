@@ -97,9 +97,10 @@ impl Ledger {
         git: Option<&serde_json::Value>,
     ) -> rusqlite::Result<Option<i64>> {
         let policy = if command.preview == Some(false) {
-            crate::sandbox::AUTOMATIC_POLICY
+            crate::sandbox::automatic_policy()
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?
         } else {
-            super::POLICY
+            super::POLICY.into()
         };
         let argv = serde_json::to_string(&command.argv)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
@@ -259,12 +260,19 @@ impl Ledger {
     pub(super) fn claim_automatic(&self, id: i64) -> rusqlite::Result<Option<CommandSummary>> {
         let sql = format!(
             "UPDATE commands SET state = 'running', started_at = ?2
-             WHERE id = ?1 AND state = 'pending' AND policy = ?3 RETURNING {COLUMNS}"
+             WHERE id = ?1 AND state = 'pending'
+               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4)
+             RETURNING {COLUMNS}"
         );
         self.connection
             .query_row(
                 &sql,
-                params![id, crate::now_ms(), crate::sandbox::AUTOMATIC_POLICY],
+                params![
+                    id,
+                    crate::now_ms(),
+                    crate::sandbox::AUTOMATIC_POLICY,
+                    crate::sandbox::DEVELOPMENT_POLICY_PREFIX
+                ],
                 summary,
             )
             .optional()
@@ -273,8 +281,14 @@ impl Ledger {
     pub(super) fn interrupt_automatic(&self, id: i64) -> rusqlite::Result<()> {
         self.connection.execute(
             "UPDATE commands SET state = 'interrupted', resolved_at = ?2
-             WHERE id = ?1 AND policy = ?3 AND state IN ('pending','running')",
-            params![id, crate::now_ms(), crate::sandbox::AUTOMATIC_POLICY],
+             WHERE id = ?1 AND state IN ('pending','running')
+               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4)",
+            params![
+                id,
+                crate::now_ms(),
+                crate::sandbox::AUTOMATIC_POLICY,
+                crate::sandbox::DEVELOPMENT_POLICY_PREFIX
+            ],
         )?;
         Ok(())
     }
@@ -282,8 +296,9 @@ impl Ledger {
     pub(super) fn recover_running(&mut self) -> rusqlite::Result<()> {
         self.connection.execute(
             "UPDATE commands SET state = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'interrupted' END,
-                 resolved_at = ?1 WHERE state = 'running' AND policy <> ?2",
-            params![crate::now_ms(), crate::sandbox::AUTOMATIC_POLICY],
+                 resolved_at = ?1 WHERE state = 'running' AND policy <> ?2
+                 AND substr(policy, 1, length(?3)) <> ?3",
+            params![crate::now_ms(), crate::sandbox::AUTOMATIC_POLICY, crate::sandbox::DEVELOPMENT_POLICY_PREFIX],
         )?;
         Ok(())
     }

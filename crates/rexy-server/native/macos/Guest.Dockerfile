@@ -1,11 +1,19 @@
 FROM debian:bookworm-slim AS package
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG REXY_GUEST_PROFILE=standard
+RUN extras=''; \
+    if [ "$REXY_GUEST_PROFILE" = development ]; then \
+        extras='ca-certificates curl e2fsprogs make pkg-config xz-utils'; \
+    fi; \
+    apt-get update && apt-get install -y --no-install-recommends $extras \
         bash busybox-static cpio gcc libc6-dev kmod util-linux "linux-image-$(dpkg --print-architecture)" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY guest-init /guest-init
-RUN set -eu; \
+COPY provision-rust /provision-rust
+RUN --mount=type=bind,from=project,target=/source \
+    --mount=type=tmpfs,target=/rootfs \
+    set -eu; \
     set -- /boot/vmlinuz-*; \
     kernel="$1"; \
     version="${kernel#/boot/vmlinuz-}"; \
@@ -23,7 +31,13 @@ RUN set -eu; \
     if [ -e /lib64 ]; then cp -a /lib64 /rootfs/; fi; \
     cp -a /etc/alternatives /rootfs/etc/; \
     mkdir -p "/rootfs/lib/modules/$version"; \
-    for module in virtio_pci virtio_console; do \
+    modules='virtio_pci virtio_console'; \
+    if [ "$REXY_GUEST_PROFILE" = development ]; then \
+        modules="$modules virtio_blk ext4 overlay"; \
+        bash /provision-rust; \
+        touch /rootfs/etc/rexy-development; \
+    fi; \
+    for module in $modules; do \
         modprobe -S "$version" --show-depends "$module"; \
     done > /module-list; \
     while read -r operation path rest; do \

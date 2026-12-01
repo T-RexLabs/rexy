@@ -1,4 +1,6 @@
 mod archive;
+mod cache;
+mod images;
 
 use super::output::{RunOutput, Termination};
 use super::process::{capture, capture_parent_bound, RawOutput};
@@ -22,6 +24,12 @@ struct Artifacts {
     launcher: PathBuf,
     kernel: PathBuf,
     initramfs: PathBuf,
+    development: Option<DevelopmentLaunch>,
+}
+
+struct DevelopmentLaunch {
+    cache: PathBuf,
+    expected_identity: String,
 }
 
 impl Artifacts {
@@ -37,10 +45,20 @@ impl Artifacts {
                 "Build the macOS sandbox with make macos-sandbox.",
             )
         })?;
+        if directory.join("development").try_exists()? {
+            return Err(io::Error::other(
+                "Use REXY_MACOS_DEV_SANDBOX_DIR for a development guest.",
+            ));
+        }
+        Self::in_directory(&directory)
+    }
+
+    fn in_directory(directory: &Path) -> io::Result<Self> {
         let artifacts = Self {
             launcher: directory.join("launcher"),
             kernel: directory.join("kernel"),
             initramfs: directory.join("initramfs"),
+            development: None,
         };
         for file in [&artifacts.launcher, &artifacts.kernel, &artifacts.initramfs] {
             if !fs::symlink_metadata(file).is_ok_and(|metadata| metadata.is_file()) {
@@ -75,6 +93,142 @@ impl Artifacts {
         }
         Ok(())
     }
+}
+
+struct Development {
+    artifacts: Artifacts,
+    identity: String,
+    cache_root: PathBuf,
+}
+
+impl Development {
+    fn selected() -> io::Result<Option<Self>> {
+        let Some(directory) = env::var_os("REXY_MACOS_DEV_SANDBOX_DIR") else {
+            return Ok(None);
+        };
+        let directory = PathBuf::from(directory).canonicalize()?;
+        let marker = directory.join("development");
+        let identity = fs::symlink_metadata(&marker)
+            .ok()
+            .filter(|metadata| metadata.is_file() && metadata.len() == 65)
+            .map(|_| fs::read_to_string(&marker))
+            .transpose()?
+            .unwrap_or_default();
+        let identity = identity.trim_end();
+        if identity.len() != 64 || !identity.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+            return Err(io::Error::other(
+                "Build the development guest with make macos-dev-sandbox.",
+            ));
+        }
+        let cache_root = env::var_os("REXY_MACOS_DEV_CACHE_DIR").ok_or_else(|| {
+            io::Error::other("Set REXY_MACOS_DEV_CACHE_DIR to a private cache directory.")
+        })?;
+        let cache_root = PathBuf::from(cache_root).canonicalize()?;
+        let metadata = fs::metadata(&cache_root)?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "The development cache directory must be private (mode 0700).",
+            ));
+        }
+        Ok(Some(Self {
+            artifacts: Artifacts::in_directory(&directory)?,
+            identity: identity.into(),
+            cache_root,
+        }))
+    }
+}
+
+pub(super) fn development_policy() -> io::Result<Option<String>> {
+    Ok(Development::selected()?
+        .map(|profile| format!("{}{}", super::DEVELOPMENT_POLICY_PREFIX, profile.identity)))
+}
+
+pub(super) fn development_readiness() -> Result<(), String> {
+    let check = || {
+        let Some(mut profile) = Development::selected()? else {
+            return Ok(());
+        };
+        profile.artifacts.verify()?;
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("project");
+        fs::create_dir(&source)?;
+        let snapshot = workspace::Workspace::open(&source)?.stage(&|| false)?;
+        let disk = cache::Disk::scratch(root.path())?;
+        profile.artifacts.development = Some(DevelopmentLaunch {
+            cache: disk.path().into(),
+            expected_identity: profile.identity,
+        });
+        let (output, _) = invoke(
+            &profile.artifacts,
+            &snapshot,
+            ".",
+            &[
+                "/bin/bash",
+                "-ec",
+                r#"test ! -w .
+test -z "${OPENAI_API_KEY+x}${SSH_AUTH_SOCK+x}"
+if awk 'NR > 2 && $1 != "lo:" { found=1 } END { exit !found }' /proc/net/dev; then exit 3; fi
+mise exec -- cargo --version"#,
+            ],
+            Duration::from_secs(60),
+            false,
+            &|| false,
+        )?;
+        require_success(&output)
+    };
+    check().map_err(|error| format!("Apple Virtualization development guest check failed: {error}"))
+}
+
+pub(super) fn execute_development(
+    snapshot: &Snapshot,
+    directory: &str,
+    argv: &[&str],
+    policy: &str,
+    stopping: &impl Fn() -> bool,
+) -> io::Result<RunOutput> {
+    let mut profile = Development::selected()?
+        .filter(|profile| {
+            policy.strip_prefix(super::DEVELOPMENT_POLICY_PREFIX) == Some(profile.identity.as_str())
+        })
+        .ok_or_else(|| io::Error::other("The recorded development guest is unavailable."))?;
+    let workspace = snapshot.workspace().canonicalize()?;
+    if profile
+        .artifacts
+        .initramfs
+        .strip_prefix(&workspace)
+        .ok()
+        .and_then(Path::to_str)
+        .is_some_and(workspace::valid_path)
+    {
+        return Err(io::Error::other(
+            "The development guest must be outside editable workspace paths.",
+        ));
+    }
+    profile.artifacts.verify()?;
+    let scratch = tempfile::tempdir()?;
+    let mut disk = cache::Disk::for_workspace(
+        &profile.cache_root,
+        snapshot,
+        &profile.identity,
+        scratch.path(),
+    )?;
+    profile.artifacts.development = Some(DevelopmentLaunch {
+        cache: disk.path().into(),
+        expected_identity: profile.identity,
+    });
+    let (output, _) = invoke(
+        &profile.artifacts,
+        snapshot,
+        directory,
+        argv,
+        Duration::from_millis(u64::from(super::DEVELOPMENT_TIMEOUT_MS)),
+        false,
+        stopping,
+    )?;
+    if output.termination == Termination::Exited {
+        disk.confirm()?;
+    }
+    Ok(output)
 }
 
 pub(super) fn readiness() -> Result<(), String> {
@@ -144,9 +298,25 @@ fn invoke(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let disk = temporary.path().join("initramfs");
+    let staged_kernel = temporary.path().join("kernel");
+    let kernel = match &artifacts.development {
+        Some(_) => &staged_kernel,
+        None => &artifacts.kernel,
+    };
     let nonce = nonce()?;
     match archive::write_request(
-        &artifacts.initramfs,
+        |destination| match &artifacts.development {
+            Some(development) => {
+                let kernel_digest = images::stage_kernel(&artifacts.kernel, kernel)?;
+                images::stage_base(
+                    &artifacts.initramfs,
+                    destination,
+                    &kernel_digest,
+                    &development.expected_identity,
+                )
+            }
+            None => io::copy(&mut fs::File::open(&artifacts.initramfs)?, destination),
+        },
         &disk,
         snapshot,
         directory,
@@ -160,7 +330,10 @@ fn invoke(
         result => result?,
     }
     let mut command = Command::new(&artifacts.launcher);
-    command.env_clear().arg(&artifacts.kernel).arg(&disk);
+    command.env_clear().arg(kernel).arg(&disk);
+    if let Some(development) = &artifacts.development {
+        command.arg(&development.cache);
+    }
     let marker = format!("\nREXY/1 START {nonce}\n");
     let observed = Cell::new(None::<Instant>);
     let observe = |bytes: &[u8]| {
@@ -359,6 +532,85 @@ printf 'guest stderr\n' >&2"#,
         return Err(io::Error::other("The guest output limit check failed"));
     }
     checks.push("bounded guest output");
+    Ok(())
+}
+
+pub(super) fn qualify_development(checks: &mut Vec<&'static str>) -> io::Result<()> {
+    let Some(mut profile) = Development::selected()? else {
+        return Err(io::Error::other("The development guest is not configured"));
+    };
+    profile.artifacts.verify()?;
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("project");
+    fs::create_dir(&source)?;
+    let snapshot = workspace::Workspace::open(&source)?.stage(&|| false)?;
+
+    for (expected, timeout, cancel_after_start) in [
+        (Termination::Cancelled, Duration::from_secs(60), true),
+        (Termination::TimedOut, Duration::from_secs(25), false),
+    ] {
+        let scratch = tempfile::tempdir_in(root.path())?;
+        let disk = cache::Disk::scratch(scratch.path())?;
+        profile.artifacts.development = Some(DevelopmentLaunch {
+            cache: disk.path().into(),
+            expected_identity: profile.identity.clone(),
+        });
+        let (output, started) = invoke(
+            &profile.artifacts,
+            &snapshot,
+            ".",
+            &["/usr/bin/sleep", "90"],
+            timeout,
+            cancel_after_start,
+            &|| false,
+        )?;
+        if output.termination != expected || !started {
+            return Err(io::Error::other(format!(
+                "Development guest expected {expected:?} (command started: {started}): {output:?}"
+            )));
+        }
+    }
+    checks.push("cancellation and deadline stop the running development guest");
+
+    let external = root.path().join("external");
+    fs::create_dir(&external)?;
+    fs::write(external.join("marker"), b"external fixture\n")?;
+    workspace::Workspace::open(&external)?.copy_external_input(
+        Some("marker"),
+        &snapshot,
+        &|| false,
+    )?;
+    let persistent = root.path().canonicalize()?.join("persistent");
+    fs::create_dir(&persistent)?;
+    let scratch = tempfile::tempdir_in(root.path())?;
+    let mut disk =
+        cache::Disk::for_workspace(&persistent, &snapshot, &profile.identity, scratch.path())?;
+    if disk.path().parent() != Some(scratch.path()) {
+        return Err(io::Error::other(
+            "External input did not get a scratch disk",
+        ));
+    }
+    profile.artifacts.development = Some(DevelopmentLaunch {
+        cache: disk.path().into(),
+        expected_identity: profile.identity,
+    });
+    let (output, _) = invoke(
+        &profile.artifacts,
+        &snapshot,
+        ".",
+        &["/usr/bin/cat", "/workspace/.rexy-input/marker"],
+        Duration::from_secs(60),
+        false,
+        &|| false,
+    )?;
+    require_success(&output)?;
+    disk.confirm()?;
+    if output.stdout != "external fixture\n" || fs::read_dir(&persistent)?.next().is_some() {
+        return Err(io::Error::other(
+            "Development guest external input or disposable cache check failed",
+        ));
+    }
+    checks.push("development guest reads staged external input without touching persistent cache");
     Ok(())
 }
 

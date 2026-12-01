@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+
+mise_version=2026.11.14
+case "$(dpkg --print-architecture)" in
+    arm64)
+        machine=aarch64
+        mise_arch=arm64
+        mise_digest=6afd537b39e2b1fe6594d4448318293d7e8c85469cbb51a6a01b28a6f26fbaf5
+        ;;
+    amd64)
+        machine=x86_64
+        mise_arch=x64
+        mise_digest=42a3ff51c24b4315d679a07bbc598e299dda12fea0dfc0d6f90a543495834831
+        ;;
+    *) printf '%s\n' 'Unsupported Rust development guest architecture' >&2; exit 1 ;;
+esac
+target="$machine-unknown-linux-gnu"
+toolchain=$(sed -n 's/^channel = "\([0-9][0-9.]*\)"$/\1/p' /source/rust-toolchain.toml)
+[[ $toolchain =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+scratch=$(mktemp -d /rootfs/tmp/provision.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+asset="mise-v$mise_version-linux-$mise_arch.tar.gz"
+curl --proto '=https' --fail --silent --show-error --location --retry 2 \
+    "https://github.com/jdx/mise/releases/download/v$mise_version/$asset" --output "$asset"
+printf '%s  %s\n' "$mise_digest" "$asset" | sha256sum --check
+tar -xzf "$asset"
+install -m 755 mise/bin/mise /rootfs/usr/bin/mise
+
+installer="https://static.rust-lang.org/rustup/dist/$target/rustup-init"
+curl --proto '=https' --fail --silent --show-error --location --retry 2 "$installer" --output rustup-init
+curl --proto '=https' --fail --silent --show-error --location --retry 2 "$installer.sha256" --output rustup-init.sha256
+sha256sum --check rustup-init.sha256
+
+export RUSTUP_HOME=/rootfs/opt/rexy/rustup
+export CARGO_HOME=/rootfs/opt/rexy/cargo
+export PATH="$CARGO_HOME/bin:$PATH"
+chmod 755 rustup-init
+./rustup-init -y --no-modify-path --default-toolchain "$toolchain" --profile minimal
+rustup component add --toolchain "$toolchain" rustfmt clippy
+cargo +"$toolchain" fetch --locked --target "$target" --manifest-path /source/Cargo.toml
+cargo +"$toolchain" fetch --frozen --target "$target" --manifest-path /source/Cargo.toml
+rm -rf -- "$RUSTUP_HOME/downloads" "$RUSTUP_HOME/tmp"
+chown -R 65534:65534 "$CARGO_HOME"

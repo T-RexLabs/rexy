@@ -326,6 +326,21 @@ On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder a
 
 The standard guest supplies Bash, GCC, and system utilities. It has its own `PATH` and cannot use mise, Rustup, or Cargo from the host. A ready sandbox confirms that the guest can start commands. Check required tools inside the guest before relying on a build. On a host configured with mise, run the Rexy quality gate with `mise exec -- make check build doctor`.
 
+### Rust development guest on macOS
+
+Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust and mise releases and the dependencies in `Cargo.lock`. It then checks that Cargo can resolve the lockfile offline. Rebuild the guest after a toolchain or lockfile change.
+
+```sh
+mise exec -- make build macos-dev-sandbox
+install -d -m 700 "$HOME/.cache/rexy/macos-dev"
+export REXY_MACOS_DEV_SANDBOX_DIR="$PWD/target/debug/rexy-macos-dev-sandbox"
+export REXY_MACOS_DEV_CACHE_DIR="$HOME/.cache/rexy/macos-dev"
+./target/debug/rexy-server --sandbox-check
+./target/debug/rexy --workspace "$PWD" --state-dir "$HOME/.local/state/rexy-dev"
+```
+
+Keep the standard sandbox installed. Use a fresh or restarted broker for the new environment settings. Automatic commands can now run `mise exec -- cargo test --locked -p rexy-tui` in the development guest. The guest has no network and receives a read-only workspace snapshot. Its private build disk has a 4 GiB limit and reuses Cargo outputs for the same workspace, source snapshot, and guest identity. A changed snapshot or interrupted run starts with a clean build disk. A command with an approved external input uses a disposable disk. Commands requested for explicit review and trusted verification use the standard guest.
+
 On Windows, run `powershell -NoProfile -File ./scripts/build-windows-sandbox.ps1` from a Visual Studio developer shell with the Windows SDK. The script places `launcher.exe` under `target/debug/rexy-windows-sandbox`. Set `REXY_WINDOWS_SANDBOX_DIR` to use a different build location. Rexy checks the AppContainer with a temporary project and a host loopback listener before it offers command execution. The launcher grants read and execute access to the staged project and write access to private scratch. It creates a profile with zero network capabilities and uses a Job Object to control the process tree.
 
 On Windows, use a bare executable name for a program in the Windows system directory. To run a staged executable, use a path such as `./tools/check.exe` relative to the command directory. Put any required development tools and dependencies in the staging scope before requesting approval. A script can run through a permitted interpreter.

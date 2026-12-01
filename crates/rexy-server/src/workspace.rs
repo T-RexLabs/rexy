@@ -506,7 +506,7 @@ fn allowed_name(name: &str) -> bool {
         || lower.starts_with("rexy-win-")
         || matches!(
             lower.as_str(),
-            "rexy-macos-sandbox" | "rexy-windows-sandbox"
+            "rexy-macos-sandbox" | "rexy-macos-dev-sandbox" | "rexy-windows-sandbox"
         ))
 }
 

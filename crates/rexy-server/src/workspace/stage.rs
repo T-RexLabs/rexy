@@ -18,6 +18,8 @@ pub(crate) struct Snapshot {
     _root: TempDir,
     path: PathBuf,
     stamp: String,
+    #[cfg(target_os = "macos")]
+    workspace: PathBuf,
 }
 
 impl Snapshot {
@@ -36,6 +38,11 @@ impl Snapshot {
 
     pub(crate) fn stamp(&self) -> &str {
         &self.stamp
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn workspace(&self) -> &Path {
+        &self.workspace
     }
 }
 
@@ -85,6 +92,8 @@ impl Workspace {
             _root: root,
             path,
             stamp,
+            #[cfg(target_os = "macos")]
+            workspace: self.path.clone(),
         })
     }
 }

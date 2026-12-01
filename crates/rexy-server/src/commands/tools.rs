@@ -134,7 +134,7 @@ impl Propose {
 
     fn outcome(&self, session: &str, id: i64) -> Outcome {
         match self.ledger.get(session, id) {
-            Ok(Some(command)) if command.policy == crate::sandbox::AUTOMATIC_POLICY => {
+            Ok(Some(command)) if crate::sandbox::automatic(&command.policy) => {
                 automatic::result(&self.ledger, session, id)
                     .unwrap_or(Outcome::Unknown("command_storage"))
             }
@@ -155,7 +155,11 @@ impl TurnTool for Propose {
     }
 
     fn description(&self) -> &'static str {
-        "Run a command in a private native sandbox with network off. It uses the sandbox's executables and PATH. On macOS, the Linux guest cannot use host-installed development tools such as mise. Use workspace.read and workspace.search for source inspection. Pass an argv array and preview=false to run now. If the platform supports output publication, list workspace-relative text files in outputs to publish after a successful run in Work mode. Omit outputs for a read-only workspace. On supported platforms, set external_input to an absolute file or directory to request a read-only copy mounted at /workspace/.rexy-input for this command. Set preview=true and pass edit_id only to review a command against a pending edit."
+        if crate::sandbox::development_enabled() {
+            "Run a command in the configured Linux development guest with network off. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools and private Cargo cache. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
+        } else {
+            "Run a command in a private native sandbox with network off. It uses the sandbox's executables and PATH. On macOS, the Linux guest cannot use host-installed development tools such as mise. Use workspace.read and workspace.search for source inspection. Pass an argv array and preview=false to run now. If the platform supports output publication, list workspace-relative text files in outputs to publish after a successful run in Work mode. Omit outputs for a read-only workspace. On supported platforms, set external_input to an absolute file or directory to request a read-only copy mounted at /workspace/.rexy-input for this command. Set preview=true and pass edit_id only to review a command against a pending edit."
+        }
     }
 
     fn argument_schema(&self) -> Value {

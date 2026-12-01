@@ -20,7 +20,7 @@ func terminate(_ error: Error) -> Never {
 if CommandLine.arguments == [CommandLine.arguments[0], "--available"] {
     exit(VZVirtualMachine.isSupported ? EXIT_SUCCESS : EXIT_FAILURE)
 }
-guard CommandLine.arguments.count == 3, VZVirtualMachine.isSupported else {
+guard (3...4).contains(CommandLine.arguments.count), VZVirtualMachine.isSupported else {
     FileHandle.standardError.write(Data("The native virtual machine is unavailable.\n".utf8))
     exit(EXIT_FAILURE)
 }
@@ -31,9 +31,23 @@ boot.commandLine = "rdinit=/init quiet loglevel=0 panic=1"
 
 let configuration = VZVirtualMachineConfiguration()
 configuration.bootLoader = boot
-configuration.cpuCount = 2
-configuration.memorySize = 1_536 * 1024 * 1024
+let development = CommandLine.arguments.count == 4
+configuration.cpuCount = development ? 4 : 2
+configuration.memorySize = UInt64(development ? 6_144 : 1_536) * 1024 * 1024
 configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
+if development {
+    do {
+        let disk = try VZDiskImageStorageDeviceAttachment(
+            url: URL(fileURLWithPath: CommandLine.arguments[3]),
+            readOnly: false,
+            cachingMode: .automatic,
+            synchronizationMode: .full
+        )
+        configuration.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
+    } catch {
+        terminate(error)
+    }
+}
 
 let port = VZVirtioConsolePortConfiguration()
 port.name = "org.rexy.wire"

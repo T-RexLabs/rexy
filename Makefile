@@ -1,4 +1,4 @@
-.PHONY: help build install uninstall tui tui-smoke platform-dev doctor check macos-sandbox windows-sandbox
+.PHONY: help build install uninstall tui tui-smoke platform-dev doctor check macos-sandbox macos-dev-sandbox windows-sandbox
 
 export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
 target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
@@ -18,6 +18,7 @@ help:
 		'  make platform-dev  Build and run the local platform.' \
 		'  make doctor  Check the local harness database.' \
 		'  make macos-sandbox  Build the native macOS command runner.' \
+		'  make macos-dev-sandbox  Build the opt-in macOS Rust development guest.' \
 		'  make windows-sandbox  Build the native Windows command runner.' \
 		'  make check   Run formatting, lint, test, and documentation checks.'
 
@@ -75,6 +76,9 @@ check:
 
 macos-sandbox:
 	sh ./scripts/build-macos-sandbox.sh
+
+macos-dev-sandbox:
+	sh ./scripts/build-macos-sandbox.sh --development
 
 windows-sandbox:
 	powershell -NoProfile -File ./scripts/build-windows-sandbox.ps1
