@@ -23,11 +23,12 @@ pub(crate) fn request(input: &str) -> Result<ImprovementCall, String> {
         ["inspect", revision] => Ok(ImprovementCall::Inspect { revision: (*revision).into() }),
         ["preview", revision] => Ok(ImprovementCall::Preview { revision: (*revision).into() }),
         ["run", revision, plan] => Ok(ImprovementCall::Run { revision: (*revision).into(), plan: (*plan).into() }),
+        ["review-trial", value] => Ok(ImprovementCall::ReviewTrial { id: id(value)? }),
         ["cancel", value] => Ok(ImprovementCall::Cancel { id: id(value)? }),
         ["promote", value, revision] => Ok(ImprovementCall::Promote { id: id(value)?, revision: (*revision).into() }),
         ["rollback", active, epoch] => Ok(ImprovementCall::Rollback { active: (*active).into(), epoch: id(epoch)? }),
         _ => serde_json::from_str(input).map_err(|_| {
-            "Use /improvements with review-suggestion, draft, review-draft, seal, inspect, preview, run, cancel, promote, or rollback.".into()
+            "Use /improvements with review-suggestion, draft, review-draft, seal, inspect, preview, run, review-trial, cancel, promote, or rollback.".into()
         }),
     }
 }
@@ -50,7 +51,7 @@ pub(crate) fn suggestion_review(value: &Value) -> io::Result<(String, Suggestion
     }
     if value["trial"].is_object() {
         text.push('\n');
-        write_trial(&mut text, &value["trial"]);
+        write_trial(&mut text, &value["trial"], true);
     }
     let draft = &value["draft"];
     if let Some(status) = draft["status"].as_str() {
@@ -92,6 +93,11 @@ fn write_suggestions(text: &mut String, suggestions: &Value) -> io::Result<()> {
 }
 
 pub(crate) fn result(value: &Value) -> io::Result<String> {
+    if value["trial"].is_object() {
+        let mut text = String::new();
+        write_trial(&mut text, &value["trial"], true);
+        return Ok(text);
+    }
     if let Some(plan) = value["plan"].as_str() {
         let settings = &value["configuration"];
         let candidate = settings["candidate"].as_str().unwrap_or_default();
@@ -143,7 +149,17 @@ pub(crate) fn result(value: &Value) -> io::Result<String> {
             }
         }
         for trial in trials {
-            write_trial(&mut text, trial);
+            write_trial(&mut text, trial, false);
+        }
+        if let Some(decisions) = value["decisions"].as_array() {
+            for decision in decisions {
+                let action = if decision["trial"].is_number() {
+                    "Activated"
+                } else {
+                    "Rolled back"
+                };
+                let _ = writeln!(text, "\n{action}  ·  generation {}", decision["generation"]);
+            }
         }
         text.push_str("\nDraft a change with /improvements draft DESCRIPTION.\nReview a revision with /improvements inspect REVISION.");
         return Ok(text);
@@ -158,7 +174,7 @@ pub(crate) fn result(value: &Value) -> io::Result<String> {
     Ok(serde_json::to_string_pretty(value)?)
 }
 
-fn write_trial(text: &mut String, trial: &Value) {
+fn write_trial(text: &mut String, trial: &Value, full: bool) {
     let _ = writeln!(
         text,
         "\nTrial {}  {}\n{}",
@@ -177,6 +193,12 @@ fn write_trial(text: &mut String, trial: &Value) {
             "Promotion unavailable"
         };
         let _ = writeln!(text, "{label}");
+        if let Some(diff) = trial["results"]["diff"]
+            .as_str()
+            .filter(|diff| full && !diff.is_empty())
+        {
+            let _ = writeln!(text, "\nChange reviewed\n{diff}");
+        }
         for case in results {
             let _ = writeln!(
                 text,
@@ -191,6 +213,226 @@ fn write_trial(text: &mut String, trial: &Value) {
                 case["baseline_tokens"],
                 case["candidate_tokens"]
             );
+            if !full {
+                continue;
+            }
+            for side in ["baseline", "candidate"] {
+                let evidence = &case[format!("{side}_evidence")];
+                let observation = &case["comparison"][side];
+                if evidence.is_null() {
+                    continue;
+                }
+                let completion = evidence["completion"].as_str().unwrap_or("unobserved");
+                let false_claim = completion == "claimed" && observation["verdict"] != "pass";
+                let claim = if false_claim {
+                    "claimed, check failed"
+                } else {
+                    completion
+                };
+                let _ = writeln!(
+                    text,
+                    "    {side}  {} calls, {} actions, {} ms · completion {claim}",
+                    observation["model_calls"], observation["tool_actions"], evidence["elapsed_ms"]
+                );
+                if let Some(records) = evidence["records"].as_array() {
+                    for record in records {
+                        let reference = record["reference"].as_str().unwrap_or_default();
+                        let kind = record["kind"].as_str().unwrap_or_default();
+                        let detail = record["detail"].as_str().unwrap_or_default();
+                        let _ = writeln!(text, "      {reference}  {kind}  {detail}");
+                    }
+                }
+            }
         }
+    }
+}
+
+type Shortcut = (crossterm::event::KeyCode, &'static str, ImprovementCall);
+
+#[derive(Default)]
+pub(crate) struct Actions(Vec<Shortcut>);
+
+impl Actions {
+    pub(crate) fn for_reply(request: &ImprovementCall, value: &Value) -> Self {
+        use crossterm::event::KeyCode::{Char, Enter};
+        use ImprovementCall::{Draft, DraftStatus, List, ReviewSuggestion, ReviewTrial};
+
+        let mut actions = Vec::new();
+        if let Some((label, action)) = next_step(value) {
+            actions.push((Enter, label, action));
+        } else if let Some(id) = value["suggestions"][0]["id"].as_i64() {
+            actions.push((Enter, "Enter Review suggestion", ReviewSuggestion { id }));
+        }
+        actions.extend(trial_actions(value));
+        if !value["suggestion"].is_object() {
+            let refresh = match request {
+                DraftStatus { id } => DraftStatus { id: *id },
+                ReviewTrial { id } => ReviewTrial { id: *id },
+                Draft { .. } => value["id"].as_i64().map_or(List, |id| DraftStatus { id }),
+                _ => List,
+            };
+            actions.push((Char('r'), "R Refresh", refresh));
+        }
+        Self(actions)
+    }
+
+    pub(crate) fn request(&self, code: crossterm::event::KeyCode) -> Option<ImprovementCall> {
+        let code = match code {
+            crossterm::event::KeyCode::Char(key) => {
+                crossterm::event::KeyCode::Char(key.to_ascii_lowercase())
+            }
+            other => other,
+        };
+        self.0
+            .iter()
+            .find(|(key, _, _)| *key == code)
+            .map(|(_, _, action)| action.clone())
+    }
+
+    pub(crate) fn hints(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0.iter().map(|(_, title, _)| *title)
+    }
+}
+
+fn next_step(value: &Value) -> Option<(&'static str, ImprovementCall)> {
+    use ImprovementCall::{Preview, Run, SealDraft};
+
+    let draft = if value["draft"].is_object() {
+        &value["draft"]
+    } else {
+        value
+    };
+    if draft["status"] == "ready" {
+        return Some((
+            "Enter Seal draft",
+            SealDraft {
+                id: draft["id"].as_i64()?,
+                revision: draft["revision"].as_str()?.into(),
+            },
+        ));
+    }
+    if let Some(plan) = value["plan"].as_str() {
+        return Some((
+            "Enter Run comparison",
+            Run {
+                revision: value["configuration"]["candidate"].as_str()?.into(),
+                plan: plan.into(),
+            },
+        ));
+    }
+    if value["can_preview"] == true {
+        return Some((
+            "Enter Preview trial",
+            Preview {
+                revision: value["revision"].as_str()?.into(),
+            },
+        ));
+    }
+    None
+}
+
+fn trial_actions(value: &Value) -> Vec<Shortcut> {
+    use crossterm::event::KeyCode::Char;
+    use ImprovementCall::{Cancel, Inspect, List, Promote, ReviewTrial, Rollback};
+
+    let mut actions = Vec::new();
+    let latest = if value["trial"].is_object() {
+        &value["trial"]
+    } else {
+        &value["trials"][0]
+    };
+    let report = &latest["results"];
+    if value["trial"].is_object() && !value["suggestion"].is_object() {
+        for (key, label, neighbor) in [('[', "[ Older", "older"), (']', "] Newer", "newer")] {
+            if let Some(id) = value[neighbor].as_i64() {
+                actions.push((Char(key), label, ReviewTrial { id }));
+            }
+        }
+        actions.push((Char('t'), "T All trials", List));
+    } else if let Some(id) = value["trials"][0]["id"].as_i64() {
+        actions.push((Char('t'), "T Browse trials", ReviewTrial { id }));
+    }
+
+    if let (Some(active), Some(generation)) = (value["active"].as_str(), value["epoch"].as_i64()) {
+        if let (Some(id), Some(revision)) = (latest["id"].as_i64(), latest["candidate"].as_str()) {
+            if report["eligible"] == true
+                && report["identity"]["generation"] == generation
+                && report["identity"]["baseline"] == active
+            {
+                actions.push((
+                    Char('a'),
+                    "A Activate",
+                    Promote {
+                        id,
+                        revision: revision.into(),
+                    },
+                ));
+            }
+            if latest["status"] == "running" {
+                actions.push((Char('c'), "C Cancel trial", Cancel { id }));
+            }
+        }
+        if value["previous"].is_string() {
+            actions.push((
+                Char('b'),
+                "B Roll back",
+                Rollback {
+                    active: active.into(),
+                    epoch: generation,
+                },
+            ));
+        }
+    }
+    if let Some(revision) = latest["candidate"]
+        .as_str()
+        .or_else(|| value["candidates"][0]["revision"].as_str())
+    {
+        actions.push((
+            Char('i'),
+            "I Inspect revision",
+            Inspect {
+                revision: revision.into(),
+            },
+        ));
+    }
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyCode;
+    use serde_json::json;
+
+    #[test]
+    fn review_keys_use_the_displayed_candidate_and_current_generation() {
+        let draft = json!({"draft":{"id":7,"revision":"candidate","status":"ready"}});
+        let actions = Actions::for_reply(&ImprovementCall::ReviewSuggestion { id: 2 }, &draft);
+        assert!(matches!(actions.request(KeyCode::Enter),
+            Some(ImprovementCall::SealDraft { id: 7, revision }) if revision == "candidate"));
+
+        let preview = json!({"plan":"reviewed-plan","configuration":{"candidate":"candidate"}});
+        let actions = Actions::for_reply(
+            &ImprovementCall::Preview {
+                revision: "candidate".into(),
+            },
+            &preview,
+        );
+        assert!(matches!(actions.request(KeyCode::Enter),
+            Some(ImprovementCall::Run { revision, plan }) if revision == "candidate" && plan == "reviewed-plan"));
+
+        let mut review = json!({
+            "active":"baseline","previous":"prior","epoch":6,
+            "trials":[{"id":11,"candidate":"candidate","status":"completed",
+                "results":{"eligible":true,"identity":{"generation":6,"baseline":"baseline"}}}]
+        });
+        let actions = Actions::for_reply(&ImprovementCall::List, &review);
+        assert!(matches!(actions.request(KeyCode::Char('A')),
+            Some(ImprovementCall::Promote { id: 11, revision }) if revision == "candidate"));
+        assert!(matches!(actions.request(KeyCode::Char('b')),
+            Some(ImprovementCall::Rollback { active, epoch: 6 }) if active == "baseline"));
+        review["epoch"] = json!(7);
+        let actions = Actions::for_reply(&ImprovementCall::List, &review);
+        assert!(actions.request(KeyCode::Char('a')).is_none());
     }
 }

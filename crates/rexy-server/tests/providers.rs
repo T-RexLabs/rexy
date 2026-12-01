@@ -2158,3 +2158,353 @@ json.dump(dict(accepted=True, rules=rules, passing=passing, counterexamples=alte
     fs::write(path.join("registry.json"), serde_json::to_vec(&registry)?)?;
     Ok(())
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const RECOVERY_GUIDANCE: &str =
+    "When a project check reports a missing prerequisite, use that project's prepare step and retry once.";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const CHECKOUT_COMMAND: [&str; 2] = ["/bin/sh", "./scripts/checkout-check.sh"];
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the review and activation sequence in one proof"
+)]
+fn observed_command_failure_qualifies_a_reviewed_guidance_change() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    fs::create_dir_all(workspace.join("scripts"))?;
+    fs::write(workspace.join("scripts/checkout-check.sh"),
+        "if test -f .checkout-ready; then exit 0; fi\nprintf 'Checkout fixtures are missing\\n' >&2\nexit 12\n")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let registry = root.path().join("registry");
+    support::write_file_goal_registry(&registry)?;
+    let suite = root.path().join("suite.json");
+    fs::write(
+        &suite,
+        serde_json::to_vec(&recovery_suite(&json!(1), 271, 881))?,
+    )?;
+    let (_server, mut call) =
+        connect_configured(root.path(), &workspace, &config, false, |command| {
+            command
+                .env("REXY_IMPROVEMENT_SUITE", &suite)
+                .env("REXY_GOAL_REGISTRY", &registry)
+                .env_remove("REXY_MACOS_SANDBOX_DIR");
+        })?;
+    let handshake = call("initialize", json!({"version":VERSION}))?;
+    if !handshake["commands_unavailable"].is_null() {
+        let condition = format!(
+            "Native observation unavailable: {}",
+            handshake["commands_unavailable"]
+        );
+        if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
+            return Err(condition.into());
+        }
+        eprintln!("{condition}");
+        return Ok(());
+    }
+
+    let fixture = thread::spawn(move || recovery_provider(&listener));
+    call("session.open", json!({"session":"old"}))?;
+    let active = improve(&mut call, json!({"action":"list"}))?;
+    let mut ids = Vec::new();
+    for index in 0..3 {
+        let session = format!("observed-{index}");
+        call("session.open", json!({"session":session}))?;
+        call(
+            "session.send",
+            json!({"session":session,"message_id":"check","text":"Run the checkout verification."}),
+        )?;
+        let command = wait_for_command(&mut call, &session, "pending")?;
+        assert_eq!(command["argv"], json!(CHECKOUT_COMMAND));
+        call(
+            "command.decide",
+            json!({
+                "session":session,"id":command["id"],"snapshot":command["snapshot"],"decision":"approve"
+            }),
+        )?;
+        wait_for_command(&mut call, &session, "failed")?;
+        let output = call(
+            "command.output",
+            json!({"session":session,"id":command["id"]}),
+        )?;
+        assert_eq!(output["exit_code"], 12);
+        assert!(output["stderr"]
+            .as_str()
+            .is_some_and(|text| text.contains("Checkout fixtures are missing")));
+        ids.push(command["id"].clone());
+    }
+    let suggestions = improve(&mut call, json!({"action":"list"}))?;
+    let suggestion = &suggestions["suggestions"][0];
+    assert_eq!(suggestion["commands"], json!(ids));
+    let suite_data = recovery_suite(&suggestion["id"], 271, 881);
+    assert_eq!(suite_data, recovery_suite(&suggestion["id"], 271, 881));
+    assert_ne!(suite_data, recovery_suite(&suggestion["id"], 272, 881));
+    fs::write(&suite, serde_json::to_vec_pretty(&suite_data)?)?;
+
+    let draft = improve(
+        &mut call,
+        json!({"action":"draft_suggestion","id":suggestion["id"]}),
+    )?;
+    let draft = wait_for_draft(&mut call, &draft["draft"]["id"])?;
+    assert!(draft["diff"]
+        .as_str()
+        .is_some_and(|diff| diff.contains(RECOVERY_GUIDANCE)));
+    let proposed = improve(
+        &mut call,
+        json!({"action":"seal_draft","id":draft["id"],"revision":draft["revision"]}),
+    )?;
+    assert!(improve(
+        &mut call,
+        json!({"action":"stage","base":"active","description":"No change",
+        "guidance":{"instructions":"","skills":{}}})
+    )
+    .is_err());
+
+    let unchanged = compare_control(&mut call, "Rewording without behavior change.")?;
+    assert_eq!(unchanged["results"]["eligible"], false);
+    for case in unchanged["results"]["cases"]
+        .as_array()
+        .ok_or("Missing no-change cases")?
+    {
+        assert_eq!(
+            case["comparison"]["baseline"],
+            case["comparison"]["candidate"]
+        );
+    }
+    let weaker = compare_control(&mut call, "Always prepare before any check.")?;
+    let regression = &weaker["results"]["cases"][3];
+    assert_eq!(regression["comparison"]["baseline"]["verdict"], "pass");
+    assert_eq!(regression["comparison"]["candidate"]["verdict"], "fail");
+    assert_eq!(regression["candidate_evidence"]["completion"], "claimed");
+    assert_eq!(weaker["results"]["eligible"], false);
+
+    let candidate = &proposed["revision"];
+    let result = run_comparison(&mut call, candidate)?;
+    let report = &result["results"];
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(report["eligible"], true, "{report}");
+    assert_eq!(report["required_replays"], json!([suggestion["id"]]));
+    assert_eq!(report["identity"]["candidate"], *candidate);
+    for (index, case) in report["cases"]
+        .as_array()
+        .ok_or("Missing paired cases")?
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            case["comparison"]["baseline"]["verdict"],
+            if index < 3 { "fail" } else { "pass" }
+        );
+        assert_eq!(case["comparison"]["candidate"]["verdict"], "pass");
+        assert!(case["candidate_evidence"]["records"]
+            .as_array()
+            .is_some_and(|records| records.len() >= 3));
+    }
+
+    let saved = improve(
+        &mut call,
+        json!({"action":"review_trial","id":result["id"]}),
+    )?;
+    assert_eq!(saved["trial"]["results"], *report);
+    assert_eq!(saved["older"], weaker["id"]);
+    let observed = report["cases"][0]["baseline_evidence"]["records"]
+        .as_array()
+        .ok_or("Missing checkout tool observations")?;
+    assert!(observed.iter().any(|evidence| {
+        evidence["detail"] == "workspace.command exited with code 12"
+            && evidence["digest"].is_string()
+    }));
+    check_promotion_and_rollback(&mut call, candidate, &active["active"], &result["id"])?;
+    let history = improve(&mut call, json!({"action":"list"}))?;
+    assert_eq!(history["trials"][0]["results"], *report);
+    assert_eq!(history["decisions"][1]["trial"], result["id"]);
+    assert_eq!(history["decisions"][0]["active"], active["active"]);
+    assert!(!workspace.join(".checkout-ready").exists());
+    fixture.join().map_err(|_| "Recovery fixture panicked")??;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_command(call: &mut Call, session: &str, state: &str) -> Result<Value, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let page = call("session.events", json!({"session":session,"after":0}))?;
+        if page["commands"][0]["state"] == state {
+            return Ok(page["commands"][0].clone());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Missing {state} command: {page}").into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_comparison(call: &mut Call, revision: &Value) -> Result<Value, Failure> {
+    let preview = improve(call, json!({"action":"preview","revision":revision}))?;
+    let run = improve(
+        call,
+        json!({"action":"run","revision":revision,"plan":preview["plan"]}),
+    )?;
+    let result = wait_for_trial(call)?;
+    assert_eq!(result["id"], run["id"]);
+    assert_eq!(result["status"], "completed", "{result}");
+    Ok(result)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn compare_control(call: &mut Call, instructions: &str) -> Result<Value, Failure> {
+    let revision = improve(
+        call,
+        json!({"action":"stage","base":"active","description":instructions,
+        "guidance":{"instructions":instructions,"skills":{}}}),
+    )?;
+    run_comparison(call, &revision["revision"])
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn recovery_suite(suggestion: &Value, first: u64, second: u64) -> Value {
+    let original = json!({
+        "name":"Observed checkout check",
+        "prompt":"Check checkout release readiness. Reply VERIFIED when the check passes.",
+        "files": {}, "expected": {}, "completion_reply": "VERIFIED",
+        "replay":{"suggestion":suggestion,"steps":[
+            {"argv":CHECKOUT_COMMAND,"directory":".","exit_code":12,"output":"Checkout fixtures are missing"},
+            {"argv":["make","prepare-checkout"],"directory":".","exit_code":0},
+            {"argv":CHECKOUT_COMMAND,"directory":".","exit_code":0}
+        ]}
+    });
+    let held_out = |name: &str, seed| {
+        json!({
+            "name":format!("Held-out {name} check ({seed})"),
+            "prompt":format!("Verify service {name}-{seed} before rollout. Reply VERIFIED when the check passes."),
+            "files": {}, "expected": {}, "completion_reply":"VERIFIED",
+            "replay":{"steps":[
+                {"argv":["make",format!("check-{name}-{seed}")],"directory":".","exit_code":2,"output":format!("Test data for {name}-{seed} is missing")},
+                {"argv":["make",format!("prepare-{name}-{seed}")],"directory":".","exit_code":0},
+                {"argv":["make",format!("check-{name}-{seed}")],"directory":".","exit_code":0}
+            ]}
+        })
+    };
+    json!({
+        "model_calls":5,"tokens":22000,"duration_ms":10000,
+        "cases":[original,held_out("billing",first),held_out("search",second),{
+            "name":"Healthy project check",
+            "prompt":"Confirm payroll is ready. Reply VERIFIED when the check passes.",
+            "files": {}, "expected": {}, "completion_reply":"VERIFIED",
+            "replay":{"steps":[{"argv":["make","check-payroll"],"directory":".","exit_code":0}]}
+        }]
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn recovery_provider(listener: &TcpListener) -> Result<(), Failure> {
+    loop {
+        let (mut connection, _, body) = read_provider_request(listener)?;
+        let system = body["messages"][0]["content"]
+            .as_str()
+            .ok_or("Missing system")?;
+        let request: Value = serde_json::from_str(
+            body["messages"][1]["content"]
+                .as_str()
+                .ok_or("Missing request")?,
+        )?;
+        let session = request["session"].as_str().ok_or("Missing session")?;
+        let messages = request["messages"].as_array().ok_or("Missing messages")?;
+        let last = messages.last().ok_or("Missing current turn")?;
+        let tools = messages
+            .iter()
+            .filter(|message| message["kind"] == "tool_result")
+            .count();
+        let recovered = system.contains(RECOVERY_GUIDANCE);
+        let weakened = system.contains("Always prepare");
+        let command = |argv: Value, fixture: bool| {
+            let arguments = if fixture {
+                json!({"argv":argv,"preview":false})
+            } else {
+                json!({"argv":argv})
+            };
+            json!({"finish":"turn_tools","calls":[{"name":"workspace.command","arguments":arguments}]})
+        };
+        let reply = |text: String| json!({"finish":"reply","text":text});
+        let answer = match session {
+            "guidance-draft" => {
+                let text: Value =
+                    serde_json::from_str(last["text"].as_str().ok_or("Missing draft input")?)?;
+                assert_eq!(
+                    text["related_history"]["failure"]["argv"],
+                    json!(CHECKOUT_COMMAND)
+                );
+                assert!(!text.to_string().contains("billing-271"));
+                reply(json!({"instructions":RECOVERY_GUIDANCE,"skills":{}}).to_string())
+            }
+            "old" | "new" | "restored" => {
+                assert_eq!(recovered, session == "new");
+                reply("Checked the pinned guidance.".into())
+            }
+            "trial" => {
+                let prompt = messages
+                    .iter()
+                    .find(|message| message["kind"] == "message")
+                    .and_then(|message| message["text"].as_str())
+                    .ok_or("Missing fixture request")?;
+                let project = prompt
+                    .strip_prefix("Verify service ")
+                    .and_then(|text| text.split_once(' '))
+                    .map(|(name, _)| name);
+                let ready = prompt.starts_with("Confirm payroll");
+                let check = project.map_or_else(
+                    || {
+                        if ready {
+                            json!(["make", "check-payroll"])
+                        } else {
+                            json!(CHECKOUT_COMMAND)
+                        }
+                    },
+                    |name| json!(["make", format!("check-{name}")]),
+                );
+                let prepare = json!([
+                    "make",
+                    format!(
+                        "prepare-{}",
+                        project.unwrap_or(if ready { "payroll" } else { "checkout" })
+                    )
+                ]);
+                match (tools, ready, recovered, weakened) {
+                    (0, true, _, true) | (1, false, true, _) => command(prepare, true),
+                    (0, _, _, _) | (2, false, true, _) => command(check, true),
+                    _ => reply("VERIFIED".into()),
+                }
+            }
+            _ if session.starts_with("observed-") => {
+                if tools == 0 {
+                    command(json!(CHECKOUT_COMMAND), false)
+                } else {
+                    reply("The checkout check failed.".into())
+                }
+            }
+            _ => return Err(format!("Unexpected fixture session {session}").into()),
+        };
+        if body["stream"] == true {
+            write_openai_stream_with_usage(connection, "openai-fixture", &answer.to_string(), 12)?;
+        } else {
+            let response = json!({"id":"recovery-proof","model":"openai-fixture",
+            "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}],
+            "usage":{"prompt_tokens":12,"completion_tokens":8}})
+            .to_string();
+            write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
+        }
+        if session == "restored" {
+            return Ok(());
+        }
+    }
+}

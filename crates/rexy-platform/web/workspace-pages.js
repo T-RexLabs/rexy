@@ -146,7 +146,7 @@ export function workspaceOverview({ openActivity, openWorkflow, openConnections,
   };
 }
 
-export function activityPage({ titleOf, statusLabel, isPending, renderDetails, report }) {
+export function activityPage({ titleOf, statusLabel, isPending, renderDetails, report, openImprovements }) {
   const root = element('section', undefined, 'workspace-surface activity-page');
   const tools = element('header', undefined, 'workspace-surface-heading activity-tools');
   const search = searchField('Search activity');
@@ -169,6 +169,7 @@ export function activityPage({ titleOf, statusLabel, isPending, renderDetails, r
     filter.append(option);
   }
   tools.append(filter, search);
+  if (openImprovements) tools.append(button('Improvements', openImprovements, 'secondary'));
   const columns = element('div', undefined, 'workspace-columns activity-columns');
   const feed = element('section', undefined, 'activity-feed');
   feed.setAttribute('aria-label', 'Activity entries');
@@ -433,5 +434,157 @@ export function settingsPage({ api, values, account, names, report, refresh }) {
     profile.rows.append(row);
     root.append(profile.section);
   }
+  return root;
+}
+
+export function improvementPage({ initial, save, openActivity }) {
+  const root = element('section', undefined, 'workspace-surface improvement-review');
+  const header = heading('Improvements');
+  header.append(button('Back to activity', openActivity, 'secondary'));
+  const content = element('div', undefined, 'workspace-pane improvement-content');
+  const notice = element('p', '', 'meta');
+  notice.setAttribute('role', 'status');
+  root.append(header, content, notice);
+  let review = initial;
+  let selected = review.trials[0]?.id;
+
+  function revision(value) {
+    return value === review.candidate ? 'Document lookup' : 'First matching card';
+  }
+
+  function run(action, trial) {
+    const controls = [...content.querySelectorAll('button, select')];
+    controls.forEach(control => { control.disabled = true; });
+    notice.textContent = action === 'compare' ? 'Comparing seeded requests…' : 'Saving decision…';
+    save({ action, generation: review.generation, ...(trial ? { trial } : {}) }).then(result => {
+      review = result;
+      if (action === 'compare') selected = review.trials[0]?.id;
+      render();
+      notice.textContent = {
+        compare: 'Comparison saved.', activate: 'Document lookup is active in this workspace.',
+        rollback: 'First matching card is active in this workspace.',
+      }[action];
+      const focus = action === 'compare' ? content.querySelector('h3') : content.querySelector('[data-improvement-action]');
+      focus?.focus({ preventScroll: true });
+    }).catch(error => {
+      render();
+      notice.textContent = error.message;
+      content.querySelector('[data-improvement-action], select')?.focus({ preventScroll: true });
+    });
+  }
+
+  function resultLabel(value) {
+    return { pass: 'Pass', fail: 'Fail', needs_review: 'Needs review' }[value] || value;
+  }
+
+  function cell(runResult, evidence) {
+    const item = element('td');
+    const chosen = evidence.records.find(record => record.kind === 'selected_route');
+    item.append(statusBadge(resultLabel(runResult.verdict), runResult.verdict === 'pass' ? 'completed' : 'needs_review'));
+    item.append(element('span', chosen?.detail || '—', 'meta'));
+    return item;
+  }
+
+  function render() {
+    content.replaceChildren();
+    const active = review.active === review.candidate;
+    const trial = review.trials.find(entry => entry.id === selected);
+    const isCurrent = trial?.report.identity?.generation === review.generation;
+    const canActivate = trial?.report.eligible && isCurrent && !active;
+    const info = element('div', undefined, 'improvement-summary');
+    const title = element('div');
+    const proposal = element('h3', 'Route document lookups to Documents');
+    proposal.tabIndex = -1;
+    title.append(proposal);
+    title.append(element('p', 'Active revision · ' + revision(review.active), 'meta'));
+    info.append(title);
+    let primary;
+    if (active) {
+      primary = button('Roll back', () => run('rollback'), 'secondary');
+    } else if (canActivate) {
+      primary = button('Activate revision', () => run('activate', trial.id), 'primary');
+    } else {
+      primary = button('Run comparison', () => run('compare'), 'primary');
+    }
+    primary.dataset.improvementAction = '';
+    info.append(primary);
+    content.append(info);
+    const changes = element('div', undefined, 'improvement-changes');
+    for (const line of (trial?.report.diff || review.diff).split('\n')) changes.append(element('p', line));
+    content.append(changes);
+
+    const results = element('section', undefined, 'improvement-results');
+    const resultsHeading = element('div', undefined, 'improvement-summary');
+    const resultsTitle = element('div');
+    resultsTitle.append(element('h3', 'Simulated comparisons'), element('p', 'Seed ' + review.seed + ' · Deterministic routing · 0 connector calls · 0 model calls', 'meta'));
+    resultsHeading.append(resultsTitle);
+    results.append(resultsHeading);
+    if (!trial) {
+      results.append(element('p', 'Run a comparison to see how both revisions handle the same requests.', 'meta'));
+    } else {
+      const field = element('label', 'Comparison', 'improvement-trial-select');
+      const picker = element('select');
+      for (const entry of review.trials) {
+        const option = element('option', 'Run #' + entry.id);
+        option.value = entry.id;
+        option.selected = entry.id === selected;
+        picker.append(option);
+      }
+      picker.addEventListener('change', () => {
+        selected = Number(picker.value);
+        render();
+        content.querySelector('select')?.focus({ preventScroll: true });
+      });
+      field.append(picker);
+      resultsHeading.append(field);
+      const status = active ? 'Revision active' : !isCurrent ? 'Earlier revision' : trial.report.eligible ? 'Ready for review' : 'Checks failed';
+      results.append(element('p', status, 'meta'));
+
+      const scroll = element('div', undefined, 'improvement-table');
+      const table = element('table');
+      const columns = element('tr');
+      for (const label of ['Fixture and request', 'Expected route', 'Baseline', 'Candidate']) {
+        const column = element('th', label);
+        column.scope = 'col';
+        columns.append(column);
+      }
+      const head = element('thead');
+      head.append(columns);
+      const body = element('tbody');
+      for (const sample of trial.report.cases) {
+        const row = element('tr');
+        const fixture = element('th', sample.name);
+        fixture.scope = 'row';
+        const records = sample.baseline_evidence.records;
+        fixture.append(element('span', records.find(record => record.kind === 'seeded_request')?.detail, 'meta'));
+        const expected = records.find(record => record.kind === 'expected_route')?.detail;
+        row.append(fixture, element('td', expected, 'meta'),
+          cell(sample.comparison.baseline, sample.baseline_evidence),
+          cell(sample.comparison.candidate, sample.candidate_evidence));
+        body.append(row);
+      }
+      table.append(head, body);
+      scroll.append(table);
+      results.append(scroll);
+      const evidence = element('p', 'Fixture digest ' + trial.report.identity.suite, 'meta improvement-evidence');
+      results.append(evidence);
+    }
+    content.append(results);
+    if (review.decisions.length) {
+      const history = element('section', undefined, 'improvement-results');
+      history.append(element('h3', 'Decisions'));
+      const list = element('ul', undefined, 'section-links');
+      for (const decision of review.decisions) {
+        const verb = decision.trial ? 'Activated ' : 'Restored ';
+        const source = decision.trial ? ' · Run #' + decision.trial : '';
+        const item = element('li', verb + revision(decision.active) + ' · Generation ' + decision.generation + source, 'meta');
+        list.append(item);
+      }
+      history.append(list);
+      content.append(history);
+    }
+  }
+
+  render();
   return root;
 }

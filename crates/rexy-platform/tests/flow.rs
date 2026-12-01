@@ -1974,3 +1974,89 @@ fn a_write_acknowledgement_without_matching_target_state_requires_review() -> Re
     assert_eq!(written, 1);
     Ok(())
 }
+
+#[test]
+fn shared_workspace_reviews_and_reverses_a_seeded_routing_change() -> Result {
+    let fixture = Fixture::new()?;
+    let path = "/w/checkout/improvements";
+    let draft = |server: &Server, workspace: &str, id: &str| {
+        server.send(
+            "POST",
+            &format!("{workspace}/draft"),
+            &json!({
+                "id": id, "revision": 1, "text":"Find the checkout meeting notes"
+            }),
+            200,
+        )
+    };
+
+    let first = fixture.start()?;
+    assert_eq!(
+        draft(&first, "/w/checkout", "baseline")?["capability"],
+        "calendar.availability"
+    );
+    let (status, _) = first.request("GET", "/improvements", &[], &Value::Null)?;
+    assert_eq!(status, 403);
+    let initial = first.get(path)?;
+    assert_eq!(initial["trials"], json!([]));
+    let compare = json!({"action":"compare","generation":0});
+    let (status, _) = first.request("POST", path, &[], &compare)?;
+    assert_eq!(status, 403);
+    let compared = first.send("POST", path, &compare, 200)?;
+    let trial = &compared["trials"][0];
+    let report = &trial["report"];
+    assert_eq!(report["eligible"], true, "{report}");
+    assert_eq!(report["identity"]["generation"], 0);
+    assert_eq!(
+        report["cases"][0]["comparison"]["baseline"]["verdict"],
+        "fail"
+    );
+    assert_eq!(
+        report["cases"][0]["comparison"]["candidate"]["verdict"],
+        "pass"
+    );
+    assert_eq!(
+        report["cases"][5]["comparison"]["candidate"]["verdict"],
+        "pass"
+    );
+    let activate = json!({"action":"activate","generation":0,"trial":trial["id"]});
+    assert_eq!(
+        first.send("POST", path, &activate, 200)?["active"],
+        "document-lookup-v1"
+    );
+    assert_eq!(
+        draft(&first, "/w/checkout", "candidate")?["capability"],
+        "documents.find"
+    );
+    assert_eq!(
+        draft(&first, "", "personal")?["capability"],
+        "calendar.availability"
+    );
+    drop(first);
+
+    let reopened = fixture.start()?;
+    assert_eq!(reopened.get(path)?["decisions"][0]["trial"], trial["id"]);
+    assert_eq!(
+        draft(&reopened, "/w/checkout", "reopened")?["capability"],
+        "documents.find"
+    );
+    reopened.send("POST", path, &activate, 409)?;
+    let reverted = reopened.send(
+        "POST",
+        path,
+        &json!({"action":"rollback","generation":1}),
+        200,
+    )?;
+    assert_eq!(reverted["active"], "first-match-v1");
+    assert_eq!(
+        draft(&reopened, "/w/checkout", "restored")?["capability"],
+        "calendar.availability"
+    );
+    reopened.send(
+        "POST",
+        path,
+        &json!({"action":"activate","generation":2,"trial":trial["id"]}),
+        409,
+    )?;
+    Ok(())
+}

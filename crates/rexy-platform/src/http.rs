@@ -5,7 +5,7 @@ use crate::{
     connections::{self, AccessDenied, InvalidRepository, Repository},
     data::{self, Input, Investigation, Job, Plan, Policy},
     decision::{Decider, Prediction},
-    digest, discussions, feedback, now,
+    digest, discussions, feedback, improvements, now,
     sources::{Delivery, Effect, Event, Sources},
     work, workflows, Result,
 };
@@ -39,6 +39,7 @@ pub struct App {
     pub state: PathBuf,
     pub membership_db: PathBuf,
     pub workspace: &'static str,
+    pub seed: u64,
     pub operator: Option<Arc<auth::Operator>>,
     pub address: SocketAddr,
     pub sources: Sources,
@@ -187,6 +188,10 @@ pub fn router(app: Shared) -> Router {
         .route("/work/{key}", get(work_view))
         .route("/work/{key}/messages", post(follow_up))
         .route("/activity", get(activity))
+        .route(
+            "/improvements",
+            get(improvement_review).post(improvement_action),
+        )
         .route("/activity/{key}", get(receipt))
         .route("/activity/{key}/{action}", post(action))
         .route("/updates", get(updates))
@@ -430,7 +435,9 @@ fn preview(app: &App, input: &Draft) -> Api<Preview> {
         db: &db,
         checks_available: app.checks.available(),
     };
-    let route = capabilities::route_draft(input, &context, app.decider.as_ref(), &ranked)?;
+    let (_, active) = improvements::active(&db)?;
+    let routing = capabilities::Routing::from_revision(&active);
+    let route = capabilities::route_draft(input, &context, app.decider.as_ref(), &ranked, routing)?;
     let mut db = db;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let head = tx.query_row(
@@ -1216,6 +1223,32 @@ async fn change_settings(
     local_write(&headers)?;
     data::set_policy(&app.db()?, &policy)?;
     Ok(Json(policy))
+}
+
+async fn improvement_review(State(app): State<Shared>) -> Api<Json<improvements::Review>> {
+    if app.workspace == auth::PERSONAL_WORKSPACE {
+        return Err(DENIED);
+    }
+    Ok(Json(improvements::review(&app.db()?, app.seed)?))
+}
+
+async fn improvement_action(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<improvements::Action>,
+) -> Api<Json<improvements::Review>> {
+    local_write(&headers)?;
+    if app.workspace == auth::PERSONAL_WORKSPACE {
+        return Err(DENIED);
+    }
+    let mut db = app.db()?;
+    if !improvements::act(&mut db, app.seed, input)? {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Review the current revision and compare it again.",
+        ));
+    }
+    Ok(Json(improvements::review(&db, app.seed)?))
 }
 
 async fn feedback(

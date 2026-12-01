@@ -442,10 +442,12 @@ The suite defines a budget for each run and the initial and expected text of eac
 }
 ```
 
-1. Press Ctrl+P and select **Draft improvement**. Describe the problem after `/draft-improvement`. This starts one bounded model call with the current instructions and skill text.
-2. Use `/improvements review-draft ID` to read the proposed changes. Run `/improvements seal ID REVISION` to accept that draft as a candidate.
-3. Run `/improvements preview REVISION` to check the provider, model, suite, and per-run budget. Run `/improvements run REVISION PLAN` with the returned plan digest to start both sets of trials. Use `/improvements cancel ID` to cancel, or open **Improvements** in Ctrl+P to refresh the results.
-4. Inspect the selected revision with `/improvements inspect REVISION`. Promote a qualifying report with `/improvements promote ID REVISION`. To restore the previous revision, use `/improvements rollback ACTIVE_REVISION GENERATION` with the active revision and generation shown in the Improvements view.
+1. Press Ctrl+P and select **Draft improvement**, or press Enter from a pending suggestion. Press R to refresh the draft.
+2. Review the diff and press Enter to seal the exact draft. Press Enter again to preview the provider, fixture set, and budget. Start the comparison from that preview.
+3. Open **Improvements** and press R to refresh the results. Scroll through the paired verdicts, costs, and evidence references. Press T to browse saved trials, then [ or ] to change trials. Press I to inspect the revision. For a running trial, press C to cancel.
+4. Press A to activate the qualifying report for the current generation. Press B from **Improvements** to restore the previous revision. The same actions are available with `/improvements` and the saved IDs.
+
+A fixture can set `completion_reply` to an exact final reply token advertised in its prompt. The report records whether the model used that token and shows when a claim conflicts with the grader. Fixtures without that convention report the claim as unobserved. Command replays can also cover independent or healthy cases. A replay linked to an observed suggestion must reproduce that suggestion's command, directory, exit code, and error signature.
 
 Rexy sends trial prompts and disposable fixture contents to the selected provider. The checker keeps the expected contents separate. Each run can read its fixture and edit its declared file targets. It runs with an empty memory context and its own database. Promotion requires every candidate check to pass and at least one baseline failure to become a pass.
 

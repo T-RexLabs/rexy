@@ -14,7 +14,8 @@ pub(super) const PIN: Capability<'static> = Capability {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Script {
-    pub(super) suggestion: i64,
+    #[serde(default)]
+    pub(super) suggestion: Option<i64>,
     #[serde(default)]
     pub(super) finding: Option<String>,
     steps: Vec<Step>,
@@ -32,13 +33,15 @@ struct Step {
 
 impl Script {
     pub(super) fn valid(&self) -> bool {
-        self.suggestion > 0
-            && self
-                .finding
-                .as_ref()
-                .is_none_or(|text| !text.is_empty() && text.len() <= 1024)
-            && (2..=16).contains(&self.steps.len())
-            && self.steps.first().is_some_and(|step| step.exit_code != 0)
+        self.suggestion.is_none_or(|id| {
+            id > 0
+                && self.steps.len() >= 2
+                && self.steps.first().is_some_and(|step| step.exit_code != 0)
+        }) && self
+            .finding
+            .as_ref()
+            .is_none_or(|text| !text.is_empty() && text.len() <= 1024)
+            && (1..=16).contains(&self.steps.len())
             && self.steps.last().is_some_and(|step| step.exit_code == 0)
             && self.steps.iter().all(|step| {
                 !step.argv.is_empty()
@@ -94,7 +97,7 @@ pub(super) fn required(
         let context: Value = serde_json::from_str(&context)?;
         if !suite.cases.iter().any(|case| {
             case.replay.as_ref().is_some_and(|script| {
-                script.suggestion == id && script.matches_failure(&context["failure"])
+                script.suggestion == Some(id) && script.matches_failure(&context["failure"])
             })
         }) {
             return Err(format!(

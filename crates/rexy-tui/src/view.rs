@@ -1771,6 +1771,7 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
 fn footer(frame: &mut Frame, app: &App, area: Rect) {
     let [hints, message] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    let improvement_shortcuts;
     let shortcuts = if app.edits.visible {
         app.edits.shortcuts()
     } else if app.commands.visible {
@@ -1778,12 +1779,17 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     } else if app.show_workspace {
         "Esc Back"
     } else if let Some(result) = &app.result {
+        let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
         if let Some(suggestion) = &result.suggestion {
             if suggestion.can_draft {
-                "Enter Draft  D Dismiss  R Refresh  Esc Back"
-            } else {
-                "D Dismiss  R Refresh  Esc Back"
+                actions.insert(0, "Enter Draft");
             }
+            actions.extend(["D Dismiss", "R Refresh"]);
+        }
+        if !actions.is_empty() {
+            actions.extend(["↑↓ Scroll", "Esc Back"]);
+            improvement_shortcuts = actions.join("  ");
+            &improvement_shortcuts
         } else if result.title == crate::app::HISTORY_RESULTS_TITLE
             && !app.history_findings.is_empty()
         {

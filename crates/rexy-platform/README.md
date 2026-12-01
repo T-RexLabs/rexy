@@ -25,7 +25,7 @@ Rexy opens in **Personal**. Select the current workspace at the top of the sideb
 | Type “Find documents” or “Find the latest launch brief shared by Maya” | Filter documents, presentations, and spreadsheets. Open a match to see its preview and source. |
 | Type “Prepare me for my first meeting tomorrow” | Select an event to save a meeting brief with the agenda, attendees, related files, and recent decisions. Reopen it from Recent discussions. |
 
-Document search and meeting briefs use the seeded calendar, file, and message sources in the local preview.
+Document search and meeting briefs use the seeded calendar, file, and message sources in the local preview. To try the larger simulated workplace, run `make platform-dev PLATFORM_OFFLINE=1 SEED=101 PLATFORM_STATE=/path/to/new/state`. Open **Find documents** or ask for a brief for a weekday meeting. The same seed gives the same project owners, files, meeting notes, and service signals. Use seeds such as 101 and 202 to try different starting conditions. The default preview uses the existing reference records. The shared workspace uses the next seed, shown on its comparison page.
 
 The calendar shows one week at a time. Select more than one date to book an event over several days. Choose a time for each date or turn on **All day**. Rexy checks all selected dates before it books the event.
 
@@ -36,6 +36,8 @@ With remote draft refinement enabled, Rexy sends the draft, local date and time 
 An investigation started from your draft opens a full-page work view. **Conversation** and its composer are on the left. The selected output is on the right. The investigation includes **Sources** and a **Run timeline**. Use **Stop** beside the active turn to stop work. After the initial report, try “What can we do to fix it?” for a reply, “Make that a remediation checklist” for a second output, or “Recheck and update the report” for a revision based on a fresh read. Open saved outputs from their conversation links or the **Outputs** picker. The revision selector also opens the original report. Select **Rexy** to return to your draft.
 
 For a background investigation, select **View investigation** in **Activity**. The work view includes the alert that triggered it.
+
+In a shared workspace, open **Activity → Improvements** to compare the active draft router with the document-lookup candidate. The report shows the request, expected route, each selected route, and the fixture digest. An operator can activate a qualifying comparison for the current generation or restore the previous revision. The comparison exercises deterministic card selection with seeded requests. It uses no connected accounts and makes no model calls.
 
 The JSON event and scheduling APIs use machine credentials in `connected-credentials.json` within the private state directory. Keep the host on loopback. The start page uses the local operator identity and accepts writes only from the same origin.
 

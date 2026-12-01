@@ -1,5 +1,6 @@
 use crate::{
     calendar::{self, MAX_DAYS},
+    simulation::Workplace,
     sources::{
         Apply, CalendarEvent, CalendarInterval, CalendarKind, CalendarOccurrence, Delivery,
         Document, DocumentKind, Effect, Event, Invite, MeetingNote, Person, Proof, Query, Scenario,
@@ -35,6 +36,7 @@ pub struct Mock {
     token: String,
     people: Vec<Person>,
     documents: Vec<Document>,
+    workplace: Option<Workplace>,
 }
 
 pub fn router(database: PathBuf, seed: u64, token: String) -> Result<Router> {
@@ -80,18 +82,30 @@ impl Mock {
             person("mark", "Mark Olsen", "Core Services"),
             person("maya", "Maya Chen", "Design"),
         ];
-        people.extend((0..12).map(|index| Person {
-            id: format!("person-{seed}-{index}"),
-            name: Name().fake_with_rng(&mut rng),
-            team: "Operations".to_owned(),
-        }));
-        let documents = documents(seed);
+        let workplace = (!matches!(seed, 42 | 43)).then(|| Workplace::generate(seed));
+        let mut documents = documents(seed);
+        if let Some(workplace) = &workplace {
+            people.extend(workplace.people.iter().cloned());
+            documents.extend(
+                workplace
+                    .projects
+                    .iter()
+                    .flat_map(|project| project.documents.iter().cloned()),
+            );
+        } else {
+            people.extend((0..12).map(|index| Person {
+                id: format!("person-{seed}-{index}"),
+                name: Name().fake_with_rng(&mut rng),
+                team: "Operations".to_owned(),
+            }));
+        }
         Self {
             database,
             seed,
             token,
             people,
             documents,
+            workplace,
         }
     }
 
@@ -127,9 +141,15 @@ impl Mock {
                 }
                 let slots = if let Some(week) = week {
                     let start = calendar::date(&week).ok_or("Invalid week date")?;
-                    week_availability(&db, person.as_deref(), start, interval.as_ref())?
+                    week_availability(
+                        &db,
+                        person.as_deref(),
+                        start,
+                        interval.as_ref(),
+                        self.workplace.as_ref(),
+                    )?
                 } else {
-                    availability(&db, person.as_deref())?
+                    availability(&db, person.as_deref(), self.workplace.as_ref())?
                 };
                 Ok(json!(slots))
             }
@@ -155,9 +175,30 @@ impl Mock {
                 if !calendar::valid_zone(&time_zone) {
                     return Err("Invalid time zone".into());
                 }
-                Ok(json!(meeting_events(self.seed, date)))
+                let mut events = meeting_events(self.seed, date);
+                if let Some(workplace) = &self.workplace {
+                    events.extend(
+                        workplace
+                            .projects
+                            .iter()
+                            .filter_map(|project| project.event(date)),
+                    );
+                    events.sort_by(|first, second| first.start.cmp(&second.start));
+                }
+                Ok(json!(events))
             }
-            Query::MeetingNotes { event } => Ok(json!(meeting_notes(&event))),
+            Query::MeetingNotes { event } => {
+                let mut notes = meeting_notes(&event);
+                if let Some(workplace) = &self.workplace {
+                    notes.extend(
+                        workplace
+                            .projects
+                            .iter()
+                            .filter_map(|project| project.notes(&event)),
+                    );
+                }
+                Ok(json!(notes))
+            }
             Query::Scope => Ok(json!(Scope {
                 team: "Core Services".to_owned(),
                 services: vec!["gateway".to_owned(), "search".to_owned()],
@@ -165,7 +206,7 @@ impl Mock {
             Query::Signal {
                 service,
                 environment,
-            } => Ok(json!(signal(&service, &environment)?)),
+            } => Ok(json!(signal(self.seed, &service, &environment)?)),
         }
     }
 }
@@ -286,7 +327,11 @@ fn meeting_notes(event: &str) -> Vec<MeetingNote> {
     }]
 }
 
-fn availability(db: &Connection, person: Option<&str>) -> Result<Vec<Slot>> {
+fn availability(
+    db: &Connection,
+    person: Option<&str>,
+    workplace: Option<&Workplace>,
+) -> Result<Vec<Slot>> {
     let mut slots = Vec::new();
     let booked = reserved(db)?;
     for (id, date, time) in [
@@ -295,7 +340,7 @@ fn availability(db: &Connection, person: Option<&str>) -> Result<Vec<Slot>> {
         ("tue-1400", "2026-12-01", "14:00"),
     ] {
         let (day, code) = slot_date_and_time(id).ok_or("Unknown time")?;
-        if free(day, code, person, &booked) {
+        if free(day, code, person, &booked, workplace) {
             slots.push(Slot {
                 id: id.to_owned(),
                 date: date.to_owned(),
@@ -384,6 +429,7 @@ fn free(
     time: Interval,
     person: Option<&str>,
     booked: &[(NaiveDate, Interval)],
+    workplace: Option<&Workplace>,
 ) -> bool {
     let day = date.weekday();
     let busy = match (day, person) {
@@ -394,6 +440,16 @@ fn free(
         _ => None,
     };
     if busy.is_some_and(|busy| overlaps(time, busy)) {
+        return false;
+    }
+    if workplace.zip(person).is_some_and(|(workplace, person)| {
+        workplace.projects.iter().any(|project| {
+            project
+                .occupied(date, person)
+                .and_then(|(start, end)| interval(start, end))
+                .is_some_and(|window| overlaps(time, window))
+        })
+    }) {
         return false;
     }
     if time != ALL_DAY && matches!(day, Weekday::Sat | Weekday::Sun) {
@@ -409,6 +465,7 @@ fn week_availability(
     person: Option<&str>,
     start: NaiveDate,
     preferred: Option<&CalendarInterval>,
+    workplace: Option<&Workplace>,
 ) -> Result<Vec<Slot>> {
     let booked = reserved(db)?;
     let preferred = preferred
@@ -423,10 +480,10 @@ fn week_availability(
             let (_, mut range) = slot_date_and_time(&id).ok_or("Invalid fixture slot")?;
             if let Some((from, to)) = preferred.filter(|_| range != ALL_DAY) {
                 range.1 = range.0 + to - from;
-                if range.1 < 1440 && free(day, range, person, &booked) {
+                if range.1 < 1440 && free(day, range, person, &booked, workplace) {
                     day_slots.push(interval_slot(day, range));
                 }
-            } else if free(day, range, person, &booked) {
+            } else if free(day, range, person, &booked, workplace) {
                 day_slots.push(Slot {
                     id,
                     date: day.to_string(),
@@ -435,7 +492,8 @@ fn week_availability(
                 });
             }
         }
-        if let Some(range) = preferred.filter(|range| free(day, *range, person, &booked)) {
+        if let Some(range) = preferred.filter(|range| free(day, *range, person, &booked, workplace))
+        {
             let requested = interval_slot(day, range);
             if !day_slots.iter().any(|slot| slot.id == requested.id) {
                 day_slots.push(requested);
@@ -505,7 +563,13 @@ fn calendar_history(
     Ok(occurrences)
 }
 
-fn reserve_event(db: &Connection, person: &str, slots: &[String], action: &str) -> Result<()> {
+fn reserve_event(
+    db: &Connection,
+    person: &str,
+    slots: &[String],
+    action: &str,
+    workplace: Option<&Workplace>,
+) -> Result<()> {
     if slots.is_empty() || slots.len() > MAX_DAYS {
         return Err("Invalid number of dates".into());
     }
@@ -513,7 +577,7 @@ fn reserve_event(db: &Connection, person: &str, slots: &[String], action: &str) 
     let mut days = std::collections::BTreeSet::new();
     for slot in slots {
         let (date, time) = slot_date_and_time(slot).ok_or("Unknown time")?;
-        if !days.insert(date) || !free(date, time, Some(person), &booked) {
+        if !days.insert(date) || !free(date, time, Some(person), &booked, workplace) {
             return Err("A selected day or time is no longer available".into());
         }
     }
@@ -564,7 +628,7 @@ fn invite(db: &Connection, id: &str) -> Option<Invite> {
     })
 }
 
-fn signal(service: &str, environment: &str) -> Result<Signal> {
+fn signal(seed: u64, service: &str, environment: &str) -> Result<Signal> {
     let (summary, metric, fresh, recovered) = match (service, environment) {
         ("gateway", "production") => (
             "Elevated gateway errors match upstream timeouts.",
@@ -598,6 +662,10 @@ fn signal(service: &str, environment: &str) -> Result<Signal> {
         ),
         _ => return Err("Service or environment is outside the connected scope".into()),
     };
+    let simulated = (!matches!(seed, 42 | 43))
+        .then(|| crate::simulation::telemetry(seed, service, environment))
+        .flatten();
+    let (summary, recovered) = simulated.unwrap_or_else(|| (summary.to_owned(), recovered));
     let refs = [
         format!("mock://prometheus/{environment}/{service}/{metric}"),
         format!("mock://loki/{environment}/{service}/recent"),
@@ -611,7 +679,7 @@ fn signal(service: &str, environment: &str) -> Result<Signal> {
         revision: format!("{environment}-{service}-1"),
         fresh,
         recovered,
-        summary: summary.to_owned(),
+        summary,
         references: refs.into(),
     })
 }
@@ -704,7 +772,7 @@ impl Mock {
         let (target, revision, description) = match &input.effect {
             Effect::Book { person, slot } => {
                 if !self.people.iter().any(|p| &p.id == person)
-                    || !availability(db, Some(person))?
+                    || !availability(db, Some(person), self.workplace.as_ref())?
                         .iter()
                         .any(|time| &time.id == slot)
                 {
@@ -732,7 +800,7 @@ impl Mock {
                 {
                     return Err("Attendee or calendar time zone unavailable".into());
                 }
-                reserve_event(db, person, slots, &input.id)?;
+                reserve_event(db, person, slots, &input.id, self.workplace.as_ref())?;
                 (
                     format!("meeting-{}-{}", self.seed, input.id),
                     "1".to_owned(),
@@ -905,4 +973,78 @@ async fn authorize(
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(next.run(request).await)
+}
+
+#[cfg(test)]
+mod seeded_workplace {
+    use super::*;
+
+    #[test]
+    fn seed_replays_related_records_and_changes_workplace_content() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dataset = |seed| -> Result<_> {
+            let path = temp.path().join(format!("{seed}.sqlite"));
+            let _router = router(path.clone(), seed, "fixture".into())?;
+            let mock = Mock::new(path, seed, "fixture".into());
+            let docs: Vec<Document> =
+                serde_json::from_value(mock.read(Query::Documents { sender: None })?)?;
+            let events: Vec<CalendarEvent> =
+                serde_json::from_value(mock.read(Query::CalendarEvents {
+                    date: "2026-12-03".into(),
+                    time_zone: "Europe/Stockholm".into(),
+                })?)?;
+            let event = events
+                .iter()
+                .find(|event| event.id.starts_with("project-"))
+                .ok_or("Missing seeded calendar event")?;
+            for id in &event.documents {
+                let doc = docs
+                    .iter()
+                    .find(|doc| &doc.id == id)
+                    .ok_or("Missing linked file")?;
+                assert!(event.attendees.contains(&doc.shared_by));
+                let owned: Vec<Document> =
+                    serde_json::from_value(mock.read(Query::Documents {
+                        sender: Some(doc.shared_by.id.clone()),
+                    })?)?;
+                assert!(owned.contains(doc));
+            }
+            let busy = CalendarInterval {
+                start: event.start.clone(),
+                end: event.end.clone(),
+            };
+            let availability: Vec<Slot> =
+                serde_json::from_value(mock.read(Query::Availability {
+                    person: Some(event.attendees[0].id.clone()),
+                    week: Some("2026-11-30".into()),
+                    interval: Some(busy),
+                    time_zone: Some("Europe/Stockholm".into()),
+                })?)?;
+            assert!(!availability
+                .iter()
+                .any(|slot| slot.date == event.date && slot.time == event.start));
+            let notes: Vec<MeetingNote> =
+                serde_json::from_value(mock.read(Query::MeetingNotes {
+                    event: event.id.clone(),
+                })?)?;
+            assert_eq!(notes.len(), 1);
+            assert!(notes[0].text.contains(&event.attendees[0].name));
+            let bad_notes = mock.read(Query::MeetingNotes {
+                event: format!("{}extra", event.id),
+            })?;
+            assert_eq!(bad_notes, json!([]));
+            let signals = ["gateway", "search"].map(|service| signal(seed, service, "production"));
+            let [gateway, search] = signals;
+            let (gateway, search) = (gateway?, search?);
+            assert_ne!(gateway.recovered, search.recovered);
+            Ok((docs, events, notes, gateway, search))
+        };
+        let first = dataset(101)?;
+        assert_eq!(first, dataset(101)?);
+        let another = dataset(202)?;
+        assert_ne!(first.2[0].text, another.2[0].text);
+        assert_ne!(first.3.summary, another.3.summary);
+        assert!(first.0.len() > documents(42).len());
+        Ok(())
+    }
 }

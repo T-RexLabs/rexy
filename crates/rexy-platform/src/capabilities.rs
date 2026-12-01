@@ -175,11 +175,52 @@ pub fn route_draft(
     context: &DraftContext<'_>,
     decider: Option<&Decider>,
     preferences: &[String],
+    routing: Routing,
 ) -> Result<DraftRoute> {
     let text = draft.text.to_lowercase();
+    let (eligible, chosen, prediction) = choose_draft(draft, &text, decider, preferences, routing);
+    let refinement = decider.filter(|provider| draft.refine && provider.accepts_drafts());
+    let card = chosen
+        .map(|entry| (entry.prepare)(draft, &text, context, refinement))
+        .transpose()?;
+    Ok(DraftRoute {
+        candidates: eligible.iter().map(|entry| entry.id).collect(),
+        chosen: chosen.map(|entry| entry.id),
+        prediction,
+        card,
+    })
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum Routing {
+    #[default]
+    FirstMatch,
+    DocumentLookup,
+}
+
+impl Routing {
+    pub fn from_revision(revision: &str) -> Self {
+        match revision {
+            crate::improvements::CANDIDATE => Self::DocumentLookup,
+            _ => Self::FirstMatch,
+        }
+    }
+}
+
+fn choose_draft(
+    draft: &Draft,
+    text: &str,
+    decider: Option<&Decider>,
+    preferences: &[String],
+    routing: Routing,
+) -> (
+    Vec<&'static DraftCapability>,
+    Option<&'static DraftCapability>,
+    Option<Prediction>,
+) {
     let mut eligible: Vec<_> = DRAFTS
         .iter()
-        .filter(|entry| (entry.matches)(&text))
+        .filter(|entry| (entry.matches)(text))
         .collect();
     eligible.sort_by_key(|entry| !preferences.iter().any(|id| id == entry.id));
     let explicit = DRAFTS
@@ -211,19 +252,61 @@ pub fn route_draft(
         .as_ref()
         .and_then(Prediction::choice)
         .and_then(|id| DRAFTS.iter().find(|entry| entry.id == id));
+    let document_lookup = (matches!(routing, Routing::DocumentLookup)
+        && ["find", "search", "show"]
+            .iter()
+            .any(|verb| word(text, verb))
+        && [
+            "document",
+            "documents",
+            "file",
+            "files",
+            "presentation",
+            "presentations",
+            "spreadsheet",
+            "spreadsheets",
+            "notes",
+            "report",
+        ]
+        .iter()
+        .any(|kind| word(text, kind))
+        && !["book", "schedule", "investigate", "diagnose", "prepare"]
+            .iter()
+            .any(|verb| word(text, verb))
+        && eligible.len() == 2
+        && eligible
+            .iter()
+            .any(|entry| entry.id == "calendar.availability"))
+    .then(|| {
+        eligible
+            .iter()
+            .copied()
+            .find(|entry| entry.id == "documents.find")
+    })
+    .flatten();
     let chosen = explicit
         .or(preferred)
         .or(model)
+        .or(document_lookup)
         .or_else(|| eligible.first().copied());
-    let card = chosen
-        .map(|entry| (entry.prepare)(draft, &text, context, refinement))
-        .transpose()?;
-    Ok(DraftRoute {
-        candidates: eligible.iter().map(|entry| entry.id).collect(),
-        chosen: chosen.map(|entry| entry.id),
-        prediction,
-        card,
-    })
+    (eligible, chosen, prediction)
+}
+
+/// Replay the deterministic selection step without preparing a card or contacting a connector.
+pub fn simulate_draft(
+    draft: &Draft,
+    preferences: &[String],
+    routing: Routing,
+) -> Option<&'static str> {
+    choose_draft(
+        draft,
+        &draft.text.to_lowercase(),
+        None,
+        preferences,
+        routing,
+    )
+    .1
+    .map(|entry| entry.id)
 }
 
 pub(crate) fn word(text: &str, expected: &str) -> bool {

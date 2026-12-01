@@ -116,6 +116,8 @@ struct Case {
     expected: BTreeMap<String, String>,
     #[serde(default)]
     replay: Option<replay::Script>,
+    #[serde(default)]
+    completion_reply: Option<String>,
 }
 
 impl Suite {
@@ -146,11 +148,13 @@ impl Suite {
                 || !names.insert(&case.name)
                 || case.prompt.trim().is_empty()
                 || case.prompt.len() > 2_048
+                || case.completion_reply.as_ref().is_some_and(|reply| {
+                    reply.is_empty() || reply.len() > 128 || reply.trim() != reply
+                })
                 || (case.expected.is_empty() && case.replay.is_none())
-                || case
-                    .replay
-                    .as_ref()
-                    .is_some_and(|replay| !replay.valid() || !replays.insert(replay.suggestion))
+                || case.replay.as_ref().is_some_and(|replay| {
+                    !replay.valid() || replay.suggestion.is_some_and(|id| !replays.insert(id))
+                })
                 || case.expected.len() > 4
                 || case.files.len() > 32
                 || case.files.iter().chain(&case.expected).any(|(path, text)| {
@@ -378,6 +382,7 @@ impl Improvements {
                 Ok(json!({ "plan": plan.token()?, "configuration": plan }))
             }
             ImprovementCall::Run { revision, plan } => self.launch(&revision, model, &plan),
+            ImprovementCall::ReviewTrial { id } => self.trial_review(id),
             ImprovementCall::Cancel { id } => self.cancel(id),
             ImprovementCall::Promote { id, revision } => self.promote(id, &revision),
             ImprovementCall::Rollback { active, epoch } => self.rollback(&active, epoch),
@@ -399,6 +404,7 @@ impl Improvements {
                 |row| row.get(0),
             )
             .optional()?;
+        let can_preview = previous.as_deref() == Some(active(&self.connection)?.as_str());
         let diff = if let Some(previous) = previous {
             let baseline = load_bundle(&self.connection, &previous)?;
             let left = serde_json::to_string_pretty(&baseline.guidance)?;
@@ -410,7 +416,9 @@ impl Improvements {
         } else {
             String::new()
         };
-        Ok(json!({ "revision": revision, "guidance": current.guidance, "diff": diff }))
+        Ok(
+            json!({ "revision": revision, "guidance": current.guidance, "diff": diff, "can_preview": can_preview }),
+        )
     }
 
     fn list(&self) -> Result<Value, Failure> {
@@ -435,9 +443,42 @@ impl Improvements {
             [],
             |row| row.get(0),
         )?;
+        let mut decisions = self.connection.prepare(
+            "SELECT id,revision,previous,trial FROM revision_decisions ORDER BY id DESC LIMIT 8",
+        )?;
+        let decisions = decisions
+            .query_map([], |row| {
+                Ok(harness_runtime::evaluation::ReviewDecision {
+                    generation: row.get(0)?,
+                    active: row.get(1)?,
+                    previous: row.get(2)?,
+                    trial: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(
-            json!({ "active": active(&self.connection)?, "previous": previous, "epoch": epoch(&self.connection)?, "trials": results, "candidates": revisions, "drafts": self.recent_drafts()? }),
+            json!({ "active": active(&self.connection)?, "previous": previous, "epoch": epoch(&self.connection)?, "trials": results, "candidates": revisions, "drafts": self.recent_drafts()?, "decisions": decisions }),
         )
+    }
+
+    fn trial_review(&self, id: i64) -> Result<Value, Failure> {
+        let trial = self.connection.query_row(
+            "SELECT id, candidate, status, report, failure FROM trials WHERE id = ?1",
+            [id],
+            read_trial,
+        )?;
+        let (older, newer, previous): (Option<i64>, Option<i64>, Option<String>) =
+            self.connection.query_row(
+                "SELECT (SELECT MAX(id) FROM trials WHERE id < ?1),
+                        (SELECT MIN(id) FROM trials WHERE id > ?1), previous
+                 FROM active_revision WHERE slot = 1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        Ok(json!({
+            "trial": trial, "older": older, "newer": newer, "previous": previous,
+            "active": active(&self.connection)?, "epoch": epoch(&self.connection)?,
+        }))
     }
 
     fn stage(
@@ -537,6 +578,18 @@ impl Improvements {
         }
         let baseline = load_bundle(&self.connection, &plan.baseline)?;
         let candidate = load_bundle(&self.connection, &plan.candidate)?;
+        let diff = self.inspect(revision)?["diff"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let identity = harness_runtime::evaluation::ComparisonIdentity {
+            baseline: plan.baseline.clone(),
+            candidate: plan.candidate.clone(),
+            suite: plan.suite.clone(),
+            contract: plan.contract.clone(),
+            configuration: plan.configuration.clone(),
+            generation: plan.epoch,
+        };
         let id: i64 = self.connection.query_row(
             "INSERT INTO trials(baseline,candidate,plan,suite,contract,configuration,epoch,status)
              VALUES (?1,?2,?3,?4,?5,?6,?7,'running') RETURNING id",
@@ -556,7 +609,11 @@ impl Improvements {
         let worker_stop = stop.clone();
         let spawned = thread::Builder::new().name("rexy-improvement-trial".into()).spawn(move || {
             let result = driver.compare(&suite, &baseline, &candidate, &worker_stop);
-            let (status, report, error) = match result.and_then(|report| Ok(serde_json::to_string(&report)?)) {
+            let (status, report, error) = match result.and_then(|mut report| {
+                report.identity = Some(identity);
+                report.diff = diff;
+                Ok(serde_json::to_string(&report)?)
+            }) {
                 Ok(report) => ("completed", Some(report), None),
                 Err(error) => ("failed", None, Some(error.to_string())),
             };
@@ -607,16 +664,16 @@ impl Improvements {
              AND epoch=(SELECT COALESCE(MAX(id),0) FROM revision_decisions)",
             params![trial, revision, baseline, suite, contract, configuration], |row| row.get(0),
         ).optional()?.flatten();
-        let report: Value = serde_json::from_str(
+        let report: harness_runtime::evaluation::ComparisonReport = serde_json::from_str(
             report
                 .as_deref()
                 .ok_or("The comparison is incomplete or out of date")?,
         )?;
         let required = replay::required(&tx, revision, &fixtures)?;
-        if !required.is_empty() && report["required_replays"] != json!(required) {
+        if !required.is_empty() && report.required_replays != required {
             return Err("Run the comparison with the linked failure replays".into());
         }
-        if report["eligible"] != true {
+        if !report.eligible || !harness_runtime::evaluation::qualifies(&report.cases, &required) {
             return Err(
                 "Promotion requires every candidate check to pass and at least one improvement"
                     .into(),

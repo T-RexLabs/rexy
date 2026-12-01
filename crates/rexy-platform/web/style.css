@@ -851,3 +851,29 @@ button.source-link:hover, .markdown a:hover { color: var(--brass-ink); }
 @media (forced-colors: active) {
   .brand-mark { background: CanvasText; forced-color-adjust: none; }
 }
+
+.improvement-review { max-inline-size: 75rem; }
+.improvement-review .workspace-surface-heading, .improvement-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3, 0.75rem);
+}
+.improvement-content h3 { margin: 0 0 0.25rem; }
+.improvement-summary p { margin: 0; }
+.improvement-changes { margin-block: 1rem 1.5rem; }
+.improvement-changes p { margin-block: 0.25rem; }
+.improvement-results { border-block-start: 1px solid var(--border); padding-block-start: 1rem; margin-block: 1rem; }
+.improvement-trial-select { display: grid; gap: 0.25rem; }
+.improvement-table { overflow-x: auto; }
+.improvement-table table { border-collapse: collapse; inline-size: 100%; }
+.improvement-table th, .improvement-table td {
+  border-block-end: 1px solid var(--border);
+  padding: 0.65rem 0.9rem 0.65rem 0;
+  text-align: start;
+  vertical-align: top;
+}
+.improvement-table span.meta { display: block; font-weight: normal; margin-block-start: 0.2rem; }
+.improvement-evidence { overflow-wrap: anywhere; }
+.improvement-review > .meta { padding-inline: 1rem; }

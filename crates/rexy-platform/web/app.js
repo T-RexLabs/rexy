@@ -1,7 +1,7 @@
 import { createSourceExplorer, sourceRecords } from './source-explorer.js';
 import { workflowBuilder } from './workflow-builder.js';
 import { button, element, icon, sectionMark, statusBadge } from './ui.js';
-import { activityPage, needsAttention, settingsPage, workspaceIndex, workspaceOverview } from './workspace-pages.js';
+import { activityPage, improvementPage, needsAttention, settingsPage, workspaceIndex, workspaceOverview } from './workspace-pages.js';
 
 const prompt = document.querySelector('#prompt');
 const status = document.querySelector('#status');
@@ -1674,10 +1674,22 @@ function showComposer() {
 }
 
 async function showActivity(id) {
+  const request = workspaceNavigation;
+  if (id === 'improvements' && workspacePath) {
+    const initial = await api('/improvements');
+    if (request !== workspaceNavigation) return;
+    workspaceContent.replaceChildren(improvementPage({
+      initial,
+      save: body => api('/improvements', { method: 'POST', body }),
+      openActivity: () => showWorkspace('activity'),
+    }));
+    return;
+  }
   activity ??= activityPage({
     titleOf: activityTitle,
     statusLabel, isPending: job => busyStates.includes(job.status),
     renderDetails: activityDetails, report: reportWorkspace,
+    openImprovements: workspacePath ? () => showWorkspace('activity', 'improvements') : undefined,
   });
   workspaceContent.replaceChildren(activity.root);
   if (id) activity.select(id);

@@ -11,9 +11,11 @@ mod decision;
 mod discussions;
 mod feedback;
 mod http;
+mod improvements;
 mod markdown;
 mod mock;
 mod providers;
+mod simulation;
 mod sources;
 mod work;
 mod worker;
@@ -278,6 +280,7 @@ fn local_workspace(
     let credentials = auth::Credentials::initialize(directory)?;
     let mut db = data::initialize(&directory.join("connected.sqlite"))?;
     workflows::initialize(&db)?;
+    improvements::initialize(&db)?;
     let checks = checks::configure(directory, &mut db, workspace.id)?;
     let mock_router = mock::router(
         directory.join("connected-sources.sqlite"),
@@ -289,6 +292,7 @@ fn local_workspace(
         state: directory.to_owned(),
         membership_db: workspace.membership_db.to_owned(),
         workspace: workspace.id,
+        seed,
         operator: workspace.operator.clone(),
         address,
         sources,

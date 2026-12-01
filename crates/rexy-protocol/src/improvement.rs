@@ -25,7 +25,7 @@ pub struct ImprovementSuggestion {
 }
 
 /// Operator actions for staging and evaluating workspace guidance.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImprovementCall {
     /// Read the active revision and recent trial results.
@@ -87,6 +87,11 @@ pub enum ImprovementCall {
         revision: String,
         /// Exact configuration digest returned by preview.
         plan: String,
+    },
+    /// Read a specific saved comparison.
+    ReviewTrial {
+        /// Trial identifier.
+        id: i64,
     },
     /// Stop a comparison and disqualify its partial results.
     Cancel {

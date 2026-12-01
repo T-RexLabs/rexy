@@ -132,6 +132,7 @@ pub(crate) struct ResultView {
     pub(crate) scroll: u16,
     pub(crate) shares: Vec<rexy_protocol::SessionShare>,
     pub(crate) suggestion: Option<crate::improvements::SuggestionReview>,
+    pub(crate) improvement_actions: crate::improvements::Actions,
 }
 
 pub(crate) enum Switch {
@@ -696,9 +697,14 @@ impl App {
                 scroll,
                 shares: Vec::new(),
                 suggestion: Some(suggestion),
+                improvement_actions: crate::improvements::Actions::for_reply(request, value),
             });
         } else {
             self.show_result("Improvements", crate::improvements::result(value)?);
+            if let Some(result) = &mut self.result {
+                result.improvement_actions =
+                    crate::improvements::Actions::for_reply(request, value);
+            }
         }
         Ok(())
     }
@@ -868,6 +874,7 @@ impl App {
                     scroll: 0,
                     shares,
                     suggestion: None,
+                    improvement_actions: crate::improvements::Actions::default(),
                 });
                 return Ok(());
             }
@@ -1619,6 +1626,9 @@ impl App {
             if let Some(request) = request {
                 return self.request_improvement(request, connection).map(|_| ());
             }
+        }
+        if let Some(request) = result.improvement_actions.request(key.code) {
+            return self.request_improvement(request, connection).map(|_| ());
         }
         match key.code {
             KeyCode::Esc => self.result = self.return_result.take(),
@@ -2999,6 +3009,7 @@ impl App {
             scroll: 0,
             shares: Vec::new(),
             suggestion: None,
+            improvement_actions: crate::improvements::Actions::default(),
         });
     }
 

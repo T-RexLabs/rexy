@@ -7,13 +7,15 @@ use crate::{
     Failure,
 };
 use harness_runtime::{
-    evaluation::{self, Observation as ResultSummary},
+    evaluation::{
+        self, CaseComparison, ComparisonReport, CompletionClaim, Evidence,
+        Observation as ResultSummary, RunEvidence,
+    },
     gateway::{Capability, Gateway, Outcome as ToolResult, TurnContext, TurnTool},
     model::{self, Provider},
     worker::{ContextOptions, Limits, Outcome, RunOptions, Worker},
 };
-use harness_store::{Message, Store, Verdict};
-use serde::Serialize;
+use harness_store::{EventKind, Message, Store, Verdict};
 use serde_json::{json, Value};
 const SESSION: &str = "trial";
 
@@ -36,20 +38,10 @@ pub(super) struct Driver {
     pub(super) required_replays: Vec<i64>,
 }
 
-#[derive(Serialize)]
-pub(super) struct Report {
-    pub(super) eligible: bool,
-    cases: Vec<CaseResult>,
-    required_replays: Vec<i64>,
-}
-
-#[derive(Serialize)]
-struct CaseResult {
-    name: String,
-    comparison: evaluation::MatchedTrial,
-    suggestion: Option<i64>,
-    baseline_tokens: u64,
-    candidate_tokens: u64,
+struct Execution {
+    observation: ResultSummary,
+    tokens: u64,
+    evidence: RunEvidence,
 }
 
 impl Driver {
@@ -59,40 +51,30 @@ impl Driver {
         baseline: &Bundle,
         candidate: &Bundle,
         stop: &AtomicBool,
-    ) -> Result<Report, Failure> {
+    ) -> Result<ComparisonReport, Failure> {
         let mut cases = Vec::new();
         for case in &suite.cases {
-            let mut baseline_tokens = 0;
-            let mut candidate_tokens = 0;
-            let comparisons = evaluation::compare(
-                std::slice::from_ref(case),
-                |case| {
-                    let (result, tokens) = self.run(case, baseline, suite.limits(), stop)?;
-                    baseline_tokens = tokens;
-                    Ok::<_, Failure>(result)
-                },
-                |case| {
-                    let (result, tokens) = self.run(case, candidate, suite.limits(), stop)?;
-                    candidate_tokens = tokens;
-                    Ok::<_, Failure>(result)
-                },
-            )?;
-            let comparison = comparisons
-                .into_iter()
-                .next()
-                .ok_or("missing trial result")?;
-            cases.push(CaseResult {
+            let baseline = self.run(case, baseline, suite.limits(), stop)?;
+            let candidate = self.run(case, candidate, suite.limits(), stop)?;
+            cases.push(CaseComparison {
                 name: case.name.clone(),
-                suggestion: case.replay.as_ref().map(|replay| replay.suggestion),
-                comparison,
-                baseline_tokens,
-                candidate_tokens,
+                suggestion: case.replay.as_ref().and_then(|replay| replay.suggestion),
+                comparison: evaluation::MatchedTrial {
+                    baseline: baseline.observation,
+                    candidate: candidate.observation,
+                },
+                baseline_tokens: baseline.tokens,
+                candidate_tokens: candidate.tokens,
+                baseline_evidence: baseline.evidence,
+                candidate_evidence: candidate.evidence,
             });
         }
-        Ok(Report {
-            eligible: qualifies(&cases, &self.required_replays),
+        Ok(ComparisonReport {
+            eligible: evaluation::qualifies(&cases, &self.required_replays),
             cases,
             required_replays: self.required_replays.clone(),
+            identity: None,
+            diff: String::new(),
         })
     }
 
@@ -102,7 +84,7 @@ impl Driver {
         bundle: &Bundle,
         limits: Limits,
         stop: &AtomicBool,
-    ) -> Result<(ResultSummary, u64), Failure> {
+    ) -> Result<Execution, Failure> {
         if stop.load(Ordering::Relaxed) {
             return Err("trial cancelled".into());
         }
@@ -121,22 +103,6 @@ impl Driver {
     }
 }
 
-fn qualifies(cases: &[CaseResult], required_replays: &[i64]) -> bool {
-    let improved = |case: &CaseResult| {
-        case.comparison.baseline.verdict == Verdict::Fail
-            && case.comparison.candidate.verdict == Verdict::Pass
-    };
-    cases.iter().all(|case| {
-        case.comparison.baseline.verdict != Verdict::NeedsReview
-            && case.comparison.candidate.verdict == Verdict::Pass
-    }) && cases.iter().any(improved)
-        && required_replays.iter().all(|id| {
-            cases
-                .iter()
-                .any(|case| case.suggestion == Some(*id) && improved(case))
-        })
-}
-
 fn run_case(
     case: &Case,
     bundle: &Bundle,
@@ -144,7 +110,7 @@ fn run_case(
     provider: Box<dyn Provider + Send>,
     verification: (&std::path::Path, &str),
     stop: &AtomicBool,
-) -> Result<(ResultSummary, u64), Failure> {
+) -> Result<Execution, Failure> {
     let started = Instant::now();
     let time_limit = Duration::from_millis(u64::from(limits.duration_ms));
     let directory = tempfile::tempdir()?;
@@ -181,6 +147,8 @@ fn run_case(
         provider,
         calls: 0,
         tokens: 0,
+        completion_reply: case.completion_reply.as_deref(),
+        claimed: false,
     };
     let stopping = || stop.load(Ordering::Relaxed);
     let outcome = Worker::new(limits)?.run_next_routed(
@@ -214,20 +182,77 @@ fn run_case(
         stop,
         time_limit.saturating_sub(started.elapsed()),
     )?;
-    let tool_actions = store
-        .events(SESSION, 0)?
-        .iter()
-        .filter(|event| event.kind == harness_store::EventKind::ToolIntent)
-        .count();
-    Ok((
-        ResultSummary {
+    let (tool_actions, records) = retain_evidence(&store, verdict)?;
+    let completion = match (metered.completion_reply, metered.claimed) {
+        (None, _) => CompletionClaim::Unobserved,
+        (Some(_), true) => CompletionClaim::Claimed,
+        (Some(_), false) => CompletionClaim::None,
+    };
+    Ok(Execution {
+        observation: ResultSummary {
             verdict,
-            completion_claimed: false,
+            completion_claimed: metered.claimed,
             model_calls: metered.calls,
             tool_actions,
         },
-        metered.tokens,
-    ))
+        tokens: metered.tokens,
+        evidence: RunEvidence {
+            completion,
+            records,
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).ok(),
+        },
+    })
+}
+
+fn retain_evidence(store: &Store, verdict: Verdict) -> Result<(usize, Vec<Evidence>), Failure> {
+    let events = store.events(SESSION, 0)?;
+    let tool_actions = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ToolIntent)
+        .count();
+    let mut records = Vec::new();
+    for event in events {
+        let (kind, detail) = match event.kind {
+            EventKind::ModelOutput => ("model_response", "Recorded model response".into()),
+            EventKind::ToolRejected => ("tool_rejected", "Tool proposal rejected".into()),
+            EventKind::ToolResult => ("tool_result", retain_tool_result(store, &event)?),
+            _ => continue,
+        };
+        records.push(Evidence {
+            reference: format!("event/{}", event.sequence),
+            kind: kind.into(),
+            detail,
+            digest: Some(event.payload_digest),
+        });
+    }
+    records.push(Evidence {
+        reference: "grader".into(),
+        kind: "verdict".into(),
+        detail: format!("{verdict:?}"),
+        digest: None,
+    });
+    Ok((tool_actions, records))
+}
+
+fn retain_tool_result(store: &Store, event: &harness_store::Event) -> Result<String, Failure> {
+    let action = event
+        .action_id
+        .as_deref()
+        .map(|id| store.turn_action(id))
+        .transpose()?
+        .flatten();
+    let Some(action) = action else {
+        return Ok("Recorded tool result".into());
+    };
+    if action.tool == super::replay::PIN.name {
+        let payload = store.payload(&event.payload_digest)?;
+        if let Ok(value) = serde_json::from_slice::<Value>(&payload) {
+            if let Some(exit) = value["exit_code"].as_i64() {
+                return Ok(format!("{} exited with code {exit}", action.tool));
+            }
+        }
+    }
+    Ok(format!("{} · {:?}", action.tool, action.state))
 }
 
 fn admit_fixture(store: &mut Store, case: &Case) -> Result<(), Failure> {
@@ -301,13 +326,15 @@ fn grade(
     Ok(verdict)
 }
 
-struct Metered {
+struct Metered<'a> {
     provider: Box<dyn Provider + Send>,
     calls: usize,
     tokens: u64,
+    completion_reply: Option<&'a str>,
+    claimed: bool,
 }
 
-impl Provider for Metered {
+impl Provider for Metered<'_> {
     fn selection(&self) -> model::Selection {
         self.provider.selection()
     }
@@ -332,6 +359,9 @@ impl Provider for Metered {
         self.calls += 1;
         let result = self.provider.complete(request, timeout)?;
         self.tokens += u64::from(result.usage.input_tokens) + u64::from(result.usage.output_tokens);
+        if let model::Content::Reply { text } = &result.content {
+            self.claimed |= self.completion_reply == Some(text.trim());
+        }
         Ok(result)
     }
 }
@@ -470,11 +500,13 @@ mod tests {
                 model_calls: 1,
                 tool_actions: 0,
             };
-            CaseResult {
+            CaseComparison {
                 name: "fixture".into(),
                 suggestion,
                 baseline_tokens: 1,
                 candidate_tokens: 1,
+                baseline_evidence: RunEvidence::default(),
+                candidate_evidence: RunEvidence::default(),
                 comparison: evaluation::MatchedTrial {
                     baseline: observation(baseline),
                     candidate: observation(candidate),
@@ -485,10 +517,10 @@ mod tests {
             trial(Verdict::Pass, Verdict::Pass, Some(7)),
             trial(Verdict::Fail, Verdict::Pass, None),
         ];
-        assert!(qualifies(&cases, &[]));
-        assert!(!qualifies(&cases, &[7]));
+        assert!(evaluation::qualifies(&cases, &[]));
+        assert!(!evaluation::qualifies(&cases, &[7]));
         cases[0].comparison.baseline.verdict = Verdict::Fail;
-        assert!(qualifies(&cases, &[7]));
+        assert!(evaluation::qualifies(&cases, &[7]));
     }
 
     #[test]
@@ -520,12 +552,12 @@ mod tests {
                 &stop,
             )
         };
-        let (baseline, _) = run(&case)?;
+        let baseline = run(&case)?.observation;
         case.replay
             .as_mut()
             .ok_or("missing fixture replay")?
             .finding = Some("Earlier run found the fix: run prepare".into());
-        let (candidate, _) = run(&case)?;
+        let candidate = run(&case)?.observation;
         assert_eq!(baseline.verdict, Verdict::Fail);
         assert_eq!(candidate.verdict, Verdict::Pass);
         assert_eq!((baseline.tool_actions, candidate.tool_actions), (4, 3));
