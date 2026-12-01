@@ -298,6 +298,9 @@ function renderBooking(panel, meeting, calendar, actions) {
 
 export function renderMeeting(panel, meeting, calendar, actions) {
   panel.classList.add('calendar-card');
+  if (!meeting.personal_only && !meeting.attendee && calendar.requested.length === 1) {
+    panel.append(element('p', shortDate(calendar.requested[0]), 'meta'));
+  }
   renderAttendees(panel, meeting, calendar, actions);
   if (calendar.loading || calendar.error) {
     const status = element('p', calendar.loading ? 'Checking availability…' : 'Availability could not be loaded.', 'meta calendar-status');

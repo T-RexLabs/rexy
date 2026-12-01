@@ -1758,6 +1758,60 @@ fn alerts_recheck_sources_and_route_recovered_sustained_and_unknown_signals() ->
 }
 
 #[test]
+fn presentation_prep_previews_the_person_and_date_without_booking() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let text = "let's prep a presentation with Jen next week on thursday";
+    let preview = server.send(
+        "POST",
+        "/draft",
+        &json!({
+            "id": "presentation-prep", "revision": 1, "text": text,
+            "calendar": {"today": "2026-12-01", "time_zone": "Europe/Stockholm"},
+        }),
+        200,
+    )?;
+    assert_eq!(preview["capability"], "calendar.availability");
+    assert_eq!(preview["card"]["week"]["requested_day"], "2026-12-10");
+    assert_eq!(preview["card"]["name"], "jen");
+    assert!(preview["card"]["attendee"].is_null());
+    assert_eq!(preview["card"]["people"], json!([]));
+    assert_eq!(server.get("/activity")?, json!([]));
+
+    let known = server.draft(
+        "presentation-prep-jan",
+        1,
+        "Let's prep for a presentation with Jan next week on thursday.",
+        Some("jan-design"),
+    )?;
+    assert_eq!(known["card"]["attendee"]["name"], "Jan Berg");
+    let deadline = server.draft(
+        "presentation-deadline",
+        1,
+        "Let's prep a presentation with Jen by Thursday.",
+        None,
+    )?;
+    assert!(deadline["card"].is_null());
+
+    let submitted = server.send(
+        "POST",
+        "/chat",
+        &json!({"id":"presentation-prep","text":text}),
+        202,
+    )?;
+    assert_eq!(submitted["capability"], "chat.respond");
+
+    let lookup = server.draft(
+        "presentation-lookup",
+        1,
+        "Find a presentation to prepare for Thursday",
+        None,
+    )?;
+    assert_eq!(lookup["card"]["type"], "presentations");
+    Ok(())
+}
+
+#[test]
 fn presentation_sender_and_preference_use_preview_feedback() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;

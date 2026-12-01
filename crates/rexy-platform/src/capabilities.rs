@@ -63,6 +63,8 @@ pub struct DraftCapability {
     prepare: fn(&Draft, &str, &DraftContext<'_>, Option<&Decider>) -> Result<Card>,
 }
 
+const DOCUMENT_LOOKUP: &str = "documents.find";
+
 pub const DRAFTS: &[DraftCapability] = &[
     DraftCapability {
         id: crate::brief::PREPARE,
@@ -108,8 +110,9 @@ pub const DRAFTS: &[DraftCapability] = &[
         prepare: telemetry,
     },
     DraftCapability {
-        id: "documents.find",
-        description: "Find connected documents, presentations, and spreadsheets.",
+        id: DOCUMENT_LOOKUP,
+        description:
+            "Retrieve existing documents, presentations, or spreadsheets the user wants to find.",
         matches: |text| {
             [
                 "document",
@@ -197,8 +200,7 @@ pub fn route_message(
 ) -> Result<DraftRoute> {
     let text = draft.text.to_lowercase();
     let prediction = decider.map(|provider| {
-        let mut choices: Vec<_> = DRAFTS
-            .iter()
+        let mut choices: Vec<_> = available_cards(&text)
             .map(|entry| (entry.id, entry.description))
             .collect();
         choices.push(("other", "Continue in conversation without a card."));
@@ -235,7 +237,7 @@ fn offline_card(text: &str) -> Option<&'static DraftCapability> {
     if has(&["not", "never", "don"]) || crate::work::requested_output(text).is_some() {
         return None;
     }
-    DRAFTS.iter().find(|entry| {
+    available_cards(text).find(|entry| {
         (entry.matches)(text)
             && match entry.id {
                 crate::brief::PREPARE => true,
@@ -244,10 +246,33 @@ fn offline_card(text: &str) -> Option<&'static DraftCapability> {
                     has(&["investigate", "diagnose"])
                         || (has(&["production", "staging"]) && has(&["causing"]))
                 }
-                "documents.find" | READ_FAILED_CHECKS => has(&["find", "search", "show", "list"]),
+                DOCUMENT_LOOKUP | READ_FAILED_CHECKS => has(&["find", "search", "show", "list"]),
                 _ => false,
             }
     })
+}
+
+fn asks_to_prepare(text: &str) -> bool {
+    ["prep", "prepare", "preparing"]
+        .iter()
+        .any(|verb| word(text, verb))
+}
+
+fn asks_to_look_up(text: &str) -> bool {
+    ["find", "search", "show", "list", "locate", "retrieve"]
+        .iter()
+        .any(|verb| word(text, verb))
+        || ["looking for", "look up", "pull up"]
+            .iter()
+            .any(|phrase| text.contains(phrase))
+}
+
+fn available_cards(text: &str) -> impl Iterator<Item = &'static DraftCapability> {
+    let preparing = asks_to_prepare(text);
+    let looking_up = asks_to_look_up(text);
+    DRAFTS
+        .iter()
+        .filter(move |entry| entry.id != DOCUMENT_LOOKUP || !preparing || looking_up)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -277,9 +302,18 @@ fn choose_draft(
     Option<&'static DraftCapability>,
     Option<Prediction>,
 ) {
-    let mut eligible: Vec<_> = DRAFTS
-        .iter()
-        .filter(|entry| (entry.matches)(text))
+    // A draft can offer a prep session while leaving ambiguous submissions to conversation.
+    let prep_session = word(text, "presentation")
+        && asks_to_prepare(text)
+        && !asks_to_look_up(text)
+        && !["not", "never"].iter().any(|term| word(text, term))
+        && !text.contains("don't")
+        && !text.contains("don’t")
+        && calendar::has_attendee_on_weekday(text);
+    let mut eligible: Vec<_> = available_cards(text)
+        .filter(|entry| {
+            (entry.matches)(text) || (prep_session && entry.id == "calendar.availability")
+        })
         .collect();
     eligible.sort_by_key(|entry| !preferences.iter().any(|id| id == entry.id));
     let explicit = DRAFTS
@@ -291,8 +325,7 @@ fn choose_draft(
         None
     } else {
         refinement.map(|provider| {
-            let mut choices: Vec<_> = DRAFTS
-                .iter()
+            let mut choices: Vec<_> = available_cards(text)
                 .map(|entry| (entry.id, entry.description))
                 .collect();
             choices.push(("other", "The draft has no clear connected capability yet."));
@@ -340,7 +373,7 @@ fn choose_draft(
         eligible
             .iter()
             .copied()
-            .find(|entry| entry.id == "documents.find")
+            .find(|entry| entry.id == DOCUMENT_LOOKUP)
     })
     .flatten();
     let chosen = explicit

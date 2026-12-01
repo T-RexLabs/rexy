@@ -290,6 +290,14 @@ fn days(
         .collect()
 }
 
+pub(crate) fn has_attendee_on_weekday(text: &str) -> bool {
+    let words: Vec<_> = tokens(text).collect();
+    words
+        .windows(2)
+        .any(|pair| pair[0] == "on" && weekday(pair[1]).is_some())
+        && attendee_search(text).is_some()
+}
+
 fn attendee_search(text: &str) -> Option<(String, Option<String>)> {
     let lower = text.to_lowercase();
     let mut words = tokens(&lower);
