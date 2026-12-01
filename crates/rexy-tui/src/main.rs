@@ -451,7 +451,7 @@ fn draw_frame(
         viewport = view::draw(frame, app);
         selection.draw(frame, viewport.transcript.as_slice());
     })?;
-    app.viewport = viewport;
+    app.update_viewport(viewport);
     Ok(())
 }
 

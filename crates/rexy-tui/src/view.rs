@@ -25,6 +25,8 @@ use unicode_width::UnicodeWidthStr;
 mod dialog;
 mod session_popup;
 
+pub(crate) use session_popup::queue_editor_width;
+
 const ACCENT: Color = Color::LightCyan;
 const MUTED: Color = Color::Gray;
 const MENU_BG: Color = Color::Rgb(24, 30, 38);
@@ -48,6 +50,7 @@ const WORK_FRAMES: [char; 8] = ['⠋', '⠙', '⠸', '⠴', '⠦', '⠇', '⠏',
 pub(crate) struct Viewport {
     pub(crate) height: Option<u16>,
     pub(crate) transcript: Option<Rect>,
+    pub(crate) rendered_scroll: Option<usize>,
     activity: Vec<(Rect, i64)>,
     edits: Vec<(Rect, i64)>,
 }
@@ -1011,6 +1014,7 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
         tail
     };
     if blocks.is_empty() {
+        viewport.rendered_scroll = app.jump.is_none().then_some(0);
         empty_transcript(frame, app, area);
         return viewport;
     }
@@ -1029,7 +1033,10 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
             .sum::<usize>();
         start.saturating_add_signed(jump.offset).min(bottom)
     } else {
-        bottom.saturating_sub(app.scroll)
+        // The layout can reach the oldest block before it uses the requested offset.
+        let scroll = app.scroll.min(bottom);
+        viewport.rendered_scroll = Some(scroll);
+        bottom - scroll
     };
     let mut remaining = area;
     for (sequence, block) in blocks {

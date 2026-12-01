@@ -23,6 +23,19 @@ const BACK: (&str, &str) = ("Esc", "Back");
 const MOVE: (&str, &str) = ("↑↓", "Move");
 const HISTORY_ACTIONS: [(&str, &str); 4] = [("Enter", "Jump"), BACK, ("Ctrl+B", "Fork"), MOVE];
 
+fn sheet_inset(width: u16) -> u16 {
+    if width >= 30 {
+        2
+    } else {
+        1
+    }
+}
+
+pub(crate) fn queue_editor_width(columns: u16) -> u16 {
+    let panel = dialog::horizontal(Rect::new(0, 0, columns, 1));
+    panel.width.saturating_sub(sheet_inset(panel.width) * 2 + 2)
+}
+
 pub(super) fn draw(frame: &mut Frame, app: &App, scene: Rect) -> bool {
     if let Some(search) = &app.search {
         history(frame, app, search, scene);
@@ -50,7 +63,7 @@ fn sheet(
     reserve_actions: &[(&str, &str)],
 ) -> Rect {
     let mut area = dialog::horizontal(scene);
-    let inset = if area.width >= 30 { 2 } else { 1 };
+    let inset = sheet_inset(area.width);
     let width = area.width.saturating_sub(inset * 2);
     let footer_limit = if scene.height >= 10 { 2 } else { 1 };
     let hints = action_rows(actions, usize::from(width), footer_limit);

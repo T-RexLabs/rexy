@@ -49,6 +49,7 @@ pub(crate) struct App {
     pub(crate) mode: ConnectionMode,
     pub(crate) composer: Composer,
     composer_width: u16,
+    queue_editor_width: u16,
     pub(crate) draft_store: Option<drafts::Store>,
     saved_composer: Option<drafts::Saved>,
     pub(crate) phase: Phase,
@@ -247,6 +248,7 @@ impl App {
             mode: ConnectionMode::Stdio,
             composer: Composer::default(),
             composer_width: 76,
+            queue_editor_width: crate::view::queue_editor_width(80),
             draft_store: None,
             saved_composer: None,
             phase: Phase::Connecting,
@@ -1446,6 +1448,7 @@ impl App {
     fn handle_input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
         match input {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
+            Input::Paste(_) if self.access_review.is_some() => Ok(false),
             Input::Paste(text) if self.search.is_some() => {
                 if let Some(search) = &mut self.search {
                     search.insert(&text);
@@ -1878,7 +1881,7 @@ impl App {
         let (Some(queue), Some(session)) = (&mut self.queue, &self.session) else {
             return Ok(());
         };
-        let call = match queue.key(key) {
+        let call = match queue.key(key, self.queue_editor_width) {
             QueueAction::None => return Ok(()),
             QueueAction::Close => {
                 self.queue = None;
@@ -2766,6 +2769,7 @@ impl App {
 
     pub(crate) fn update_ui(&mut self, columns: u16, rows: u16) {
         self.composer_width = crate::view::composer_width(columns, self.ui.max_width);
+        self.queue_editor_width = crate::view::queue_editor_width(columns);
         self.ui.update(State {
             workspace: self.info.as_ref().map(|info| info.workspace.clone()),
             session: self.session.clone(),
@@ -2778,6 +2782,13 @@ impl App {
             columns,
             rows,
         });
+    }
+
+    pub(crate) fn update_viewport(&mut self, viewport: Viewport) {
+        if let Some(scroll) = viewport.rendered_scroll {
+            self.scroll = scroll;
+        }
+        self.viewport = viewport;
     }
 
     fn new_session(&mut self, connection: &Connection) -> io::Result<()> {
@@ -3547,6 +3558,104 @@ mod tests {
         assert_eq!(app.scroll, 0);
         app.navigate_turn(false);
         assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(14));
+    }
+
+    #[test]
+    fn page_down_moves_immediately_after_repeated_page_up_at_the_start() -> io::Result<()> {
+        use ratatui::{backend::TestBackend, buffer::Cell, Terminal};
+
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("daily".into());
+        for sequence in 1..=16 {
+            app.transcript.push(Line::message(
+                sequence,
+                sequence,
+                LineKind::Assistant,
+                format!("Saved reply {sequence:02}"),
+                MessageMetadata::default(),
+            ));
+        }
+        app.cursor = 16;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        let draw = |app: &mut App, terminal: &mut Terminal<TestBackend>| -> io::Result<String> {
+            let mut viewport = Viewport::default();
+            let frame = terminal.draw(|frame| viewport = crate::view::draw(frame, app))?;
+            app.update_viewport(viewport);
+            Ok(frame.buffer.content().iter().map(Cell::symbol).collect())
+        };
+        draw(&mut app, &mut terminal)?;
+        let page_up = Input::Key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        app.input(page_up, &connection)?;
+        for _ in 0..20 {
+            app.input(
+                Input::Key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE)),
+                &connection,
+            )?;
+            draw(&mut app, &mut terminal)?;
+        }
+        assert!(draw(&mut app, &mut terminal)?.contains("Saved reply 01"));
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert!(!draw(&mut app, &mut terminal)?.contains("Saved reply 01"));
+        Ok(())
+    }
+
+    #[test]
+    fn queue_arrows_move_between_wrapped_rows_at_normal_and_narrow_widths() -> io::Result<()> {
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("daily".into());
+        app.phase = Phase::Ready;
+        let text = "0123456789".repeat(17) + "END";
+        for columns in [42, 80] {
+            app.update_ui(columns, 24);
+            app.queue = Some(Queue {
+                editor: Some(Composer::at_end(text.clone())),
+                ..Queue::default()
+            });
+            let cursor = |app: &App| {
+                app.queue
+                    .as_ref()
+                    .and_then(|queue| queue.editor.as_ref())
+                    .map(|editor| editor.cursor)
+            };
+            app.input(
+                Input::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+                &connection,
+            )?;
+            assert_eq!(
+                cursor(&app),
+                Some(text.len() - usize::from(app.queue_editor_width))
+            );
+            app.input(
+                Input::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+                &connection,
+            )?;
+            assert_eq!(cursor(&app), Some(text.len()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn paste_does_not_change_the_draft_behind_access_review() -> io::Result<()> {
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.composer = Composer::at_end("Saved draft".into());
+        app.access_review = Some(("access-review".into(), 0));
+        app.input(Input::Paste("unrelated clipboard".into()), &connection)?;
+        assert_eq!(app.composer.text, "Saved draft");
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        app.input(Input::Paste(" plus more".into()), &connection)?;
+        assert_eq!(app.composer.text, "Saved draft plus more");
+        Ok(())
     }
 
     #[test]

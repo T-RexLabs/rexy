@@ -51,12 +51,12 @@ impl Queue {
         }
     }
 
-    pub(crate) fn key(&mut self, key: KeyEvent) -> Action {
+    pub(crate) fn key(&mut self, key: KeyEvent, editor_width: u16) -> Action {
         if self.waiting {
             return Action::None;
         }
         if self.editor.is_some() {
-            return self.edit_key(key);
+            return self.edit_key(key, editor_width);
         }
         match key.code {
             KeyCode::Esc => return Action::Close,
@@ -81,7 +81,7 @@ impl Queue {
         Action::None
     }
 
-    fn edit_key(&mut self, key: KeyEvent) -> Action {
+    fn edit_key(&mut self, key: KeyEvent, width: u16) -> Action {
         let Some(editor) = &mut self.editor else {
             return Action::None;
         };
@@ -118,8 +118,8 @@ impl Queue {
             KeyCode::Enter => self.failure = Some("Enter prompt text or press Esc".into()),
             KeyCode::Left => editor.left(),
             KeyCode::Right => editor.right(),
-            KeyCode::Up => editor.move_line(false),
-            KeyCode::Down => editor.move_line(true),
+            KeyCode::Up => editor.move_wrapped(width, false),
+            KeyCode::Down => editor.move_wrapped(width, true),
             KeyCode::Home => editor.home(),
             KeyCode::End => editor.end(),
             KeyCode::Backspace => editor.backspace(),

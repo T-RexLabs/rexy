@@ -112,7 +112,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 |---|---|
 | Enter | Send the message. |
 | Alt+Enter | Insert a line break. |
-| Up or Down | Move between lines in a multiline prompt. |
+| Up or Down | Move between visible rows in the composer or queued-prompt editor. |
 | Ctrl+W | Delete the previous word in the active text field. |
 | Ctrl+_ | Undo the last edit in the composer or queued-prompt editor. |
 | Ctrl+Z | Suspend Rexy on Unix. Run `fg` in the shell to resume. |
