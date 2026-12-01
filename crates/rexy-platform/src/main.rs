@@ -9,6 +9,7 @@ mod connections;
 mod data;
 mod decision;
 mod discussions;
+mod evaluation;
 mod feedback;
 mod http;
 mod improvements;
@@ -58,6 +59,11 @@ enum Command {
         #[command(flatten)]
         providers: providers::Options,
     },
+    /// Run the seeded platform checks in fresh state and save a report.
+    Evaluate {
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+    },
     /// Clear known local platform databases and credentials.
     Reset,
     /// Sign a webhook body from standard input with the selected workspace key.
@@ -72,7 +78,17 @@ async fn main() -> Result<()> {
             port,
             seed,
             providers,
-        } => serve(&cli.state, port, seed, providers.configure()?).await,
+        } => serve(&cli.state, port, seed, providers.configure()?, None).await,
+        Command::Evaluate { seed } => {
+            let report =
+                tokio::task::spawn_blocking(move || evaluation::evaluate(&cli.state, seed))
+                    .await??;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report["status"] != "passed" {
+                return Err("The seeded platform evaluation did not pass".into());
+            }
+            Ok(())
+        }
         Command::Reset => {
             let _lock = lock(&cli.state)?;
             reset(&cli.state)
@@ -164,6 +180,7 @@ async fn serve(
     port: u16,
     seed: u64,
     models: providers::Configured,
+    isolated: Option<evaluation::IsolatedServer>,
 ) -> Result<()> {
     let _lock = lock(directory)?;
     let shared_directory = directory.join("workspaces").join(auth::SHARED_WORKSPACE);
@@ -238,12 +255,11 @@ async fn serve(
         })
     });
     drop(failure);
-    println!("Connected HTTP fixtures use seed {seed}.");
-    println!("Rexy Platform is listening at http://{address}");
+    let (evaluation, requested_stop) = evaluation::control(directory, seed, address, isolated);
     let signal = Arc::clone(&stop);
     let shutdown = async move {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => (),
+            () = evaluation::wait_for_shutdown(requested_stop) => (),
             _ = failures.recv() => (),
         }
         signal.store(true, Ordering::Relaxed);
@@ -252,6 +268,9 @@ async fn serve(
         .with_graceful_shutdown(shutdown)
         .await;
     stop.store(true, Ordering::Relaxed);
+    if let Some(task) = evaluation {
+        task.abort();
+    }
     let workers =
         tokio::task::spawn_blocking(move || drivers.map(std::thread::JoinHandle::join)).await?;
     task.abort();

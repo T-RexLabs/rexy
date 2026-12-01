@@ -97,6 +97,19 @@ The builder shows the endpoint after publication. Send a JSON body with a stable
 
 The notification driver uses the seeded local source. It checks workspace membership and the pinned source and destination grants before it records the action ID. It releases the database transactions before delivery and reads the outcome back from the destination. A restart can confirm the saved action without sending it again. If access changes during the interruption, Rexy can still confirm an earlier delivery by its action ID.
 
+## Evaluation
+
+The platform runs the seeded calendar suite at startup and once per day. Each case starts a separate platform instance with generated connections, a fresh database, and no model credentials. Booking, duplicate submission, and provider readback go through the ordinary platform API. The suite checks that a mismatched readback requires review.
+
+Use the authenticated `GET /evaluation` endpoint to read the ten most recent reports. Each case records HTTP requests, provider writes, timing, a card and attendee grade, and Bend evidence. Runs do not use or change the served workspace's data.
+
+To repeat a suite by seed on macOS or Linux, run the following command from the repository root. The command stores the report under `evaluation.sqlite` in the supplied state directory and exits unsuccessfully if the suite does not pass.
+
+```sh
+mise exec -- cargo run --locked -p rexy-platform -- \
+  --state /tmp/rexy-evaluation evaluate --seed 101
+```
+
 ## Checks
 
 ```sh

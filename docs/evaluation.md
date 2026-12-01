@@ -9,3 +9,15 @@ An embedding host can use `harness_runtime::evaluation::compare` to run the same
 Record attempts, verified completion, false completion, recovery, uncertainty, time, model and tool calls, and metered usage. Distinguish the result from any model-authored claim. Assess answer quality separately when saved external state cannot establish it.
 
 A no-change control should match the baseline. A deliberately weakened candidate should change an outcome or measured property. Keep a replay of an observed regression so a later fix can be checked against the same starting point. [Acceptance criteria](acceptance.md)
+
+## Built-in evaluation paths
+
+| Check | TUI training | Platform seeded suite |
+|---|---|---|
+| Performance | Compare model and tool calls, reported tokens, and elapsed time for each case. | Record HTTP requests, provider writes, and elapsed time for each case. |
+| Precision | Check that the completion response agrees with the observed file result. | Check the selected card type and attendee. |
+| Correctness | Apply the approved Bend checker to the expected and observed file contents in fresh fixtures. | Apply the bundled Bend checker to results from the booking API, provider state, duplicate request, and receipt. |
+
+The TUI compares both profiles on a development case and a held-out case. Rexy makes the candidate available for export and use in a new session when it passes both checks in both cases. The existing promotion rule still applies to workspace-wide guidance. [TUI training commands](rexy.md#train-a-portable-profile)
+
+The platform runs a generated workplace at startup and once per day while it is running. It uses its normal APIs and worker in an isolated instance with synthetic connections. The suite measures deterministic calendar routing and booking. Its timing history is informational and its reports contain no live-model quality score. [Platform evaluation commands](../crates/rexy-platform/README.md#evaluation)

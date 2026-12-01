@@ -1426,6 +1426,7 @@ name = "rexy-platform"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cc",
  "chrono",
  "clap",
  "fake",

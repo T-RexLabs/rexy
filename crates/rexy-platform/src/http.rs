@@ -196,6 +196,7 @@ pub fn router(app: Shared) -> Router {
             "/improvements",
             get(improvement_review).post(improvement_action),
         )
+        .route("/evaluation", get(evaluation_history))
         .route("/activity/{key}", get(receipt))
         .route("/activity/{key}/{action}", post(action))
         .route("/updates", get(updates))
@@ -1337,6 +1338,11 @@ async fn improvement_review(State(app): State<Shared>) -> Api<Json<improvements:
         return Err(DENIED);
     }
     Ok(Json(improvements::review(&app.db()?, app.seed)?))
+}
+
+async fn evaluation_history(State(app): State<Shared>) -> Api<Json<Value>> {
+    let directory = app.membership_db.parent().ok_or(INVALID)?;
+    Ok(Json(crate::evaluation::history(directory)?))
 }
 
 async fn improvement_action(

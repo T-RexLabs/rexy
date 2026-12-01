@@ -130,6 +130,8 @@ The interactive host can admit a goal from the latest owned user message under t
 
 The admission transaction saves the qualified rules and a separate model brief. Repair reuses the brief and the original contract pin. The recorded verdict and the idempotent repair schedule use existing SQLite records. Recovery under a new lease can schedule a missing repair from a saved failure. Session pages add an optional task event projection. Existing file checks keep their contract and storage.
 
-## Training sessions
+## Training sessions and seeded platform evaluation
 
 The server owns training jobs and stores paired observations. The model generates prompts and proposed guidance. The host chooses the checker and gives each trial its own starting files. A portable profile names the case and contract identities. Import runs the same cases again before the profile can be used. The pinned revision belongs to the new session.
+
+The platform owns its evaluation schedule. Each case uses disposable connection and workspace state. The host records the resulting API response and provider state before it invokes the checker. Reports use their own database and remain available after the fixture server stops.

@@ -2075,6 +2075,48 @@ fn a_write_acknowledgement_without_matching_target_state_requires_review() -> Re
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn scheduled_evaluation_runs_real_requests_against_isolated_seeded_sources() -> Result {
+    let fixture = Fixture::new()?;
+    let server = Server::start_seeded(&fixture.directory, "101")?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let report = loop {
+        let history = server.get("/evaluation")?;
+        if history["runs"][0]["report"].is_object() {
+            break history["runs"][0]["report"].clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Missing scheduled evaluation: {history}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(report["status"], "passed", "{report}");
+    assert_eq!(report["seed"], 101);
+    let cases = report["cases"].as_array().ok_or("Missing calendar cases")?;
+    assert_eq!(cases.len(), 2);
+    for (index, case) in cases.iter().enumerate() {
+        assert_eq!(case["outcome"]["verdict"], "pass", "{case}");
+        assert_eq!(case["outcome"]["tool_actions"], 1);
+        assert_eq!(case["evidence"]["precision"]["passed"], 2);
+        assert!(case["evidence"]["verification_ms"].is_u64());
+        let proof: Value = serde_json::from_str(
+            case["evidence"]["records"][0]["detail"]
+                .as_str()
+                .ok_or("Missing observation")?,
+        )?;
+        assert_eq!(proof["readback_fault"], index == 1);
+        assert_eq!(proof["results"][4], json!(["readback_verdict", true]));
+    }
+    assert!(report["checker_digest"].is_string());
+    assert_eq!(server.get("/activity")?, json!([]));
+    let sources = Connection::open(fixture.directory.join("connected-sources.sqlite"))?;
+    let writes: i64 = sources.query_row("SELECT COUNT(*) FROM effects", [], |row| row.get(0))?;
+    assert_eq!(writes, 0);
+    Ok(())
+}
+
 #[test]
 fn shared_workspace_reviews_and_reverses_a_seeded_routing_change() -> Result {
     let fixture = Fixture::new()?;
