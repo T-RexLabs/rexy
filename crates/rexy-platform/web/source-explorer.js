@@ -40,7 +40,7 @@ export function sourceRecords(signals) {
 export function matchingSources(records, { query, service, connector, sort }) {
   const words = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const rows = records.filter(record => {
-    const haystack = [record.name, record.connector, record.service, record.reference, record.summary].join(' ').toLocaleLowerCase();
+    const haystack = [record.name, record.connector, record.service, record.reference, record.summary, record.sharedBy].join(' ').toLocaleLowerCase();
     return (!service || record.service === service) && (!connector || record.connector === connector)
       && words.every(word => haystack.includes(word));
   });
@@ -55,6 +55,7 @@ export function createSourceExplorer(dialog) {
   const [search, service, connector, sort, list, detail, count, prev, next] =
     ['search', 'service', 'connector', 'sort', 'results', 'detail', 'count', 'prev', 'next'].map(field);
   let records = [];
+  let documentMode = false;
   let selected;
   let page = 0;
   const openModal = modal(dialog, { dismissOnBackdrop: true });
@@ -66,11 +67,14 @@ export function createSourceExplorer(dialog) {
     }
     detail.replaceChildren();
     if (!record) {
-      detail.append(node('p', 'No sources match your filters.', 'meta'));
+      detail.append(node('p', documentMode ? 'No documents match your filters.' : 'No sources match your filters.', 'meta'));
       return;
     }
     const fields = node('dl', undefined, 'source-facts');
-    for (const [label, value] of [['Connector', record.connector], ['Service', title(record.service)]]) {
+    const metadata = documentMode ? [
+      ['Source', record.connector], ['Type', title(record.service)], ['Shared by', record.sharedBy], ['Activity', record.activity],
+    ] : [['Connector', record.connector], ['Service', title(record.service)]];
+    for (const [label, value] of metadata) {
       if (!value) continue;
       const field = node('div');
       field.append(node('dt', label), node('dd', value));
@@ -80,7 +84,7 @@ export function createSourceExplorer(dialog) {
     reference.append(node('h4', 'Reference'), node('code', record.reference, 'reference'));
     detail.append(node('h3', record.name), fields, node('p', record.summary, 'source-summary'), reference);
     if (record.href) {
-      const link = node('a', 'Open source ↗', 'source-link');
+      const link = node('a', documentMode ? 'Open original ↗' : 'Open source ↗', 'source-link');
       link.href = record.href;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
@@ -108,7 +112,7 @@ export function createSourceExplorer(dialog) {
       list.append(item);
     }
     select(visible.find(source => source.id === selected) || visible[0]);
-    count.textContent = rows.length ? `${from + 1}–${from + visible.length} of ${rows.length}` : '0 sources';
+    count.textContent = rows.length ? `${from + 1}–${from + visible.length} of ${rows.length}` : documentMode ? '0 documents' : '0 sources';
     prev.disabled = page === 0;
     next.disabled = page === limit;
     list.scrollTop = 0;
@@ -140,11 +144,25 @@ export function createSourceExplorer(dialog) {
     select.replaceChildren(new Option(all, ''), ...values.map(value => new Option(title(value), value)));
   }
 
-  return function open(sources, { filter = '', citation, restoreFocus } = {}) {
+  return function open(sources, { filter = '', citation, restoreFocus, documents = false } = {}) {
     records = sources;
+    documentMode = documents;
+    field('title').textContent = documents ? 'Documents' : 'Sources';
+    dialog.querySelector('.explorer-close').setAttribute('aria-label', documents ? 'Close documents' : 'Close sources');
+    list.setAttribute('aria-label', documents ? 'Matching documents' : 'Matching sources');
+    detail.setAttribute('aria-label', documents ? 'Document preview' : 'Selected source');
+    search.placeholder = documents ? 'Title, person, or content' : 'Name, service, or reference';
+    field('service-label').textContent = documents ? 'Type' : 'Service';
+    field('connector-label').textContent = documents ? 'Source' : 'Connector';
+    for (const [index, label] of (documents ? ['Document', 'Source', 'Type'] : ['Source', 'Connector', 'Service']).entries()) {
+      dialog.querySelectorAll('.source-columns span')[index].textContent = label;
+    }
+    sort.options[0].textContent = documents ? 'Most recent' : 'Capture order';
+    sort.options[2].textContent = documents ? 'Source A–Z' : 'Connector A–Z';
+    sort.options[3].textContent = documents ? 'Type A–Z' : 'Service A–Z';
     selected = citation;
-    options(service, 'service', 'All services');
-    options(connector, 'connector', 'All connectors');
+    options(service, 'service', documents ? 'All types' : 'All services');
+    options(connector, 'connector', documents ? 'All sources' : 'All connectors');
     service.value = filter;
     search.value = '';
     sort.value = 'captured';

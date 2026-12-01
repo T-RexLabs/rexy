@@ -11,6 +11,8 @@
 
 The journey is desktop-first. Size the Home illustration to the window. Keep the heading and composer in place while the user types and when a suggestion or receipt appears or clears below the input. Keep the composer and selected output reachable at narrower widths. On an investigation in progress, show the current step and keep earlier output available. When evidence is unavailable, state that plainly and show a next action only if one is available. Use the same names for an action and its outcome wherever the user returns to it.
 
+Document search shows three matches at most below the composer. Let users filter by type, who shared the file, and activity date. Open the full list and selected document preview in the explorer.
+
 ## Workspace management
 
 Home opens in Personal. The switcher at the top of the sidebar names the active context and is available when the sidebar is collapsed. Selecting a context resumes its last page in the current browser tab. Browse workspaces opens the directory, where each shared workspace link opens its overview. If the user drafts a workflow from Personal, let them choose which shared workspace receives the unsent draft.

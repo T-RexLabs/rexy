@@ -20,7 +20,7 @@ const send = document.querySelector('#send');
 
 const names = {
   'calendar.availability': 'Book a meeting',
-  'documents.find': 'Presentations',
+  'documents.find': 'Documents',
   'telemetry.investigate': 'Investigation',
   'ci.failed_checks': 'Failed checks',
 };
@@ -35,6 +35,7 @@ let calendar = newCalendar();
 let card;
 let lastType;
 let presentedText;
+let documentFilters = {};
 let jobs = [];
 let jobsReady = false;
 let currentJob;
@@ -256,6 +257,7 @@ function updatePrompt() {
     return;
   }
   draftCheck = undefined;
+  documentFilters = {};
   selection = undefined;
   calendar = newCalendar();
   dismissed = undefined;
@@ -333,14 +335,14 @@ function renderCard() {
     const type = card.card.type;
     const panel = element('article', undefined, type === lastType ? 'context-card' : 'context-card enter');
     lastType = type;
-    const marks = { meeting: 'calendar', presentations: 'slides', failed_checks: 'workflows' };
+    const marks = { meeting: 'calendar', documents: 'records', presentations: 'slides', failed_checks: 'workflows' };
     if (type !== 'investigation') {
-      const sender = type === 'presentations' && card.card.sender;
-      const heading = type === 'meeting' ? 'Meeting options' : names[card.capability];
+      const sender = card.card.sender;
+      const heading = type === 'meeting' ? 'Meeting options' : type === 'presentations' ? 'Presentations' : names[card.capability];
       panel.append(suggestionHeading(marks[type], heading, sender && 'Shared by ' + sender.name));
     }
     if (type === 'meeting') renderMeeting(panel, card.card);
-    if (type === 'presentations') renderPresentations(panel, card.card);
+    if (type === 'presentations' || type === 'documents') renderDocuments(panel, card.card);
     if (type === 'investigation') renderInvestigation(panel, card.card);
     if (type === 'failed_checks') renderChecksPreview(panel, card.card);
     const alternatives = card.candidates.filter(id => id !== card.capability);
@@ -598,18 +600,71 @@ function renderMeeting(panel, meeting) {
   panel.append(footer);
 }
 
-function renderPresentations(panel, result) {
-  if (!result.documents.length) panel.append(element('p', 'No matching presentations.', 'meta'));
-  const list = element('ul', undefined, 'list suggestion-documents');
-  for (const document of result.documents) {
-    const item = element('li');
-    const text = element('div');
-    const activity = document.last_opened ? 'Opened ' + document.last_opened : 'Updated ' + document.last_modified;
-    text.append(element('h3', document.title), element('p', document.source + ' · ' + activity, 'meta'));
-    item.append(icon('records'), text);
-    list.append(item);
+function safeSourceLink(reference) {
+  try {
+    const url = new URL(reference);
+    if (['https:', 'http:'].includes(url.protocol)) return url.href;
+  } catch { /* A local reference can still be inspected in Rexy. */ }
+}
+
+function documentRecord(doc, id) {
+  return {
+    id, name: doc.title, connector: doc.source, service: doc.kind, reference: doc.reference,
+    href: safeSourceLink(doc.reference), summary: doc.summary,
+    sharedBy: doc.shared_by.name, activity: doc.last_opened ? 'Opened ' + doc.last_opened : 'Updated ' + doc.last_modified,
+  };
+}
+
+function renderDocuments(panel, { documents, type }) {
+  if (!documents.length) {
+    panel.append(element('p', type === 'presentations' ? 'No matching presentations.' : 'No matching documents.', 'meta'));
+    return;
   }
-  panel.append(list);
+  const filters = element('div', undefined, 'document-filters');
+  const results = element('div');
+  function filter(name, title, choices) {
+    const label = element('label', title);
+    const select = element('select');
+    select.dataset.focus = 'document-filter-' + name;
+    select.append(...choices.map(([value, name]) => new Option(name, value)));
+    select.value = documentFilters[name] || '';
+    if (select.selectedIndex === -1) select.value = '';
+    select.addEventListener('change', () => {
+      documentFilters[name] = select.value;
+      draw();
+    });
+    label.append(select);
+    filters.append(label);
+    return select;
+  }
+  const unique = (items, identify, label) => [...new Map(items.map(item => [identify(item), label(item)]))];
+  const kind = filter('kind', 'Type', [['', 'All types'], ...unique(documents, doc => doc.kind, doc => displayName(doc.kind))]);
+  const person = filter('person', 'Shared by', [['', 'Anyone'], ...unique(documents, doc => doc.shared_by.id, doc => doc.shared_by.name)]);
+  const date = filter('date', 'Activity date', [['', 'Any date'], ...unique(documents, doc => doc.last_opened || doc.last_modified, doc => doc.last_opened || doc.last_modified)]);
+  function draw() {
+    const matches = documents.filter(doc => (!kind.value || doc.kind === kind.value)
+      && (!person.value || doc.shared_by.id === person.value) && (!date.value || (doc.last_opened || doc.last_modified) === date.value));
+    const records = matches.map(documentRecord);
+    const list = element('ul', undefined, 'list suggestion-documents');
+    for (const [index, doc] of matches.slice(0, 3).entries()) {
+      const item = element('li');
+      const text = element('div');
+      const record = records[index];
+      const title = element('h3');
+      title.append(sourceControl(doc.title, records, 'document-' + doc.id, { citation: index, documents: true }));
+      text.append(title, element('p', 'Shared by ' + record.sharedBy + ' · ' + doc.source + ' · ' + record.activity, 'meta'));
+      item.append(icon(doc.kind === 'presentation' ? 'slides' : 'records'), text);
+      list.append(item);
+    }
+    const count = element('p', matches.length ? `${matches.length} ${matches.length === 1 ? 'match' : 'matches'}` : 'No documents match these filters.', 'meta');
+    count.setAttribute('role', 'status');
+    const footer = element('div', undefined, 'preview-footer');
+    footer.append(count);
+    if (matches.length > 3) footer.append(sourceControl('Browse all matches', records, 'browse-documents', { documents: true }, 'secondary'));
+    results.replaceChildren(list, footer);
+  }
+  draw();
+  panel.append(filters, results);
 }
 
 function displayName(value) {
@@ -768,6 +823,7 @@ function clearDraftState() {
   presentedText = undefined;
   dismissed = undefined;
   draftCheck = undefined;
+  documentFilters = {};
   intent = newIntent();
 }
 

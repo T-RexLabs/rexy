@@ -1779,6 +1779,46 @@ fn presentation_sender_and_preference_use_preview_feedback() -> Result {
 }
 
 #[test]
+fn document_search_finds_more_than_presentations_and_retains_source_identity() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let browse = server.draft("document-browser", 1, "Find documents", None)?;
+    let kinds: std::collections::BTreeSet<_> = browse["card"]["documents"]
+        .as_array()
+        .ok_or("Missing documents")?
+        .iter()
+        .filter_map(|doc| doc["kind"].as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["document", "presentation", "spreadsheet"]
+            .into_iter()
+            .collect()
+    );
+    let matched = server.draft(
+        "document-browser",
+        2,
+        "Find the latest launch brief shared by Maya",
+        None,
+    )?;
+    let docs = matched["card"]["documents"]
+        .as_array()
+        .ok_or("Missing documents")?;
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0]["title"], "Checkout launch brief");
+    assert_eq!(docs[0]["reference"], "mock://documents/launch-brief-42");
+    let denied_match = server.draft(
+        "document-browser",
+        3,
+        "Find the launch brief shared by Mark",
+        None,
+    )?;
+    assert_eq!(denied_match["card"]["documents"], json!([]));
+    assert_eq!(server.get("/discussions")?, json!([]));
+    Ok(())
+}
+
+#[test]
 fn machine_api_and_signed_webhook_have_separate_stable_receipts() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;

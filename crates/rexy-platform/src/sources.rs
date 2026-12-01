@@ -59,13 +59,30 @@ pub struct Invite {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Presentation {
+pub struct Document {
     pub id: String,
     pub title: String,
-    pub shared_by: String,
+    pub kind: DocumentKind,
+    pub shared_by: Person,
     pub source: String,
     pub last_opened: Option<String>,
     pub last_modified: String,
+    pub reference: String,
+    pub summary: String,
+}
+
+impl Document {
+    pub fn activity_date(&self) -> &str {
+        self.last_opened.as_deref().unwrap_or(&self.last_modified)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentKind {
+    Presentation,
+    Document,
+    Spreadsheet,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -195,7 +212,7 @@ pub enum Query {
     Invites {
         ids: Vec<String>,
     },
-    Presentations {
+    Documents {
         sender: Option<String>,
     },
     Scope,

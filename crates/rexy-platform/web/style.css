@@ -514,6 +514,13 @@ body:not(.work-mode, .workspace-mode, .sign-in) .welcome-illustration { width: c
 .suggestion-documents > li > .icon { color: var(--accent); margin-top: 1px; }
 .suggestion-documents > li > div { margin-top: 0; }
 .suggestion-documents .meta { margin-top: 2px; }
+.document-filters { display: flex; flex-wrap: wrap; gap: 7px 12px; margin-bottom: 5px; }
+.document-filters label { display: grid; gap: 4px; color: var(--muted); font-size: .78rem; }
+.document-filters select {
+  max-width: 100%; padding: 4px 7px; border: 1px solid var(--control-border); border-radius: 5px;
+  background: var(--background); color: var(--text); font-size: .82rem;
+}
+.suggestion-documents .source-link { color: var(--text); text-align: start; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
 }

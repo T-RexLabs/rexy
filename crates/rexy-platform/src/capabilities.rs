@@ -3,7 +3,7 @@ use crate::{
     connections::{self, ResourceGrant, READ_FAILED_CHECKS},
     data::{Investigation, Notification, Plan, Policy},
     decision::{Decider, Prediction},
-    sources::{Effect, Event, Person, Presentation, Query, Rsvp, Scope, Signal, Sources},
+    sources::{Document, DocumentKind, Effect, Event, Person, Query, Rsvp, Scope, Signal, Sources},
     Result,
 };
 use rusqlite::Connection;
@@ -27,7 +27,11 @@ pub struct Draft {
 pub enum Card {
     Meeting(Box<Meeting>),
     Presentations {
-        documents: Vec<Presentation>,
+        documents: Vec<Document>,
+        sender: Option<Person>,
+    },
+    Documents {
+        documents: Vec<Document>,
         sender: Option<Person>,
     },
     Investigation {
@@ -91,8 +95,27 @@ pub const DRAFTS: &[DraftCapability] = &[
     },
     DraftCapability {
         id: "documents.find",
-        description: "Find a presentation that someone sent or shared.",
-        matches: |text| word(text, "presentation") || word(text, "presentations"),
+        description: "Find connected documents, presentations, and spreadsheets.",
+        matches: |text| {
+            [
+                "document",
+                "documents",
+                "file",
+                "files",
+                "presentation",
+                "presentations",
+                "spreadsheet",
+                "spreadsheets",
+            ]
+            .iter()
+            .any(|kind| word(text, kind))
+                || (["find", "search", "show"]
+                    .iter()
+                    .any(|verb| word(text, verb))
+                    && ["brief", "report", "notes"]
+                        .iter()
+                        .any(|kind| word(text, kind)))
+        },
         prepare: documents,
     },
     DraftCapability {
@@ -206,7 +229,8 @@ fn documents(
     _: Option<&Decider>,
 ) -> Result<Card> {
     let sources = context.sources;
-    let sender_query = suffix(text, " sent by ")
+    let sender_query = suffix(text, " shared by ")
+        .or_else(|| suffix(text, " sent by "))
         .or_else(|| suffix(text, " from "))
         .or_else(|| suffix(text, " sent by"))
         .or_else(|| suffix(text, " by "));
@@ -219,14 +243,74 @@ fn documents(
         })
         .transpose()?
         .and_then(|people| (people.len() == 1).then(|| people[0].clone()));
-    let documents = if sender_query.is_some() && sender.is_none() {
+    let mut documents: Vec<Document> = if sender_query.is_some() && sender.is_none() {
         Vec::new()
     } else {
-        sources.read(&Query::Presentations {
+        sources.read(&Query::Documents {
             sender: sender.as_ref().map(|person| person.id.clone()),
         })?
     };
-    Ok(Card::Presentations { documents, sender })
+    documents.sort_by(|left, right| {
+        right
+            .activity_date()
+            .cmp(left.activity_date())
+            .then_with(|| left.title.cmp(&right.title))
+    });
+    if word(text, "presentation") || word(text, "presentations") {
+        documents.retain(|doc| doc.kind == DocumentKind::Presentation);
+        Ok(Card::Presentations { documents, sender })
+    } else {
+        if word(text, "spreadsheet") || word(text, "spreadsheets") {
+            documents.retain(|doc| doc.kind == DocumentKind::Spreadsheet);
+        }
+        let query = [" shared by", " sent by", " from ", " by "]
+            .iter()
+            .find_map(|marker| text.split_once(marker).map(|(before, _)| before))
+            .unwrap_or(text);
+        let keywords: Vec<_> = query
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|value| {
+                !value.is_empty()
+                    && ![
+                        "i",
+                        "m",
+                        "am",
+                        "looking",
+                        "for",
+                        "a",
+                        "an",
+                        "the",
+                        "all",
+                        "me",
+                        "my",
+                        "some",
+                        "latest",
+                        "recent",
+                        "find",
+                        "show",
+                        "search",
+                        "please",
+                        "can",
+                        "could",
+                        "you",
+                        "shared",
+                        "sent",
+                        "document",
+                        "documents",
+                        "file",
+                        "files",
+                        "spreadsheet",
+                        "spreadsheets",
+                    ]
+                    .contains(value)
+            })
+            .collect();
+        documents.retain(|doc| {
+            let title = doc.title.to_lowercase();
+            keywords.iter().all(|keyword| title.contains(keyword))
+        });
+        Ok(Card::Documents { documents, sender })
+    }
 }
 
 fn telemetry(

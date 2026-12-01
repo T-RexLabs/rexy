@@ -1,8 +1,8 @@
 use crate::{
     calendar::{self, MAX_DAYS},
     sources::{
-        Apply, CalendarInterval, CalendarKind, CalendarOccurrence, Delivery, Effect, Event, Invite,
-        Person, Presentation, Proof, Query, Scenario, Scope, Signal, Slot,
+        Apply, CalendarInterval, CalendarKind, CalendarOccurrence, Delivery, Document,
+        DocumentKind, Effect, Event, Invite, Person, Proof, Query, Scenario, Scope, Signal, Slot,
     },
     Result,
 };
@@ -33,7 +33,7 @@ pub struct Mock {
     seed: u64,
     token: String,
     people: Vec<Person>,
-    presentations: Vec<Presentation>,
+    documents: Vec<Document>,
 }
 
 pub fn router(database: PathBuf, seed: u64, token: String) -> Result<Router> {
@@ -84,13 +84,13 @@ impl Mock {
             name: Name().fake_with_rng(&mut rng),
             team: "Operations".to_owned(),
         }));
-        let presentations = presentations(seed);
+        let documents = documents(seed);
         Self {
             database,
             seed,
             token,
             people,
-            presentations,
+            documents,
         }
     }
 
@@ -144,25 +144,11 @@ impl Mock {
                 .iter()
                 .filter_map(|id| invite(&db, id))
                 .collect::<Vec<_>>())),
-            Query::Presentations { sender } => {
-                let mut docs = self
-                    .presentations
-                    .iter()
-                    .filter(|doc| {
-                        sender
-                            .as_ref()
-                            .is_none_or(|sender| &doc.shared_by == sender)
-                    })
-                    .collect::<Vec<_>>();
-                docs.sort_by_key(|doc| {
-                    std::cmp::Reverse(
-                        doc.last_opened
-                            .as_ref()
-                            .map_or(&doc.last_modified, |opened| opened.max(&doc.last_modified)),
-                    )
-                });
-                Ok(json!(docs))
-            }
+            Query::Documents { sender } => Ok(json!(self
+                .documents
+                .iter()
+                .filter(|doc| sender.as_ref().is_none_or(|id| &doc.shared_by.id == id))
+                .collect::<Vec<_>>())),
             Query::Scope => Ok(json!(Scope {
                 team: "Core Services".to_owned(),
                 services: vec!["gateway".to_owned(), "search".to_owned()],
@@ -183,42 +169,55 @@ fn person(id: &str, name: &str, team: &str) -> Person {
     }
 }
 
-fn presentations(seed: u64) -> Vec<Presentation> {
+fn documents(seed: u64) -> Vec<Document> {
+    use DocumentKind::{Document as Text, Presentation, Spreadsheet};
     [
         (
             "release",
             "Release readiness",
-            "mark",
+            Presentation,
+            person("mark", "Mark Olsen", "Core Services"),
             "Workplace files",
             Some("2026-11-28"),
             "2026-11-12",
+            "The release requires a review of the rollback plan and the final readiness checks.",
         ),
         (
             "roadmap",
             "Quarterly roadmap",
-            "maya",
+            Presentation,
+            person("maya", "Maya Chen", "Design"),
             "Workplace chat",
             Some("2026-11-26"),
             "2026-11-24",
+            "The roadmap includes checkout accessibility and updates to merchant reporting.",
         ),
         (
             "observability",
             "Observability overview",
-            "mark",
+            Presentation,
+            person("mark", "Mark Olsen", "Core Services"),
             "Workplace chat",
             None,
             "2026-11-27",
+            "The overview lists the Gateway and Search dashboards used for the weekly service review.",
         ),
+        ("launch-brief", "Checkout launch brief", Text, person("maya", "Maya Chen", "Design"), "Workplace files", None, "2026-11-29", "The first launch covers the new checkout for the pilot merchants. Confirm rollout dates and owner handoffs at the readiness review."),
+        ("checks", "Release checklist", Spreadsheet, person("mark", "Mark Olsen", "Core Services"), "Workplace files", None, "2026-11-25", "The checklist tracks the rollout owner, the rollback owner, and readiness checks for the pilot."),
+        ("notes", "Design review notes", Text, person("jan-design", "Jan Berg", "Design"), "Workplace chat", None, "2026-11-22", "The review agreed to test the updated payment step with keyboard navigation."),
     ]
     .into_iter()
     .map(
-        |(id, title, shared_by, source, opened, modified)| Presentation {
+        |(id, title, kind, shared_by, source, opened, modified, summary)| Document {
             id: format!("{id}-{seed}"),
             title: title.to_owned(),
-            shared_by: shared_by.to_owned(),
+            kind,
+            shared_by,
             source: source.to_owned(),
             last_opened: opened.map(str::to_owned),
             last_modified: modified.to_owned(),
+            reference: format!("mock://documents/{id}-{seed}"),
+            summary: summary.to_owned(),
         },
     )
     .collect()
