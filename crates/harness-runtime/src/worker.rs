@@ -1081,15 +1081,24 @@ impl Run<'_, '_> {
         }
         let timeout = Duration::from_millis(millis);
         let started = Instant::now();
-        let response = if let Some(observer) = &mut self.on_draft {
-            let session = self.lease.session();
-            self.provider
-                .complete_with_progress(request, timeout, &mut |text| {
-                    observer(session, input, Some(text));
-                })
-        } else {
-            self.provider.complete(request, timeout)
-        };
+        let mut response = self.request_model(input, request, timeout);
+        if self.continuous
+            && response
+                .as_ref()
+                .is_err_and(|error| error.code == "provider_output_shape")
+        {
+            if let Some(reason) = self.stop_requested()? {
+                return Ok(Step::Stop(reason));
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if !remaining.is_zero() {
+                if let Some(observer) = &mut self.on_draft {
+                    observer(self.lease.session(), input, None);
+                }
+                // No validated output was saved, so retry this input without replaying tools.
+                response = self.request_model(input, request, remaining);
+            }
+        }
         let duration_ms = u32::try_from(started.elapsed().as_millis()).ok();
         let response = match response {
             Ok(response) => response,
@@ -1136,6 +1145,23 @@ impl Run<'_, '_> {
             self.tokens_left -= u32::try_from(used).map_err(|_| Error::Limits)?;
         }
         Ok(Step::Continue)
+    }
+
+    fn request_model(
+        &mut self,
+        input: i64,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<model::Response, model::Error> {
+        if let Some(observer) = &mut self.on_draft {
+            let session = self.lease.session();
+            self.provider
+                .complete_with_progress(request, timeout, &mut |text| {
+                    observer(session, input, Some(text));
+                })
+        } else {
+            self.provider.complete(request, timeout)
+        }
     }
 
     fn handle_response(

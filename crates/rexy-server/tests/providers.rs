@@ -1345,6 +1345,56 @@ const REVIEW_REQUEST: &str = "make the changes and then let me review them";
 const BASELINE_BLOCKER: &str = "Please provide a passing baseline before I propose the edit.";
 
 #[test]
+fn malformed_provider_output_retries_once_without_replaying_tools() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("note.txt"), "Known fixture contents\n")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (connection, _, _) = read_provider_request(&listener)?;
+        let read = json!({"finish":"turn_tools","calls":[
+            {"name":"workspace.read","arguments":{"path":"note.txt"}}
+        ]});
+        write_openai_stream(connection, "openai-fixture", &read.to_string())?;
+        let (connection, _, original) = read_provider_request(&listener)?;
+        let malformed = r#"{"finish":"reply","text":"#;
+        write_openai_stream(connection, "openai-fixture", malformed)?;
+        let (connection, _, retry) = read_provider_request(&listener)?;
+        assert_eq!(model_projection(&retry)?, model_projection(&original)?);
+        let reply = json!({"finish":"reply","text":"Recovered reply."});
+        write_openai_stream(connection, "openai-fixture", &reply.to_string())?;
+
+        for _ in 0..2 {
+            let (connection, _, _) = read_provider_request(&listener)?;
+            write_openai_stream(connection, "openai-fixture", malformed)?;
+        }
+        Ok(())
+    });
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"Read the file."}),
+    )?;
+    assert_eq!(wait_for_tool_batch(&mut call)?, 1);
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"two","text":"Try again."}),
+    )?;
+    wait_for_reply(&mut call, "provider_output_shape")?;
+    fixture
+        .join()
+        .map_err(|_| "Malformed output fixture panicked")??;
+    Ok(())
+}
+
+#[test]
 fn model_deadline_resume_sends_a_smaller_request_without_repeating_tools() -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let line = format!("{}\n", "fixture line ".repeat(15));
