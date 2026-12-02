@@ -64,6 +64,7 @@ fn exercise(api: Url, fixture: &Fixture) -> Result<()> {
         connection,
         connection_revision: connection_revision.clone(),
         api,
+        issuer: "unused".to_owned(),
         client: agent(),
         directory: state.path().to_owned(),
         signing_key: "test-signing-key".to_owned(),
