@@ -94,6 +94,20 @@ pub enum Error {
     Verification(#[from] harness_store::verification::Error),
 }
 
+impl Error {
+    /// Whether the run failed because its lease expired and could no longer be used.
+    #[must_use]
+    pub fn lost_lease(&self) -> bool {
+        use harness_store::{verification, Error::StaleLease};
+        matches!(
+            self,
+            Self::Store(StaleLease)
+                | Self::Gateway(gateway::Error::Store(StaleLease))
+                | Self::Verification(verification::Error::Store(StaleLease))
+        )
+    }
+}
+
 /// A trusted host callback for goals whose model and tool work reached a safe boundary.
 pub trait Finalizer {
     /// Checks a model proposal against the user's stored request before admitting a goal.
@@ -401,6 +415,36 @@ impl Worker {
         context: ContextOptions<'run>,
         configure: impl FnOnce(&str, &mut Gateway<'_>) -> Result<(), Error>,
     ) -> Result<Outcome, Error> {
+        match self.run_claimed(
+            store,
+            provider_for,
+            gateway,
+            clock,
+            options,
+            context,
+            configure,
+        ) {
+            // Lease expiry is part of the protocol: another worker owns the session now and
+            // resumes it from the last committed boundary, so this worker just steps aside.
+            Err(error) if error.lost_lease() => Ok(Outcome::Suspended(LEASE_LOST)),
+            result => result,
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Mirrors run_next_configured_gateway, which maps its lease result"
+    )]
+    fn run_claimed<'run>(
+        &self,
+        store: &'run mut Store,
+        provider_for: impl FnOnce(&Store, &str) -> Result<&'run mut dyn Provider, Error>,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        options: RunOptions<'run>,
+        context: ContextOptions<'run>,
+        configure: impl FnOnce(&str, &mut Gateway<'_>) -> Result<(), Error>,
+    ) -> Result<Outcome, Error> {
         if (options.stopping)() {
             return Ok(Outcome::Idle);
         }
@@ -519,6 +563,9 @@ enum Step {
 
 /// Reason recorded when the worker suspends for process shutdown.
 pub const SHUTDOWN_REQUESTED: &str = "shutdown_requested";
+
+/// Reason reported when another worker took over the session after this lease expired.
+pub const LEASE_LOST: &str = "lease_lost";
 
 impl Run<'_, '_> {
     fn advance(&mut self) -> Result<Outcome, Error> {

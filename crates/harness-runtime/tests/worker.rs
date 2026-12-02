@@ -3,7 +3,7 @@
 use harness_runtime::{
     gateway::{Capability, Context, Gateway, Tool},
     model::{self, Content, Proposal, Provider, Request, Response, Scripted, Selection, Usage},
-    worker::{Limits, Outcome, Worker, SHUTDOWN_REQUESTED},
+    worker::{Limits, Outcome, Worker, LEASE_LOST, SHUTDOWN_REQUESTED},
 };
 use harness_store::{
     ActivationReason, ActivationStatus, ContractPin, EventKind, GoalKind, GoalStatus, Message,
@@ -181,6 +181,31 @@ fn continuous_worker_renews_its_lease_and_operation_timeout_between_calls() -> T
     );
     assert_eq!(calls, 3);
     assert_eq!(now.get(), 120_002);
+    Ok(())
+}
+
+#[test]
+fn a_worker_that_loses_its_lease_suspends_instead_of_failing() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(), 1)?;
+    let mut rival = Store::open(&path)?;
+    let now = Cell::new(2);
+    let mut reclaimed = false;
+    let mut model = Probe(|_: &Request| {
+        // The call outlives the lease and another worker recovers the session meanwhile.
+        now.set(now.get() + 10_000_000);
+        assert!(rival.reconcile(now.get()).is_ok());
+        reclaimed = matches!(rival.claim_next(now.get(), 60_000), Ok(Some(_)));
+        Ok(reply("Late reply"))
+    });
+    let worker = Worker::new(Limits::default())?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut model, &mut Gateway::new(), &|| now.get())?,
+        Outcome::Suspended(LEASE_LOST)
+    );
+    assert!(reclaimed);
     Ok(())
 }
 
