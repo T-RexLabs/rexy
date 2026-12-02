@@ -85,6 +85,12 @@ pub(crate) fn transcript_text(update: &TaskUpdate) -> String {
     let mut text = format!("Task #{} · {status}", update.source_sequence);
     if stopped_before_verification(update) {
         let _ = write!(text, "\n{}", stop_reason(update.diagnostic.as_deref()));
+    } else if matches!(update.state, TaskState::Unverified) {
+        let _ = write!(
+            text,
+            "\n{} Rexy continued without verification.",
+            stop_reason(update.diagnostic.as_deref())
+        );
     } else if matches!(update.state, TaskState::NeedsReview) {
         let reason = match update.diagnostic.as_deref() {
             Some("task_request_superseded") => "A newer request replaced this task.",
@@ -115,6 +121,7 @@ fn label(update: &TaskUpdate) -> String {
         TaskState::Verified => "Verified",
         TaskState::Failed => "Failed",
         TaskState::NeedsReview => "Could not verify",
+        TaskState::Unverified => "Unverified",
     };
     update.attempt.map_or_else(
         || state.into(),

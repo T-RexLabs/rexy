@@ -63,6 +63,27 @@ pub enum Predicate {
         /// Expected standard output.
         stdout: String,
     },
+    /// Require each exact fragment to occur in a workspace text file of any supported size.
+    FileContains {
+        /// Workspace-relative path.
+        path: String,
+        /// Exact text fragments, each of which must occur in the file.
+        fragments: Vec<String>,
+    },
+    /// Observe only the exit status of a public CLI in a private workspace copy.
+    ///
+    /// Use this for test suites and other checks whose output is not stable.
+    CliStatus {
+        /// Program and arguments.
+        argv: Vec<String>,
+        /// Project-relative working directory.
+        directory: String,
+        /// Optional build command. Put build products in private scratch.
+        #[serde(default, alias = "build_argv")]
+        build: Vec<String>,
+        /// Expected exit code.
+        exit_code: i32,
+    },
 }
 
 /// A measured result or an independent control sample.
@@ -80,6 +101,16 @@ pub enum Value {
         exit_code: i32,
         /// Standard output.
         stdout: String,
+    },
+    /// Whether each required fragment occurs in a file, in rule order.
+    Fragments {
+        /// One entry per fragment.
+        found: Vec<bool>,
+    },
+    /// Exit status of a process that exited normally. Output is not compared.
+    Status {
+        /// Exit code.
+        exit_code: i32,
     },
     /// The approved build command failed before the probe could run.
     BuildFailed {
@@ -102,7 +133,39 @@ impl Predicate {
                 exit_code: *exit_code,
                 stdout: stdout.clone(),
             },
+            Self::FileContains { fragments, .. } => Value::Fragments {
+                found: vec![true; fragments.len()],
+            },
+            Self::CliStatus { exit_code, .. } => Value::Status {
+                exit_code: *exit_code,
+            },
         }
+    }
+
+    /// Returns true when the collector must run a sandboxed probe for this rule.
+    #[must_use]
+    pub fn needs_probe(&self) -> bool {
+        matches!(self, Self::Cli { .. } | Self::CliStatus { .. })
+    }
+
+    /// Returns the workspace file this rule reads, if it reads one directly.
+    #[must_use]
+    pub fn file_path(&self) -> Option<&str> {
+        match self {
+            Self::FileText { path, .. } | Self::FileContains { path, .. } => Some(path),
+            Self::Cli { .. } | Self::CliStatus { .. } => None,
+        }
+    }
+}
+
+/// Reports which fragments occur in `text`, in order.
+#[must_use]
+pub fn fragments_found(text: &str, fragments: &[String]) -> Value {
+    Value::Fragments {
+        found: fragments
+            .iter()
+            .map(|fragment| text.contains(fragment.as_str()))
+            .collect(),
     }
 }
 
@@ -128,9 +191,14 @@ impl Measurements {
             !matches!(
                 (expected, observed),
                 (Value::File { .. }, Value::File { .. })
+                    | (Value::Fragments { .. }, Value::Fragments { .. })
                     | (
                         Value::Process { .. },
                         Value::Process { .. } | Value::BuildFailed { .. }
+                    )
+                    | (
+                        Value::Status { .. },
+                        Value::Status { .. } | Value::BuildFailed { .. }
                     )
             )
         }) {

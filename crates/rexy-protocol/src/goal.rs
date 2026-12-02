@@ -115,6 +115,8 @@ pub enum TaskState {
     Failed,
     /// The current conditions or observations need review.
     NeedsReview,
+    /// Rexy could not qualify checks, so the request proceeded without verification.
+    Unverified,
 }
 
 /// One declared task condition and its saved result.

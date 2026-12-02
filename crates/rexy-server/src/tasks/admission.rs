@@ -24,6 +24,15 @@ impl From<RuleDraft> for Rule {
             Predicate::Cli { argv, .. } => {
                 format!("Check exit status and output of {}", argv.join(" "))
             }
+            Predicate::FileContains { path, fragments } => {
+                format!(
+                    "Check {path} contains {} required fragment(s)",
+                    fragments.len()
+                )
+            }
+            Predicate::CliStatus {
+                argv, exit_code, ..
+            } => format!("Check {} exits with status {exit_code}", argv.join(" ")),
         };
         Self {
             condition: bounded(&label, MAX_DESCRIPTION_BYTES).into(),
@@ -62,17 +71,30 @@ pub(super) fn schema(bundled: bool) -> Value {
         exit_code: 0,
         stdout: "sample\n".into(),
     });
+    let contains = rule(Predicate::FileContains {
+        path: "src/paging.rs".into(),
+        fragments: vec!["total.div_ceil(per_page)".into()],
+    });
+    let status = rule(Predicate::CliStatus {
+        argv: vec!["python3".into(), "-m".into(), "unittest".into()],
+        directory: ".".into(),
+        build: Vec::new(),
+        exit_code: 0,
+    });
     let rule_source = if bundled {
         "Use the latest user message, an earlier user message that explains the current request, or a successful workspace read from this turn as the source. Use the latest user request to decide which work is authorized."
     } else {
         "Give each rule a short condition description. Use the latest user message or a successful workspace read from this turn as the source."
     };
     json!({
-        "version": 1,
+        "version": 2,
         "max_rules": super::MAX_RULES,
-        "examples": [file, cli],
+        "examples": [file, contains, cli, status],
         "instructions": [
-            "Use the fields in the relevant example for each rule. Only CLI build is optional. Every CLI check requires the exact stdout, including newlines. Use an empty string only if the probe should produce no stdout.",
+            "Use the fields in the relevant example for each rule. Only CLI build is optional.",
+            "Use file_text only for a short file whose entire final contents you can state exactly. For a change inside a larger file, use file_contains with up to eight short exact fragments that must appear after the change.",
+            "Use cli when the exact stdout is the requested behavior; it requires the exact stdout, including newlines. Use cli_status to require an exit status, for example that a test suite passes. Its output is not compared, so it suits checks with variable output.",
+            "CLI checks need a working sandbox. When work_state.host.command.available is false, use file rules.",
             rule_source
         ]
     })

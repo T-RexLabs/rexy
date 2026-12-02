@@ -130,6 +130,10 @@ The interactive host can admit a goal from the latest owned user message under t
 
 The admission transaction saves the qualified rules and a separate model brief. Repair reuses the brief and the original contract pin. The recorded verdict and the idempotent repair schedule use existing SQLite records. Recovery under a new lease can schedule a missing repair from a saved failure. Session pages add an optional task event projection. Existing file checks keep their contract and storage.
 
+Bundled task policy v3 adds `file_contains` and `cli_status` predicates. Exact whole-file text could not describe a change inside a file over 4 KiB, and exact stdout could not describe a passing test suite, so ordinary coding requests had no admissible rule. The new predicates stay typed: the collector reports fragment presence or an exit status, and the checker still compares expected and observed values. The policy, checker, and Bend artifacts form a new contract revision. Goals admitted under v2 keep their pin.
+
+When the task reviewer rejects the rules twice for the same request, the default gate now lets that request write without a task goal. The rejection events record the reason, the task projection reports Unverified, and the model is told to say the result is unverified. This trades the earlier hard block for visible, unverified progress. No verdict is recorded, so an unverified request cannot appear as verified. `REXY_TASK_GATE=strict` restores the hard block for a broker.
+
 ## Training sessions and seeded platform evaluation
 
 The server owns training jobs and stores paired observations. The model generates prompts and proposed guidance. The host chooses the checker and gives each trial its own starting files. A portable profile names the case and contract identities. Import runs the same cases again before the profile can be used. The pinned revision belongs to the new session.
