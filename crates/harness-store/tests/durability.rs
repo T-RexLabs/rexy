@@ -537,3 +537,19 @@ fn finishing_a_run_preserves_a_wake_up_for_unimported_input() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn an_open_reader_does_not_block_a_writer() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.sqlite");
+    drop(Store::open(&path)?);
+    let mut reader = rusqlite::Connection::open(&path)?;
+    let snapshot = reader.transaction()?;
+    let goals: i64 = snapshot.query_row("SELECT count(*) FROM goals", [], |row| row.get(0))?;
+    assert_eq!(goals, 0);
+    let started = std::time::Instant::now();
+    Store::open(&path)?.submit(&submission(b"while-reading"), 1)?;
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    snapshot.commit()?;
+    Ok(())
+}
