@@ -331,6 +331,27 @@ impl Sources {
         Self::from_simulation(simulation)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_proof_source(
+        mut self,
+        proof: impl Fn(&str) -> std::result::Result<Option<Proof>, SourceError> + Send + Sync + 'static,
+    ) -> Self {
+        struct Fixed<F>(F);
+        impl<F> ActionSource for Fixed<F>
+        where
+            F: Fn(&str) -> std::result::Result<Option<Proof>, SourceError> + Send + Sync,
+        {
+            fn apply(&self, _: &Apply) -> std::result::Result<Proof, SourceError> {
+                Err(SourceError::Unavailable)
+            }
+            fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
+                (self.0)(action)
+            }
+        }
+        self.calendar_actions = Arc::new(Fixed(proof));
+        self
+    }
+
     pub fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
         self.action_source(&input.effect).apply(input)
     }

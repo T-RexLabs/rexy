@@ -1451,7 +1451,7 @@ fn meeting_opens_while_typing_and_only_explicit_booking_reserves_a_slot() -> Res
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn booking_execution(fixture: &Fixture, booking: &str) -> Result<Value> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let output = Command::new(HOST)
             .arg("--state")

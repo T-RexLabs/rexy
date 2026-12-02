@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS booking_shadow_reports (
   contract TEXT NOT NULL,
   intent TEXT NOT NULL,
   report TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (job, position, contract),
   FOREIGN KEY (job, position) REFERENCES effect_results(job, position)
 ) STRICT;
