@@ -190,7 +190,18 @@ fn env_path(path: &Path) -> Result<PathBuf, Failure> {
     Ok(path.canonicalize()?)
 }
 
-pub(super) fn file_credential(path: &Path, name: &str) -> Result<String, Failure> {
+/// What a selected `.env` file supplies for an API-key provider.
+pub(super) struct FileAccess {
+    pub(super) credential: String,
+    pub(super) base_url: Option<String>,
+}
+
+/// Reads the provider key and, when the provider has one, its base URL setting.
+pub(super) fn file_access(
+    path: &Path,
+    key: &str,
+    base_url: Option<&str>,
+) -> Result<FileAccess, Failure> {
     let path = env_path(path)?;
     let mut text = String::new();
     let parent = path
@@ -214,10 +225,35 @@ pub(super) fn file_credential(path: &Path, name: &str) -> Result<String, Failure
     if text.len() > 262_144 {
         return Err("The selected .env file exceeds its size limit.".into());
     }
-    extract_key(&text, name).map_err(Into::into)
+    let credential = extract_key(&text, key)?;
+    let base_url = base_url
+        .map(|name| literal(&text, name))
+        .transpose()?
+        .flatten()
+        .map(str::to_owned);
+    Ok(FileAccess {
+        credential,
+        base_url,
+    })
 }
 
-fn extract_key(text: &str, name: &str) -> Result<String, &'static str> {
+fn extract_key(text: &str, name: &str) -> Result<String, String> {
+    literal(text, name)?
+        .filter(|key| {
+            key.len() <= 32_768
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte))
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            "The provider key in the selected .env file is missing or has an invalid format."
+                .to_owned()
+        })
+}
+
+/// Returns the single literal value assigned to `name`, if any.
+fn literal<'a>(text: &'a str, name: &str) -> Result<Option<&'a str>, String> {
     let lines = text.trim_start_matches('\u{feff}').lines();
     let mut values = lines.filter_map(|line| {
         let line = line.trim();
@@ -225,35 +261,31 @@ fn extract_key(text: &str, name: &str) -> Result<String, &'static str> {
         let (key, value) = line.split_once('=')?;
         (key.trim() == name).then_some(value.trim())
     });
-    let value = values
-        .next()
-        .ok_or("The selected .env file does not contain the provider key.")?;
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
     if values.next().is_some() {
-        return Err("The selected .env file defines the provider key more than once.");
+        return Err(format!(
+            "The selected .env file defines {name} more than once."
+        ));
     }
-    // Token values need no interpolation or escapes. Other lines remain data.
+    // Values need no interpolation or escapes. Other lines remain data.
     let value = if let Some(quote @ ('"' | '\'')) = value.chars().next() {
         value[1..]
             .split_once(quote)
             .filter(|(_, rest)| rest.trim().is_empty() || rest.trim_start().starts_with('#'))
-            .map(|(key, _)| key)
+            .map(|(value, _)| value)
     } else {
         value
             .split_once(char::is_whitespace)
-            .map_or(Some(value), |(key, rest)| {
-                rest.trim_start().starts_with('#').then_some(key)
+            .map_or(Some(value), |(value, rest)| {
+                rest.trim_start().starts_with('#').then_some(value)
             })
     };
     value
-        .filter(|key| {
-            !key.is_empty()
-                && key.len() <= 32_768
-                && key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte))
-        })
-        .map(str::to_owned)
-        .ok_or("The provider key in the selected .env file has an invalid format.")
+        .filter(|value| !value.is_empty() && !value.contains('$'))
+        .map(Some)
+        .ok_or_else(|| format!("{name} in the selected .env file has an invalid format."))
 }
 
 #[cfg(test)]
@@ -268,6 +300,22 @@ mod tests {
         assert!(extract_key(text, "ANTHROPIC_API_KEY").is_err());
         assert!(extract_key("OPENAI_API_KEY=\"$OTHER\"", "OPENAI_API_KEY").is_err());
         assert!(extract_key("OPENAI_API_KEY=one\nOPENAI_API_KEY=two", "OPENAI_API_KEY").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn dotenv_base_url_is_optional_and_literal() -> Result<(), Failure> {
+        let text = "OPENAI_API_KEY=synthetic-token\nOPENAI_BASE_URL=\"https://proxy.example/v1\" # gateway\n";
+        assert_eq!(
+            literal(text, "OPENAI_BASE_URL")?,
+            Some("https://proxy.example/v1")
+        );
+        assert_eq!(
+            literal("OPENAI_API_KEY=synthetic-token", "OPENAI_BASE_URL")?,
+            None
+        );
+        assert!(literal("OPENAI_BASE_URL=$GATEWAY", "OPENAI_BASE_URL").is_err());
+        assert!(literal("OPENAI_BASE_URL=\nOPENAI_BASE_URL=x", "OPENAI_BASE_URL").is_err());
         Ok(())
     }
 }
