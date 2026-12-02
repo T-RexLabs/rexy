@@ -127,6 +127,10 @@ The builder shows the endpoint after publication. Send a JSON body with a stable
 
 The notification driver uses the seeded local source. It checks workspace membership and the pinned source and destination grants before it records the action ID. It releases the database transactions before delivery and reads the outcome back from the destination. A restart can confirm the saved action without sending it again. If access changes during the interruption, Rexy can still confirm an earlier delivery by its action ID.
 
+## Acceptance
+
+Use the [Platform acceptance procedure](docs/acceptance.md) to review the seeded Browser journeys and qualify live connections.
+
 ## Evaluation
 
 A persistent platform host runs the seeded calendar suite at startup and once per day. The disposable demo skips the background suite. Each case starts a separate platform instance with generated connections, a fresh database, and no model credentials. Booking, duplicate submission, and provider readback go through the ordinary platform API. The suite checks that a mismatched readback requires review.
