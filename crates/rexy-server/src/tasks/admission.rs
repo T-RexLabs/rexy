@@ -95,7 +95,7 @@ pub(super) fn schema(bundled: bool) -> Value {
             "Use file_text only for a short file whose entire final contents you can state exactly. For a change inside a larger file, use file_contains with up to eight short exact fragments that must appear after the change.",
             "Choose fragments you know before writing the change: a signature, an identifier, an option name, or wording the user gave. Do not predict the bodies of tests or prose you have not written; check tests by running them with cli_status.",
             "Use cli when the exact stdout is the requested behavior; it requires the exact stdout, including newlines. Use cli_status to require an exit status, for example that a test suite passes. Its output is not compared, so it suits checks with variable output.",
-            "CLI checks need a working sandbox. When work_state.host.command.available is false, use file rules. A CLI rule must use a command that already started in this workspace's sandbox; run it with workspace.command first if you have not.",
+            "CLI checks need a working sandbox. When work_state.host.command.available is false, use file rules. A CLI rule must use a command that already started in this workspace's sandbox; run it with workspace.command first if you have not. That run only confirms the command exists: keep the user request as the rule's source_sequence.",
             rule_source
         ]
     })
