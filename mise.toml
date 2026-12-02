@@ -1,0 +1,3 @@
+# Use the Rust version pinned in rust-toolchain.toml; keep that file the single source.
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]
