@@ -745,13 +745,15 @@ impl TurnTool for Telemetry<'_> {
         let Ok(Some(scope)) = self.scope(context.session) else {
             return Outcome::Failed("scope_unavailable");
         };
+        // Every read must end before the run's lease does, or its result could not be recorded.
+        let sources = self.sources.before(context.deadline_ms);
         if context.actor != OWNER
             || context.pause_requested()
-            || !authorize_scope(self.sources, &scope).unwrap_or(false)
+            || !authorize_scope(&sources, &scope).unwrap_or(false)
         {
             return Outcome::Failed("scope_unavailable");
         }
-        match read_signals(self.sources, &scope) {
+        match read_signals(&sources, &scope) {
             Ok(mut signals) if signals.iter().all(|source| source.fresh) => {
                 signals.iter_mut().for_each(Signal::compact);
                 Outcome::Succeeded(json!(signals))
@@ -821,7 +823,9 @@ impl TurnTool for MeetingBrief<'_> {
         let Ok(Some(request)) = self.request(context.session) else {
             return Outcome::Failed("meeting_unavailable");
         };
-        match crate::brief::read(self.sources, &request) {
+        // Every read must end before the run's lease does, or its result could not be recorded.
+        let sources = self.sources.before(context.deadline_ms);
+        match crate::brief::read(&sources, &request) {
             Ok(brief) => Outcome::Succeeded(json!(brief)),
             Err(_) => Outcome::Failed("meeting_unavailable"),
         }
