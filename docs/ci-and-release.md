@@ -4,6 +4,26 @@ The GitHub Actions workflow uses the pinned Rust toolchain and runs the same qua
 
 The Ubuntu job compiles the bundled checker with Clang 18. The Ubuntu and macOS jobs run `make tui-training` to exercise installation, training, and uninstall with a scripted provider. Retain the TUI logs when qualifying a packaged build. Include the [bundled component notices](../THIRD_PARTY_NOTICES.md) with distributed artifacts.
 
+## Pull requests
+
+Send every change to `main` through a pull request. Use a Conventional Commit subject for the PR title, such as `fix(tui): keep the composer ready during startup`. Squash merge with the PR title as the commit subject. A breaking change uses `!` in the title or a `BREAKING CHANGE:` footer in the final commit body. [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
+
+Require one independent approval and the `PR title`, `acceptance`, and `macos-install` checks on `main`. Require the branch to be current before merging. Review changes to these checks as part of the pull request. [GitHub branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+
+## Version selection
+
+Run the release dry run on the reviewed release revision. Use the previous stable tag and its version as the baseline. For the first release, use the reviewed baseline commit and the version that commit declares.
+
+```sh
+python3 scripts/release-policy.py dry-run --base v0.1.0 --version 0.1.0 --head HEAD
+```
+
+The script checks first-parent commits after the baseline. A breaking change gives a major release, a feature gives a minor release, and a fix gives a patch release. Other commit types need no release unless they declare a breaking change. The highest applicable change determines the result. [Semantic Versioning](https://semver.org/)
+
+Before tagging, confirm that the release revision is reviewed and that its declared versions, packaged artifacts, and SHA-256 checksums match the release. Publish the artifacts and checksums from that exact revision. Record the CI run that built them. The dry run exits without changing Git history or creating a release.
+
+## Build checks
+
 ```sh
 make check
 cargo build --locked -p harness-cli
