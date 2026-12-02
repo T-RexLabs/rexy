@@ -71,88 +71,97 @@ fn asset(content_type: &'static str, bytes: &'static [u8]) -> MethodRouter<Share
     get(move || async move { ([(header::CONTENT_TYPE, content_type)], bytes) })
 }
 
+/// Static files the browser loads, served without a session so the sign-in page renders.
+const ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "/sign-in.js",
+        "text/javascript",
+        include_bytes!("../web/sign-in.js"),
+    ),
+    (
+        "/appearance.js",
+        "text/javascript",
+        include_bytes!("../web/appearance.js"),
+    ),
+    (
+        "/app.js",
+        "text/javascript",
+        include_bytes!("../web/app.js"),
+    ),
+    ("/ui.js", "text/javascript", include_bytes!("../web/ui.js")),
+    (
+        "/calendar-card.js",
+        "text/javascript",
+        include_bytes!("../web/calendar-card.js"),
+    ),
+    (
+        "/workspace-pages.js",
+        "text/javascript",
+        include_bytes!("../web/workspace-pages.js"),
+    ),
+    (
+        "/source-explorer.js",
+        "text/javascript",
+        include_bytes!("../web/source-explorer.js"),
+    ),
+    (
+        "/workflow-builder.js",
+        "text/javascript",
+        include_bytes!("../web/workflow-builder.js"),
+    ),
+    ("/style.css", "text/css", include_bytes!("../web/style.css")),
+    (
+        "/t-rex-white.svg",
+        "image/svg+xml",
+        include_bytes!("../web/t-rex-white.svg"),
+    ),
+    (
+        "/t-rex-mark.svg",
+        "image/svg+xml",
+        include_bytes!("../web/t-rex-mark.svg"),
+    ),
+    (
+        "/field-chart.webp",
+        "image/webp",
+        include_bytes!("../web/field-chart.webp"),
+    ),
+    (
+        "/rexy-chart-desk.webp",
+        "image/webp",
+        include_bytes!("../web/rexy-chart-desk.webp"),
+    ),
+    (
+        "/fonts/instrument-serif.ttf",
+        "font/ttf",
+        include_bytes!("../web/fonts/instrument-serif.ttf"),
+    ),
+    (
+        "/fonts/dm-sans.ttf",
+        "font/ttf",
+        include_bytes!("../web/fonts/dm-sans.ttf"),
+    ),
+];
+
+/// Pages reachable without an operator session.
+const PUBLIC_PAGES: &[&str] = &["/", "/operator", "/operator/login"];
+
+fn login_surface(path: &str) -> bool {
+    PUBLIC_PAGES.contains(&path) || ASSETS.iter().any(|(asset, _, _)| *asset == path)
+}
+
 fn browser_routes() -> Router<Shared> {
-    Router::new()
-        .route(
-            "/",
-            get(|| async { Html(include_str!("../web/index.html")) }),
-        )
-        .route(
-            "/operator",
-            get(|| async { Html(include_str!("../web/sign-in.html")) }),
-        )
-        .route(
-            "/sign-in.js",
-            asset("text/javascript", include_bytes!("../web/sign-in.js")),
-        )
-        .route(
-            "/appearance.js",
-            asset("text/javascript", include_bytes!("../web/appearance.js")),
-        )
-        .route(
-            "/app.js",
-            asset("text/javascript", include_bytes!("../web/app.js")),
-        )
-        .route(
-            "/ui.js",
-            asset("text/javascript", include_bytes!("../web/ui.js")),
-        )
-        .route(
-            "/calendar-card.js",
-            asset("text/javascript", include_bytes!("../web/calendar-card.js")),
-        )
-        .route(
-            "/workspace-pages.js",
-            asset(
-                "text/javascript",
-                include_bytes!("../web/workspace-pages.js"),
+    ASSETS.iter().fold(
+        Router::new()
+            .route(
+                "/",
+                get(|| async { Html(include_str!("../web/index.html")) }),
+            )
+            .route(
+                "/operator",
+                get(|| async { Html(include_str!("../web/sign-in.html")) }),
             ),
-        )
-        .route(
-            "/source-explorer.js",
-            asset(
-                "text/javascript",
-                include_bytes!("../web/source-explorer.js"),
-            ),
-        )
-        .route(
-            "/workflow-builder.js",
-            asset(
-                "text/javascript",
-                include_bytes!("../web/workflow-builder.js"),
-            ),
-        )
-        .route(
-            "/style.css",
-            asset("text/css", include_bytes!("../web/style.css")),
-        )
-        .route(
-            "/t-rex-white.svg",
-            asset("image/svg+xml", include_bytes!("../web/t-rex-white.svg")),
-        )
-        .route(
-            "/t-rex-mark.svg",
-            asset("image/svg+xml", include_bytes!("../web/t-rex-mark.svg")),
-        )
-        .route(
-            "/field-chart.webp",
-            asset("image/webp", include_bytes!("../web/field-chart.webp")),
-        )
-        .route(
-            "/rexy-chart-desk.webp",
-            asset("image/webp", include_bytes!("../web/rexy-chart-desk.webp")),
-        )
-        .route(
-            "/fonts/instrument-serif.ttf",
-            asset(
-                "font/ttf",
-                include_bytes!("../web/fonts/instrument-serif.ttf"),
-            ),
-        )
-        .route(
-            "/fonts/dm-sans.ttf",
-            asset("font/ttf", include_bytes!("../web/fonts/dm-sans.ttf")),
-        )
+        |router, (path, content_type, bytes)| router.route(path, asset(content_type, bytes)),
+    )
 }
 
 pub fn router(app: Shared) -> Router {
@@ -335,28 +344,11 @@ async fn local_host(State(app): State<Shared>, request: Request, next: Next) -> 
         return Err(DENIED);
     }
     let path = request.uri().path();
-    let login_surface = matches!(
-        path,
-        "/" | "/operator"
-            | "/operator/login"
-            | "/sign-in.js"
-            | "/app.js"
-            | "/ui.js"
-            | "/calendar-card.js"
-            | "/workspace-pages.js"
-            | "/source-explorer.js"
-            | "/workflow-builder.js"
-            | "/style.css"
-            | "/t-rex-white.svg"
-            | "/t-rex-mark.svg"
-            | "/field-chart.webp"
-            | "/fonts/instrument-serif.ttf"
-            | "/fonts/dm-sans.ttf"
-    );
+    let public = login_surface(path);
     let machine_route = matches!(path, "/events" | "/hooks/fixture")
         || path.starts_with("/schedules/")
         || path.starts_with("/hooks/workflow/");
-    if !login_surface && !machine_route && !app.operator_session(request.headers()) {
+    if !public && !machine_route && !app.operator_session(request.headers()) {
         return Err(SIGN_IN);
     }
     Ok(next.run(request).await)

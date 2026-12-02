@@ -16,6 +16,8 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
+    thread,
+    time::{Duration, Instant},
 };
 use store::Ledger;
 
@@ -176,17 +178,28 @@ impl Edits {
         }
     }
 
+    /// Takes the edit lock, or returns `None` if another apply still holds it after a short wait.
+    ///
+    /// The wait covers brief holders such as a child process that inherited the lock's
+    /// descriptor between fork and exec while another thread spawned a command.
     fn try_lock(&self) -> io::Result<Option<File>> {
+        const PATIENCE: Duration = Duration::from_secs(1);
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(&self.lock)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error),
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
         }
     }
 
@@ -569,6 +582,27 @@ mod tests {
     use super::*;
     use rexy_protocol::EditState;
     use std::fs;
+
+    #[test]
+    fn a_briefly_held_edit_lock_is_waited_for() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("project");
+        fs::create_dir(&source)?;
+        let database = root.path().join("workspace-fixture.sqlite3");
+        let edits = Edits::open(&database, Arc::new(Workspace::open(&source)?))?;
+        // Another holder of the lock file, such as a child process that briefly inherited
+        // the descriptor between fork and exec, releases it shortly.
+        let holder = OpenOptions::new().write(true).open(&edits.lock)?;
+        holder.lock()?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(holder);
+        });
+        let acquired = edits.try_lock()?;
+        release.join().map_err(|_| "release thread failed")?;
+        assert!(acquired.is_some());
+        Ok(())
+    }
 
     #[test]
     fn reopening_the_ledger_restores_an_interrupted_lift() -> Result<(), crate::Failure> {

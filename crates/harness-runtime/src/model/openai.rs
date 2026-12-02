@@ -264,7 +264,11 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {
             match listener.accept() {
-                Ok((stream, _)) => return Ok(stream),
+                Ok((stream, _)) => {
+                    // macOS hands out accepted sockets in the listener's non-blocking mode.
+                    stream.set_nonblocking(false)?;
+                    return Ok(stream);
+                }
                 Err(error)
                     if error.kind() == std::io::ErrorKind::WouldBlock
                         && std::time::Instant::now() < deadline =>

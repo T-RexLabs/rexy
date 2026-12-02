@@ -255,6 +255,35 @@ fn an_expired_claim_cannot_append_after_recovery() -> TestResult {
 }
 
 #[test]
+fn an_owner_restart_recovers_a_live_lease_left_by_a_dead_process() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(b"start"), 2)?;
+    store.activate("fixture-session", 2)?;
+    let old = store.claim_next(2, 1_000_000)?.ok_or("missing run")?;
+    store.import_inbox(&old, 3)?;
+    store.append_model_event(&old, ModelEventKind::Output, b"saved reply", 4)?;
+    drop(store); // The owning process dies without releasing its claim.
+
+    let mut reopened = Store::open(&path)?;
+    assert_eq!(reopened.reconcile(7)?, 0);
+    assert!(reopened.claim_next(7, 5)?.is_none());
+    assert_eq!(reopened.expire_abandoned_leases(7)?, 1);
+    assert_eq!(reopened.reconcile(7)?, 1);
+    let new = reopened.claim_next(7, 5)?.ok_or("missing recovery run")?;
+    assert_ne!(old.run_id(), new.run_id());
+    assert!(matches!(
+        reopened.append_model_event(&old, ModelEventKind::Output, b"stale reply", 8),
+        Err(Error::StaleLease)
+    ));
+    let runs = reopened.run_timings("fixture-session")?;
+    assert!(runs[0].lease_expired);
+    assert_eq!(runs[0].ended_at_ms, Some(7));
+    Ok(())
+}
+
+#[test]
 fn two_workers_racing_for_an_activation_get_one_claim() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("harness.db");
@@ -535,5 +564,21 @@ fn finishing_a_run_preserves_a_wake_up_for_unimported_input() -> TestResult {
             .as_deref(),
         Some("late")
     );
+    Ok(())
+}
+
+#[test]
+fn an_open_reader_does_not_block_a_writer() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.sqlite");
+    drop(Store::open(&path)?);
+    let mut reader = rusqlite::Connection::open(&path)?;
+    let snapshot = reader.transaction()?;
+    let goals: i64 = snapshot.query_row("SELECT count(*) FROM goals", [], |row| row.get(0))?;
+    assert_eq!(goals, 0);
+    let started = std::time::Instant::now();
+    Store::open(&path)?.submit(&submission(b"while-reading"), 1)?;
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    snapshot.commit()?;
     Ok(())
 }

@@ -714,6 +714,25 @@ fn readiness_stays_available_when_a_provisioned_connector_is_unavailable() -> Re
     Ok(())
 }
 
+/// Requests every local `src`/`href` on a page without a session; each must load.
+fn assert_page_assets_are_public(origin: &str, page: &str) -> Result {
+    let references = ["src=\"", "href=\""]
+        .iter()
+        .flat_map(|attribute| page.split(attribute).skip(1))
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|path| path.starts_with('/') && !path.starts_with("//"))
+        .collect::<Vec<_>>();
+    for reference in references {
+        let status = match ureq::get(&format!("{origin}{reference}")).call() {
+            Ok(response) => response.status(),
+            Err(ureq::Error::Status(code, _)) => code,
+            Err(error) => return Err(error.into()),
+        };
+        assert_eq!(status, 200, "sign-in page asset {reference}");
+    }
+    Ok(())
+}
+
 #[test]
 fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> Result {
     let fixture = with_unavailable_github()?;
@@ -723,6 +742,8 @@ fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> 
         .call()?
         .into_string()?;
     assert!(page.contains("Operator key"));
+    assert!(page.contains("/appearance.js"));
+    assert_page_assets_are_public(origin, &page)?;
     for workspace in ["", "/w/checkout"] {
         let module = ureq::get(&format!("{origin}{workspace}/ui.js")).call()?;
         assert_eq!(module.header("Content-Type"), Some("text/javascript"));
