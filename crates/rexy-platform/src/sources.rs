@@ -4,11 +4,13 @@ use std::{io::Read as _, sync::Arc, time::Duration};
 
 mod calendar;
 mod directory;
+mod microsoft;
 mod telemetry;
 
 use self::calendar::SimulationCalendar;
 pub use self::calendar::{Availability, CalendarSources};
 use self::directory::{DirectorySources, DocumentSources};
+pub(crate) use self::microsoft::sign_in as sign_in_microsoft_calendar;
 pub use self::telemetry::{Measurement, Observation, Sample, TelemetrySources};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -279,7 +281,7 @@ pub struct Sources {
 
 trait ActionSource: Send + Sync {
     fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError>;
-    fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError>;
+    fn proof(&self, input: &Apply) -> std::result::Result<Option<Proof>, SourceError>;
 }
 
 #[derive(Clone)]
@@ -344,12 +346,29 @@ impl Sources {
             fn apply(&self, _: &Apply) -> std::result::Result<Proof, SourceError> {
                 Err(SourceError::Unavailable)
             }
-            fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
-                (self.0)(action)
+            fn proof(&self, input: &Apply) -> std::result::Result<Option<Proof>, SourceError> {
+                (self.0)(&input.id)
             }
         }
         self.calendar_actions = Arc::new(Fixed(proof));
         self
+    }
+
+    pub fn microsoft_configured(state: &std::path::Path) -> Result<bool> {
+        microsoft::configured(state)
+    }
+
+    pub fn with_microsoft_calendar(mut self, state: &std::path::Path, key: &str) -> Result<Self> {
+        if let Some(calendar) = microsoft::MicrosoftCalendar::load(state, key)? {
+            self.select_microsoft_calendar(calendar);
+        }
+        Ok(self)
+    }
+
+    fn select_microsoft_calendar(&mut self, calendar: microsoft::MicrosoftCalendar) {
+        self.calendar = CalendarSources::new(calendar.clone(), Vec::new());
+        self.directory = DirectorySources::new(calendar.clone());
+        self.calendar_actions = Arc::new(calendar);
     }
 
     pub fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
@@ -357,7 +376,7 @@ impl Sources {
     }
 
     pub fn proof(&self, input: &Apply) -> std::result::Result<Option<Proof>, SourceError> {
-        self.action_source(&input.effect).proof(&input.id)
+        self.action_source(&input.effect).proof(input)
     }
 
     fn action_source(&self, effect: &Effect) -> &dyn ActionSource {
@@ -434,8 +453,8 @@ impl ActionSource for HttpSimulation {
         self.post("/v1/actions", input)
     }
 
-    fn proof(&self, action: &str) -> std::result::Result<Option<Proof>, SourceError> {
-        let path = format!("{}/v1/actions/{action}", self.origin);
+    fn proof(&self, input: &Apply) -> std::result::Result<Option<Proof>, SourceError> {
+        let path = format!("{}/v1/actions/{}", self.origin, input.id);
         match self
             .client
             .get(&path)
