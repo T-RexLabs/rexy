@@ -37,8 +37,13 @@ async fn a_lost_graph_response_reconciles_the_original_event_and_checks_the_scop
     outcome?
 }
 
-fn exercise(api: Url, fixture: &Fixture) -> Result<()> {
-    let state = crate::operations::demo_state()?;
+/// A Monday in January 2090: always in the future for the booking-time check and outside any
+/// daylight-saving transition, so the first Stockholm slot is 09:00 CET (08:00 UTC).
+fn week() -> jiff::civil::Date {
+    jiff::civil::date(2090, 1, 9)
+}
+
+fn backend(api: Url, state: &tempfile::TempDir) -> Result<MicrosoftCalendar> {
     let grant = "test-grant";
     let calendar = "test-calendar";
     let connection = Connection {
@@ -60,7 +65,7 @@ fn exercise(api: Url, fixture: &Fixture) -> Result<()> {
         serde_json::to_vec(&connection)?,
     )?;
     let connection_revision = connection.revision()?;
-    let backend = MicrosoftCalendar(Arc::new(Account {
+    Ok(MicrosoftCalendar(Arc::new(Account {
         connection,
         connection_revision: connection_revision.clone(),
         api,
@@ -79,13 +84,16 @@ fn exercise(api: Url, fixture: &Fixture) -> Result<()> {
             refresh: "test-refresh".to_owned(),
             expires_at: i64::MAX,
         }),
-    }));
+    })))
+}
+
+fn exercise(api: Url, fixture: &Fixture) -> Result<()> {
+    let state = crate::operations::demo_state()?;
     let mut sources = super::super::Sources::new("unused".to_owned(), "unused".to_owned());
-    sources.select_microsoft_calendar(backend);
+    sources.select_microsoft_calendar(backend(api, &state)?);
     let zone = "Europe/Stockholm";
     let person = "test-attendee";
-    let today = jiff::Zoned::now().date();
-    let week = today - today.weekday().to_monday_zero_offset().days() + 14.days();
+    let week = week();
     let slots = sources.calendar.availability(&Availability {
         week,
         person: Some(person),
@@ -222,4 +230,117 @@ fn authorize(headers: &HeaderMap) -> std::result::Result<(), StatusCode> {
     } else {
         Err(StatusCode::UNAUTHORIZED)
     }
+}
+
+async fn serve(
+    fixture: &Arc<Fixture>,
+) -> Result<(Url, tokio::task::JoinHandle<std::io::Result<()>>)> {
+    let router = Router::new()
+        .route("/v1.0/me/calendar/getSchedule", post(get_schedule))
+        .route(
+            "/v1.0/me/calendars/test-calendar/calendarView",
+            get(read_event),
+        )
+        .route(
+            "/v1.0/me/calendars/test-calendar/events",
+            post(create_event),
+        )
+        .with_state(Arc::clone(fixture));
+    let listener = crate::operations::listener(0).await?;
+    let api = Url::parse(&format!("http://{}/v1.0", listener.local_addr()?))?;
+    Ok((
+        api,
+        tokio::spawn(async move { axum::serve(listener, router).await }),
+    ))
+}
+
+fn existing_event(start: &str, end: &str) -> Value {
+    json!({
+        "id": "someone-elses-event", "subject": "Private", "isCancelled": false,
+        "isAllDay": false, "attendees": [],
+        "start": {"dateTime": start, "timeZone": "UTC"},
+        "end": {"dateTime": end, "timeZone": "UTC"}
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_on_the_owner_calendar_blocks_a_booking_that_free_busy_reports_as_free(
+) -> Result<()> {
+    let fixture = Arc::new(Fixture::default());
+    let (api, server) = serve(&fixture).await?;
+    let probe = Arc::clone(&fixture);
+    let outcome = tokio::task::spawn_blocking(move || -> Result<()> {
+        let state = crate::operations::demo_state()?;
+        let backend = backend(api, &state)?;
+        let slots = backend.availability(&Availability {
+            week: week(),
+            person: Some("test-attendee"),
+            time_zone: "Europe/Stockholm",
+            interval: None,
+        })?;
+        let first = slots.first().ok_or("Missing Graph availability")?;
+        let input = Apply {
+            id: "original-request".to_owned(),
+            effect: Effect::BookEvent {
+                person: "test-attendee".to_owned(),
+                slots: vec![first.id.clone()],
+                time_zone: "Europe/Stockholm".to_owned(),
+                kind: None,
+            },
+        };
+        // The slot is 08:00-08:30 UTC. getSchedule reports it free, but the calendar already
+        // has an event overlapping it.
+        *probe.event.lock().map_err(|_| "poisoned")? = Some(existing_event(
+            "2090-01-09T08:15:00.0000000",
+            "2090-01-09T08:45:00.0000000",
+        ));
+        assert!(matches!(
+            backend.apply(&input),
+            Err(SourceError::Rejected(409))
+        ));
+        assert_eq!(probe.writes.load(Ordering::SeqCst), 0);
+
+        // An event that only touches the slot's edge does not block it.
+        *probe.event.lock().map_err(|_| "poisoned")? = Some(existing_event(
+            "2090-01-09T08:30:00.0000000",
+            "2090-01-09T09:00:00.0000000",
+        ));
+        let _ = backend.apply(&input);
+        assert_eq!(probe.writes.load(Ordering::SeqCst), 1);
+        Ok(())
+    })
+    .await;
+    server.abort();
+    outcome?
+}
+
+#[test]
+fn an_availability_interval_that_ends_before_it_starts_is_a_client_error() -> Result<()> {
+    let state = crate::operations::demo_state()?;
+    // Nothing listens here: a valid request would fail as unavailable, so a rejection proves
+    // the interval was checked before any Graph call.
+    let backend = backend(Url::parse("http://127.0.0.1:9/v1.0")?, &state)?;
+    for (start, end) in [("10:00", "09:00"), ("10:00", "10:00")] {
+        let interval = crate::sources::CalendarInterval {
+            start: start.to_owned(),
+            end: end.to_owned(),
+        };
+        let error = backend
+            .availability(&Availability {
+                week: week(),
+                person: None,
+                time_zone: "Europe/Stockholm",
+                interval: Some(&interval),
+            })
+            .err()
+            .ok_or("Accepted an empty interval")?;
+        assert!(
+            matches!(
+                error.downcast_ref::<SourceError>(),
+                Some(SourceError::Rejected(422))
+            ),
+            "{error}"
+        );
+    }
+    Ok(())
 }
