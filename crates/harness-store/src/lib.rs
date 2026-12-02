@@ -124,6 +124,9 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        // Write-ahead logging lets readers (clients, status, doctor) proceed while a worker
+        // writes; the rollback journal would make each block the other.
+        connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "recursive_triggers", true)?;
 
         let mut store = Self { connection };
