@@ -6,7 +6,7 @@ RUN extras=''; \
         extras='ca-certificates curl e2fsprogs make pkg-config xz-utils'; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends $extras \
-        bash busybox-static cpio gcc libc6-dev kmod util-linux "linux-image-$(dpkg --print-architecture)" \
+        bash busybox-static cpio gcc libc6-dev kmod python3 util-linux "linux-image-$(dpkg --print-architecture)" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY guest-init /guest-init

@@ -338,7 +338,7 @@ On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through 
 
 On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder available. This creates a signed launcher and a Debian boot image under `target/debug/rexy-macos-sandbox`. Set `REXY_MACOS_SANDBOX_DIR` to use a different build location. Command execution uses Apple Virtualization. Each command runs with a Debian toolchain in a fresh guest with a read-only project copy and private scratch space. The VM has no shared folders, permanent disks, or network devices. The builder uses Docker during image assembly. This backend was verified on Apple Silicon.
 
-The standard guest supplies Bash, GCC, and system utilities. It has its own `PATH` and cannot use mise, Rustup, or Cargo from the host. A ready sandbox confirms that the guest can start commands. Check required tools inside the guest before relying on a build. On a host configured with mise, run the Rexy quality gate with `mise exec -- make check build doctor`.
+The standard guest supplies Bash, GCC, Python 3, and system utilities. Python projects can use a `cli_status` rule such as `python3 -m unittest` without the host interpreter. It has its own `PATH` and cannot use mise, Rustup, or Cargo from the host. A ready sandbox confirms that the guest can start commands. Check required tools inside the guest before relying on a build. On a host configured with mise, run the Rexy quality gate with `mise exec -- make check build doctor`.
 
 On macOS, the workspace opens while Rexy checks its guests. You can read history, write prompts, and use workspace reads during that check. A command waits for its guest to become ready. Press F1 to see the standard and Rust guest status.
 
