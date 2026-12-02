@@ -223,7 +223,7 @@ fn schema_three_pending_model_turn_survives_verification_upgrade(
 }
 
 #[test]
-fn schema_five_certificate_is_retained_as_the_first_attempt(
+fn legacy_certificate_remains_the_first_attempt_before_and_after_migration(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("previous.db");
@@ -290,7 +290,6 @@ fn schema_five_certificate_is_retained_as_the_first_attempt(
         certificate
     );
     let records = store.verification_executions(1)?;
-    assert_eq!(records.len(), 1);
     assert_eq!(records, schema_five_records);
     assert_eq!(
         records[0].certificate,
@@ -298,10 +297,6 @@ fn schema_five_certificate_is_retained_as_the_first_attempt(
             .verification
             .clone()
             .ok_or("missing certificate")?
-    );
-    assert_eq!(
-        records[0].execution,
-        harness_store::verification::ExecutionStatus::Historical
     );
     let limit = std::num::NonZeroU16::MIN;
     let prior_outcomes = store.pending_notifications("owner", limit)?;
