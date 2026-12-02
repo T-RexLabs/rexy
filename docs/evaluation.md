@@ -18,6 +18,6 @@ A no-change control should match the baseline. A deliberately weakened candidate
 | Precision | Check that the completion response agrees with the observed file result. | Check the selected card type and attendee. |
 | Correctness | Apply the approved Bend checker to the expected and observed file contents in fresh fixtures. | Apply the bundled Bend checker to results from the booking API, provider state, duplicate request, and receipt. |
 
-The TUI compares both profiles on a development case and a held-out case. Rexy makes the candidate available for export and use in a new session when it passes both checks in both cases. The existing promotion rule still applies to workspace-wide guidance. [TUI training commands](rexy.md#train-a-portable-profile)
+The TUI compares both profiles on a development case and a held-out case. Rexy makes the candidate available for export and use in a new session when it passes both checks in both cases and fixes at least one failure the baseline had. The existing promotion rule still applies to workspace-wide guidance. [TUI training commands](rexy.md#train-a-portable-profile)
 
 The persistent platform host runs a generated workplace at startup and once per day while it is running. It uses its normal APIs and worker in an isolated instance with synthetic connections. The suite measures deterministic calendar routing and booking. Its timing history is informational and its reports contain no live-model quality score. [Platform evaluation commands](../crates/rexy-platform/README.md#evaluation)

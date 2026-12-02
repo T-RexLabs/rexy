@@ -528,7 +528,7 @@ In a local TUI session with a configured model, enter a task with a specific fil
 
 Rexy runs the original and revised guidance from identical starting files for each case. The report shows model and tool calls, token use, elapsed time, the completion-response grade, and the Bend verdict for the expected file contents. Use `/train` to find the run number, `/train review RUN` to reopen its report, or `/train cancel RUN` to stop it.
 
-Use `/train export RUN DIRECTORY` to save a verified profile and its cases in a new directory. Copy that directory to another machine and enter `/train import DIRECTORY`. Rexy checks the bundle and repeats the cases using that machine's settings. Use `/train use RUN` with the local run number to open a new session with the verified profile. This leaves the workspace's approved guidance unchanged.
+Use `/train export RUN DIRECTORY` to save a verified profile and its cases in a new directory. A profile is verified only when the candidate passes every check and fixes at least one baseline failure; otherwise export and `/train use` are refused. Copy that directory to another machine and enter `/train import DIRECTORY`. Rexy checks the bundle and repeats the cases using that machine's settings. Use `/train use RUN` with the local run number to open a new session with the verified profile. This leaves the workspace's approved guidance unchanged.
 
 This mode checks exact text-file contents on macOS and Linux. It uses the checker supplied with Rexy. It requires a working model connection but no separate Bend installation. Case preparation, drafting, and replay can make model calls. The generated case files and prompts go to the configured provider.
 
