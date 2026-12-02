@@ -47,7 +47,7 @@ Schema 12 gives each activation an ID, wake-up reason, and ready time. Further w
 
 ## Leases and side effects
 
-One worker holds a session lease with a fencing token. Every append checks the token. On expiry, a new worker can claim the session. An old worker cannot write after a new claim. The tool gateway must also check an action ID before it sends a side effect.
+One worker holds a session lease with a fencing token. Every append checks the token. On expiry, a new worker can claim the session. An old worker cannot write after a new claim. A host that owns the database exclusively, such as `rexy-server` under its workspace lock, calls `Store::expire_abandoned_leases` at startup. A session claimed by a process that crashed then resumes immediately instead of after the lease expires. The tool gateway must also check an action ID before it sends a side effect.
 
 An external API may time out after committing an action. The harness cannot assume failure from a timeout. The gateway asks the external system for the result by action ID when supported. If there is no status query or idempotency guarantee, the action stays Unknown. A person or a domain-specific reconciler decides whether a retry is safe.
 

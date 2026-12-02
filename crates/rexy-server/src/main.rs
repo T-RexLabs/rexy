@@ -119,6 +119,9 @@ fn serve_workspace(
     let worker_history = history.clone();
     let worker_extensions = extensions.clone();
     let mut worker_store = Store::open(&config.database)?;
+    // `run` holds the exclusive workspace lock, so any live lease belongs to a server that
+    // died mid-run. Release it now instead of leaving the session stuck until it expires.
+    worker_store.expire_abandoned_leases(now_ms())?;
     let mut worker_memory = MemoryStore::open(&config.memory_path)?;
     let memory = MemoryStore::open(&config.memory_path)?;
     let shares = shares::Shares::open(&config.shares_path)?;
