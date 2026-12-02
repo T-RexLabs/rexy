@@ -483,7 +483,7 @@ The conversation shows the verdict below the reply, with the number of checks th
 The evaluator is a trusted Unix executable. Rexy runs the exact bytes pinned by the active task contract, with an empty environment and a private working directory. Use absolute interpreter paths. The evaluator reads one JSON object on standard input and writes one JSON object on standard output. Keep each envelope within 64 KiB. The input has `schema` set to 1, the user message's `source_sequence`, `sources` keyed by their saved sequence numbers, and the model's `proposed` rule array. Each rule has a short `condition`, its `source_sequence`, and a `predicate`.
 
 - A `file_text` predicate supplies a relative `path` and exact `expected` text.
-- A `file_contains` predicate supplies a relative `path` and a `fragments` array of exact text.
+- A `file_contains` predicate supplies a relative `path` and a `fragments` array of exact text. With the bundled policy, each fragment must appear verbatim in the rule's source, either the user's message or a workspace read; otherwise admission returns `task_fragment_unsourced`.
 - A `cli` predicate supplies `directory`, `argv`, `exit_code`, and exact `stdout`. It may include a `build` argument array for a build that runs in the same sandbox invocation.
 - A `cli_status` predicate supplies `directory`, `argv`, and `exit_code`, with an optional `build`. Output is not compared.
 
