@@ -812,7 +812,11 @@ fn serve_mcp_fixture(listener: &TcpListener) -> Result<()> {
     ] {
         let mut stream = loop {
             match listener.accept() {
-                Ok((stream, _)) => break stream,
+                Ok((stream, _)) => {
+                    // macOS hands out accepted sockets in the listener's non-blocking mode.
+                    stream.set_nonblocking(false)?;
+                    break stream;
+                }
                 Err(error)
                     if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
                 {

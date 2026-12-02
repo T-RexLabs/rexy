@@ -406,7 +406,11 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(4);
             let mut connection = loop {
                 match listener.accept() {
-                    Ok((connection, _)) => break connection,
+                    Ok((connection, _)) => {
+                        // macOS hands out accepted sockets in the listener's non-blocking mode.
+                        connection.set_nonblocking(false)?;
+                        break connection;
+                    }
                     Err(error)
                         if error.kind() == std::io::ErrorKind::WouldBlock
                             && Instant::now() < deadline =>
