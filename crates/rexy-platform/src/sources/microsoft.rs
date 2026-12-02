@@ -131,6 +131,14 @@ pub(super) fn configured(directory: &Path) -> Result<bool> {
         )?)
 }
 
+pub(super) fn inspect(directory: &Path) -> Result<bool> {
+    let Some(connection) = Connection::load(directory)? else {
+        return Ok(false);
+    };
+    oauth::Credential::load(directory, &connection)?;
+    Ok(true)
+}
+
 #[derive(Clone)]
 pub(super) struct MicrosoftCalendar(Arc<Account>);
 

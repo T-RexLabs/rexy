@@ -144,6 +144,10 @@ pub fn doctor(directory: &Path, models: &Configured) -> Result<()> {
         }
     }
 
+    let calendar = crate::sources::Sources::inspect_microsoft_calendar(directory)?;
+    if calendar {
+        println!("Personal calendar: Microsoft 365 local credentials present");
+    }
     println!("State: no existing locks held; directory checks passed");
     let mut degraded = false;
     for (name, mode) in [("Personal", personal), ("Checkout Engineering", checkout)] {
