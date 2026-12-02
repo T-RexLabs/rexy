@@ -47,7 +47,7 @@ pub use memory::{MemoryItem, MemoryScope, MemoryStore};
 pub use notifications::GoalNotification;
 pub use scheduler::{Lease, RunOutcome, RunTiming};
 pub use timers::{GoalTimer, Timer};
-pub use tool_history::{ToolObservation, ToolResultPage};
+pub use tool_history::{SavedToolObservation, ToolObservation, ToolResultPage};
 pub use triage::TriageRecord;
 pub use turn_actions::{TurnAction, TurnActionIntent, TurnActionStart};
 pub use turns::{ContextRecord, ModelContext, ModelTurn};

@@ -143,9 +143,31 @@ pub trait Finalizer {
         Ok(Err("task_rules_unavailable"))
     }
 
+    /// Qualifies a task proposal using the records visible to its proposing model.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot record the transition.
+    fn propose_task_with_context(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        source_sequence: i64,
+        rules: &serde_json::Value,
+        _messages: &[model::Message],
+        deadline_ms: i64,
+    ) -> Result<Result<(), &'static str>, Error> {
+        self.propose_task(store, lease, source_sequence, rules, deadline_ms)
+    }
+
     /// Reports whether this host qualifies task-specific rules.
     fn task_rules_available(&self) -> bool {
         false
+    }
+
+    /// Describes the rule draft format for hosts that accept model-authored checks.
+    fn task_rule_schema(&self) -> Option<serde_json::Value> {
+        None
     }
 
     /// Applies host-specific prerequisites before a turn tool dispatch.
@@ -1282,9 +1304,14 @@ impl Run<'_, '_> {
         });
         let decision = match (visible, self.finalizer.as_deref_mut()) {
             (true, Some(host)) => match rules {
-                Some(rules) => {
-                    host.propose_task(self.store, &self.lease, sequence, rules, self.deadline)?
-                }
+                Some(rules) => host.propose_task_with_context(
+                    self.store,
+                    &self.lease,
+                    sequence,
+                    rules,
+                    &request.messages,
+                    self.deadline,
+                )?,
                 None => host.propose_goal(self.store, &self.lease, sequence, now)?,
             },
             (true, None) => Err("goal_proposals_disabled"),
@@ -1295,11 +1322,6 @@ impl Run<'_, '_> {
                 .store
                 .finish_model_turn(&self.lease, turn.input_sequence, false, now)?,
             Err(code) => {
-                let payload = serde_json::to_vec(&json!({
-                    "source_sequence": sequence,
-                    "code": code,
-                    "task_rules": rules.is_some(),
-                }))?;
                 let followup = if rules.is_some() {
                     let current = self
                         .store
@@ -1309,6 +1331,12 @@ impl Run<'_, '_> {
                 } else {
                     true
                 };
+                let payload = serde_json::to_vec(&json!({
+                    "source_sequence": sequence,
+                    "code": code,
+                    "task_rules": rules.is_some(),
+                    "retrying": followup,
+                }))?;
                 self.store.record_goal_rejection(
                     &self.lease,
                     turn.input_sequence,

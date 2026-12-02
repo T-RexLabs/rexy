@@ -34,14 +34,29 @@ install: build
 	install -m 755 -- "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" \
 		"$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)" \
 		"$$REXY_BUILD_BIN_DIR/rexy-task-checker$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR"
+	@if [ "$$(uname -s)" = Darwin ]; then \
+		sh scripts/install-macos-sandboxes.sh "$$REXY_BUILD_BIN_DIR" "$$REXY_INSTALL_BIN_DIR"; \
+	fi
 
 uninstall:
 	@test -n "$$REXY_INSTALL_BIN_DIR" || { printf '%s\n' 'Set BINDIR to the install directory.' >&2; exit 1; }
 	rm -f -- "$$REXY_INSTALL_BIN_DIR/rexy$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR/rexy-server$(exe_suffix)" \
 		"$$REXY_INSTALL_BIN_DIR/rexy-task-checker$(exe_suffix)"
+	@if [ "$$(uname -s)" = Darwin ]; then \
+		sh scripts/install-macos-sandboxes.sh --uninstall "$$REXY_INSTALL_BIN_DIR"; \
+	fi
 
 tui: build
-	"$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)"
+	@set -eu; \
+	if [ "$$(uname -s)" = Darwin ]; then \
+		if [ -z "$${REXY_MACOS_SANDBOX_DIR:-}" ] && [ ! -d "$$REXY_BUILD_BIN_DIR/rexy-macos-sandbox" ] && [ -d "$$REXY_INSTALL_BIN_DIR/rexy-macos-sandbox" ]; then \
+			export REXY_MACOS_SANDBOX_DIR="$$REXY_INSTALL_BIN_DIR/rexy-macos-sandbox"; \
+		fi; \
+		if [ -z "$${REXY_MACOS_DEV_SANDBOX_DIR:-}" ] && [ -f "$$REXY_INSTALL_BIN_DIR/rexy-macos-dev-sandbox/development" ]; then \
+			export REXY_MACOS_DEV_SANDBOX_DIR="$$REXY_INSTALL_BIN_DIR/rexy-macos-dev-sandbox"; \
+		fi; \
+	fi; \
+	exec "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)"
 
 tui-smoke: build
 	@set -eu; \
@@ -102,10 +117,10 @@ check:
 	./scripts/quality.sh
 
 macos-sandbox:
-	sh ./scripts/build-macos-sandbox.sh
+	sh ./scripts/build-macos-sandbox.sh "$$REXY_BUILD_BIN_DIR/rexy-macos-sandbox"
 
 macos-dev-sandbox:
-	sh ./scripts/build-macos-sandbox.sh --development
+	sh ./scripts/build-macos-sandbox.sh --development "$$REXY_BUILD_BIN_DIR/rexy-macos-dev-sandbox"
 
 windows-sandbox:
 	powershell -NoProfile -File ./scripts/build-windows-sandbox.ps1

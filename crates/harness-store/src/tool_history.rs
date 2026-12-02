@@ -28,11 +28,26 @@ pub struct ToolResultPage {
     pub bytes: Vec<u8>,
 }
 
+/// A recent successful tool result with its original arguments.
+pub struct SavedToolObservation {
+    /// Sequence of the result event within the session.
+    pub sequence: i64,
+    /// Bytes of the saved tool arguments, within the requested limit.
+    pub arguments: Vec<u8>,
+    /// Bytes of the saved tool output, within the requested limit.
+    pub output: Vec<u8>,
+}
+
 const RESULTS: &str = "FROM events e
     JOIN actions a ON a.id = e.action_id AND a.session_id = e.session_id
     LEFT JOIN goals g ON g.id = a.goal_id
     WHERE e.session_id = ?1 AND e.kind = 'tool_result' AND a.tool <> ?2
       AND (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt)";
+
+const RECENT: &str = "AND e.sequence > COALESCE((
+    SELECT output_sequence FROM model_turns WHERE session_id = ?1
+    AND handled = 1 AND followup = 0 ORDER BY input_sequence DESC LIMIT 1 OFFSET 2
+), 0)";
 
 impl Store {
     /// Reads a bounded tool result recorded in the given session.
@@ -138,10 +153,7 @@ impl Store {
         let mut statement = self.connection.prepare(&format!(
             "WITH recent AS (
                  SELECT e.sequence, a.tool, a.tool_version, a.input_digest, a.state
-                 {RESULTS} AND e.sequence > COALESCE((
-                     SELECT output_sequence FROM model_turns WHERE session_id = ?1
-                     AND handled = 1 AND followup = 0 ORDER BY input_sequence DESC LIMIT 1 OFFSET 2
-                 ), 0)
+                 {RESULTS} {RECENT}
                  ORDER BY e.sequence DESC LIMIT 128
              )
              SELECT r.sequence, r.tool, substr(p.bytes, 1, 180), length(p.bytes) > 180,
@@ -166,6 +178,38 @@ impl Store {
             }
         }
         Ok(observations)
+    }
+
+    /// Reads bounded arguments and outputs for one tool in the recent exchanges.
+    /// Results are ordered newest first. Oversized records carry byte prefixes.
+    ///
+    /// # Errors
+    /// Returns an error if storage cannot read the history.
+    pub fn recent_tool_outputs(
+        &self,
+        session: &str,
+        tool: &str,
+        limit: u32,
+        bytes_per_payload: u32,
+    ) -> Result<Vec<SavedToolObservation>, Error> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT e.sequence, substr(input.bytes, 1, ?4), substr(output.bytes, 1, ?4)
+             FROM events e JOIN actions a ON a.id = e.action_id AND a.session_id = e.session_id
+             JOIN payloads input ON input.digest = a.input_digest
+             JOIN payloads output ON output.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND a.tool = ?2 AND e.kind = 'tool_result'
+             AND a.turn_input_sequence IS NOT NULL AND a.state = 'succeeded' {RECENT}
+             ORDER BY e.sequence DESC LIMIT ?3"
+        ))?;
+        let rows =
+            statement.query_map(params![session, tool, limit, bytes_per_payload], |row| {
+                Ok(SavedToolObservation {
+                    sequence: row.get(0)?,
+                    arguments: row.get(1)?,
+                    output: row.get(2)?,
+                })
+            })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Reads a result by its session-local event sequence and byte offset.

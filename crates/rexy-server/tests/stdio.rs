@@ -119,6 +119,22 @@ impl Server {
         Ok(serde_json::from_value(value)?)
     }
 
+    fn sandbox_info(&mut self) -> Result<Value> {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let info = self.call(&Call::Initialize { version: VERSION })?;
+            if info["sandbox"]["startup"] != "starting"
+                && info["sandbox"]["development"]["starting"] != true
+            {
+                return Ok(info);
+            }
+            if Instant::now() >= deadline {
+                return Err("The sandbox check did not finish".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn until(
         &mut self,
         session: &str,
@@ -1199,7 +1215,7 @@ fn workspace_tools_produce_real_references_without_creating_a_goal() -> Result<(
 fn an_unavailable_sandbox_does_not_offer_command_execution() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::start(root.path(), 0)?;
-    let info = server.call(&Call::Initialize { version: VERSION })?;
+    let info = server.sandbox_info()?;
     if info["commands_unavailable"].is_null() {
         return Ok(());
     }
@@ -1217,6 +1233,45 @@ fn an_unavailable_sandbox_does_not_offer_command_execution() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_opens_sessions_and_reads_files_while_the_rust_guest_starts() -> Result<()> {
+    let Some(standard) = std::env::var_os("REXY_TEST_TASK_SANDBOX") else {
+        return Ok(());
+    };
+    let development = std::env::var_os("REXY_MACOS_DEV_SANDBOX_DIR").map_or_else(
+        || Path::new(&standard).with_file_name("rexy-macos-dev-sandbox"),
+        Into::into,
+    );
+    if !development.join("development").is_file() {
+        return Ok(());
+    }
+
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "project", 0, &[], |command| {
+        command
+            .env("REXY_MACOS_SANDBOX_DIR", &standard)
+            .env("REXY_MACOS_DEV_SANDBOX_DIR", &development)
+            .env("REXY_MACOS_DEV_CACHE_DIR", root.path());
+    })?;
+    std::fs::write(
+        root.path().join("project/sample.txt"),
+        "read before sandbox",
+    )?;
+    server.open("startup")?;
+    server.send("startup", "read", ":read sample.txt")?;
+    let (cursor, events) = server.until("startup", 0, |_, events| ended(events))?;
+    assert!(messages(&events)
+        .iter()
+        .any(|message| message.contains("read before sandbox")));
+    let sandbox = server
+        .history("startup", cursor)?
+        .sandbox
+        .ok_or("Missing sandbox status")?;
+    assert!(sandbox.development.is_some_and(|guest| guest.starting));
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_approval_runs_a_staged_executable() -> Result<()> {
@@ -1225,7 +1280,7 @@ fn windows_approval_runs_a_staged_executable() -> Result<()> {
     const SESSION: &str = "windows-sandbox";
     let root = tempfile::tempdir()?;
     let mut server = Server::start(root.path(), 0)?;
-    let info = server.call(&Call::Initialize { version: VERSION })?;
+    let info = server.sandbox_info()?;
     if !info["commands_unavailable"].is_null() {
         if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
             return Err(format!("native sandbox unavailable: {info}").into());
@@ -1286,7 +1341,7 @@ mod native_commands {
     fn approvals_reject_stale_requests_and_run_the_exact_command() -> Result<()> {
         let project = tempfile::tempdir()?;
         let mut server = Server::start(project.path(), 0)?;
-        let info = server.call(&Call::Initialize { version: VERSION })?;
+        let info = server.sandbox_info()?;
         if !info["commands_unavailable"].is_null() {
             if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
                 return Err(format!("native sandbox unavailable: {info}").into());
@@ -1404,7 +1459,7 @@ mod native_commands {
     fn approved_test_runs_against_the_edit_before_the_live_file_changes() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut server = Server::start(root.path(), 0)?;
-        let info = server.call(&Call::Initialize { version: VERSION })?;
+        let info = server.sandbox_info()?;
         if !info["commands_unavailable"].is_null() {
             if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
                 return Err(format!("native sandbox unavailable: {info}").into());
@@ -1917,7 +1972,7 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
 ) -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::start(root.path(), 0)?;
-    let info = server.call(&Call::Initialize { version: VERSION })?;
+    let info = server.sandbox_info()?;
     if !info["commands_unavailable"].is_null() {
         if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
             return Err(format!("native sandbox unavailable: {info}").into());

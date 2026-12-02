@@ -76,6 +76,7 @@ pub(crate) fn verify(
     let duration = limit.min(Duration::from_secs(10));
     let mut collector = TaskCollector {
         workspace,
+        readiness: None,
         review: None,
         stopping,
         deadline_ms: now.saturating_add(i64::try_from(duration.as_millis())?),

@@ -1412,6 +1412,10 @@ impl App {
     }
 
     fn update_workspace_policy(&mut self, page: &mut EventPage) {
+        if let (Some(info), Some(sandbox)) = (self.info.as_mut(), page.sandbox.take()) {
+            info.commands_unavailable.clone_from(&sandbox.unavailable);
+            info.sandbox = sandbox;
+        }
         self.workspace_mode = page.mode;
         self.access = page.access.take();
         if self
@@ -1500,27 +1504,13 @@ impl App {
         match event.item {
             EventItem::Task { update } => {
                 let source = update.source_sequence;
-                let history = self.tasks.entry(source).or_default();
-                let text = history.record(*update);
-                if let Some(index) = history.line {
-                    let prior = &mut self.transcript[index];
-                    *prior = Line::message(
-                        prior.sequence,
-                        prior.anchor,
-                        LineKind::Tool,
-                        text,
-                        prior.metadata,
-                    );
-                } else {
-                    history.line = Some(self.transcript.len());
-                    self.transcript.push(Line::message(
-                        sequence,
-                        anchor,
-                        LineKind::Tool,
-                        text,
-                        metadata,
-                    ));
+                if crate::task_result::stopped_before_verification(&update) {
+                    self.activity.observe_task_stop(sequence, source);
                 }
+                self.tasks
+                    .entry(source)
+                    .or_default()
+                    .record(sequence, *update);
             }
             EventItem::User { message_id, text } => {
                 self.observe_sent_draft(&message_id);
@@ -2250,6 +2240,8 @@ impl App {
             self.open_applied_edit(id, connection)?;
         } else if let Some(turn) = self.viewport.activity_at(column, row) {
             self.activity.toggle_turn(turn);
+        } else if let Some(source) = self.viewport.task_at(column, row) {
+            self.open_task_result(Some(source));
         }
         Ok(())
     }
@@ -3000,7 +2992,7 @@ impl App {
                 .clone()
                 .or_else(|| self.info.as_ref().map(|info| info.model.clone())),
             phase: self.phase.label().into(),
-            transcript_lines: self.transcript.len() + self.activity.tool_events,
+            transcript_lines: self.transcript.len() + self.tasks.len() + self.activity.tool_events,
             columns,
             rows,
         });
@@ -3324,19 +3316,30 @@ impl App {
     }
 
     fn show_task_result(&mut self, arguments: &str) {
-        let history = if arguments.is_empty() {
-            self.tasks.last_key_value().map(|(_, history)| history)
+        let source = if arguments.is_empty() {
+            self.tasks.last_key_value().map(|(source, _)| *source)
         } else {
-            arguments
-                .parse()
-                .ok()
-                .and_then(|source| self.tasks.get(&source))
+            arguments.parse().ok()
         };
+        self.open_task_result(source);
+    }
+
+    pub(crate) fn task_updates_at(
+        &self,
+        through: i64,
+    ) -> impl Iterator<Item = (i64, &rexy_protocol::TaskUpdate)> {
+        self.tasks
+            .values()
+            .filter_map(move |history| history.update_at(through))
+    }
+
+    fn open_task_result(&mut self, source: Option<i64>) {
+        let history = source.and_then(|source| self.tasks.get(&source));
         let text = history.map_or_else(
             || "No matching task in this session.".into(),
             crate::task_result::History::details,
         );
-        self.show_result("Task result", text);
+        self.show_result("Task details", text);
     }
 }
 
@@ -3390,6 +3393,8 @@ mod tests {
                     external_inputs: false,
                     https_grants: false,
                     unavailable: None,
+                    startup: rexy_protocol::SandboxStartup::Finished,
+                    development: None,
                 },
             };
             app.accept_server(info, &connection)?;
@@ -3591,7 +3596,7 @@ mod tests {
     }
 
     #[test]
-    fn task_verdict_updates_one_row_and_retains_prior_attempts() -> io::Result<()> {
+    fn task_verdict_follows_a_long_reply_and_retains_prior_attempts() -> io::Result<()> {
         use ratatui_core::{backend::TestBackend, terminal::Terminal};
 
         let (connection, _) = Connection::test_requests();
@@ -3611,15 +3616,24 @@ mod tests {
                 }
             })
         };
+        let reply = format!(
+            "{}End of the change summary.",
+            "Workspace change.\n\n".repeat(30)
+        );
         let page = serde_json::from_value(serde_json::json!({
             "through": 8, "more": false, "paused": false, "events": [], "edits": [], "commands": [],
+            "events": [{"sequence": 7, "kind": "assistant", "text": reply}],
             "task_events": [
                 update(6, 1, "failed", "Pending", false),
                 update(8, 2, "verified", "Approved", true)
             ]
         }))?;
         app.events(page, &connection)?;
-        assert_eq!(app.transcript.len(), 1);
+        assert_eq!(app.task_updates_at(i64::MAX).count(), 1);
+        assert_eq!(
+            app.task_updates_at(7).next().map(|(sequence, _)| sequence),
+            Some(6)
+        );
 
         let mut terminal = Terminal::new(TestBackend::new(96, 25)).map_err(io::Error::other)?;
         let frame = terminal
@@ -3627,13 +3641,19 @@ mod tests {
                 crate::view::draw(frame, &app);
             })
             .map_err(io::Error::other)?;
-        assert!(frame
+        let display = frame
             .buffer
             .content()
             .iter()
             .map(ratatui_core::buffer::Cell::symbol)
-            .collect::<String>()
-            .contains("Task #2 · Verified · attempt 2"));
+            .collect::<String>();
+        let reply_end = display
+            .find("End of the change summary.")
+            .ok_or_else(|| io::Error::other("missing reply end"))?;
+        let verdict = display
+            .find("Task #2 · Verified · 1 check passed")
+            .ok_or_else(|| io::Error::other("verdict missing from the latest view"))?;
+        assert!(reply_end < verdict);
         app.composer = Composer::at_end("/task-result 2".into());
         app.input(
             Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
@@ -3647,6 +3667,73 @@ mod tests {
         assert!(detail.contains("Failed · attempt 1"));
         assert!(detail.contains("Observed Pending"));
         assert!(detail.contains("Verified · attempt 2"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_task_explains_the_stop_and_opens_details_from_the_transcript() -> io::Result<()> {
+        use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+        use serde_json::json;
+
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("active".into());
+        app.phase = Phase::Running;
+        let update = |sequence, state, diagnostic| {
+            json!({"sequence":sequence, "kind":"task", "update":{
+                "source_sequence":78, "state":state, "conditions":[], "diagnostic":diagnostic
+            }})
+        };
+        let retry = json!({
+            "through":114, "more":false, "paused":false, "edits":[], "commands":[],
+            "events":[{"sequence":78,"kind":"user","message_id":"try","text":"Try again"}],
+            "activity":{"records":[
+                {"sequence":107,"turn":78,"kind":"tool","name":"session.tool_result",
+                 "outcome":"failed","summary":"saved tool result unavailable"}
+            ]},
+            "task_events":[update(114, "repairing", "task_rule_missing_stdout")]
+        });
+        app.events(serde_json::from_value(retry)?, &connection)?;
+        let (_, retry) = app
+            .task_updates_at(114)
+            .next()
+            .ok_or_else(|| io::Error::other("missing retry update"))?;
+        assert!(crate::task_result::transcript_text(retry).contains("Retrying task checks"));
+
+        let stop = json!({
+            "through":118, "more":false, "paused":false, "edits":[], "commands":[],
+            "events":[{"sequence":118,"kind":"ended"}],
+            "task_events":[update(117, "failed", "task_rule_missing_stdout")]
+        });
+        app.events(serde_json::from_value(stop)?, &connection)?;
+        assert_eq!(app.task_updates_at(i64::MAX).count(), 1);
+        assert!(app.activity.turns(i64::MAX)[0].reply.is_none());
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+        let mut viewport = Viewport::default();
+        let frame = terminal
+            .draw(|frame| viewport = crate::view::draw(frame, &app))
+            .map_err(io::Error::other)?;
+        let display: String = frame.buffer.content().iter().map(Cell::symbol).collect();
+        assert!(display.contains("Stopped before verification"));
+        assert!(display.contains("missing its expected output"));
+        assert!(display.contains("Task details · Ctrl+P"));
+        assert!(display.contains("saved result lookup"));
+        assert!(!display.contains("saved tool result unavailable"));
+
+        app.viewport = viewport;
+        let link = (0..24)
+            .flat_map(|row| (0..80).map(move |column| (column, row)))
+            .find(|&(column, row)| app.viewport.task_at(column, row) == Some(78))
+            .ok_or_else(|| io::Error::other("Missing task details link"))?;
+        app.click_transcript(link.0, link.1, &connection)?;
+        let details = app
+            .result
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Missing task details"))?;
+        assert_eq!(details.title, "Task details");
+        assert!(details.text.contains("Task #78"));
+        assert!(details.text.contains("task rule missing stdout"));
         Ok(())
     }
 

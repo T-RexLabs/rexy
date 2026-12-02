@@ -18,6 +18,7 @@ mod session_title;
 mod shares;
 mod tasks;
 mod workspace;
+mod workspace_changes;
 mod workspace_git;
 mod workspace_history;
 mod workspace_tools;
@@ -135,23 +136,13 @@ fn serve_workspace(
     let workspace = Arc::new(config.workspace);
     let workspace_files = workspace.clone();
     let goals = goals::open(&config.workspace_path, &config.database, &workspace_files);
-    let enabled = config.info.commands_unavailable.is_none();
-    let command_status = serde_json::json!({
-        "command": {
-            "available": enabled,
-            "reason": config.info.commands_unavailable,
-            "sandbox": config.info.sandbox.backend,
-            "development_guest": enabled && sandbox::development_enabled()
-        }
-    });
-    let commands = commands::Commands::open(&config.database, enabled)?;
+    let readiness = config.readiness.clone();
+    let commands = commands::Commands::open(&config.database, readiness.clone())?;
     let edits = edits::Edits::open(&config.database, workspace.clone())?;
     let stop = Arc::new(AtomicBool::new(false));
-    let command_worker = commands.worker(workspace.clone(), stop.clone(), history.clone())?;
-    let worker_stop = stop.clone();
     let mut tasks = tasks::Tasks::open(
         workspace.clone(),
-        enabled,
+        readiness.clone(),
         stop.clone(),
         &config.database,
         task_profile,
@@ -164,20 +155,30 @@ fn serve_workspace(
     let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
+    let _probe = sandbox::Probe::start(&readiness, &stop)?;
+    let command_worker = commands.worker(workspace.clone(), stop.clone(), history.clone())?;
+    let worker_stop = stop.clone();
+    let worker_readiness = readiness.clone();
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
         .spawn(move || {
             let mut gateway = worker_gateway(
                 &config.database,
                 &workspace,
-                enabled,
+                worker_readiness.clone(),
                 &worker_extensions,
                 &worker_access,
                 worker_history.clone(),
                 config.checks,
             )
             .map_err(|error| error.to_string())?;
-            gateway.set_host_status(command_status);
+            gateway.set_session_host_status_source(move |store, session| {
+                let mut status = worker_readiness.host_status();
+                if let Some(changes) = workspace_changes::observe(&workspace, store, session) {
+                    status["workspace_changes"] = serde_json::json!(changes);
+                }
+                status
+            });
             gateway
                 .register_turn_tool(workspace_history::ReadHistory(worker_history.clone()))
                 .map_err(|error| error.to_string())?;
@@ -237,6 +238,7 @@ fn serve_workspace(
             history,
             identity: memory_scope,
             files: workspace_files,
+            readiness,
             access,
             extensions,
             shares,
@@ -366,7 +368,7 @@ fn open_workspace_features(config: &mut config::Config) -> Result<WorkspaceFeatu
 fn worker_gateway(
     database: &std::path::Path,
     workspace: &Arc<workspace::Workspace>,
-    enabled: bool,
+    readiness: Arc<sandbox::Readiness>,
     extensions: &extensions::Registry,
     access: &Arc<access::Access>,
     history: workspace_history::History,
@@ -377,7 +379,7 @@ fn worker_gateway(
         &mut gateway,
         database,
         workspace.clone(),
-        enabled,
+        readiness,
         access,
         history,
         checks,

@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
+    collections::BTreeSet,
     path::Path,
     process::Command,
     sync::Arc,
@@ -26,6 +27,39 @@ const FAILED: &str = "workspace_git_failed";
 const COMMIT_FORMAT: &str = "--format=%H %cI %<(160,trunc)%s";
 
 pub(crate) struct Git(pub(crate) Arc<workspace::Workspace>);
+
+pub(crate) fn ignored_untracked_paths(
+    root: &Path,
+    stop: &impl Fn() -> bool,
+) -> Option<BTreeSet<String>> {
+    let repository = Repository::find(root, ".").ok()?;
+    let start = Instant::now();
+    let stopping = || stop() || start.elapsed() >= TIME_LIMIT;
+    repository.validate(&stopping).ok()?;
+    repository.check_config(true, &stopping).ok()?;
+    let mut command = repository.command();
+    command.args([
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "-z",
+    ]);
+    let result = repository::capture_bounded(command, &stopping, 1024 * 1024).ok()?;
+    if !result.success || result.limited || result.text.contains('\u{fffd}') {
+        return None;
+    }
+    Some(
+        result
+            .text
+            .split('\0')
+            .map(|path| path.trim_end_matches('/'))
+            .filter(|path| workspace::valid_path(path))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
 
 impl TurnTool for Git {
     fn capability(&self) -> Capability<'_> {

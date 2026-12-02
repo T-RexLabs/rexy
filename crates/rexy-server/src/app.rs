@@ -65,6 +65,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) history: crate::workspace_history::History,
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
+    pub(crate) readiness: Arc<crate::sandbox::Readiness>,
     pub(crate) access: Arc<crate::access::Access>,
     pub(crate) extensions: Arc<Registry>,
     pub(crate) shares: Shares,
@@ -182,7 +183,11 @@ impl Server {
                 return Err(rpc_error(-32001, "Rexy protocol version is incompatible"));
             }
             *initialized = true;
-            return encode(&self.info).map(ReplyWork::Value);
+            let mut info = self.info.clone();
+            info.sandbox = self.workspace.readiness.info();
+            info.commands_unavailable
+                .clone_from(&info.sandbox.unavailable);
+            return encode(info).map(ReplyWork::Value);
         }
         if !*initialized {
             return Err(rpc_error(-32001, "Initialize the Rexy protocol first"));
@@ -1093,6 +1098,7 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
         encode(EventPage {
+            sandbox: (!more).then(|| self.workspace.readiness.info()),
             pending_findings: self
                 .store
                 .pending_findings(session)
