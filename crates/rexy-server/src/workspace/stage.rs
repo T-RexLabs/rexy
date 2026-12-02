@@ -2,7 +2,7 @@ use super::{open_directory, open_regular, plain, valid_path, Workspace};
 use cap_std::fs::Dir;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -65,6 +65,7 @@ impl Workspace {
             entries: 0,
             bytes: 0,
             manifest: BTreeMap::new(),
+            ignored: None,
             stop,
         };
         if let Some(name) = name {
@@ -90,6 +91,7 @@ impl Workspace {
             entries: 0,
             bytes: 0,
             manifest: BTreeMap::new(),
+            ignored: crate::workspace_git::ignored_untracked_paths(self.path(), stop),
             stop,
         };
         staging.directory(&self.root, ".", &path)?;
@@ -108,6 +110,7 @@ struct Staging<'a, F> {
     entries: usize,
     bytes: u64,
     manifest: BTreeMap<String, String>,
+    ignored: Option<BTreeSet<String>>,
     stop: &'a F,
 }
 
@@ -123,7 +126,12 @@ impl<F: Fn() -> bool> Staging<'_, F> {
             } else {
                 format!("{prefix}/{name}")
             };
-            if !valid_path(&relative) {
+            if !valid_path(&relative)
+                || self
+                    .ignored
+                    .as_ref()
+                    .is_some_and(|ignored| ignored.contains(&relative))
+            {
                 continue;
             }
             let metadata = source.symlink_metadata(name)?;
@@ -146,10 +154,14 @@ impl<F: Fn() -> bool> Staging<'_, F> {
 
     fn progress(&mut self) -> io::Result<()> {
         if (self.stop)() {
-            return Err(io::Error::other("Workspace staging was interrupted"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Workspace staging was interrupted",
+            ));
         }
         if self.entries == MAX_ENTRIES {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
                 "Workspace staging reached its entry limit",
             ));
         }
@@ -163,7 +175,10 @@ impl<F: Fn() -> bool> Staging<'_, F> {
             .saturating_sub(self.bytes)
             .min(MAX_FILE_BYTES);
         if metadata.len() > limit {
-            return Err(io::Error::other("Workspace staging reached its byte limit"));
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Workspace staging reached its byte limit",
+            ));
         }
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -174,7 +189,10 @@ impl<F: Fn() -> bool> Staging<'_, F> {
         let mut buffer = [0; 16_384];
         loop {
             if (self.stop)() {
-                return Err(io::Error::other("Workspace staging was interrupted"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Workspace staging was interrupted",
+                ));
             }
             let count = source.read(&mut buffer)?;
             if count == 0 {
@@ -182,7 +200,10 @@ impl<F: Fn() -> bool> Staging<'_, F> {
             }
             size += count as u64;
             if size > limit {
-                return Err(io::Error::other("Workspace staging reached its byte limit"));
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    "Workspace staging reached its byte limit",
+                ));
             }
             digest.update(&buffer[..count]);
             file.write_all(&buffer[..count])?;
@@ -234,6 +255,39 @@ fn set_file_permissions(file: &fs::File, metadata: &cap_std::fs::Metadata) -> io
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_ignored_artifacts_in_git_workspaces_and_keeps_source_files(
+    ) -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().canonicalize()?;
+        let git = |args: &[&str]| {
+            crate::workspace_history::git::command(&path)
+                .args(args)
+                .status()
+        };
+        assert!(git(&["init", "-q"])?.success());
+        fs::create_dir(path.join("build"))?;
+        fs::create_dir(path.join("generated"))?;
+        fs::write(path.join(".gitignore"), "/build/\n/generated/\n")?;
+        fs::File::create(path.join("build/oversized"))?.set_len(MAX_FILE_BYTES + 1)?;
+        fs::write(path.join("generated/tracked"), b"versioned input")?;
+        fs::write(path.join("generated/untracked"), b"ignored output")?;
+        assert!(git(&["add", "--force", "generated/tracked"])?.success());
+        fs::write(path.join("new-source.rs"), b"unignored working file")?;
+        let snapshot = Workspace::open(&path)?.stage(&|| false)?;
+        assert!(!snapshot.path().join("build").exists());
+        assert!(!snapshot.path().join("generated/untracked").exists());
+        assert_eq!(
+            fs::read(snapshot.path().join("generated/tracked"))?,
+            b"versioned input"
+        );
+        assert_eq!(
+            fs::read(snapshot.path().join("new-source.rs"))?,
+            b"unignored working file"
+        );
+        Ok(())
+    }
 
     #[test]
     fn stages_binary_files_and_tracks_preimages_without_copying_private_files() -> io::Result<()> {

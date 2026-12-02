@@ -101,7 +101,15 @@ impl Propose {
                     || crate::now_ms() >= context.deadline_ms
                     || started.elapsed() >= Duration::from_secs(20)
             })
-            .map_err(|_| "workspace_staging_failed")?;
+            .map_err(|error| {
+                eprintln!("Rexy staging: {error}");
+                match error.kind() {
+                    std::io::ErrorKind::FileTooLarge => "workspace_staging_limit",
+                    std::io::ErrorKind::Interrupted => "workspace_staging_interrupted",
+                    std::io::ErrorKind::StorageFull => "workspace_staging_storage_full",
+                    _ => "workspace_staging_failed",
+                }
+            })?;
         if args.directory != "." && !snapshot.path().join(&args.directory).is_dir() {
             return Err("command_directory_unavailable");
         }
