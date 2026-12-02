@@ -131,6 +131,16 @@ The notification driver uses the seeded local source. It checks workspace member
 
 Use the [Platform acceptance procedure](docs/acceptance.md) to review the seeded Browser journeys and qualify live connections.
 
+## Inspect a booking verification
+
+Rexy queues a read-only shadow check when it records a booking outcome. The shadow worker reads the source again using the saved action ID. Bend compares the requested booking, the accepted observation, and the repeated observation. It checks that both observations refer to the same event, revision, and provider reference. It issues no calendar writes and leaves the booking outcome under the existing policy.
+
+```sh
+target/debug/rexy-platform --state "$platform_state" booking-verification --booking "$booking_id"
+```
+
+Add `--shared` for Checkout Engineering. The command reads the saved report. A Bend result includes the checker digest and the observation digests. A queued check, a missing or unavailable read-back, and an unconfirmed checker response have distinct states. An older booking can have an empty history.
+
 ## Evaluation
 
 A persistent platform host runs the seeded calendar suite at startup and once per day. The disposable demo skips the background suite. Each case starts a separate platform instance with generated connections, a fresh database, and no model credentials. Booking, duplicate submission, and provider readback go through the ordinary platform API. The suite checks that a mismatched readback requires review.

@@ -23,6 +23,15 @@ CREATE TABLE IF NOT EXISTS effect_results (
   proof TEXT,
   PRIMARY KEY(job,position)
 );
+CREATE TABLE IF NOT EXISTS booking_shadow_reports (
+  job TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  contract TEXT NOT NULL,
+  intent TEXT NOT NULL,
+  report TEXT,
+  PRIMARY KEY (job, position, contract),
+  FOREIGN KEY (job, position) REFERENCES effect_results(job, position)
+) STRICT;
 CREATE TABLE IF NOT EXISTS settings (
   id INTEGER PRIMARY KEY CHECK(id=1),
   auto_rsvp INTEGER NOT NULL,
