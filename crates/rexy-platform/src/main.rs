@@ -3,6 +3,7 @@ mod auth;
 mod brief;
 mod calendar;
 mod calendar_intent;
+mod calendar_shadow;
 mod capabilities;
 mod checks;
 mod connections;
@@ -76,6 +77,13 @@ enum Command {
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
+    /// Read the saved shadow verifier result for a calendar booking.
+    BookingVerification {
+        #[arg(long)]
+        booking: String,
+        #[arg(long)]
+        shared: bool,
+    },
     /// Clear known local platform databases and credentials.
     Reset,
     /// Sign a webhook body from standard input with the selected workspace key.
@@ -125,6 +133,15 @@ async fn main() -> Result<()> {
             if report["status"] != "passed" {
                 return Err("The seeded platform evaluation did not pass".into());
             }
+            Ok(())
+        }
+        Command::BookingVerification { booking, shared } => {
+            let mut directory = state()?;
+            if shared {
+                directory = directory.join("workspaces").join(auth::SHARED_WORKSPACE);
+            }
+            let report = calendar_shadow::history(&directory.join("connected.sqlite"), &booking)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
         Command::Reset => {

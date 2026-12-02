@@ -461,14 +461,14 @@ fn score_case(
     })
 }
 
-struct Checker {
+pub(crate) struct Checker {
     digest: Option<String>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     directory: tempfile::TempDir,
 }
 
 impl Checker {
-    fn open() -> Result<Self> {
+    pub(crate) fn open() -> Result<Self> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -488,28 +488,47 @@ impl Checker {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const BEND: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/task-bend"));
 
+    pub(crate) fn artifact_digest(&self) -> Option<&str> {
+        self.digest.as_deref()
+    }
+
     fn check(&self, checks: &[(&str, bool)]) -> Result<Verdict> {
+        let expected = digest(b"true");
+        let pairs = checks.iter().map(|(_, observed)| {
+            (
+                expected.clone(),
+                digest(if *observed { b"true" } else { b"false" }),
+            )
+        });
+        self.compare(pairs)
+    }
+
+    pub(crate) fn compare(
+        &self,
+        pairs: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Verdict> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            // Fixed host code supplies these values. The model and simulated sources supply no executable input.
-            let expected = digest(b"true");
+            // Fixed host code supplies digests. Source data supplies no executable input.
             let mut command = Command::new(self.directory.path().join("task-bend"));
             command.env_clear().stdin(Stdio::null());
-            for (_, observed) in checks {
-                command
-                    .arg(&expected)
-                    .arg(digest(if *observed { b"true" } else { b"false" }));
+            for (expected, observed) in pairs {
+                command.arg(expected).arg(observed);
             }
             let output = command.output()?;
-            Ok(match (output.status.success(), output.stdout.as_slice()) {
-                (true, b"pass\n") => Verdict::Pass,
-                (true, b"fail\n") => Verdict::Fail,
-                _ => Verdict::NeedsReview,
-            })
+            if !output.status.success() {
+                return Err("The bundled Bend checker did not finish successfully".into());
+            }
+            match output.stdout.as_slice() {
+                b"pass\n" => Ok(Verdict::Pass),
+                b"fail\n" => Ok(Verdict::Fail),
+                b"needs_review\n" => Ok(Verdict::NeedsReview),
+                _ => Err("The bundled Bend checker returned an invalid verdict".into()),
+            }
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = checks;
+            let _ = pairs;
             Ok(Verdict::NeedsReview)
         }
     }

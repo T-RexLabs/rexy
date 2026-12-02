@@ -1402,6 +1402,23 @@ fn meeting_opens_while_typing_and_only_explicit_booking_reserves_a_slot() -> Res
     assert_eq!(committed["proofs"][0]["effect"]["slot"], "mon-0930");
     let repeat = server.send("POST", "/book", &selected, 202)?;
     assert_eq!(receipt["key"], repeat["key"]);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let execution = {
+        let saved = booking_execution(&fixture, job(&receipt)?)?;
+        assert_eq!(saved["reports"].as_array().map(Vec::len), Some(1));
+        let report = &saved["reports"][0];
+        assert_eq!(report["normal_outcome"], "confirmed");
+        assert_eq!(report["contract"], "calendar-booking-shadow-v1");
+        assert_eq!(report["execution"]["state"], "bend");
+        assert_eq!(report["execution"]["verdict"], "pass");
+        assert_eq!(report["action_id"], committed["proofs"][0]["action_id"]);
+        assert!(report["accepted_observation_digest"].is_string());
+        assert_eq!(
+            report["accepted_observation_digest"],
+            report["replay_observation_digest"]
+        );
+        saved
+    };
     let stale = server.send(
         "POST",
         "/book",
@@ -1416,7 +1433,47 @@ fn meeting_opens_while_typing_and_only_explicit_booking_reserves_a_slot() -> Res
         server.get(&format!("/activity/{}", job(&receipt)?))?,
         committed
     );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        assert_eq!(booking_execution(&fixture, job(&receipt)?)?, execution);
+        let rejected = booking_execution(&fixture, job(&stale)?)?;
+        assert_eq!(rejected["reports"][0]["normal_outcome"], "failed");
+        assert_eq!(
+            rejected["reports"][0]["execution"]["state"],
+            "no_confirmed_observation"
+        );
+        let target = Connection::open(fixture.directory.join("connected-sources.sqlite"))?;
+        let writes: i64 = target.query_row("SELECT count(*) FROM slots", [], |row| row.get(0))?;
+        assert_eq!(writes, 1);
+    }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn booking_execution(fixture: &Fixture, booking: &str) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let output = Command::new(HOST)
+            .arg("--state")
+            .arg(&fixture.directory)
+            .args(["booking-verification", "--booking", booking])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let history: Value = serde_json::from_slice(&output.stdout)?;
+        if let Some(state) = history["reports"][0]["execution"]["state"].as_str() {
+            if state != "queued" {
+                return Ok(history);
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("Missing booking verification result".into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
 }
 
 #[test]

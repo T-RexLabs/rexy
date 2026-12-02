@@ -129,6 +129,9 @@ pub fn run(
         }
         drop(gateway);
         project(&mut db, &mut store)?;
+        if let Err(error) = crate::calendar_shadow::advance(&db, sources) {
+            eprintln!("Could not record calendar shadow verification: {error}");
+        }
         thread::sleep(Duration::from_millis(65));
     }
     Ok(())
@@ -374,6 +377,11 @@ fn apply_effects(
         };
         let (state, detail, proof) =
             observed_effect(db, sources, &job.key, i64::try_from(position)?, &operation)?;
+        if let Err(error) =
+            crate::calendar_shadow::enqueue(db, &job.key, i64::try_from(position)?, &operation)
+        {
+            eprintln!("Could not queue calendar shadow verification: {error}");
+        }
         uncertain |= state == "unconfirmed";
         details.push(detail);
         proofs.extend(proof);
