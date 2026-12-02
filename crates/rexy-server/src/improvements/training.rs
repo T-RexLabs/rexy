@@ -49,6 +49,15 @@ struct Job {
     imported: Option<Import>,
 }
 
+/// Export and use need the full promotion rule, not only passing candidate checks.
+fn require_eligible(report: &ComparisonReport) -> Result<(), Failure> {
+    if report.eligible {
+        Ok(())
+    } else {
+        Err("The candidate must pass every check and fix at least one baseline failure before export".into())
+    }
+}
+
 impl Improvements {
     pub(super) fn start_training(
         &mut self,
@@ -159,7 +168,7 @@ impl Improvements {
         Ok(json!({
             "training":id,"task":task,"status":status,"stage":stage,"failure":failure,
             "report":result.as_ref().map(|value| &value.report),
-            "exportable":result.is_some_and(|value| value.exportable),
+            "exportable":result.is_some_and(|value| value.report.eligible),
         }))
     }
 
@@ -179,9 +188,7 @@ impl Improvements {
             .optional()?;
         let result: Results =
             serde_json::from_str(saved.as_deref().ok_or("Training has no completed report")?)?;
-        if !result.exportable {
-            return Err("The candidate must pass all checks before export".into());
-        }
+        require_eligible(&result.report)?;
         Ok(result)
     }
 
@@ -490,4 +497,23 @@ fn validate_cases(cases: &[TrainingCase]) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exportable_candidate_that_does_not_beat_the_baseline_is_refused() {
+        let report = |eligible| ComparisonReport {
+            eligible,
+            cases: Vec::new(),
+            required_replays: Vec::new(),
+            identity: None,
+            diff: String::new(),
+        };
+        let refused = require_eligible(&report(false));
+        assert!(refused.is_err_and(|error| error.to_string().contains("fix at least one baseline")));
+        assert!(require_eligible(&report(true)).is_ok());
+    }
 }
