@@ -77,6 +77,10 @@ enum Command {
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
+    /// Clear known local platform databases and credentials.
+    Reset,
+    /// Sign a webhook body from standard input with the selected workspace key.
+    Sign,
     /// Read the saved shadow verifier result for a calendar booking.
     BookingVerification {
         #[arg(long)]
@@ -84,10 +88,6 @@ enum Command {
         #[arg(long)]
         shared: bool,
     },
-    /// Clear known local platform databases and credentials.
-    Reset,
-    /// Sign a webhook body from standard input with the selected workspace key.
-    Sign,
 }
 
 #[tokio::main]
@@ -135,15 +135,6 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::BookingVerification { booking, shared } => {
-            let mut directory = state()?;
-            if shared {
-                directory = directory.join("workspaces").join(auth::SHARED_WORKSPACE);
-            }
-            let report = calendar_shadow::history(&directory.join("connected.sqlite"), &booking)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(())
-        }
         Command::Reset => {
             let state = state()?;
             let _lock = operations::state_lock(&state)?;
@@ -157,6 +148,15 @@ async fn main() -> Result<()> {
                 return Err("Webhook body is too large".into());
             }
             println!("{}", auth::sign(credentials.webhook(), &bytes)?);
+            Ok(())
+        }
+        Command::BookingVerification { booking, shared } => {
+            let mut directory = state()?;
+            if shared {
+                directory = directory.join("workspaces").join(auth::SHARED_WORKSPACE);
+            }
+            let report = calendar_shadow::history(&directory.join("connected.sqlite"), &booking)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
     }
