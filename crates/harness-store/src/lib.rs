@@ -32,7 +32,7 @@ mod turn_actions;
 mod turns;
 pub mod verification;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
 pub use actions::{Action, ActionIntent, ActionOutcome, ActionStart, ActionState};
@@ -132,6 +132,16 @@ impl Store {
         let mut store = Self { connection };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Opens an existing database for inspection without applying migrations.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be opened.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self { connection })
     }
 
     fn write(&mut self) -> Result<Transaction<'_>, Error> {

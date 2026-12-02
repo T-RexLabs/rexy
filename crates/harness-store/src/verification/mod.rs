@@ -5,11 +5,16 @@
 
 #[cfg(all(test, unix))]
 mod completion_tests;
+mod execution;
 mod persistence;
 mod process;
 mod protocol;
 mod registry;
 
+pub use execution::{
+    CheckReport, CheckerExecution, ExecutionRecord, ExecutionStatus, CHECK_REPORT_ENV,
+    CHECK_REPORT_SCHEMA,
+};
 pub use protocol::{
     Approval, Artifact, Certificate, Check, CheckRequest, Collector, CollectorId, Contract,
     Evidence, EvidenceBody, Observation, Subject, SCHEMA,
@@ -120,7 +125,15 @@ impl<'a> Coordinator<'a> {
             (evidence, digest)
         };
 
-        let result = self.check(approved, &evidence, &digest, &identity, collector, &subject);
+        let mut execution = ExecutionStatus::NotStarted;
+        let result = self.check(
+            approved,
+            &evidence,
+            &digest,
+            &identity,
+            (collector, &subject),
+            &mut execution,
+        );
         let certificate = result.unwrap_or_else(|code| Certificate {
             schema: SCHEMA,
             goal_id,
@@ -131,7 +144,7 @@ impl<'a> Coordinator<'a> {
             checks: Vec::new(),
             diagnostic: Some(code),
         });
-        persistence::record(store, lease, &certificate, clock())?;
+        persistence::record(store, lease, &certificate, &execution, clock())?;
         Ok(certificate)
     }
 
@@ -141,8 +154,8 @@ impl<'a> Coordinator<'a> {
         evidence: &Evidence,
         digest: &str,
         identity: &CollectorId,
-        collector: &mut dyn Collector,
-        subject: &Subject<'_>,
+        (collector, subject): (&mut dyn Collector, &Subject<'_>),
+        execution: &mut ExecutionStatus,
     ) -> Result<Certificate, String> {
         let approved = approved.ok_or("unapproved_contract")?;
         if approved.contract.collector != *identity
@@ -168,11 +181,21 @@ impl<'a> Coordinator<'a> {
             evidence: evidence.clone(),
         };
         let bytes = serde_json::to_vec(&request).map_err(|_| "verifier_input_encoding")?;
+        if !cfg!(unix) {
+            return Err("verifier_platform_unsupported".to_owned());
+        }
         let executable = self.registry.executable(approved)?;
-        let bytes = process::run(&executable, bytes, self.timeout)?;
-        let certificate: Certificate =
-            serde_json::from_slice(&bytes).map_err(|_| "verifier_response_shape")?;
+        *execution = ExecutionStatus::Unconfirmed;
+        let bytes = process::run(&executable, bytes, self.timeout, true)?;
+        let (certificate, report) = decode_response(&bytes)?;
         validate_response(&certificate, &request, &approved.contract)?;
+        *execution = match report {
+            Some(checker) => {
+                validate_execution(&checker, &certificate, &approved.contract)?;
+                ExecutionStatus::Reported { checker }
+            }
+            None => ExecutionStatus::Unreported,
+        };
         if certificate.verdict == Verdict::Pass {
             let current = collector
                 .current_revision(subject)
@@ -183,6 +206,45 @@ impl<'a> Coordinator<'a> {
         }
         Ok(certificate)
     }
+}
+
+fn decode_response(bytes: &[u8]) -> Result<(Certificate, Option<CheckerExecution>), &'static str> {
+    if let Ok(report) = serde_json::from_slice::<CheckReport>(bytes) {
+        if report.schema != CHECK_REPORT_SCHEMA {
+            return Err("verifier_report_schema");
+        }
+        return Ok((report.certificate, Some(report.checker)));
+    }
+    let certificate = serde_json::from_slice(bytes).map_err(|_| "verifier_response_shape")?;
+    Ok((certificate, None))
+}
+
+fn validate_execution(
+    checker: &CheckerExecution,
+    certificate: &Certificate,
+    contract: &Contract,
+) -> Result<(), &'static str> {
+    let bend = contract
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.runtime_name() == "task-bend");
+    let valid = match checker {
+        CheckerExecution::Bend {
+            artifact_digest,
+            verdict,
+        } => {
+            bend.is_some_and(|artifact| &artifact.digest == artifact_digest)
+                && verdict.map_or(certificate.verdict == Verdict::NeedsReview, |verdict| {
+                    verdict == certificate.verdict
+                })
+        }
+        CheckerExecution::Rust { verdict } => bend.is_none() && *verdict == certificate.verdict,
+        CheckerExecution::Skipped => certificate.verdict == Verdict::NeedsReview,
+    };
+    if !valid {
+        return Err("verifier_execution_mismatch");
+    }
+    Ok(())
 }
 
 fn collect(

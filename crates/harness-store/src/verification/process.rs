@@ -23,6 +23,7 @@ mod unix {
         program: &Program<'_>,
         input: Vec<u8>,
         timeout: Duration,
+        report: bool,
     ) -> Result<Vec<u8>, &'static str> {
         if input.len() as u64 > IO_LIMIT {
             return Err("verifier_input_limit");
@@ -33,9 +34,12 @@ mod unix {
         for (name, bytes) in &program.artifacts {
             write_executable(&directory.path().join(name), bytes)?;
         }
-        let child = Command::new(&path)
-            .current_dir(directory.path())
-            .env_clear()
+        let mut command = Command::new(&path);
+        command.current_dir(directory.path()).env_clear();
+        if report {
+            command.env(super::super::CHECK_REPORT_ENV, "1");
+        }
+        let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -166,8 +170,9 @@ pub(super) fn run(
     program: &super::registry::Program<'_>,
     input: Vec<u8>,
     timeout: std::time::Duration,
+    report: bool,
 ) -> Result<Vec<u8>, &'static str> {
-    unix::run(program, input, timeout)
+    unix::run(program, input, timeout, report)
 }
 
 #[cfg(not(unix))]
@@ -175,6 +180,7 @@ pub(super) fn run(
     _program: &super::registry::Program<'_>,
     _input: Vec<u8>,
     _timeout: std::time::Duration,
+    _report: bool,
 ) -> Result<Vec<u8>, &'static str> {
     Err("verifier_platform_unsupported")
 }

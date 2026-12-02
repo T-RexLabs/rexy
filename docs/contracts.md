@@ -11,6 +11,14 @@ Request -> approved goal contract -> actions through tool gateway
 
 The verifier returns Pass, Fail, or NeedsReview. Missing evidence and parse errors cause NeedsReview. A tool or verifier process failure cannot produce Pass. A check must identify the evidence it used so that a reviewer can reproduce its result.
 
+The local diagnostic command lists each recorded verification with its attempt, certificate, and execution status. For a TUI task, use the workspace's main `workspace-*.sqlite3` database in the Rexy state directory.
+
+```sh
+harness-cli --db "$task_database" --json verification-executions --goal "$goal_id"
+```
+
+A reported Bend result includes the approved artifact digest and the child verdict. If the source changed after a Bend pass, the execution history retains the child verdict and the certificate requires review. A Rust checker, an unreported engine, an unconfirmed response, and an older certificate have distinct results. The command opens the database read-only.
+
 Bend can state and prove precise laws about Bend definitions. Its documented convention uses LAWS.bend for the rules and PROOF.bend for the proofs. The proposed first integration builds a small Bend verifier as a separate executable when an approved contract changes. The Rust coordinator sends a typed observation to that verifier at goal completion. Check the exact Bend compiler and command-line interface before implementing that runner. Pin the tested Bend version and include a known accepted and rejected example for each contract.
 
 The Bend project's guide documents `bend PROOF.bend --verdict` as an additional check. Its documentation also states that this check excludes foreign code. A proof over Bend values cannot authenticate a record read from an external service. The Rust evidence collector and the target service form a separate trust boundary.
