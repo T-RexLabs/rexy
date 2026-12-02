@@ -9,6 +9,8 @@ use std::{
 
 const CAPACITY: u64 = 4 * 1024 * 1024 * 1024;
 const KEY_BYTES: u64 = 64;
+const LOCK_ATTEMPTS: u32 = 20;
+const LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
 
 pub(super) struct Disk {
     path: PathBuf,
@@ -61,10 +63,8 @@ impl Disk {
             .truncate(false)
             .open(root.join(format!("{workspace_key}.lock")))?;
         validate_private(&lock.metadata()?)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Self::scratch(scratch),
-            Err(TryLockError::Error(error)) => return Err(error),
+        if !acquire(&lock)? {
+            return Self::scratch(scratch);
         }
 
         let mut identity = Sha256::new();
@@ -134,6 +134,25 @@ impl Disk {
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// Takes the workspace cache lock, or reports that another launch holds it.
+///
+/// A process spawned concurrently elsewhere in the server can briefly inherit
+/// the lock descriptor before its exec closes it. A short bounded wait keeps
+/// that window from forcing a cold scratch disk; a real holder still falls back.
+fn acquire(lock: &File) -> io::Result<bool> {
+    for attempt in 0..LOCK_ATTEMPTS {
+        match lock.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(TryLockError::WouldBlock) if attempt + 1 < LOCK_ATTEMPTS => {
+                std::thread::sleep(LOCK_RETRY_DELAY);
+            }
+            Err(TryLockError::WouldBlock) => return Ok(false),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    Ok(false)
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
