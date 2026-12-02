@@ -100,6 +100,22 @@ pub(crate) struct Excerpt {
     pub(crate) text: String,
 }
 
+pub(crate) struct SearchOptions {
+    pub(crate) queries: Vec<String>,
+    pub(crate) suffix: Option<String>,
+    pub(crate) context: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SearchMatch {
+    #[serde(flatten)]
+    hit: Excerpt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+}
+
 pub(crate) type ExternalIdentity = [(u64, u64); 2];
 
 impl Workspace {
@@ -260,27 +276,11 @@ impl Workspace {
             if !line.is_char_boundary(start) {
                 return Err(Error::InvalidReadOffset);
             }
-            let mut end = (start + MAX_LINE_BYTES).min(line.len());
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
             items.push(Excerpt {
                 path: path.into(),
                 line: line_number,
-                text: line[start..end].to_owned(),
+                text: line[start..].to_owned(),
             });
-            if end < line.len() {
-                let next = Some(ReadPosition {
-                    first: line_number,
-                    offset: end,
-                });
-                return Ok(ReadPage {
-                    items,
-                    truncated: true,
-                    next,
-                    revision,
-                });
-            }
         }
         if offset != 0 && items.is_empty() {
             return Err(Error::InvalidReadOffset);
@@ -300,19 +300,28 @@ impl Workspace {
     pub(crate) fn search(
         &self,
         path: &str,
-        query: &str,
+        options: &SearchOptions,
         stop: &impl Fn() -> bool,
-    ) -> Result<Page<Excerpt>, Error> {
-        let directory = self.directory(path, stop)?;
+    ) -> Result<Page<SearchMatch>, Error> {
         let mut search = Search {
-            query,
+            options,
             items: Vec::new(),
             entries: 0,
             bytes: 0,
             truncated: false,
             stop,
         };
-        search.walk(&directory, path)?;
+        match self.directory(path, stop) {
+            Ok(directory) => search.walk(&directory, path)?,
+            Err(error) if path == "." || error == Error::Interrupted => return Err(error),
+            Err(_) => {
+                let (parent, name) = split_file(path)?;
+                let directory = self.directory(parent, stop)?;
+                require_visible_name(&directory, name, stop)?;
+                open_regular(&directory, name)?;
+                search.file(&directory, name, path)?;
+            }
+        }
         Ok(Page {
             items: search.items,
             truncated: search.truncated,
@@ -336,8 +345,8 @@ impl Workspace {
 }
 
 struct Search<'a, F> {
-    query: &'a str,
-    items: Vec<Excerpt>,
+    options: &'a SearchOptions,
+    items: Vec<SearchMatch>,
     entries: usize,
     bytes: usize,
     truncated: bool,
@@ -376,6 +385,14 @@ impl<F: Fn() -> bool> Search<'_, F> {
     }
 
     fn file(&mut self, directory: &Dir, name: &str, path: &str) -> Result<(), Error> {
+        if self
+            .options
+            .suffix
+            .as_ref()
+            .is_some_and(|suffix| !path.ends_with(suffix))
+        {
+            return Ok(());
+        }
         let text = match read_text(directory, name, self.stop) {
             Ok(text) => text,
             Err(Error::Interrupted) => return Err(Error::Interrupted),
@@ -386,26 +403,54 @@ impl<F: Fn() -> bool> Search<'_, F> {
             Err(_) => return Ok(()),
         };
         self.bytes += text.len();
-        for (number, line) in text.lines().enumerate() {
+        let revision = (self.options.context > 0).then(|| text_revision(&text));
+        let lines: Vec<_> = text.lines().collect();
+        for (number, line) in lines.iter().enumerate() {
             if (self.stop)() {
                 return Err(Error::Interrupted);
             }
-            if let Some(at) = line.find(self.query) {
+            if let Some(at) = self
+                .options
+                .queries
+                .iter()
+                .filter_map(|query| line.find(query))
+                .min()
+            {
                 if self.items.len() == MAX_SEARCH_HITS {
                     self.truncated = true;
                     return Ok(());
                 }
                 let (text, clipped) = excerpt(line, at);
                 self.truncated |= clipped;
-                self.items.push(Excerpt {
-                    path: path.into(),
-                    line: number + 1,
-                    text,
+                self.items.push(SearchMatch {
+                    context: revision
+                        .as_ref()
+                        .map(|_| search_context(&lines, number, at, self.options.context)),
+                    revision: revision.clone(),
+                    hit: Excerpt {
+                        path: path.into(),
+                        line: number + 1,
+                        text,
+                    },
                 });
             }
         }
         Ok(())
     }
+}
+
+fn search_context(lines: &[&str], number: usize, at: usize, context: usize) -> String {
+    use std::fmt::Write as _;
+    let first = number.saturating_sub(context);
+    let last = (number + context + 1).min(lines.len());
+    let mut output = String::new();
+    for (index, line) in lines[first..last].iter().enumerate() {
+        let index = first + index;
+        let (text, clipped) = excerpt(line, if index == number { at } else { 0 });
+        let marker = if clipped { " (excerpt)" } else { "" };
+        let _ = writeln!(output, "{}{marker}: {text}", index + 1);
+    }
+    output
 }
 
 pub(crate) fn valid_path(path: &str) -> bool {
@@ -708,7 +753,15 @@ mod tests {
             .items
             .is_empty());
         assert!(workspace
-            .search(".", "contents", &|| false)
+            .search(
+                ".",
+                &SearchOptions {
+                    queries: vec!["contents".into()],
+                    suffix: None,
+                    context: 0
+                },
+                &|| false
+            )
             .map_err(to_io)?
             .items
             .is_empty());

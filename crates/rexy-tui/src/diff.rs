@@ -98,12 +98,16 @@ impl Diff {
     pub(crate) fn parse(text: &str) -> Self {
         let mut hunk = Hunk::default();
         let mut path = None;
+        let mut files = 0;
         let mut max_line = 0;
         let rows = text
             .split_terminator('\n')
             .map(|line| {
                 let (kind, content) = classify(line, &mut hunk);
                 if matches!(kind, Kind::File) {
+                    if line.starts_with("--- ") {
+                        files += 1;
+                    }
                     if let Some(name) = file_path(line) {
                         if path.is_none() || line.starts_with("+++ ") {
                             path = Some(display(name));
@@ -116,6 +120,9 @@ impl Diff {
             })
             .collect();
         let digits = max_line.to_string().len();
+        if files > 1 {
+            path = None;
+        }
         Self { rows, path, digits }
     }
 
@@ -140,7 +147,9 @@ impl Diff {
         };
         self.rows
             .iter()
-            .filter(|row| show_file_headers || !matches!(row.kind, Kind::File))
+            .filter(|row| {
+                show_file_headers || self.path.is_none() || !matches!(row.kind, Kind::File)
+            })
             .flat_map(|row| row.lines(width, digits, colors))
             .collect()
     }

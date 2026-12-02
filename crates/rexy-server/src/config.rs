@@ -361,7 +361,7 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
         });
         (
             "workspace.read",
-            json!({"path": tagged.as_deref().unwrap_or(path)}),
+            json!({"path": tagged.as_deref().unwrap_or(path), "format": "items", "count": 12}),
         )
     } else if let Some(query) = text.strip_prefix(":search ") {
         (

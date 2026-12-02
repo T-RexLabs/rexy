@@ -361,7 +361,9 @@ impl Finalizer for Tasks {
         proposal: &TurnProposal,
     ) -> Result<bool, Error> {
         let writes = match proposal.name.as_str() {
-            "workspace.edit" | "workspace.replace" => proposal.arguments["preview"] != true,
+            "workspace.edit" | "workspace.replace" | "workspace.apply_patch" => {
+                proposal.arguments["preview"] != true
+            }
             "external.replace" => true,
             "workspace.command" => proposal
                 .arguments

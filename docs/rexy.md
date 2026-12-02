@@ -277,6 +277,10 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 
 ## Workspace tools
 
+`workspace.search` accepts a file or directory, several literal patterns, a file suffix, and nearby lines. Use `workspace.read` with `first` and `count` for the passage you need. The default result uses numbered text. Set `format` to `items` for individual line objects. Continue a partial result with its cursor and file revision.
+
+`workspace.apply_patch` groups related edits under one edit ID. Pass a Codex-style patch with `*** Begin Patch`, file sections, and `*** End Patch`. File sections can update files with context hunks, add files in existing directories, or delete files. Pass the current revision for each existing file. Set `preview: true` to review the combined diff in F3. Rexy checks every file before writing. If a separate process changes a target during application or an I/O failure interrupts the patch, Rexy reports the interruption and preserves completed writes. Inspect the reported files before retrying.
+
 Ask Rexy to list files, search for text, or read a file in the selected workspace. Reads and matches report the relative path and line number. The TUI groups recorded outcomes by turn.
 
 Use the spelling returned by the file listing. Rexy excludes private paths such as `.env`, `.git`, credential stores, key files, its state database, and file or directory links. Reads accept regular UTF-8 files up to 1 MiB. A partial file read returns the next line and byte offset with the file revision. Continuing with that revision detects a change between pages. Directory listings and searches report when a result reaches their output or search limit.
@@ -295,7 +299,7 @@ The worker retrieves up to four matching memories by default and records the exa
 
 ## Skills, plugins, and MCP
 
-Start Rexy with `--workspace-config` to discover `.agents/skills/<name>/SKILL.md` at the workspace root. The directory name must match the skill's `name` field. Run `/extensions` to see the catalog. Restart Rexy to load new or changed skill files. This repository ships `rexy-development` and `rexy-verification` in this layout.
+Start Rexy with `--workspace-config` to load trusted guidance from the workspace root's `AGENTS.md` and discover `.agents/skills/<name>/SKILL.md`. The workspace guidance includes its file revision. Restart Rexy to load changes. Run `/extensions` to see the skill catalog. The skill directory name must match its `name` field.
 
 Use the `extensions` table to register skill paths, plugins, and MCP servers explicitly. Paths can point to a directory in the current workspace or to an absolute directory you manage. An explicit skill takes precedence over a discovered skill of the same name. Plugins and MCP servers use the explicit configuration path.
 

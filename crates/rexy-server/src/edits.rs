@@ -1,5 +1,6 @@
 //! Review and apply exact workspace edits.
 
+mod patch;
 mod replace;
 mod store;
 
@@ -26,7 +27,38 @@ const REPLACE_PIN: Capability<'static> = Capability {
     name: "workspace.replace",
     version: "1",
 };
-pub(crate) const PINS: [Capability<'static>; 2] = [PIN, REPLACE_PIN];
+const PATCH_PIN: Capability<'static> = Capability {
+    name: "workspace.apply_patch",
+    version: "1",
+};
+pub(crate) const PINS: [Capability<'static>; 3] = [PIN, REPLACE_PIN, PATCH_PIN];
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum Plan {
+    Single(Patch),
+    Group(Vec<Patch>),
+}
+
+impl Plan {
+    fn files(&self) -> &[Patch] {
+        match self {
+            Self::Single(file) => std::slice::from_ref(file),
+            Self::Group(files) => files,
+        }
+    }
+
+    fn label(&self) -> String {
+        match self.files() {
+            [file] => file.path.clone(),
+            files => format!("{} files", files.len()),
+        }
+    }
+
+    fn diff(&self) -> String {
+        self.files().iter().map(diff).collect()
+    }
+}
 
 pub(crate) struct Edits {
     ledger: Ledger,
@@ -92,11 +124,11 @@ impl Edits {
             .ledger
             .get(session, id)?
             .filter(|edit| edit.state == EditState::Applied)
-            .map(|edit| (id, diff(&edit.patch))))
+            .map(|edit| (id, edit.plan.diff())))
     }
 
     pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {
-        Ok(self.ledger.get(session, id)?.map(|edit| diff(&edit.patch)))
+        Ok(self.ledger.get(session, id)?.map(|edit| edit.plan.diff()))
     }
 
     pub(crate) fn decide(
@@ -122,7 +154,8 @@ impl Edits {
             Some(false) => Ok(true),
             Some(true) => {
                 if approve {
-                    let directory = Path::new(&edit.patch.path)
+                    let label = edit.plan.label();
+                    let directory = Path::new(&label)
                         .parent()
                         .and_then(Path::to_str)
                         .filter(|value| !value.is_empty())
@@ -135,7 +168,7 @@ impl Edits {
                         }
                     }
                     let ticket = self.ledger.ticket(&edit);
-                    let result = self.workspace.apply(&edit.patch, &ticket);
+                    let result = self.apply(&edit.plan, &ticket);
                     self.settle(&edit, result)?;
                 }
                 Ok(true)
@@ -159,9 +192,7 @@ impl Edits {
 
     fn recover(&self) -> rusqlite::Result<()> {
         for edit in self.ledger.unsettled()? {
-            let result = self
-                .workspace
-                .recover_edit(&edit.patch, &self.ledger.ticket(&edit));
+            let result = self.recover_plan(&edit.plan, &self.ledger.ticket(&edit));
             self.settle(&edit, result)?;
         }
         Ok(())
@@ -176,21 +207,69 @@ impl Edits {
             }
             Err(error) => {
                 eprintln!("Rexy edit #{}: {error}", edit.id);
-                let recovered = self
-                    .workspace
-                    .recover_edit(&edit.patch, &self.ledger.ticket(edit));
+                let recovered = self.recover_plan(&edit.plan, &self.ledger.ticket(edit));
                 let detail = if let Ok(Apply::Interrupted(detail)) = recovered {
                     detail
                 } else {
                     format!(
                         "Check {} and recovery directory {}.",
-                        edit.patch.path,
+                        edit.plan.label(),
                         self.ledger.ticket(edit)
                     )
                 };
                 self.ledger.finish(edit.id, "interrupted", Some(&detail))
             }
         }
+    }
+
+    fn apply(&self, plan: &Plan, ticket: &str) -> io::Result<Apply> {
+        let Plan::Group(files) = plan else {
+            return self.workspace.apply(&plan.files()[0], ticket);
+        };
+        // Check all preimages under the workspace edit lock before touching any file.
+        for file in files {
+            if self.workspace.replacement_image(&file.path)? != file.before {
+                return Ok(Apply::Stale);
+            }
+        }
+        for (index, file) in files.iter().enumerate() {
+            let result = self.workspace.apply(file, &format!("{ticket}-{index}"));
+            match result {
+                Ok(Apply::Applied) => {}
+                Ok(Apply::Stale) if index == 0 => return Ok(Apply::Stale),
+                result => {
+                    if let Err(error) = result {
+                        eprintln!("Rexy patch at {}: {error}", file.path);
+                    }
+                    return self.recover_plan(plan, ticket);
+                }
+            }
+        }
+        Ok(Apply::Applied)
+    }
+
+    fn recover_plan(&self, plan: &Plan, ticket: &str) -> io::Result<Apply> {
+        let Plan::Group(files) = plan else {
+            return self.workspace.recover_edit(&plan.files()[0], ticket);
+        };
+        let mut details = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            let file_ticket = format!("{ticket}-{index}");
+            match self.workspace.recover_edit(file, &file_ticket) {
+                Ok(Apply::Interrupted(detail)) if detail.contains(&file_ticket) => {
+                    details.push(detail);
+                }
+                Err(error) => details.push(format!("Could not recover {}: {error}", file.path)),
+                _ => {}
+            }
+            if self.workspace.replacement_image(&file.path).ok().as_ref() != Some(&file.before) {
+                details.push(format!("Inspect {} before retrying.", file.path));
+            }
+        }
+        Ok(Apply::Interrupted(format!(
+            "Patch interrupted. Completed file changes were retained. {}",
+            details.join(" ")
+        )))
     }
 }
 
@@ -235,8 +314,10 @@ pub(crate) fn stage_edit(
         .filter(|edit| edit.state == rexy_protocol::EditState::Pending)
         .ok_or("The proposed edit is unavailable.")?;
     let staging = Workspace::open(snapshot.path())?;
-    if staging.apply(&edit.patch, "rexy-edit-command-preview")? != Apply::Applied {
-        return Err("The proposed edit no longer matches the staged file.".into());
+    for (index, file) in edit.plan.files().iter().enumerate() {
+        if staging.apply(file, &format!("rexy-edit-command-preview-{index}"))? != Apply::Applied {
+            return Err("The proposed edit no longer matches the staged file.".into());
+        }
     }
     let mut binding = Sha256::new();
     binding.update(b"rexy staged edit v1\0");
@@ -314,6 +395,15 @@ impl Propose {
         {
             return Ok(id);
         }
+        if self.capability == PATCH_PIN {
+            let plan = patch::Arguments::parse(arguments)?.plan(&self.edits.workspace)?;
+            return self
+                .edits
+                .ledger
+                .request_plan(context.action_id, context.session, &plan)
+                .map_err(|_| "edit_storage")?
+                .ok_or("edit_request_limit");
+        }
         let patch = if self.capability == REPLACE_PIN {
             replace::Arguments::parse(arguments)?.patch(&self.edits.workspace)?
         } else {
@@ -358,7 +448,7 @@ impl Propose {
             Ok(Some(edit)) => match edit.state {
                 EditState::Pending => pending(id),
                 EditState::Applied => Outcome::Succeeded(json!({
-                    "edit_id": id, "state": "applied", "path": edit.patch.path,
+                    "edit_id": id, "state": "applied", "path": edit.plan.label(),
                     "approval_required": false,
                 })),
                 EditState::Stale => Outcome::Failed("edit_revision_changed"),
@@ -383,6 +473,9 @@ impl TurnTool for Propose {
     }
 
     fn description(&self) -> &'static str {
+        if self.capability == PATCH_PIN {
+            return patch::DESCRIPTION;
+        }
         if self.capability == REPLACE_PIN {
             return "Replace one exact passage in an existing UTF-8 workspace file. Read the relevant excerpt and pass its revision, exact expected text and replacement. Set preview to false to apply now, or true for a requested preview. Files may be up to 256 KiB, with 16 KiB combined expected and replacement text.";
         }
@@ -390,6 +483,9 @@ impl TurnTool for Propose {
     }
 
     fn argument_schema(&self) -> Value {
+        if self.capability == PATCH_PIN {
+            return patch::schema();
+        }
         if self.capability == REPLACE_PIN {
             return json!({
                 "type":"object","additionalProperties":false,
@@ -411,7 +507,9 @@ impl TurnTool for Propose {
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
-        if self.capability == REPLACE_PIN {
+        if self.capability == PATCH_PIN {
+            patch::Arguments::parse(arguments).map(|_| ())
+        } else if self.capability == REPLACE_PIN {
             replace::Arguments::parse(arguments).map(|_| ())
         } else {
             Arguments::parse(arguments).map(|_| ())
@@ -419,7 +517,8 @@ impl TurnTool for Propose {
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
-        if arguments.get("preview").and_then(Value::as_bool) == Some(false)
+        if self.capability != PATCH_PIN
+            && arguments.get("preview").and_then(Value::as_bool) == Some(false)
             && !arguments["path"]
                 .as_str()
                 .is_some_and(workspace::automatic_write_path)

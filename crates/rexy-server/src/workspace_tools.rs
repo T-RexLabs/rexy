@@ -1,4 +1,4 @@
-use crate::workspace::{self, Page, ReadPage, ReadPosition, ReadRange, Workspace};
+use crate::workspace::{self, Page, ReadPage, ReadPosition, ReadRange, SearchOptions, Workspace};
 use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -64,10 +64,10 @@ impl TurnTool for Adapter {
         match self.kind {
             Kind::List => "List files and subdirectories in one workspace directory.",
             Kind::Read => {
-                "Read a UTF-8 workspace file using a relative path without @ or quotes. For code and documentation, use format=text with a count up to 120 for compact numbered lines. Start with a useful range. Continue a partial result with the returned next.first, next.offset, and revision. Offset is a UTF-8 byte position within the first line."
+                "Read compact numbered lines from a UTF-8 workspace file. Use first and count to target the relevant code or documentation. Continue with next.first, next.offset, and revision. Offset is a UTF-8 byte position within the first line. Request format=items for individual line objects."
             }
             Kind::Search => {
-                "Search UTF-8 files in a workspace directory for a literal, case-sensitive string."
+                "Find exact strings in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives. Narrow results with suffix, e.g. .rs, and request up to five lines of context on each side."
             }
         }
     }
@@ -83,17 +83,23 @@ impl TurnTool for Adapter {
                 "properties":{
                     "path":{"type":"string","description":"Workspace-relative file path."},
                     "first":{"type":"integer","minimum":1,"default":1},
-                    "count":{"type":"integer","minimum":1,"maximum":workspace::MAX_READ_LINES,"default":12},
+                    "count":{"type":"integer","minimum":1,"maximum":workspace::MAX_READ_LINES,"default":120},
                     "offset":{"type":"integer","minimum":0,"default":0},
-                    "format":{"type":"string","enum":["items","text"],"default":"items"},
+                    "format":{"type":"string","enum":["items","text"],"default":"text"},
                     "revision":{"type":"string","description":"Revision returned by the previous page."}
                 },
                 "required":["path"],"additionalProperties":false,
             }),
             Kind::Search => json!({
                 "type":"object",
-                "properties":{"path":directory,"query":{"type":"string","minLength":1,"maxLength":256}},
-                "required":["path","query"],"additionalProperties":false,
+                "properties":{
+                    "path":{"type":"string","description":"Workspace-relative file or directory. Use . for the workspace root."},
+                    "query":{"type":"string","minLength":1,"maxLength":256},
+                    "queries":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":256}},
+                    "suffix":{"type":"string","minLength":1,"maxLength":128},
+                    "context":{"type":"integer","minimum":0,"maximum":5}
+                },
+                "required":["path"],"additionalProperties":false,
             }),
         }
     }
@@ -127,9 +133,9 @@ impl TurnTool for Adapter {
             } => self
                 .workspace
                 .read(&path, &range, &stop)
-                .and_then(|page| fit_read(page, &path, format)),
-            Arguments::Search { path, query } => {
-                self.workspace.search(&path, &query, &stop).and_then(fit)
+                .and_then(|page| fit_read(page, &path, range.start.offset, format)),
+            Arguments::Search { path, options } => {
+                self.workspace.search(&path, &options, &stop).and_then(fit)
             }
         };
         match result {
@@ -177,15 +183,34 @@ impl Kind {
             Self::Search => {
                 let input: Search = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
                 directory(&input.path)?;
-                if input.query.is_empty()
-                    || input.query.len() > 256
-                    || input.query.chars().any(char::is_control)
+                let queries = match (input.query, input.queries) {
+                    (Some(query), None) => vec![query],
+                    (None, Some(queries)) => queries,
+                    _ => return Err(INVALID),
+                };
+                let valid = |value: &str, bytes| {
+                    !value.is_empty()
+                        && value.len() <= bytes
+                        && !value.chars().any(char::is_control)
+                };
+                if queries.is_empty()
+                    || queries.len() > 8
+                    || queries.iter().any(|query| !valid(query, 256))
+                    || input.context > 5
+                    || input
+                        .suffix
+                        .as_ref()
+                        .is_some_and(|suffix| !valid(suffix, 128))
                 {
                     return Err(INVALID);
                 }
                 Ok(Arguments::Search {
                     path: input.path,
-                    query: input.query,
+                    options: SearchOptions {
+                        queries,
+                        suffix: input.suffix,
+                        context: input.context,
+                    },
                 })
             }
         }
@@ -223,8 +248,8 @@ struct Read {
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReadFormat {
-    #[default]
     Items,
+    #[default]
     Text,
 }
 
@@ -232,14 +257,18 @@ enum ReadFormat {
 #[serde(deny_unknown_fields)]
 struct Search {
     path: String,
-    query: String,
+    query: Option<String>,
+    queries: Option<Vec<String>>,
+    suffix: Option<String>,
+    #[serde(default)]
+    context: usize,
 }
 
 fn first_line() -> usize {
     1
 }
 fn read_count() -> usize {
-    12
+    workspace::MAX_READ_LINES
 }
 
 enum Arguments {
@@ -253,33 +282,85 @@ enum Arguments {
     },
     Search {
         path: String,
-        query: String,
+        options: SearchOptions,
     },
 }
 
-fn fit_read(mut page: ReadPage, path: &str, format: ReadFormat) -> Result<Value, workspace::Error> {
+fn fit_read(
+    mut page: ReadPage,
+    path: &str,
+    offset: usize,
+    format: ReadFormat,
+) -> Result<Value, workspace::Error> {
+    let mut raw_bytes = page.items.iter().map(|item| item.text.len()).sum::<usize>();
+    while raw_bytes > OUTPUT_BYTES && page.items.len() > 1 {
+        raw_bytes -= drop_last_line(&mut page)?;
+    }
     loop {
-        let value = match format {
-            ReadFormat::Items => {
-                serde_json::to_value(&page).map_err(|_| workspace::Error::Unavailable)?
-            }
-            ReadFormat::Text => text_read(&page, path),
-        };
-        let bytes = serde_json::to_vec(&value).map_err(|_| workspace::Error::Unavailable)?;
-        if bytes.len() <= OUTPUT_BYTES {
+        let value = read_value(&page, path, format)?;
+        if fits(&value)? {
             return Ok(value);
         }
-        // A single fragment always fits. Stop if the page cannot advance.
         if page.items.len() <= 1 {
-            return Err(workspace::Error::Unavailable);
+            return fit_fragment(page, path, offset, format);
         }
-        let omitted = page.items.pop().ok_or(workspace::Error::Unavailable)?;
-        page.next = Some(ReadPosition {
-            first: omitted.line,
-            offset: 0,
-        });
-        page.truncated = true;
+        drop_last_line(&mut page)?;
     }
+}
+
+fn drop_last_line(page: &mut ReadPage) -> Result<usize, workspace::Error> {
+    let omitted = page.items.pop().ok_or(workspace::Error::Unavailable)?;
+    page.next = Some(ReadPosition {
+        first: omitted.line,
+        offset: 0,
+    });
+    page.truncated = true;
+    Ok(omitted.text.len())
+}
+
+fn read_value(page: &ReadPage, path: &str, format: ReadFormat) -> Result<Value, workspace::Error> {
+    match format {
+        ReadFormat::Items => serde_json::to_value(page).map_err(|_| workspace::Error::Unavailable),
+        ReadFormat::Text => Ok(text_read(page, path)),
+    }
+}
+
+fn fits(value: &Value) -> Result<bool, workspace::Error> {
+    let bytes = serde_json::to_vec(value).map_err(|_| workspace::Error::Unavailable)?;
+    Ok(bytes.len() <= OUTPUT_BYTES)
+}
+
+fn fit_fragment(
+    mut page: ReadPage,
+    path: &str,
+    offset: usize,
+    format: ReadFormat,
+) -> Result<Value, workspace::Error> {
+    let item = page
+        .items
+        .first_mut()
+        .ok_or(workspace::Error::Unavailable)?;
+    let line = item.line;
+    let text = std::mem::take(&mut item.text);
+    let boundaries: Vec<_> = text
+        .char_indices()
+        .take_while(|(index, _)| *index <= OUTPUT_BYTES)
+        .map(|(index, _)| index)
+        .filter(|index| *index != 0)
+        .collect();
+    page.truncated = true;
+    let mut fragment = |end: usize| {
+        page.next = Some(ReadPosition {
+            first: line,
+            offset: offset + end,
+        });
+        page.items[0].text = text[..end].into();
+        read_value(&page, path, format)
+    };
+    let count =
+        boundaries.partition_point(|&end| fragment(end).and_then(|value| fits(&value)) == Ok(true));
+    let index = count.checked_sub(1).ok_or(workspace::Error::Unavailable)?;
+    fragment(boundaries[index])
 }
 
 fn text_read(page: &ReadPage, path: &str) -> Value {
@@ -337,6 +418,7 @@ mod tests {
                 .read(&path, &range, &|| false)
                 .map_err(workspace::Error::code)?,
             &path,
+            0,
             format,
         )
         .map_err(workspace::Error::code)?;
@@ -345,6 +427,7 @@ mod tests {
                 .read(&path, &range, &|| false)
                 .map_err(workspace::Error::code)?,
             &path,
+            0,
             ReadFormat::Items,
         )
         .map_err(workspace::Error::code)?;
@@ -368,7 +451,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("notes.txt");
-        let long = format!("{}é{}", "a".repeat(319), "b".repeat(500));
+        let long = format!("{}é{}", "a".repeat(319), "é".repeat(2400));
         let quoted_line = "\"".repeat(200) + "\n";
         let source = format!("{long}\n{}", quoted_line.repeat(20));
         std::fs::write(&path, &source)?;
@@ -390,7 +473,7 @@ mod tests {
                     },
                     &|| false,
                 )
-                .and_then(|page| fit_read(page, "notes.txt", ReadFormat::Items))
+                .and_then(|page| fit_read(page, "notes.txt", position.offset, ReadFormat::Items))
                 .map_err(workspace::Error::code)?;
             for item in page["items"].as_array().ok_or("missing lines")? {
                 let line = usize::try_from(item["line"].as_u64().ok_or("missing line")?)?;
@@ -407,7 +490,7 @@ mod tests {
                 offset: usize::try_from(page["next"]["offset"].as_u64().ok_or("missing offset")?)?,
             };
             if expected_revision.is_none() {
-                assert_eq!(position.offset, 319);
+                assert!(position.offset > 320 && long.is_char_boundary(position.offset));
             }
             expected_revision = Some(
                 page["revision"]

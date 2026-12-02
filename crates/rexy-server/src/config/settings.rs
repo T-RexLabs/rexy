@@ -134,6 +134,19 @@ impl Settings {
                     super::setup::read_choice(&path.with_file_name("provider.json"))?;
             }
         }
+        if use_workspace {
+            use std::fmt::Write as _;
+            let workspace = crate::workspace::Workspace::open(workspace)?;
+            if let Some(file) = workspace.image("AGENTS.md")? {
+                let revision = crate::workspace::text_revision(&file.text);
+                let instructions = settings.instructions.get_or_insert_with(String::new);
+                write!(
+                    instructions,
+                    "\n\nProject guidance from AGENTS.md ({revision})\n{}",
+                    file.text
+                )?;
+            }
+        }
         Ok(settings)
     }
 

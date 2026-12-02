@@ -1,3 +1,4 @@
+use super::Plan;
 use crate::workspace::Patch;
 use rexy_protocol::{EditState, EditSummary};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -15,7 +16,7 @@ pub(super) struct Ledger {
 pub(crate) struct Edit {
     pub(crate) id: i64,
     pub(crate) digest: String,
-    pub(crate) patch: Patch,
+    pub(super) plan: Plan,
     pub(crate) state: EditState,
 }
 
@@ -55,7 +56,26 @@ impl Ledger {
         session: &str,
         patch: &Patch,
     ) -> rusqlite::Result<Option<i64>> {
-        let bytes = serde_json::to_string(patch)
+        self.record(action, session, &patch.path, patch)
+    }
+
+    pub(super) fn request_plan(
+        &self,
+        action: &str,
+        session: &str,
+        plan: &Plan,
+    ) -> rusqlite::Result<Option<i64>> {
+        self.record(action, session, &plan.label(), plan)
+    }
+
+    fn record(
+        &self,
+        action: &str,
+        session: &str,
+        label: &str,
+        plan: &impl serde::Serialize,
+    ) -> rusqlite::Result<Option<i64>> {
+        let bytes = serde_json::to_string(plan)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
         let id = self.connection.query_row(
@@ -63,7 +83,7 @@ impl Ledger {
              SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?6
              WHERE (SELECT count(*) FROM edits WHERE session = ?2 AND state IN ('pending','applying')) < 12
              ON CONFLICT(action) DO NOTHING RETURNING id",
-            params![action, session, patch.path, bytes, digest, crate::now_ms()],
+            params![action, session, label, bytes, digest, crate::now_ms()],
             |row| row.get(0),
         ).optional()?;
         if id.is_some() {
@@ -160,13 +180,13 @@ impl Ledger {
 }
 
 fn decode(row: &Row<'_>) -> rusqlite::Result<Edit> {
-    let patch = serde_json::from_str(row.get_ref(2)?.as_str()?).map_err(|error| {
+    let plan = serde_json::from_str(row.get_ref(2)?.as_str()?).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, error.into())
     })?;
     Ok(Edit {
         id: row.get(0)?,
         digest: row.get(1)?,
-        patch,
+        plan,
         state: read_state(row.get_ref(3)?.as_str()?)?,
     })
 }

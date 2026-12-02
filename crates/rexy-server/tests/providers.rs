@@ -899,9 +899,10 @@ fn a_short_followup_reuses_saved_findings_to_stage_an_edit() -> Result<(), Failu
     let fixture = thread::spawn(move || -> Result<(), Failure> {
         let read = json!({"name":"workspace.read","arguments":{"path":"notes.txt"}});
         let (connection, _, _) = read_provider_request(&listener)?;
-        let mut calls = vec![json!({"name":"workspace.read","arguments":{"path":"initial.txt"}})];
-        calls.extend(vec![read; 12]);
-        let inspect = json!({"finish":"turn_tools","calls":calls});
+        let initial =
+            json!({"name":"workspace.read","arguments":{"path":"initial.txt","format":"items"}});
+        let calls = std::iter::once(initial).chain(std::iter::repeat_n(read, 12));
+        let inspect = json!({"finish":"turn_tools","calls":calls.collect::<Vec<_>>()});
         write_openai_stream(connection, "openai-fixture", &inspect.to_string())?;
         let (connection, _, _) = read_provider_request(&listener)?;
         let plan = json!({"finish":"reply","text":PLAN});
@@ -929,7 +930,7 @@ fn a_short_followup_reuses_saved_findings_to_stage_an_edit() -> Result<(), Failu
         let reference = history_reference(&projection, "initial.txt")?;
         let retrieval = json!({"finish":"turn_tools","calls":[
             {"name":"session.tool_result","arguments":{
-                "tool":"workspace.read","arguments":{"path":"initial.txt"}
+                "tool":"workspace.read","arguments":{"path":"initial.txt","format":"items"}
             }}
         ]});
         write_openai_stream(connection, "openai-fixture", &retrieval.to_string())?;
@@ -1095,7 +1096,7 @@ fn serve_targeted_edit(listener: &TcpListener, legacy_replacement: &str) -> Resu
     reply(
         connection,
         json!({"finish":"turn_tools","calls":[{"name":"workspace.read","arguments":{
-            "path":"README.md","first":1,"count":3
+            "path":"README.md","first":1,"count":3,"format":"items"
         }}]}),
     )?;
     let (connection, _, body) = read_provider_request(listener)?;
@@ -1343,6 +1344,95 @@ fn work_state(projection: &Value) -> Result<Value, Failure> {
 const BASELINE_PLAN: &str = "The baseline must pass before making the change.";
 const REVIEW_REQUEST: &str = "make the changes and then let me review them";
 const BASELINE_BLOCKER: &str = "Please provide a passing baseline before I propose the edit.";
+
+#[test]
+fn one_scoped_search_and_one_patch_complete_related_tui_edits() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let actions = "pub enum Action { Rename }\n";
+    let app = "pub fn dispatch() { rename(); }\n";
+    fs::write(root.path().join("actions.rs"), actions)?;
+    fs::write(root.path().join("app.rs"), app)?;
+    fs::write(root.path().join("notes.md"), "Rename\n")?;
+    fs::write(
+        root.path().join("AGENTS.md"),
+        "Keep both command entry points in sync.\n",
+    )?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (connection, _, body) = read_provider_request(&listener)?;
+        assert!(body["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("Project guidance from AGENTS.md")
+                && text.contains("Keep both command entry points in sync.")));
+        let search = json!({"finish":"turn_tools","calls":[
+            {"name":"workspace.search","arguments":{"path":".","suffix":".rs","queries":["Rename","dispatch"],"context":1}}
+        ]});
+        write_openai_stream(connection, "openai-fixture", &search.to_string())?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let results = model_projection(&body)?["messages"]
+            .as_array()
+            .ok_or("Missing projected history")?
+            .iter()
+            .filter(|item| item["kind"] == "tool_result")
+            .filter_map(|item| item["text"].as_str())
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(results.len(), 1);
+        let matches = results[0]["items"]
+            .as_array()
+            .ok_or("Missing search matches")?;
+        assert_eq!(matches.len(), 2);
+        let find_hit = |path: &str| {
+            matches
+                .iter()
+                .find(|hit| hit["path"] == path)
+                .ok_or("Missing Rust search match")
+        };
+        let actions_hit = find_hit("actions.rs")?;
+        let app_hit = find_hit("app.rs")?;
+        assert_eq!(actions_hit["context"], format!("1: {actions}"));
+        assert_eq!(app_hit["context"], format!("1: {app}"));
+        let patch = "*** Begin Patch\n*** Update File: actions.rs\n@@\n-pub enum Action { Rename }\n+pub enum Action { Rename, CopySessionInfo }\n*** Update File: app.rs\n@@\n-pub fn dispatch() { rename(); }\n+pub fn dispatch() { rename(); copy_session_info(); }\n*** End Patch";
+        let edit = json!({"finish":"turn_tools","calls":[{"name":"workspace.apply_patch","arguments":{
+            "patch":patch,"preview":false,"revisions":{"actions.rs":actions_hit["revision"],"app.rs":app_hit["revision"]}
+        }}]});
+        write_openai_stream(connection, "openai-fixture", &edit.to_string())?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        assert!(model_projection(&body)?.to_string().contains("applied"));
+        let reply = json!({"finish":"reply","text":"Both changes applied."});
+        write_openai_stream(connection, "openai-fixture", &reply.to_string())
+    });
+    let (_server, mut call) = connect(root.path(), root.path(), &config, true)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"Add copy session info to both entry points."}),
+    )?;
+    let page = wait_for_reply(&mut call, "Both changes applied.")?;
+    let edits = page["edits"].as_array().ok_or("Missing edit records")?;
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["state"], "applied");
+    assert_eq!(edits[0]["path"], "2 files");
+    assert_eq!(
+        fs::read_to_string(root.path().join("actions.rs"))?,
+        "pub enum Action { Rename, CopySessionInfo }\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("app.rs"))?,
+        "pub fn dispatch() { rename(); copy_session_info(); }\n"
+    );
+    fixture
+        .join()
+        .map_err(|_| "Patch provider fixture panicked")??;
+    Ok(())
+}
 
 #[test]
 fn malformed_provider_output_retries_once_without_replaying_tools() -> Result<(), Failure> {

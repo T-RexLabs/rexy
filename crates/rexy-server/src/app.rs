@@ -1253,7 +1253,10 @@ impl Server {
             ActionState::Unknown => ToolOutcome::Unknown,
             ActionState::Dispatched => return Ok(None),
         };
-        let edit_diff = if matches!(name.as_str(), "workspace.edit" | "workspace.replace") {
+        let edit_diff = if matches!(
+            name.as_str(),
+            "workspace.edit" | "workspace.replace" | "workspace.apply_patch"
+        ) {
             self.edits
                 .applied_diff(session, id)
                 .map_err(|error| edit_error(&error))?

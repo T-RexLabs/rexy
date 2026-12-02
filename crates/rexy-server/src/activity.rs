@@ -164,6 +164,7 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
             | "workspace.search"
             | "workspace.git"
             | "workspace.edit"
+            | "workspace.apply_patch"
             | "workspace.command"
             | "workspace.command_result"
             | "session.tool_result"
@@ -180,14 +181,18 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
     let label = match name {
         "workspace.list" => path().map(|path| format!("List {path}")),
         "workspace.read" => path().map(|path| format!("Read {path}")),
-        "workspace.search" => path()
-            .zip(args["query"].as_str())
-            .map(|(path, query)| format!("Search for \"{}\" in {path}", short_text(query))),
+        "workspace.search" => path().map(|path| {
+            args["query"].as_str().map_or_else(
+                || format!("Search in {path}"),
+                |query| format!("Search for \"{}\" in {path}", short_text(query)),
+            )
+        }),
         "workspace.git" => args["operation"].as_str().map(|operation| {
             let directory = args["directory"].as_str().unwrap_or(".");
             format!("Git {} in {}", short_text(operation), short_text(directory))
         }),
         "workspace.edit" => path().map(|path| format!("Propose edit to {path}")),
+        "workspace.apply_patch" => Some("Apply workspace patch".into()),
         "workspace.command" => args["argv"][0].as_str().map(|program| {
             let program = short_text(program);
             if args["preview"] == false {
@@ -226,7 +231,10 @@ fn result_activity(
         && !workspace_read
         && !matches!(
             name,
-            "workspace.command" | "workspace.command_result" | "workspace.edit"
+            "workspace.command"
+                | "workspace.command_result"
+                | "workspace.edit"
+                | "workspace.apply_patch"
         )
     {
         return Ok((outcome, None));
@@ -253,6 +261,10 @@ fn result_activity(
         ToolOutcome::Succeeded if workspace_read => workspace_summary(name, &result),
         ToolOutcome::Succeeded => match name {
             "workspace.edit" => Some("Review requested".into()),
+            "workspace.apply_patch" if result["approval_required"] == true => {
+                Some("Review requested".into())
+            }
+            "workspace.apply_patch" if result["state"] == "applied" => Some("Patch applied".into()),
             "workspace.command_result" => result["state"].as_str().map(short_text),
             _ => None,
         },
