@@ -161,8 +161,9 @@ async fn sign_in_with(
                 ("code_verifier", &verifier),
                 ("redirect_uri", &callback),
             ],
+            None,
         )?;
-        let credential = qualify(endpoints, &connection, response, None)?;
+        let credential = qualify(endpoints, &connection, response, None, None)?;
         credential.save(&directory)?;
         println!("Microsoft Calendar authorized for the configured Personal account.");
         Ok(())
@@ -216,7 +217,18 @@ impl Credential {
         Ok(())
     }
 
-    pub(super) fn renew(&self, endpoints: Endpoints<'_>, connection: &Connection) -> Result<Self> {
+    pub(super) fn renew(
+        &self,
+        endpoints: Endpoints<'_>,
+        connection: &Connection,
+        deadline_ms: Option<i64>,
+    ) -> Result<Self> {
+        // A refresh can rotate the token. Allow time for the exchange, account check, and
+        // calendar check before starting it on a deadline-bound worker.
+        let renewal_budget = super::HTTP_TIMEOUT * 3;
+        if super::super::request_timeout(deadline_ms, renewal_budget)? < renewal_budget {
+            return Err(super::SourceError::Unavailable.into());
+        }
         let response = exchange(
             endpoints,
             connection,
@@ -224,8 +236,9 @@ impl Credential {
                 ("grant_type", "refresh_token"),
                 ("refresh_token", &self.refresh),
             ],
+            deadline_ms,
         )?;
-        qualify(endpoints, connection, response, Some(self))
+        qualify(endpoints, connection, response, Some(self), deadline_ms)
     }
 }
 
@@ -240,12 +253,17 @@ fn exchange(
     endpoints: Endpoints<'_>,
     connection: &Connection,
     parameters: &[(&str, &str)],
+    deadline_ms: Option<i64>,
 ) -> Result<Response> {
     let mut form = parameters.to_vec();
     form.extend([("client_id", connection.client.as_str()), ("scope", SCOPE)]);
     let response: Response = super::request(
         super::agent()
             .post(endpoint(endpoints, connection, "token")?.as_str())
+            .timeout(super::super::request_timeout(
+                deadline_ms,
+                super::HTTP_TIMEOUT,
+            )?)
             .send_form(&form),
     )?;
     if !response.token_type.eq_ignore_ascii_case("bearer")
@@ -290,12 +308,17 @@ fn qualify(
     connection: &Connection,
     response: Response,
     previous: Option<&Credential>,
+    deadline_ms: Option<i64>,
 ) -> Result<Credential> {
     let client = super::agent();
     let bearer = format!("Bearer {}", response.access_token);
     let account: Identity = super::request(
         client
             .get(&format!("{}/me", endpoints.graph))
+            .timeout(super::super::request_timeout(
+                deadline_ms,
+                super::HTTP_TIMEOUT,
+            )?)
             .query("$select", "id,mail,userPrincipalName")
             .set("Authorization", &bearer)
             .call(),
@@ -311,6 +334,10 @@ fn qualify(
     let calendar: Calendar = super::request(
         client
             .get(&format!("{}/me/calendar", endpoints.graph))
+            .timeout(super::super::request_timeout(
+                deadline_ms,
+                super::HTTP_TIMEOUT,
+            )?)
             .query("$select", "id")
             .set("Prefer", r#"IdType="ImmutableId""#)
             .set("Authorization", &bearer)
