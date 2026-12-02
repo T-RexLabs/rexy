@@ -36,12 +36,16 @@ const EVALUATOR: &str = "task-evaluator";
 const MAX_ATTEMPTS: i64 = 3;
 const MAX_RULES: usize = 8;
 const MAX_VALUE: usize = 4096;
+const MAX_FRAGMENTS: usize = 8;
+/// Task rejections after which the latest request may change files without verification.
+pub(crate) const UNVERIFIED_AFTER_REJECTIONS: i64 = 2;
 
 pub(crate) struct Tasks {
     registry: Registry,
     workspace: Arc<Workspace>,
     readiness: Arc<crate::sandbox::Readiness>,
     bundled: bool,
+    strict: bool,
     stopping: Arc<AtomicBool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     profile: Option<crate::config::ModelProfile>,
@@ -86,6 +90,7 @@ impl Tasks {
             workspace,
             readiness,
             bundled: configured.is_none(),
+            strict: std::env::var_os("REXY_TASK_GATE").is_some_and(|value| value == "strict"),
             stopping,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             profile: profile.filter(|_| configured.is_none()),
@@ -221,11 +226,7 @@ impl Tasks {
 
     fn probe_policy(&self, rules: &[Rule]) -> Result<Option<String>, &'static str> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if self.profile.is_some()
-            && rules
-                .iter()
-                .any(|rule| matches!(rule.predicate, Predicate::Cli { .. }))
-        {
+        if self.profile.is_some() && rules.iter().any(|rule| rule.predicate.needs_probe()) {
             if crate::sandbox::development_enabled() && !self.readiness.can_offer_development() {
                 return Ok(Some(crate::sandbox::AUTOMATIC_POLICY.into()));
             }
@@ -287,10 +288,7 @@ impl Tasks {
             } else if uncertain || store.unsettled_turn_actions(session, task.source_sequence)? {
                 Some("task_action_outcome_unknown")
             } else if !self.readiness.can_offer_commands()
-                && task
-                    .rules
-                    .iter()
-                    .any(|rule| matches!(rule.predicate, Predicate::Cli { .. }))
+                && task.rules.iter().any(|rule| rule.predicate.needs_probe())
             {
                 Some("task_sandbox_unavailable")
             } else {
@@ -349,6 +347,10 @@ impl Finalizer for Tasks {
 
     fn task_rule_schema(&self) -> Option<serde_json::Value> {
         Some(admission::schema(self.bundled))
+    }
+
+    fn unverified_after_rejections(&self) -> Option<i64> {
+        (!self.strict).then_some(UNVERIFIED_AFTER_REJECTIONS)
     }
 
     fn propose_task_with_context(
@@ -429,7 +431,10 @@ impl Finalizer for Tasks {
             return Ok(false);
         };
         let Some(id) = store.goal_for_key(ACTOR, &task_key(session, sequence))? else {
-            return Ok(false);
+            // When the checks could not be qualified, the request proceeds as unverified
+            // work instead of blocking every change. The rejection events record why.
+            return Ok(!self.strict
+                && store.task_rejections(session, sequence)? >= UNVERIFIED_AFTER_REJECTIONS);
         };
         Ok(store
             .goal(id)?
@@ -563,7 +568,26 @@ fn validate_rules(
                 && (0..=255).contains(exit_code)
                 && !matches!(exit_code, 125..=127)
                 && stdout.len() <= MAX_VALUE => {}
-            Predicate::Cli { .. } if !sandbox => return Err("task_sandbox_unavailable"),
+            Predicate::FileContains { path, fragments }
+                if workspace::valid_path(path)
+                    && !fragments.is_empty()
+                    && fragments.len() <= MAX_FRAGMENTS
+                    && fragments.iter().all(|fragment| !fragment.trim().is_empty())
+                    && fragments.iter().map(String::len).sum::<usize>() <= MAX_VALUE => {}
+            Predicate::CliStatus {
+                argv,
+                directory,
+                build,
+                exit_code,
+            } if sandbox
+                && valid_argv(argv)
+                && (build.is_empty() || valid_argv(build))
+                && (directory == "." || workspace::valid_path(directory))
+                && (0..=255).contains(exit_code)
+                && !matches!(exit_code, 125..=127) => {}
+            Predicate::Cli { .. } | Predicate::CliStatus { .. } if !sandbox => {
+                return Err("task_sandbox_unavailable")
+            }
             _ => return Err("invalid_task_predicate"),
         }
     }
@@ -652,5 +676,91 @@ mod tests {
         );
         evaluation.counterexamples[0][0] = process("1450\n");
         assert_eq!(qualify_controls(&evaluation), Ok(()));
+    }
+
+    fn rule(predicate: Predicate) -> Rule {
+        Rule {
+            condition: "Meet the request".into(),
+            source_sequence: 2,
+            predicate,
+        }
+    }
+
+    fn contains(fragments: &[&str]) -> Predicate {
+        Predicate::FileContains {
+            path: "src/lib.rs".into(),
+            fragments: fragments.iter().map(|text| (*text).to_owned()).collect(),
+        }
+    }
+
+    fn status(exit_code: i32) -> Predicate {
+        Predicate::CliStatus {
+            argv: vec!["cargo".into(), "test".into()],
+            directory: ".".into(),
+            build: Vec::new(),
+            exit_code,
+        }
+    }
+
+    #[test]
+    fn file_contains_accepts_bounded_non_blank_fragments() {
+        assert_eq!(
+            validate_rules(&[rule(contains(&["fn total"]))], false, false),
+            Ok(())
+        );
+        for invalid in [
+            contains(&[]),
+            contains(&["  "]),
+            contains(&["x"; MAX_FRAGMENTS + 1]),
+            contains(&[&"x".repeat(MAX_VALUE + 1)]),
+            Predicate::FileContains {
+                path: "../outside.rs".into(),
+                fragments: vec!["fn total".into()],
+            },
+        ] {
+            assert_eq!(
+                validate_rules(&[rule(invalid)], false, false),
+                Err("invalid_task_predicate")
+            );
+        }
+    }
+
+    #[test]
+    fn cli_status_requires_the_sandbox_and_a_real_exit_code() {
+        assert_eq!(validate_rules(&[rule(status(0))], true, false), Ok(()));
+        assert_eq!(
+            validate_rules(&[rule(status(0))], false, false),
+            Err("task_sandbox_unavailable")
+        );
+        assert_eq!(
+            validate_rules(&[rule(status(127))], true, false),
+            Err("invalid_task_predicate")
+        );
+    }
+
+    #[test]
+    fn new_rule_kinds_distinguish_passing_and_failing_controls() {
+        let evaluation = Evaluation {
+            accepted: true,
+            rules: vec![rule(contains(&["a", "b"])), rule(status(0))],
+            passing: vec![
+                Value::Fragments {
+                    found: vec![true, true],
+                },
+                Value::Status { exit_code: 0 },
+            ],
+            counterexamples: vec![vec![
+                Value::Fragments {
+                    found: vec![true, false],
+                },
+                Value::Status { exit_code: 101 },
+            ]],
+        };
+        assert_eq!(qualify_controls(&evaluation), Ok(()));
+        let mismatched = Measurements {
+            expected: vec![Value::Status { exit_code: 0 }],
+            observed: vec![Value::Fragments { found: vec![true] }],
+        };
+        assert_eq!(mismatched.matches(), None);
     }
 }

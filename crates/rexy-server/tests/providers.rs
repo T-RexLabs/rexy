@@ -2193,10 +2193,12 @@ fn autonomous_file_task_repairs_a_false_completion_and_reopens_the_verdict() -> 
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+#[ignore = "requires REXY_TEST_TASK_SANDBOX (macOS guest build)"]
 fn autonomous_repository_task_rejects_a_hardcoded_cli_and_repairs_it() -> Result<(), Failure> {
-    if std::env::var_os("REXY_TEST_TASK_SANDBOX").is_none() {
-        return Ok(());
-    }
+    assert!(
+        std::env::var_os("REXY_TEST_TASK_SANDBOX").is_some(),
+        "REXY_TEST_TASK_SANDBOX must name the macOS sandbox build"
+    );
     autonomous_task(TaskCase::CliRepair)
 }
 
@@ -2208,22 +2210,31 @@ fn default_bend_task_repairs_and_reopens_a_verified_result() -> Result<(), Failu
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn malformed_task_rules_stop_after_one_retry_and_reopen_the_diagnostic() -> Result<(), Failure> {
+fn strict_gate_stops_malformed_task_rules_after_one_retry_and_reopens_the_diagnostic(
+) -> Result<(), Failure> {
     autonomous_task(TaskCase::Rejected)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn invalid_task_review_stops_without_editing_and_reopens_the_diagnostic() -> Result<(), Failure> {
+fn invalid_task_review_continues_unverified_and_reopens_the_diagnostic() -> Result<(), Failure> {
     autonomous_task(TaskCase::InvalidReview)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn file_contains_task_verifies_a_change_inside_a_large_file() -> Result<(), Failure> {
+    autonomous_task(TaskCase::BundledContains)
 }
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires REXY_TEST_TASK_SANDBOX (macOS guest build)"]
 fn default_bend_task_builds_a_rust_regression_in_the_private_guest() -> Result<(), Failure> {
-    if std::env::var_os("REXY_TEST_TASK_SANDBOX").is_none() {
-        return Ok(());
-    }
+    assert!(
+        std::env::var_os("REXY_TEST_TASK_SANDBOX").is_some(),
+        "REXY_TEST_TASK_SANDBOX must name the macOS sandbox build"
+    );
     autonomous_task(TaskCase::BundledRust)
 }
 
@@ -2245,6 +2256,7 @@ enum TaskCase {
     FileRepair,
     CliRepair,
     BundledFile,
+    BundledContains,
     Rejected,
     InvalidReview,
     #[cfg(target_os = "macos")]
@@ -2257,7 +2269,9 @@ enum TaskCase {
 impl TaskCase {
     fn bundled(self) -> bool {
         match self {
-            Self::BundledFile | Self::Rejected | Self::InvalidReview => true,
+            Self::BundledFile | Self::BundledContains | Self::Rejected | Self::InvalidReview => {
+                true
+            }
             #[cfg(target_os = "macos")]
             Self::BundledRust => true,
             _ => false,
@@ -2286,6 +2300,58 @@ impl TaskCase {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const TASK_NOTE_REQUEST: &str = "Write Approved and a trailing newline to note.txt.";
 
+/// The request and the target file before and after a correct change.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct TaskFixture {
+    prompt: &'static str,
+    path: &'static str,
+    before: String,
+    after: String,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl TaskFixture {
+    fn for_case(case: TaskCase) -> Self {
+        let fixture = |prompt, path, before: &str, after: &str| Self {
+            prompt,
+            path,
+            before: before.into(),
+            after: after.into(),
+        };
+        if case.rust() {
+            return fixture(
+                "Fix price.rs to print the price passed as its argument.",
+                "price.rs",
+                "fn main() { println!(\"1200\"); }\n",
+                "fn main() { if let Some(price) = std::env::args().nth(1) { println!(\"{price}\"); } }\n",
+            );
+        }
+        if case.cli() {
+            return fixture(
+                "Fix price.sh to return the price passed as its argument.",
+                "price.sh",
+                "printf '1200\n'\n",
+                "printf '%s\n' \"$1\"\n",
+            );
+        }
+        if case == TaskCase::BundledContains {
+            // Larger than the 4 KiB file_text limit, so only file_contains can check it.
+            let before = format!(
+                "# Notes\n\n{}",
+                "- Earlier release notes stay unchanged.\n".repeat(140)
+            );
+            let after = format!("{before}\n## Release 1.4\nOwner: Dana\n");
+            return fixture(
+                "Add a Release 1.4 section owned by Dana to notes.md.",
+                "notes.md",
+                &before,
+                &after,
+            );
+        }
+        fixture(TASK_NOTE_REQUEST, "note.txt", "Pending\n", "Approved\n")
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     let cli = case.cli();
@@ -2296,23 +2362,13 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     if !case.bundled() {
         write_autonomous_task_registry(&registry)?;
     }
-    let (prompt, path, before, after) = if case.rust() {
-        (
-            "Fix price.rs to print the price passed as its argument.",
-            "price.rs",
-            "fn main() { println!(\"1200\"); }\n",
-            "fn main() { if let Some(price) = std::env::args().nth(1) { println!(\"{price}\"); } }\n",
-        )
-    } else if cli {
-        (
-            "Fix price.sh to return the price passed as its argument.",
-            "price.sh",
-            "printf '1200\n'\n",
-            "printf '%s\n' \"$1\"\n",
-        )
-    } else {
-        (TASK_NOTE_REQUEST, "note.txt", "Pending\n", "Approved\n")
-    };
+    let TaskFixture {
+        prompt,
+        path,
+        before,
+        after,
+    } = TaskFixture::for_case(case);
+    let (before, after) = (before.as_str(), after.as_str());
     if case != TaskCase::Missing {
         fs::write(workspace.join(path), before)?;
     }
@@ -2329,7 +2385,11 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
             if case.bundled() {
                 command
                     .env_remove("REXY_TASK_VERIFICATION")
-                    .env_remove("REXY_TASK_REGISTRY");
+                    .env_remove("REXY_TASK_REGISTRY")
+                    .env_remove("REXY_TASK_GATE");
+                if case == TaskCase::Rejected {
+                    command.env("REXY_TASK_GATE", "strict");
+                }
             } else {
                 command.env("REXY_TASK_REGISTRY", &registry);
             }
@@ -2342,7 +2402,10 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     let (server, mut call) = start()?;
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
-    let fixture = thread::spawn(move || task_provider(&listener, case, path, before, after));
+    let (provider_before, provider_after) = (before.to_owned(), after.to_owned());
+    let fixture = thread::spawn(move || {
+        task_provider(&listener, case, path, &provider_before, &provider_after)
+    });
     let prompt = if case == TaskCase::BundledFile {
         call(
             "session.send",
@@ -2358,6 +2421,9 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
         json!({"session":"shared","message_id":"task","text":prompt}),
     )?;
     let states = task_updates(&mut call, case)?;
+    if case == TaskCase::InvalidReview {
+        wait_for_reply(&mut call, "Updated the note. This change was not verified.")?;
+    }
     assert_task_outcome(case, &states, &workspace.join(path), before, after)?;
     fixture.join().map_err(|_| "Task provider stopped")??;
     drop(call);
@@ -2450,7 +2516,14 @@ fn assert_task_outcome(
             assert_eq!(states.len(), 2);
             assert_eq!(states[0]["state"], "repairing");
             assert_eq!(states[0]["diagnostic"], "task_rule_missing_stdout");
-            assert_eq!(states[1]["state"], "failed");
+            assert_eq!(
+                states[1]["state"],
+                if case == TaskCase::InvalidReview {
+                    "unverified"
+                } else {
+                    "failed"
+                }
+            );
             assert_eq!(
                 states[1]["diagnostic"],
                 if case == TaskCase::InvalidReview {
@@ -2464,7 +2537,14 @@ fn assert_task_outcome(
                 assert_eq!(state["contract_digest"], Value::Null);
                 assert_eq!(state["observation_digest"], Value::Null);
             }
-            assert_eq!(fs::read_to_string(path)?, before);
+            // The default gate lets the request continue without verification. The strict
+            // gate keeps the workspace unchanged.
+            let expected = if case == TaskCase::InvalidReview {
+                after
+            } else {
+                before
+            };
+            assert_eq!(fs::read_to_string(path)?, expected);
         }
         TaskCase::Missing => assert_eq!(states.len(), 3),
         TaskCase::Exhausted => {
@@ -2487,6 +2567,20 @@ fn assert_task_outcome(
         _ => {
             assert_task_repair(states, case.cli())?;
             assert_eq!(fs::read_to_string(path)?, after);
+            if case == TaskCase::BundledContains {
+                let passed = states.last().ok_or("Missing saved task")?;
+                let condition = &passed["conditions"][0];
+                assert!(
+                    after.len() > 4096,
+                    "The fixture must exceed the file_text limit"
+                );
+                assert_eq!(
+                    condition["condition"],
+                    "Check notes.md contains 2 required fragment(s)"
+                );
+                assert_eq!(condition["expected"], "2 of 2 fragments present");
+                assert_eq!(condition["observed"], "2 of 2 fragments present");
+            }
             if case == TaskCase::BundledFile {
                 let passed = states.last().ok_or("Missing saved task")?;
                 assert_eq!(
@@ -2564,7 +2658,7 @@ fn task_provider(
         )?;
     }
     if case == TaskCase::InvalidReview {
-        return Ok(());
+        return continue_unverified(listener, path, before, after);
     }
 
     let (connection, _, body) = read_provider_request(listener)?;
@@ -2649,6 +2743,8 @@ fn fixture_task_proposal(
         task_rust_predicate("1200")
     } else if case == TaskCase::CliRepair {
         json!({"kind":"cli","argv":["/bin/sh","price.sh","1200"],"directory":".","exit_code":0,"stdout":"1200\n"})
+    } else if case == TaskCase::BundledContains {
+        json!({"kind":"file_contains","path":path,"fragments":["## Release 1.4","Owner: Dana"]})
     } else {
         json!({"kind":"file_text","path":path,"expected":after})
     };
@@ -2729,8 +2825,10 @@ fn task_provider_review(
     let source = &proposal["source_sequence"];
     assert_eq!(&request["source_sequence"], source);
     assert_eq!(&request["task_rule_schema"], schema);
-    assert_eq!(schema["version"], 1);
-    assert_eq!(schema["examples"][1]["predicate"]["stdout"], "sample\n");
+    assert_eq!(schema["version"], 2);
+    assert_eq!(schema["examples"][2]["predicate"]["stdout"], "sample\n");
+    assert_eq!(schema["examples"][1]["predicate"]["kind"], "file_contains");
+    assert_eq!(schema["examples"][3]["predicate"]["kind"], "cli_status");
     assert!(schema["examples"][0].get("condition").is_none());
     assert_eq!(
         request["proposed"][0]["predicate"],
@@ -2768,6 +2866,52 @@ fn task_provider_review(
     write_fixture_reply(connection, &body, &answer)
 }
 
+/// Serves the model turn that follows an unverified rejection: the edit must be allowed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn continue_unverified(
+    listener: &TcpListener,
+    path: &str,
+    before: &str,
+    after: &str,
+) -> Result<(), Failure> {
+    use sha2::{Digest, Sha256};
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let rejection = projection["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .rfind(|message| message["kind"] == "goal_proposal_rejected")
+        })
+        .and_then(|message| message["text"].as_str())
+        .ok_or("The unverified turn omitted the task rejection")?;
+    let rejection: Value = serde_json::from_str(rejection)?;
+    assert_eq!(rejection["unverified"], true);
+    assert_eq!(rejection["retrying"], false);
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"turn_tools","calls":[{"name":"workspace.edit","arguments":{
+            "path":path,"content":after,"preview":false,
+            "revision":format!("{:x}", Sha256::digest(before.as_bytes()))
+        }}]})
+        .to_string(),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?.to_string();
+    assert!(
+        !projection.contains("qualified_task_required"),
+        "The unverified edit was blocked"
+    );
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Updated the note. This change was not verified."})
+            .to_string(),
+    )
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn task_rust_predicate(value: &str) -> Value {
     json!({"kind":"cli","argv":["/tmp/rexy-price",value],"directory":".",
@@ -2784,7 +2928,8 @@ fn task_updates(call: &mut Call, case: TaskCase) -> Result<Vec<Value>, Failure> 
             let finished = match case {
                 TaskCase::Missing => update["state"] == "needs_review",
                 TaskCase::Exhausted => update["state"] == "failed" && update["attempt"] == 3,
-                TaskCase::Rejected | TaskCase::InvalidReview => update["state"] == "failed",
+                TaskCase::Rejected => update["state"] == "failed",
+                TaskCase::InvalidReview => update["state"] == "unverified",
                 _ => update["state"] == "verified",
             };
             if finished {

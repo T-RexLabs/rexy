@@ -170,6 +170,12 @@ pub trait Finalizer {
         None
     }
 
+    /// Number of task proposal rejections after which the host lets the request
+    /// continue as unverified work. `None` keeps the request blocked.
+    fn unverified_after_rejections(&self) -> Option<i64> {
+        None
+    }
+
     /// Applies host-specific prerequisites before a turn tool dispatch.
     ///
     /// # Errors
@@ -568,6 +574,24 @@ struct Run<'a, 'tool> {
 struct StoredClassification {
     output: model::triage::Output,
     within_budget: bool,
+}
+
+/// How the worker continues after the host rejects a goal or task proposal.
+struct RejectionOutcome {
+    /// The model may revise the proposal.
+    retrying: bool,
+    /// The request proceeds without verification.
+    unverified: bool,
+    /// The model receives another turn.
+    followup: bool,
+}
+
+impl RejectionOutcome {
+    const RETRY: Self = Self {
+        retrying: true,
+        unverified: false,
+        followup: true,
+    };
 }
 
 struct TurnRequest {
@@ -1322,31 +1346,50 @@ impl Run<'_, '_> {
                 .store
                 .finish_model_turn(&self.lease, turn.input_sequence, false, now)?,
             Err(code) => {
-                let followup = if rules.is_some() {
-                    let current = self
-                        .store
-                        .latest_user_message(self.lease.session())?
-                        .map_or(sequence, |(sequence, _)| sequence);
-                    self.store.task_rejections(self.lease.session(), current)? == 0
+                let outcome = if rules.is_some() {
+                    self.task_rejection_outcome(sequence)?
                 } else {
-                    true
+                    RejectionOutcome::RETRY
                 };
                 let payload = serde_json::to_vec(&json!({
                     "source_sequence": sequence,
                     "code": code,
                     "task_rules": rules.is_some(),
-                    "retrying": followup,
+                    "retrying": outcome.retrying,
+                    "unverified": outcome.unverified,
                 }))?;
                 self.store.record_goal_rejection(
                     &self.lease,
                     turn.input_sequence,
                     &payload,
-                    followup,
+                    outcome.followup,
                     now,
                 )?;
             }
         }
         Ok(Step::Continue)
+    }
+
+    /// Decides how a rejected task proposal continues for the current request.
+    fn task_rejection_outcome(&self, sequence: i64) -> Result<RejectionOutcome, Error> {
+        let current = self
+            .store
+            .latest_user_message(self.lease.session())?
+            .map_or(sequence, |(sequence, _)| sequence);
+        let rejections = self.store.task_rejections(self.lease.session(), current)? + 1;
+
+        let threshold = self
+            .finalizer
+            .as_deref()
+            .and_then(Finalizer::unverified_after_rejections);
+        let retrying = rejections == 1;
+        // Offer the unverified continuation once, so a model cannot loop on proposals.
+        let continues_unverified = threshold == Some(rejections);
+        Ok(RejectionOutcome {
+            retrying,
+            unverified: threshold.is_some_and(|limit| rejections >= limit),
+            followup: retrying || continues_unverified,
+        })
     }
 
     fn dispatch_proposals<T>(

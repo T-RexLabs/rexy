@@ -119,6 +119,8 @@ fn rejected(store: &Store, event: &Event) -> Result<Option<EventItem>, RemoteErr
         attempt: None,
         state: if value["retrying"] == true {
             TaskState::Repairing
+        } else if value["unverified"] == true {
+            TaskState::Unverified
         } else {
             TaskState::Failed
         },
@@ -180,6 +182,11 @@ fn display(value: &Value) -> String {
             "Exit {exit_code}, stdout {:?}",
             truncate(&safe_text(stdout), 384)
         ),
+        Value::Fragments { found } => {
+            let present = found.iter().filter(|found| **found).count();
+            format!("{present} of {} fragments present", found.len())
+        }
+        Value::Status { exit_code } => format!("Exit {exit_code}"),
         Value::BuildFailed { diagnostic } => format!("Build failed · {}", safe_text(diagnostic)),
     }
 }

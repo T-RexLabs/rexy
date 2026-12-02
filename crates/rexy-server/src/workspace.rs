@@ -283,11 +283,23 @@ impl Workspace {
         path: &str,
         stop: &impl Fn() -> bool,
     ) -> Result<String, Error> {
+        self.file_text_until(path, stop)
+            .map(|text| text_revision(&text))
+    }
+
+    /// Reads a visible UTF-8 workspace file within the normal read limits.
+    pub(crate) fn file_text(&self, path: &str) -> Result<String, Error> {
+        let start = std::time::Instant::now();
+        self.file_text_until(path, &|| {
+            start.elapsed() >= std::time::Duration::from_millis(300)
+        })
+    }
+
+    fn file_text_until(&self, path: &str, stop: &impl Fn() -> bool) -> Result<String, Error> {
         let (parent, name) = split_file(path)?;
         let directory = self.directory(parent, stop)?;
         require_visible_name(&directory, name, stop)?;
-        let text = read_text(&directory, name, stop)?;
-        Ok(text_revision(&text))
+        read_text(&directory, name, stop)
     }
 
     pub(crate) fn read(
