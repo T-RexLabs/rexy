@@ -2548,12 +2548,15 @@ fn assert_task_outcome(
         }
         TaskCase::Missing => assert_eq!(states.len(), 3),
         TaskCase::Exhausted => {
+            let diagnostics = states
+                .iter()
+                .filter(|update| update["state"] == "failed")
+                .map(|update| update["diagnostic"].clone())
+                .collect::<Vec<_>>();
+            // Only the last failure schedules no repair.
             assert_eq!(
-                states
-                    .iter()
-                    .filter(|update| update["state"] == "failed")
-                    .count(),
-                3
+                diagnostics,
+                [Value::Null, Value::Null, json!("task_attempts_exhausted")]
             );
             assert_eq!(
                 states
