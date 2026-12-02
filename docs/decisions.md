@@ -134,6 +134,8 @@ Bundled task policy v3 adds `file_contains` and `cli_status` predicates. Exact w
 
 When the task reviewer rejects the rules twice for the same request, the default gate now lets that request write without a task goal. The rejection events record the reason, the task projection reports Unverified, and the model is told to say the result is unverified. This trades the earlier hard block for visible, unverified progress. No verdict is recorded, so an unverified request cannot appear as verified. `REXY_TASK_GATE=strict` restores the hard block for a broker.
 
+The macOS guests include Debian's Python 3. In a live session on a Python repository, every `cli_status` rule ran `python3` and exited 127 in the guest, so no Python change could be verified, and a failing test went unnoticed. The rule schema also tells the model to choose fragments it knows before writing, such as a signature or an option name, and to start a command in the sandbox before using it in a CLI rule. Predicted test bodies had caused false failures on correct changes. These are model instructions, not contract changes, so the policy revision is unchanged.
+
 ## Training sessions and seeded platform evaluation
 
 The server owns training jobs and stores paired observations. The model generates prompts and proposed guidance. The host chooses the checker and gives each trial its own starting files. A portable profile names the case and contract identities. Import runs the same cases again before the profile can be used. The pinned revision belongs to the new session.
