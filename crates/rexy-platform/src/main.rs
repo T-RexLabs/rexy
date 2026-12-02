@@ -182,7 +182,11 @@ fn reset_workspace(path: &Path) -> Result<()> {
         "connected-harness.sqlite",
         "connected-sources.sqlite",
     ];
-    let mut files = vec!["connected-credentials.json", "connected-credentials.tmp"];
+    let mut files = vec![
+        "connected-credentials.json",
+        "connected-credentials.tmp",
+        "microsoft-calendar.credentials.json",
+    ];
     if legacy {
         databases.extend(["platform.sqlite", "harness.sqlite"]);
         files.extend(["credentials.json", "recipes.toml"]);

@@ -358,6 +358,10 @@ impl Sources {
         microsoft::configured(state)
     }
 
+    pub fn inspect_microsoft_calendar(state: &std::path::Path) -> Result<bool> {
+        microsoft::inspect(state)
+    }
+
     pub fn with_microsoft_calendar(mut self, state: &std::path::Path, key: &str) -> Result<Self> {
         if let Some(calendar) = microsoft::MicrosoftCalendar::load(state, key)? {
             self.select_microsoft_calendar(calendar);
