@@ -272,12 +272,21 @@ impl Workspace {
     }
 
     pub(crate) fn file_digest(&self, path: &str) -> Result<String, Error> {
-        let (parent, name) = split_file(path)?;
         let start = std::time::Instant::now();
-        let stop = || start.elapsed() >= std::time::Duration::from_millis(300);
-        let directory = self.directory(parent, &stop)?;
-        require_visible_name(&directory, name, &stop)?;
-        let text = read_text(&directory, name, &stop)?;
+        self.file_digest_until(path, &|| {
+            start.elapsed() >= std::time::Duration::from_millis(300)
+        })
+    }
+
+    pub(crate) fn file_digest_until(
+        &self,
+        path: &str,
+        stop: &impl Fn() -> bool,
+    ) -> Result<String, Error> {
+        let (parent, name) = split_file(path)?;
+        let directory = self.directory(parent, stop)?;
+        require_visible_name(&directory, name, stop)?;
+        let text = read_text(&directory, name, stop)?;
         Ok(text_revision(&text))
     }
 

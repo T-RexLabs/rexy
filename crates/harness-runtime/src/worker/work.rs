@@ -56,7 +56,7 @@ impl Run<'_, '_> {
             progress,
             waiting,
             repeated_results,
-            host: self.gateway.host_status(),
+            host: self.gateway.host_status(self.store, self.lease.session()),
         };
         Ok(note(0, WORK_STATE, &serde_json::to_string(&state)?))
     }

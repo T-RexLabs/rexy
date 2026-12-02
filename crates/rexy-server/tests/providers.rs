@@ -1005,6 +1005,177 @@ fn a_short_followup_reuses_saved_findings_to_stage_an_edit() -> Result<(), Failu
 }
 
 #[test]
+fn a_followup_refreshes_changed_reads_after_reopening_without_git() -> Result<(), Failure> {
+    check_followup_after_file_changes(false)
+}
+
+#[test]
+fn a_followup_detects_unstaged_changes_after_reopening() -> Result<(), Failure> {
+    check_followup_after_file_changes(true)
+}
+
+fn check_followup_after_file_changes(with_git: bool) -> Result<(), Failure> {
+    const FIRST_REPLY: &str = "The route is north for now.";
+    const FINAL_REPLY: &str = "The route now points south.";
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let route = project.join("route.txt");
+    fs::write(&route, "north\n")?;
+    fs::write(project.join("stable.txt"), "same\n")?;
+    fs::write(project.join("removed.txt"), "soon gone\n")?;
+    fs::write(project.join("unread.txt"), "before\n")?;
+    if with_git {
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "add",
+                "route.txt",
+                "stable.txt",
+                "removed.txt",
+                "unread.txt",
+            ][..],
+        ] {
+            assert!(Command::new("git")
+                .current_dir(&project)
+                .args(args)
+                .status()?
+                .success());
+        }
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture =
+        thread::spawn(move || workspace_change_provider(&listener, FIRST_REPLY, FINAL_REPLY));
+
+    let session = json!({"session":"shared"});
+    {
+        let (_server, mut call) = connect(root.path(), &project, &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", session.clone())?;
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"before","text":"Inspect the route and notes."}),
+        )?;
+        wait_for_reply(&mut call, FIRST_REPLY)?;
+    }
+
+    let modified = fs::metadata(&route)?.modified()?;
+    fs::write(&route, "south\n")?;
+    fs::File::options()
+        .write(true)
+        .open(&route)?
+        .set_times(fs::FileTimes::new().set_modified(modified))?;
+    fs::remove_file(project.join("removed.txt"))?;
+    fs::write(project.join("unread.txt"), "after\n")?;
+    if with_git {
+        let staged = Command::new("git")
+            .current_dir(&project)
+            .args(["show", ":route.txt"])
+            .output()?;
+        assert!(staged.status.success());
+        assert_eq!(staged.stdout, b"north\n");
+    }
+
+    let (_server, mut call) = connect(root.path(), &project, &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", session)?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"after","text":"Does the route still point that way?"}),
+    )?;
+    wait_for_reply(&mut call, FINAL_REPLY)?;
+    fixture
+        .join()
+        .map_err(|_| "Workspace change provider stopped")??;
+    Ok(())
+}
+
+fn workspace_change_provider(
+    listener: &TcpListener,
+    first: &str,
+    final_reply: &str,
+) -> Result<(), Failure> {
+    let (connection, _, body) = read_provider_request(listener)?;
+    let model = model_projection(&body)?;
+    assert!(work_state(&model)?["host"]
+        .get("workspace_changes")
+        .is_none());
+    let read =
+        |path, format| json!({"name":"workspace.read","arguments":{"path":path,"format":format}});
+    let inspect = json!({"finish":"turn_tools","calls":[
+        read("route.txt", "items"), read("stable.txt", "text"), read("removed.txt", "text")
+    ]});
+    write_openai_stream(connection, "openai-fixture", &inspect.to_string())?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let model = model_projection(&body)?;
+    let report = &work_state(&model)?["host"]["workspace_changes"];
+    assert_eq!(report, &json!({"checked":3,"partial":false,"paths":[]}));
+    let previous = history_reference(&model, "route.txt")?;
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":first}).to_string(),
+    )?;
+
+    let (connection, _, body) = read_provider_request(listener)?;
+    let model = model_projection(&body)?;
+    let state = work_state(&model)?;
+    let report = &state["host"]["workspace_changes"];
+    assert_eq!(report["checked"], 3);
+    assert_eq!(report["partial"], false);
+    let paths = report["paths"].as_array().ok_or("Missing stale paths")?;
+    assert_eq!(paths.len(), 2);
+    assert!(paths
+        .iter()
+        .any(|entry| entry
+            == &json!({"path":"route.txt","state":"modified","read_sequence":previous})));
+    assert!(paths
+        .iter()
+        .any(|entry| entry["path"] == "removed.txt" && entry["state"] == "unavailable"));
+    assert!(!model.to_string().contains("south"));
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"turn_tools","calls":[read("route.txt", "text")]}).to_string(),
+    )?;
+
+    let (connection, _, body) = read_provider_request(listener)?;
+    let model = model_projection(&body)?;
+    let state = work_state(&model)?;
+    let paths = state["host"]["workspace_changes"]["paths"]
+        .as_array()
+        .ok_or("Missing refreshed paths")?;
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0]["path"], "removed.txt");
+    let reread = model["messages"].as_array().and_then(|messages| {
+        messages.iter().find(|item| {
+            item["kind"] == "tool_result"
+                && item["sequence"]
+                    .as_i64()
+                    .is_some_and(|sequence| sequence > previous)
+                && item["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("1: south"))
+        })
+    });
+    assert!(
+        reread.is_some(),
+        "The fresh read was absent from the model context"
+    );
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":final_reply}).to_string(),
+    )
+}
+
+#[test]
 fn targeted_edit_stages_and_applies_one_paragraph_in_a_large_readme() -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let readme = root.path().join("README.md");

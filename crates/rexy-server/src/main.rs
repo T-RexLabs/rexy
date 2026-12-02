@@ -18,6 +18,7 @@ mod session_title;
 mod shares;
 mod tasks;
 mod workspace;
+mod workspace_changes;
 mod workspace_git;
 mod workspace_history;
 mod workspace_tools;
@@ -168,7 +169,13 @@ fn serve_workspace(
                 config.checks,
             )
             .map_err(|error| error.to_string())?;
-            gateway.set_host_status_source(move || worker_readiness.host_status());
+            gateway.set_session_host_status_source(move |store, session| {
+                let mut status = worker_readiness.host_status();
+                if let Some(changes) = workspace_changes::observe(&workspace, store, session) {
+                    status["workspace_changes"] = serde_json::json!(changes);
+                }
+                status
+            });
             gateway
                 .register_turn_tool(workspace_history::ReadHistory(worker_history.clone()))
                 .map_err(|error| error.to_string())?;
