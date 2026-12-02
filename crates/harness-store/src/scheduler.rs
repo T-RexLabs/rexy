@@ -99,6 +99,23 @@ impl Store {
         Ok(runs.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Ends every live lease now, so normal recovery can claim those sessions.
+    ///
+    /// Call this only while the caller exclusively owns the database, such as at process
+    /// start under an exclusive lock. A live lease then belongs to a process that died
+    /// without releasing it, and would otherwise block its session until it expires.
+    /// Returns the number of leases ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database rejects the update.
+    pub fn expire_abandoned_leases(&mut self, now_ms: i64) -> Result<usize, Error> {
+        Ok(self.connection.execute(
+            "UPDATE runs SET expires_at_ms = ?1 WHERE status = 'leased' AND expires_at_ms > ?1",
+            [now_ms],
+        )?)
+    }
+
     /// Claims the next ready session with no live writer.
     ///
     /// If the previous run expired, the new claim suspends it and issues a new
