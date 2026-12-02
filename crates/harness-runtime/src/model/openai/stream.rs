@@ -78,7 +78,10 @@ impl Stream {
             _ => return Err(invalid_stream()),
         }
         if let Some(usage) = chunk.usage {
-            if self.usage.replace(usage).is_some() || !chunk.choices.is_empty() {
+            // OpenAI sends usage in a final chunk without choices. Compatible
+            // gateways attach it to the chunk that finishes the only choice.
+            let finished = chunk.choices.is_empty() || self.finish_reason.is_some();
+            if self.usage.replace(usage).is_some() || !finished {
                 return Err(invalid_stream());
             }
         }
@@ -178,6 +181,51 @@ mod tests {
             }
         );
         assert_eq!(final_response.usage.output_tokens, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_usage_on_the_finishing_chunk_only() -> Result<(), Box<dyn std::error::Error>> {
+        let chunk = |delta: serde_json::Value, finish: Option<&str>, usage: bool| {
+            json!({
+                "id": "completion", "model": "fixture",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish, "logprobs": null}],
+                "usage": usage.then(|| json!({"prompt_tokens": 11, "completion_tokens": 4}))
+            })
+        };
+        let events = |chunks: &[serde_json::Value]| -> Result<String, std::fmt::Error> {
+            let mut stream = String::new();
+            for chunk in chunks {
+                write!(stream, "data: {chunk}\n\n")?;
+            }
+            stream.push_str("data: [DONE]\n\n");
+            Ok(stream)
+        };
+        let text = json!({"content": "{\"finish\":\"reply\",\"text\":\"pong\"}"});
+
+        let gateway = events(&[
+            chunk(text.clone(), None, false),
+            chunk(json!({}), Some("stop"), true),
+        ])?;
+        let response = read(gateway.as_bytes(), &mut |_| {})?;
+        assert_eq!(
+            response.content,
+            Content::Reply {
+                text: "pong".into()
+            }
+        );
+        assert_eq!(response.usage.output_tokens, 4);
+
+        let early = events(&[
+            chunk(text, None, true),
+            chunk(json!({}), Some("stop"), false),
+        ])?;
+        assert_eq!(
+            read(early.as_bytes(), &mut |_| {})
+                .err()
+                .map(|error| error.code),
+            Some("provider_stream_shape")
+        );
         Ok(())
     }
 
