@@ -15,7 +15,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use subtle::ConstantTimeEq as _;
@@ -153,6 +156,7 @@ struct Account {
     calendar: String,
     grant: String,
     connection_revision: String,
+    unsaved: AtomicBool,
 }
 
 impl MicrosoftCalendar {
@@ -175,6 +179,7 @@ impl MicrosoftCalendar {
             calendar,
             grant,
             connection_revision,
+            unsaved: AtomicBool::new(false),
         }))))
     }
 }
@@ -226,6 +231,9 @@ impl Account {
             .lock()
             .map_err(|_| SourceError::Unavailable)?;
         if credential.expires_at <= now().saturating_add(60_000) {
+            // Microsoft may invalidate the old refresh token once it issues a new one, so the
+            // renewed credential replaces the in-memory one even if saving it fails. A failed
+            // save is retried on every later use, and nothing is exchanged again meanwhile.
             let endpoints = oauth::Endpoints {
                 issuer: &self.issuer,
                 graph: self.api.as_str(),
@@ -233,9 +241,11 @@ impl Account {
             let next = credential
                 .renew(endpoints, &self.connection)
                 .map_err(|_| SourceError::Unavailable)?;
-            next.save(&self.directory)
-                .map_err(|_| SourceError::Unavailable)?;
             *credential = next;
+            self.unsaved.store(true, Ordering::SeqCst);
+        }
+        if self.unsaved.load(Ordering::SeqCst) && credential.save(&self.directory).is_ok() {
+            self.unsaved.store(false, Ordering::SeqCst);
         }
         Ok(format!("Bearer {}", credential.access))
     }

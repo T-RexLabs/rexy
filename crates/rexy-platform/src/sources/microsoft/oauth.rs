@@ -174,7 +174,13 @@ impl Credential {
     pub(super) fn load(directory: &Path, connection: &Connection) -> Result<Self> {
         auth::require_private_directory(directory)?;
         let path = directory.join(CREDENTIALS);
-        let metadata = path.symlink_metadata()?;
+        let metadata = path.symlink_metadata().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "Microsoft Calendar is configured but not signed in. Run `rexy-platform --state PATH sign-in-microsoft-calendar`".into()
+            } else {
+                Box::<dyn std::error::Error + Send + Sync>::from(error)
+            }
+        })?;
         if !metadata.is_file() || metadata.len() > 262_144 {
             return Err("Microsoft Calendar credentials must be a private regular file".into());
         }
@@ -245,18 +251,25 @@ fn exchange(
     if !response.token_type.eq_ignore_ascii_case("bearer")
         || response.access_token.is_empty()
         || response.expires_in == 0
-        || response.scope.as_ref().is_some_and(|scope| {
-            !scope.split_ascii_whitespace().any(|value| {
-                value
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("Calendars.ReadWrite"))
-            })
+        || response.scope.as_deref().is_some_and(|scope| {
+            ["Calendars.ReadWrite", "offline_access"]
+                .iter()
+                .any(|required| !granted(scope, required))
         })
     {
         return Err("Microsoft did not authorize the requested calendar access".into());
     }
     Ok(response)
+}
+
+/// Whether a space-separated scope list grants `name`, with or without a resource prefix.
+fn granted(scope: &str, name: &str) -> bool {
+    scope.split_ascii_whitespace().any(|value| {
+        value
+            .rsplit('/')
+            .next()
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
+    })
 }
 
 #[derive(Deserialize)]
@@ -327,3 +340,6 @@ fn qualify(
             .ok_or("Invalid token lifetime")?,
     })
 }
+
+#[cfg(test)]
+mod tests;

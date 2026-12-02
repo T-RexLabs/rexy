@@ -70,6 +70,7 @@ fn exercise(api: Url, fixture: &Fixture) -> Result<()> {
         signing_key: "test-signing-key".to_owned(),
         calendar: calendar.to_owned(),
         grant: grant.to_owned(),
+        unsaved: AtomicBool::new(false),
         credential: Mutex::new(oauth::Credential {
             connection: connection_revision,
             grant: grant.to_owned(),
