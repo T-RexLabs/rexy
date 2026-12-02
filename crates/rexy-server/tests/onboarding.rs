@@ -94,6 +94,7 @@ fn server(root: &Path) -> Command {
         .env("REXY_WINDOWS_SANDBOX_DIR", root.join("absent"))
         .env_remove("REXY_OPENAI_MODEL")
         .env_remove("OPENAI_API_KEY")
+        .env_remove("OPENAI_BASE_URL")
         .env_remove("HARNESS_OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY");
     command
