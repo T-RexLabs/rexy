@@ -94,14 +94,21 @@ impl Attempt {
         let url = self.url(host, existing)?;
         open_browser(url.as_str())?;
         println!("Complete Sign in with ChatGPT in your browser.");
-        let deadline = Instant::now() + Duration::from_secs(180);
+        self.wait_for_callback(
+            existing.map(|identity| identity.client.as_str()),
+            Instant::now() + Duration::from_secs(180),
+        )
+    }
+
+    fn wait_for_callback(
+        &self,
+        returning: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Code, Failure> {
         while Instant::now() < deadline {
             match self.listener.accept() {
                 Ok((mut socket, _)) => {
-                    if let Some(code) = self.accept(
-                        &mut socket,
-                        existing.map(|identity| identity.client.as_str()),
-                    )? {
+                    if let Some(code) = self.accept(&mut socket, returning)? {
                         return Ok(code);
                     }
                 }
@@ -119,6 +126,9 @@ impl Attempt {
         socket: &mut TcpStream,
         returning: Option<&str>,
     ) -> Result<Option<Code>, Failure> {
+        // Accepted sockets inherit the listener's non-blocking mode on BSD and macOS. Read
+        // with a timeout instead, so a request sent after the connection opens still arrives.
+        socket.set_nonblocking(false)?;
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut request = Vec::new();
@@ -528,6 +538,29 @@ fn open_browser(url: &str) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_callback_sent_after_a_pause_on_an_open_connection_is_accepted() -> Result<(), Failure> {
+        let attempt = Attempt::start()?;
+        let address = attempt.listener.local_addr()?;
+        let request = format!(
+            "GET {CALLBACK}?state={}&code=example&client_id=oaiapp_one HTTP/1.1\r\n\r\n",
+            attempt.state
+        );
+        // Browsers open connections before they have a request to send.
+        let client = std::thread::spawn(move || -> std::io::Result<()> {
+            let mut stream = TcpStream::connect(address)?;
+            std::thread::sleep(Duration::from_millis(300));
+            stream.write_all(request.as_bytes())?;
+            let mut response = String::new();
+            stream.read_to_string(&mut response)?;
+            Ok(())
+        });
+        let code = attempt.wait_for_callback(None, Instant::now() + Duration::from_secs(5));
+        client.join().map_err(|_| "client thread failed")??;
+        assert_eq!(code?.value, "example");
+        Ok(())
+    }
 
     #[test]
     fn catalog_accepts_responses_larger_than_the_oauth_limit() -> Result<(), Failure> {
