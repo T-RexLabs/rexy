@@ -179,7 +179,7 @@ impl Kind {
                 if !workspace::valid_path(&input.path) {
                     return Err("invalid_workspace_path");
                 }
-                if input.first == 0 || !(1..=workspace::MAX_READ_LINES).contains(&input.count) {
+                if input.first == 0 || input.count == 0 {
                     return Err(INVALID);
                 }
                 Ok(Arguments::Read {
@@ -190,7 +190,10 @@ impl Kind {
                             first: input.first,
                             offset: input.offset,
                         },
-                        count: input.count,
+                        // A larger page is served as the first page with a
+                        // continuation, so a model that asks for too much still
+                        // makes progress instead of repeating a rejected call.
+                        count: input.count.min(workspace::MAX_READ_LINES),
                         revision: input.revision,
                     },
                 })
@@ -466,6 +469,39 @@ mod tests {
         assert_eq!(compact["revision"], items["revision"]);
         assert_eq!(items["truncated"], true);
         assert!(serde_json::to_vec(&compact)?.len() <= OUTPUT_BYTES);
+        Ok(())
+    }
+
+    #[test]
+    fn an_oversized_read_returns_the_first_page_with_a_continuation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("long.txt"), "line\n".repeat(300))?;
+        let workspace = Workspace::open(root.path())?;
+        let Arguments::Read {
+            path,
+            range,
+            format,
+        } = Kind::Read.parse(&json!({"path": "long.txt", "first": 1, "count": 260}))?
+        else {
+            return Err("expected read arguments".into());
+        };
+        let page = fit_read(
+            workspace
+                .read(&path, &range, &|| false)
+                .map_err(workspace::Error::code)?,
+            &path,
+            0,
+            format,
+        )
+        .map_err(workspace::Error::code)?;
+
+        assert_eq!(page["first"], 1);
+        assert_eq!(page["last"], workspace::MAX_READ_LINES);
+        assert_eq!(page["next"]["first"], workspace::MAX_READ_LINES + 1);
+        assert!(Kind::Read
+            .parse(&json!({"path": "long.txt", "count": 0}))
+            .is_err());
         Ok(())
     }
 
