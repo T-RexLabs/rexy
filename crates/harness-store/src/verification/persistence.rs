@@ -197,7 +197,11 @@ impl Store {
     ///
     /// Returns an error if storage cannot read or decode the records.
     pub fn verification_executions(&self, goal_id: i64) -> Result<Vec<ExecutionRecord>, Error> {
-        let query = if self.schema_version()? >= EXECUTION_SCHEMA_VERSION {
+        let version = self.schema_version()?;
+        if version < 4 {
+            return Ok(Vec::new());
+        }
+        let query = if version >= EXECUTION_SCHEMA_VERSION {
             "SELECT v.id, r.session_id, v.attempt_number, v.certificate_digest, v.at_ms,
                     p.bytes, x.status_json
              FROM verifications v JOIN goals g ON g.id = v.goal_id
@@ -205,8 +209,16 @@ impl Store {
              JOIN payloads p ON p.digest = v.certificate_digest
              LEFT JOIN verification_executions x ON x.verification_id = v.id
              WHERE v.goal_id = ?1 ORDER BY v.id"
-        } else {
+        } else if version >= 6 {
             "SELECT v.id, r.session_id, v.attempt_number, v.certificate_digest, v.at_ms,
+                    p.bytes, NULL
+             FROM verifications v JOIN goals g ON g.id = v.goal_id
+             JOIN requests r ON r.id = g.request_id
+             JOIN payloads p ON p.digest = v.certificate_digest
+             WHERE v.goal_id = ?1 ORDER BY v.id"
+        } else {
+            // Certificates recorded before attempt tracking belong to attempt one.
+            "SELECT v.id, r.session_id, 1, v.certificate_digest, v.at_ms,
                     p.bytes, NULL
              FROM verifications v JOIN goals g ON g.id = v.goal_id
              JOIN requests r ON r.id = g.request_id

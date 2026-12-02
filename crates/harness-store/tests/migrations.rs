@@ -192,6 +192,11 @@ fn schema_three_pending_model_turn_survives_verification_upgrade(
     )?;
     drop(previous);
 
+    let read_only = Store::open_read_only(&path)?;
+    assert!(read_only.verification_executions(1)?.is_empty());
+    assert_eq!(read_only.schema_version()?, 3);
+    drop(read_only);
+
     let mut upgraded = Store::open(&path)?;
     let pending = upgraded
         .latest_model_turn("s")?
@@ -229,7 +234,6 @@ fn schema_five_certificate_is_retained_as_the_first_attempt(
         include_str!("../migrations/002_actions.sql"),
         include_str!("../migrations/003_worker.sql"),
         include_str!("../migrations/004_verification.sql"),
-        include_str!("../migrations/005_conversations.sql"),
     ] {
         previous.execute_batch(migration)?;
     }
@@ -241,8 +245,8 @@ fn schema_five_certificate_is_retained_as_the_first_attempt(
         [serde_json::to_vec(&certificate)?],
     )?;
     previous.execute_batch(
-        "PRAGMA user_version = 5;
-         INSERT INTO sessions (id, owner) VALUES ('case', 'owner');
+        "PRAGMA user_version = 4;
+         INSERT INTO sessions (id) VALUES ('case');
          INSERT INTO payloads VALUES ('request', x'74657374'), ('evidence', x'74657374');
          INSERT INTO requests VALUES (1, 'case', 'owner', 'fixture', 'start', 'request', 10);
          INSERT INTO goals VALUES (1, 1, 'case', 'fixture', 'approved', 'failed', NULL);
@@ -250,6 +254,32 @@ fn schema_five_certificate_is_retained_as_the_first_attempt(
          INSERT INTO verifications VALUES (1, 1, 'evidence', 'approved', 'verifier', 'fail', 'certificate', 22);",
     )?;
     drop(previous);
+    let inspect_legacy = |version: i64| -> Result<_, Box<dyn std::error::Error>> {
+        let read_only = Store::open_read_only(&path)?;
+        let records = read_only.verification_executions(1)?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].verification_id, 1);
+        assert_eq!(records[0].session, "case");
+        assert_eq!(records[0].attempt, 1);
+        assert_eq!(records[0].certificate_digest, "certificate");
+        assert_eq!(records[0].recorded_at_ms, 22);
+        assert_eq!(serde_json::to_value(&records[0].certificate)?, certificate);
+        assert_eq!(
+            records[0].execution,
+            harness_store::verification::ExecutionStatus::Historical
+        );
+        assert!(read_only.verification_executions(2)?.is_empty());
+        assert_eq!(read_only.schema_version()?, version);
+        Ok(records)
+    };
+    let schema_four_records = inspect_legacy(4)?;
+    let previous = Connection::open(&path)?;
+    previous.execute_batch(include_str!("../migrations/005_conversations.sql"))?;
+    previous.pragma_update(None, "user_version", 5)?;
+    drop(previous);
+    let schema_five_records = inspect_legacy(5)?;
+    assert_eq!(schema_four_records, schema_five_records);
+
     let mut store = Store::open(&path)?;
     let (goal, attempts) = store.inspect_goal(1)?.ok_or("missing goal")?;
     assert_eq!(goal.attempt, 1);
@@ -261,6 +291,7 @@ fn schema_five_certificate_is_retained_as_the_first_attempt(
     );
     let records = store.verification_executions(1)?;
     assert_eq!(records.len(), 1);
+    assert_eq!(records, schema_five_records);
     assert_eq!(
         records[0].certificate,
         attempts[0]
