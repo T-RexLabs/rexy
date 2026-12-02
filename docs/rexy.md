@@ -343,6 +343,14 @@ The standard guest supplies Bash, GCC, and system utilities. It has its own `PAT
 Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust and mise releases and the dependencies in `Cargo.lock`. It then checks that Cargo can resolve the lockfile offline. Rebuild the guest after a toolchain or lockfile change.
 
 ```sh
+mise exec -- make macos-sandbox macos-dev-sandbox
+mise exec -- make install
+rexy
+```
+
+`make install` copies the built guests next to the server. Rexy selects the installed Rust guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. Use the environment variables below to select guest builds and a cache explicitly.
+
+```sh
 mise exec -- make build macos-dev-sandbox
 install -d -m 700 "$HOME/.cache/rexy/macos-dev"
 export REXY_MACOS_DEV_SANDBOX_DIR="$PWD/target/debug/rexy-macos-dev-sandbox"

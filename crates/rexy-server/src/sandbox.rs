@@ -63,6 +63,14 @@ pub(crate) fn status() -> SandboxInfo {
     }
 }
 
+pub(crate) fn workspace_status(workspace: &std::path::Path) -> SandboxInfo {
+    #[cfg(target_os = "macos")]
+    macos::set_workspace(workspace);
+    #[cfg(not(target_os = "macos"))]
+    let _ = workspace;
+    status()
+}
+
 #[derive(Serialize)]
 pub(crate) struct CheckReport {
     pub(crate) sandbox: SandboxInfo,
@@ -152,7 +160,10 @@ pub(crate) fn verification_policy() -> io::Result<String> {
 }
 
 pub(crate) fn development_enabled() -> bool {
-    cfg!(target_os = "macos") && std::env::var_os("REXY_MACOS_DEV_SANDBOX_DIR").is_some()
+    #[cfg(target_os = "macos")]
+    return macos::development_configured();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 pub(crate) fn verification_development_enabled() -> bool {

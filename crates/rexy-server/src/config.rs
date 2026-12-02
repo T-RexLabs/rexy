@@ -148,7 +148,7 @@ impl Args {
         let shares_directory = state_dir.join("shares");
         create_state_dir(&shares_directory)?;
         let shares_path = shares_directory.join(format!("rexy-shares-{mode}.sqlite3"));
-        let sandbox = crate::sandbox::status();
+        let sandbox = crate::sandbox::workspace_status(&workspace);
         let commands_unavailable = sandbox.unavailable.clone();
         let info = ServerInfo {
             provider: Some(
