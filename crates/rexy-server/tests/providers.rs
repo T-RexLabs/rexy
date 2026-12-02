@@ -420,7 +420,11 @@ fn read_provider_request_within(
     let deadline = Instant::now() + timeout;
     let connection = loop {
         match listener.accept() {
-            Ok((connection, _)) => break connection,
+            Ok((connection, _)) => {
+                // macOS hands out accepted sockets in the listener's non-blocking mode.
+                connection.set_nonblocking(false)?;
+                break connection;
+            }
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
             {
