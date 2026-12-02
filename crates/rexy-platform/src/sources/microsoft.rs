@@ -29,6 +29,7 @@ pub(crate) use oauth::sign_in;
 
 const CONFIGURATION: &str = "microsoft-calendar.json";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -143,7 +144,10 @@ pub(super) fn inspect(directory: &Path) -> Result<bool> {
 }
 
 #[derive(Clone)]
-pub(super) struct MicrosoftCalendar(Arc<Account>);
+pub(super) struct MicrosoftCalendar {
+    account: Arc<Account>,
+    deadline_ms: Option<i64>,
+}
 
 struct Account {
     connection: Connection,
@@ -168,7 +172,7 @@ impl MicrosoftCalendar {
         let grant = credential.grant.clone();
         let connection_revision = credential.connection.clone();
         let calendar = credential.calendar.clone();
-        Ok(Some(Self(Arc::new(Account {
+        Ok(Some(Self::new(Account {
             connection,
             directory: directory.to_owned(),
             client: agent(),
@@ -180,7 +184,21 @@ impl MicrosoftCalendar {
             grant,
             connection_revision,
             unsaved: AtomicBool::new(false),
-        }))))
+        })))
+    }
+
+    fn new(account: Account) -> Self {
+        Self {
+            account: Arc::new(account),
+            deadline_ms: None,
+        }
+    }
+
+    pub(super) fn before(&self, deadline_ms: i64) -> Self {
+        Self {
+            account: Arc::clone(&self.account),
+            deadline_ms: Some(deadline_ms),
+        }
     }
 }
 
@@ -188,7 +206,7 @@ impl super::directory::DirectoryReader for MicrosoftCalendar {
     fn people(&self, name: &str, team: Option<&str>) -> Result<Vec<Person>> {
         let name = name.trim().to_lowercase();
         Ok(self
-            .0
+            .account
             .connection
             .contacts
             .iter()
@@ -208,7 +226,7 @@ impl super::directory::DirectoryReader for MicrosoftCalendar {
 pub(super) fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout(Duration::from_secs(8))
+        .timeout(HTTP_TIMEOUT)
         .build()
 }
 
@@ -219,17 +237,23 @@ fn request<T: DeserializeOwned>(
 }
 
 impl Account {
-    fn bearer(&self) -> std::result::Result<String, SourceError> {
+    fn bearer(&self, deadline_ms: Option<i64>) -> std::result::Result<String, SourceError> {
+        super::request_timeout(deadline_ms, HTTP_TIMEOUT)?;
         let current = Connection::load(&self.directory)
             .map_err(|_| SourceError::Unavailable)?
             .ok_or(SourceError::Rejected(403))?;
         if current.revision().map_err(|_| SourceError::Unavailable)? != self.connection_revision {
             return Err(SourceError::Rejected(403));
         }
-        let mut credential = self
-            .credential
-            .lock()
-            .map_err(|_| SourceError::Unavailable)?;
+        let mut credential = if deadline_ms.is_some() {
+            self.credential
+                .try_lock()
+                .map_err(|_| SourceError::Unavailable)?
+        } else {
+            self.credential
+                .lock()
+                .map_err(|_| SourceError::Unavailable)?
+        };
         if credential.expires_at <= now().saturating_add(60_000) {
             // Microsoft may invalidate the old refresh token once it issues a new one, so the
             // renewed credential replaces the in-memory one even if saving it fails. A failed
@@ -239,7 +263,7 @@ impl Account {
                 graph: self.api.as_str(),
             };
             let next = credential
-                .renew(endpoints, &self.connection)
+                .renew(endpoints, &self.connection, deadline_ms)
                 .map_err(|_| SourceError::Unavailable)?;
             *credential = next;
             self.unsaved.store(true, Ordering::SeqCst);
@@ -262,11 +286,15 @@ impl Account {
         &self,
         method: &str,
         url: &Url,
+        deadline_ms: Option<i64>,
     ) -> std::result::Result<ureq::Request, SourceError> {
+        let bearer = self.bearer(deadline_ms)?;
+        let timeout = super::request_timeout(deadline_ms, HTTP_TIMEOUT)?;
         Ok(self
             .client
             .request(method, url.as_str())
-            .set("Authorization", &self.bearer()?)
+            .timeout(timeout)
+            .set("Authorization", &bearer)
             .set("Prefer", r#"IdType="ImmutableId", outlook.timezone="UTC""#))
     }
 
@@ -274,6 +302,7 @@ impl Account {
         &self,
         person: &str,
         interval: Interval,
+        deadline_ms: Option<i64>,
     ) -> std::result::Result<Vec<Interval>, SourceError> {
         let mut addresses = vec![self.connection.mailbox.as_str()];
         if person != CALENDAR_OWNER {
@@ -292,7 +321,7 @@ impl Account {
             "endTime":DateTimeZone::utc(interval.end),"availabilityViewInterval":30
         });
         let answer: Collection<Schedule> = request(
-            self.graph_request("POST", &url)?
+            self.graph_request("POST", &url, deadline_ms)?
                 .set("Content-Type", "application/json")
                 .send_string(&body.to_string()),
         )?;
@@ -336,6 +365,7 @@ impl Account {
         &self,
         interval: Interval,
         fields: &str,
+        deadline_ms: Option<i64>,
     ) -> std::result::Result<Vec<Event>, SourceError> {
         let mut url = self.calendar_url("calendarView")?;
         let expected_path = url.path().to_owned();
@@ -347,7 +377,8 @@ impl Account {
         ]);
         let mut events = Vec::new();
         for _ in 0..10 {
-            let page: Collection<Event> = request(self.graph_request("GET", &url)?.call())?;
+            let page: Collection<Event> =
+                request(self.graph_request("GET", &url, deadline_ms)?.call())?;
             events.extend(page.value);
             match page.next {
                 None => return Ok(events),
@@ -368,8 +399,12 @@ impl Account {
     }
 
     /// Whether a live event on the booking calendar overlaps `interval`.
-    fn occupied(&self, interval: Interval) -> std::result::Result<bool, SourceError> {
-        for event in self.calendar_view(interval, PROOF_FIELDS)? {
+    fn occupied(
+        &self,
+        interval: Interval,
+        deadline_ms: Option<i64>,
+    ) -> std::result::Result<bool, SourceError> {
+        for event in self.calendar_view(interval, PROOF_FIELDS, deadline_ms)? {
             if event.is_cancelled {
                 continue;
             }
@@ -558,7 +593,7 @@ impl CalendarReader for MicrosoftCalendar {
                 Ok::<_, SourceError>(window)
             })
             .transpose()?;
-        let busy = self.0.busy(person, range)?;
+        let busy = self.account.busy(person, range, self.deadline_ms)?;
         let time = |half: i8| Time::new(half / 2, (half % 2) * 30, 0, 0);
         let standard = (18_i8..34)
             .map(|half| Ok((time(half)?, time(half + 1)?)))
@@ -579,7 +614,7 @@ impl CalendarReader for MicrosoftCalendar {
                 )?;
                 if !busy.iter().any(|entry| interval.overlaps(*entry)) {
                     slots.push(Slot {
-                        id: self.0.slot(person, request.time_zone, interval)?,
+                        id: self.account.slot(person, request.time_zone, interval)?,
                         date: date.to_string(),
                         time: from.strftime("%H:%M").to_string(),
                         end: Some(until.strftime("%H:%M").to_string()),
@@ -598,7 +633,9 @@ impl CalendarReader for MicrosoftCalendar {
     ) -> Result<Vec<CalendarOccurrence>> {
         let zone = TimeZone::get(time_zone)?;
         let interval = days(before.checked_sub(28.days())?, before, &zone)?;
-        let events = self.0.calendar_view(interval, EVENT_FIELDS)?;
+        let events = self
+            .account
+            .calendar_view(interval, EVENT_FIELDS, self.deadline_ms)?;
         let mut occurrences = Vec::new();
         for event in events {
             if event.is_cancelled
@@ -633,7 +670,9 @@ impl CalendarReader for MicrosoftCalendar {
     fn events(&self, date: Date, time_zone: &str) -> Result<Vec<CalendarEvent>> {
         let zone = TimeZone::get(time_zone)?;
         let interval = days(date, date.checked_add(1.days())?, &zone)?;
-        let events = self.0.calendar_view(interval, EVENT_FIELDS)?;
+        let events = self
+            .account
+            .calendar_view(interval, EVENT_FIELDS, self.deadline_ms)?;
         events
             .into_iter()
             .filter(|event| !event.is_cancelled && !event.is_all_day)
@@ -710,11 +749,11 @@ fn outlook_link(value: &str) -> bool {
 
 impl ActionSource for MicrosoftCalendar {
     fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
-        let (person, interval) = self.0.interval(input)?;
+        let (person, interval) = self.account.interval(input)?;
         if interval.start.as_second() <= now() / 1000
             || self
-                .0
-                .busy(person, interval)?
+                .account
+                .busy(person, interval, self.deadline_ms)?
                 .iter()
                 .any(|busy| busy.overlaps(interval))
         {
@@ -722,7 +761,7 @@ impl ActionSource for MicrosoftCalendar {
         }
         // Free/busy can lag behind the calendar, so also read the events on the exact calendar
         // that will receive the booking.
-        if self.0.occupied(interval)? {
+        if self.account.occupied(interval, self.deadline_ms)? {
             return Err(SourceError::Rejected(409));
         }
         let title = match &input.effect {
@@ -741,7 +780,7 @@ impl ActionSource for MicrosoftCalendar {
             _ => "Meeting",
         };
         let attendees = self
-            .0
+            .account
             .connection
             .recipient(person)
             .into_iter()
@@ -753,25 +792,25 @@ impl ActionSource for MicrosoftCalendar {
                 kind: "required".to_owned(),
             })
             .collect::<Vec<_>>();
-        let url = self.0.calendar_url("events")?;
+        let url = self.account.calendar_url("events")?;
         let body = serde_json::json!({
             "subject":title, "start":DateTimeZone::utc(interval.start), "end":DateTimeZone::utc(interval.end),
             "attendees":attendees, "transactionId":input.id,
         });
         let created: Event = request(
-            self.0
-                .graph_request("POST", &url)?
+            self.account
+                .graph_request("POST", &url, self.deadline_ms)?
                 .set("Content-Type", "application/json")
                 .send_string(&body.to_string()),
         )?;
-        self.0.confirmed(input, person, interval, created)
+        self.account.confirmed(input, person, interval, created)
     }
 
     fn proof(&self, input: &Apply) -> std::result::Result<Option<Proof>, SourceError> {
-        let (person, interval) = self.0.interval(input)?;
+        let (person, interval) = self.account.interval(input)?;
         let mut events = self
-            .0
-            .calendar_view(interval, PROOF_FIELDS)?
+            .account
+            .calendar_view(interval, PROOF_FIELDS, self.deadline_ms)?
             .into_iter()
             .filter(|item| item.transaction_id.as_deref() == Some(input.id.as_str()));
         let Some(event) = events.next() else {
@@ -780,7 +819,9 @@ impl ActionSource for MicrosoftCalendar {
         if events.next().is_some() {
             return Err(SourceError::Invalid);
         }
-        self.0.confirmed(input, person, interval, event).map(Some)
+        self.account
+            .confirmed(input, person, interval, event)
+            .map(Some)
     }
 }
 

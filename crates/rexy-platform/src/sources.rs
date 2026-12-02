@@ -271,6 +271,7 @@ pub enum Query {
 #[derive(Clone)]
 pub struct Sources {
     simulation: HttpSimulation,
+    microsoft_calendar: Option<microsoft::MicrosoftCalendar>,
     pub calendar: CalendarSources,
     pub directory: DirectorySources,
     pub documents: DocumentSources,
@@ -312,6 +313,7 @@ impl Sources {
 
     fn from_simulation(simulation: HttpSimulation) -> Self {
         Self {
+            microsoft_calendar: None,
             calendar: CalendarSources::new(SimulationCalendar(simulation.clone()), Vec::new()),
             directory: DirectorySources::simulation(simulation.clone()),
             documents: DocumentSources::simulation(simulation.clone()),
@@ -330,7 +332,11 @@ impl Sources {
     pub fn before(&self, deadline_ms: i64) -> Self {
         let mut simulation = self.simulation.clone();
         simulation.deadline_ms = Some(deadline_ms);
-        Self::from_simulation(simulation)
+        let mut sources = Self::from_simulation(simulation);
+        if let Some(calendar) = &self.microsoft_calendar {
+            sources.select_microsoft_calendar(calendar.before(deadline_ms));
+        }
+        sources
     }
 
     #[cfg(test)]
@@ -372,7 +378,8 @@ impl Sources {
     fn select_microsoft_calendar(&mut self, calendar: microsoft::MicrosoftCalendar) {
         self.calendar = CalendarSources::new(calendar.clone(), Vec::new());
         self.directory = DirectorySources::new(calendar.clone());
-        self.calendar_actions = Arc::new(calendar);
+        self.calendar_actions = Arc::new(calendar.clone());
+        self.microsoft_calendar = Some(calendar);
     }
 
     pub fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
@@ -413,23 +420,6 @@ impl HttpSimulation {
         }
     }
 
-    /// The time this request may take, or `Unavailable` once the deadline has passed.
-    fn request_timeout(&self) -> std::result::Result<Duration, SourceError> {
-        let Some(deadline_ms) = self.deadline_ms else {
-            return Ok(REQUEST_TIMEOUT);
-        };
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|now| i64::try_from(now.as_millis()).ok())
-            .ok_or(SourceError::Unavailable)?;
-        let remaining = u64::try_from(deadline_ms.saturating_sub(now_ms))
-            .ok()
-            .filter(|remaining| *remaining > 0)
-            .ok_or(SourceError::Unavailable)?;
-        Ok(REQUEST_TIMEOUT.min(Duration::from_millis(remaining)))
-    }
-
     fn read<T: DeserializeOwned>(&self, input: &Query) -> Result<T> {
         Ok(self.post("/v1/query", input)?)
     }
@@ -440,7 +430,7 @@ impl HttpSimulation {
         input: &impl Serialize,
     ) -> std::result::Result<T, SourceError> {
         let body = serde_json::to_string(input).map_err(|_| SourceError::Invalid)?;
-        let timeout = self.request_timeout()?;
+        let timeout = request_timeout(self.deadline_ms, REQUEST_TIMEOUT)?;
         decode(
             self.client
                 .post(&format!("{}{path}", self.origin))
@@ -462,7 +452,7 @@ impl ActionSource for HttpSimulation {
         match self
             .client
             .get(&path)
-            .timeout(self.request_timeout()?)
+            .timeout(request_timeout(self.deadline_ms, REQUEST_TIMEOUT)?)
             .set("Authorization", &format!("Bearer {}", self.token))
             .call()
         {
@@ -475,6 +465,26 @@ impl ActionSource for HttpSimulation {
 #[derive(Deserialize, Serialize)]
 pub struct Scenario {
     pub name: String,
+}
+
+/// Caps a new provider request at the time left in the run.
+fn request_timeout(
+    deadline_ms: Option<i64>,
+    timeout: Duration,
+) -> std::result::Result<Duration, SourceError> {
+    let Some(deadline_ms) = deadline_ms else {
+        return Ok(timeout);
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|now| i64::try_from(now.as_millis()).ok())
+        .ok_or(SourceError::Unavailable)?;
+    let remaining = u64::try_from(deadline_ms.saturating_sub(now_ms))
+        .ok()
+        .filter(|remaining| *remaining > 0)
+        .ok_or(SourceError::Unavailable)?;
+    Ok(timeout.min(Duration::from_millis(remaining)))
 }
 
 fn decode<T: DeserializeOwned>(

@@ -271,11 +271,12 @@ async fn a_token_without_the_calendar_or_offline_scope_is_rejected() -> Result<(
         idp.respond(token("new-access", Some("rotated-refresh"), scope))?;
         let (previous, connection) = (&previous, &connection);
         let endpoints = stub.endpoints();
-        let outcome = tokio::task::block_in_place(|| previous.renew(endpoints, connection));
+        let outcome = tokio::task::block_in_place(|| previous.renew(endpoints, connection, None));
         assert!(outcome.is_err(), "accepted scope {scope:?}");
     }
     idp.respond(token("new-access", Some("rotated-refresh"), FULL_SCOPE))?;
-    let renewed = tokio::task::block_in_place(|| previous.renew(stub.endpoints(), &connection))?;
+    let renewed =
+        tokio::task::block_in_place(|| previous.renew(stub.endpoints(), &connection, None))?;
     assert_eq!(renewed.refresh, "rotated-refresh");
     Ok(())
 }
@@ -294,15 +295,21 @@ async fn a_refresh_for_a_different_account_mailbox_or_calendar_is_rejected() -> 
     ];
     for account in cases {
         *idp.account.lock().map_err(|_| "poisoned")? = account;
-        let outcome = tokio::task::block_in_place(|| previous.renew(stub.endpoints(), &connection));
+        let outcome =
+            tokio::task::block_in_place(|| previous.renew(stub.endpoints(), &connection, None));
         assert!(outcome.is_err());
     }
     *idp.account.lock().map_err(|_| "poisoned")? =
         json!({"id": ACCOUNT, "mail": "OWNER@example.test"});
     "other-calendar".clone_into(&mut *idp.calendar.lock().map_err(|_| "poisoned")?);
-    assert!(tokio::task::block_in_place(|| previous.renew(stub.endpoints(), &connection)).is_err());
+    assert!(
+        tokio::task::block_in_place(|| previous.renew(stub.endpoints(), &connection, None))
+            .is_err()
+    );
     "test-calendar".clone_into(&mut *idp.calendar.lock().map_err(|_| "poisoned")?);
-    assert!(tokio::task::block_in_place(|| previous.renew(stub.endpoints(), &connection)).is_ok());
+    assert!(
+        tokio::task::block_in_place(|| previous.renew(stub.endpoints(), &connection, None)).is_ok()
+    );
     Ok(())
 }
 
@@ -335,7 +342,8 @@ async fn a_rotated_refresh_token_replaces_the_stored_one() -> Result<()> {
     let credential = signed_in(&connection, 0)?;
     credential.save(state.path())?;
     let account = account(&stub, &state, connection, credential)?;
-    let bearer = tokio::task::block_in_place(|| account.bearer()).map_err(|_| "Refresh failed")?;
+    let bearer =
+        tokio::task::block_in_place(|| account.bearer(None)).map_err(|_| "Refresh failed")?;
     assert_eq!(bearer, "Bearer new-access");
     let stored = Credential::load(state.path(), &account.connection)?;
     assert_eq!(stored.refresh, "rotated-refresh");
@@ -357,7 +365,7 @@ async fn a_rotated_token_survives_a_failed_save_and_is_saved_on_the_next_use() -
     let path = state.path().join(CREDENTIALS);
     std::fs::remove_file(&path)?;
     std::fs::create_dir(&path)?;
-    let bearer = tokio::task::block_in_place(|| account.bearer())
+    let bearer = tokio::task::block_in_place(|| account.bearer(None))
         .map_err(|_| "A valid renewed access token was discarded")?;
     assert_eq!(bearer, "Bearer new-access");
     assert_eq!(
@@ -366,7 +374,7 @@ async fn a_rotated_token_survives_a_failed_save_and_is_saved_on_the_next_use() -
     );
 
     std::fs::remove_dir(&path)?;
-    tokio::task::block_in_place(|| account.bearer()).map_err(|_| "Second use failed")?;
+    tokio::task::block_in_place(|| account.bearer(None)).map_err(|_| "Second use failed")?;
     assert_eq!(idp.requests()?.len(), 1, "the token was exchanged twice");
     let stored = Credential::load(state.path(), &account.connection)?;
     assert_eq!(stored.refresh, "rotated-refresh");

@@ -16,6 +16,43 @@ struct Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn scoped_calendar_reads_keep_graph_and_reject_an_expired_deadline() -> Result<()> {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&reads);
+    let router = Router::new().route(
+        "/v1.0/me/calendars/test-calendar/calendarView",
+        get(move || async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Json(json!({ "value": [] }))
+        }),
+    );
+    let listener = crate::operations::listener(0).await?;
+    let api = Url::parse(&format!("http://{}/v1.0", listener.local_addr()?))?;
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let outcome = tokio::task::spawn_blocking(move || -> Result<()> {
+        let state = crate::operations::demo_state()?;
+        let mut sources = super::super::Sources::new("unused".to_owned(), "unused".to_owned());
+        sources.select_microsoft_calendar(backend(api, &state)?);
+
+        assert!(sources
+            .before(now() + 5_000)
+            .calendar
+            .events(week(), "UTC")?
+            .is_empty());
+        assert!(sources
+            .before(now() - 1)
+            .calendar
+            .events(week(), "UTC")
+            .is_err());
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        Ok(())
+    })
+    .await;
+    server.abort();
+    outcome?
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lost_graph_response_reconciles_the_original_event_and_checks_the_scope() -> Result<()> {
     let fixture = Arc::new(Fixture::default());
     let router = Router::new()
@@ -65,7 +102,7 @@ fn backend(api: Url, state: &tempfile::TempDir) -> Result<MicrosoftCalendar> {
         serde_json::to_vec(&connection)?,
     )?;
     let connection_revision = connection.revision()?;
-    Ok(MicrosoftCalendar(Arc::new(Account {
+    Ok(MicrosoftCalendar::new(Account {
         connection,
         connection_revision: connection_revision.clone(),
         api,
@@ -84,7 +121,7 @@ fn backend(api: Url, state: &tempfile::TempDir) -> Result<MicrosoftCalendar> {
             refresh: "test-refresh".to_owned(),
             expires_at: i64::MAX,
         }),
-    })))
+    }))
 }
 
 fn exercise(api: Url, fixture: &Fixture) -> Result<()> {
