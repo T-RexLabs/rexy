@@ -56,7 +56,8 @@ python3 scripts/check-tui-recovery.py "$bin/rexy" "$bin/rexy-server"
 python3 scripts/check-tui-recovery.py "$bin/rexy" "$bin/rexy-server" --attached
 run_provider_test() {
     local name=$1
-    cargo test --locked -p rexy-server --test providers "$name" -- --exact \
+    # Sandbox-backed provider tests are ignored by default so that ordinary runs show the skip.
+    cargo test --locked -p rexy-server --test providers "$name" -- --exact --include-ignored \
         | tee "$fixture/provider-test.log"
     # Cargo succeeds when a filter selects zero tests.
     grep -Fqx "test $name ... ok" "$fixture/provider-test.log"
