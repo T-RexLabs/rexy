@@ -19,27 +19,45 @@ pub(super) struct RuleDraft {
 
 impl From<RuleDraft> for Rule {
     fn from(draft: RuleDraft) -> Self {
-        let label = match &draft.predicate {
-            Predicate::FileText { path, .. } => format!("Check contents of {path}"),
-            Predicate::Cli { argv, .. } => {
-                format!("Check exit status and output of {}", argv.join(" "))
-            }
-            Predicate::FileContains { path, fragments } => {
+        Self {
+            condition: caption(&draft.predicate),
+            source_sequence: draft.source_sequence,
+            predicate: draft.predicate,
+        }
+    }
+}
+
+/// Describes a rule for the model and the operator.
+///
+/// Bundled fragments come from the rule's source, so listing them reveals
+/// nothing private and lets a repair see what is missing.
+pub(super) fn caption(predicate: &Predicate) -> String {
+    let label = match predicate {
+        Predicate::FileText { path, .. } => format!("Check contents of {path}"),
+        Predicate::Cli { argv, .. } => {
+            format!("Check exit status and output of {}", argv.join(" "))
+        }
+        Predicate::FileContains { path, fragments } => {
+            let listed = fragments
+                .iter()
+                .map(|fragment| format!("{fragment:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = format!("Check {path} contains {listed}");
+            if label.len() <= MAX_DESCRIPTION_BYTES {
+                label
+            } else {
                 format!(
                     "Check {path} contains {} required fragment(s)",
                     fragments.len()
                 )
             }
-            Predicate::CliStatus {
-                argv, exit_code, ..
-            } => format!("Check {} exits with status {exit_code}", argv.join(" ")),
-        };
-        Self {
-            condition: bounded(&label, MAX_DESCRIPTION_BYTES).into(),
-            source_sequence: draft.source_sequence,
-            predicate: draft.predicate,
         }
-    }
+        Predicate::CliStatus {
+            argv, exit_code, ..
+        } => format!("Check {} exits with status {exit_code}", argv.join(" ")),
+    };
+    bounded(&label, MAX_DESCRIPTION_BYTES).into()
 }
 
 pub(super) fn schema(bundled: bool) -> Value {
@@ -93,7 +111,7 @@ pub(super) fn schema(bundled: bool) -> Value {
         "instructions": [
             "Use the fields in the relevant example for each rule. Only CLI build is optional.",
             "Use file_text only for a short file whose entire final contents you can state exactly. For a change inside a larger file, use file_contains with up to eight short exact fragments that must appear after the change.",
-            "Choose fragments you know before writing the change: a signature, an identifier, an option name, or wording the user gave. Do not predict the bodies of tests or prose you have not written; check tests by running them with cli_status.",
+            "Each fragment must appear verbatim in the rule's source, such as an option name, a signature, or wording from the user's message. Do not predict code, test names, or prose you have not written; check new behavior by running the project's tests with cli_status.",
             "Use cli when the exact stdout is the requested behavior; it requires the exact stdout, including newlines. Use cli_status to require an exit status, for example that a test suite passes. Its output is not compared, so it suits checks with variable output.",
             "CLI checks need a working sandbox. When work_state.host.command.available is false, use file rules. A CLI rule must use a command that already started in this workspace's sandbox; run it with workspace.command first if you have not. That run only confirms the command exists: keep the user request as the rule's source_sequence.",
             rule_source

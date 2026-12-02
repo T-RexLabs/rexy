@@ -2579,7 +2579,7 @@ fn assert_task_outcome(
                 );
                 assert_eq!(
                     condition["condition"],
-                    "Check notes.md contains 2 required fragment(s)"
+                    "Check notes.md contains \"Release 1.4\", \"Dana\""
                 );
                 assert_eq!(condition["expected"], "2 of 2 fragments present");
                 assert_eq!(condition["observed"], "2 of 2 fragments present");
@@ -2747,7 +2747,7 @@ fn fixture_task_proposal(
     } else if case == TaskCase::CliRepair {
         json!({"kind":"cli","argv":["/bin/sh","price.sh","1200"],"directory":".","exit_code":0,"stdout":"1200\n"})
     } else if case == TaskCase::BundledContains {
-        json!({"kind":"file_contains","path":path,"fragments":["## Release 1.4","Owner: Dana"]})
+        json!({"kind":"file_contains","path":path,"fragments":["Release 1.4","Dana"]})
     } else {
         json!({"kind":"file_text","path":path,"expected":after})
     };

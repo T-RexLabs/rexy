@@ -164,6 +164,14 @@ impl Tasks {
                 }
             }
         }
+        let proposed = if self.bundled {
+            match keep_sourced(proposed, &sources) {
+                Ok(kept) => kept,
+                Err(code) => return Ok(Err(code)),
+            }
+        } else {
+            proposed
+        };
         Ok(self.evaluate(latest, &sources, &proposed, deadline_ms))
     }
 
@@ -204,6 +212,9 @@ impl Tasks {
             .any(|rule| !sources.contains_key(&rule.source_sequence.to_string()))
         {
             return Err("task_rule_source_unavailable");
+        }
+        if self.bundled {
+            fragments_sourced(&response.rules, sources)?;
         }
         qualify_controls(&response)?;
         let probe_policy = self.probe_policy(&response.rules)?;
@@ -540,6 +551,71 @@ fn saved_source(
     }))
 }
 
+/// Requires every `file_contains` fragment in the reviewer's rules to occur in
+/// its rule's source.
+///
+/// A fragment for code that nobody has written yet fails correct changes and
+/// cannot be repaired, because reviewer rules stay hidden from the model.
+fn fragments_sourced(
+    rules: &[Rule],
+    sources: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), &'static str> {
+    for rule in rules {
+        let Predicate::FileContains { fragments, .. } = &rule.predicate else {
+            continue;
+        };
+        let source =
+            source_text(sources, rule.source_sequence).ok_or("task_rule_source_unavailable")?;
+        if !fragments.iter().all(|fragment| occurs(source, fragment)) {
+            return Err("task_fragment_unsourced");
+        }
+    }
+    Ok(())
+}
+
+/// Keeps the worker's fragments that occur in their rule's source.
+///
+/// Models over-specify with predicted code, so admission narrows a
+/// `file_contains` rule to its sourced fragments and drops a rule left empty.
+/// The proposal fails only when no rule remains.
+fn keep_sourced(
+    rules: Vec<Rule>,
+    sources: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<Rule>, &'static str> {
+    let mut kept = Vec::with_capacity(rules.len());
+    for mut rule in rules {
+        if let Predicate::FileContains { fragments, .. } = &mut rule.predicate {
+            let source =
+                source_text(sources, rule.source_sequence).ok_or("task_rule_source_unavailable")?;
+            fragments.retain(|fragment| occurs(source, fragment));
+            if fragments.is_empty() {
+                continue;
+            }
+            rule.condition = admission::caption(&rule.predicate);
+        }
+        kept.push(rule);
+    }
+    if kept.is_empty() {
+        return Err("task_fragment_unsourced");
+    }
+    Ok(kept)
+}
+
+fn source_text(
+    sources: &serde_json::Map<String, serde_json::Value>,
+    sequence: i64,
+) -> Option<&str> {
+    let source = sources.get(&sequence.to_string())?;
+    source.as_str().or_else(|| source["excerpt"].as_str())
+}
+
+/// A read source holds JSON text, so a fragment may also match in escaped form.
+fn occurs(source: &str, fragment: &str) -> bool {
+    source.contains(fragment)
+        || serde_json::to_string(fragment)
+            .is_ok_and(|quoted| source.contains(&quoted[1..quoted.len() - 1]))
+}
+
 fn validate_rules(
     rules: &[Rule],
     sandbox: bool,
@@ -700,6 +776,60 @@ mod tests {
             build: Vec::new(),
             exit_code,
         }
+    }
+
+    #[test]
+    fn fragments_must_occur_in_their_source() {
+        let rule = |source_sequence, fragment: &str| Rule {
+            condition: String::new(),
+            source_sequence,
+            predicate: Predicate::FileContains {
+                path: "src/cli.py".into(),
+                fragments: vec![fragment.into()],
+            },
+        };
+        let sources = json!({
+            "2": "Add a --limit N option to the CLI.",
+            "5": {"excerpt": r#"{"text":"12: parser.add_argument(\"--first\")"}"#, "truncated": false}
+        });
+        let sources = sources.as_object().cloned().unwrap_or_default();
+        assert_eq!(fragments_sourced(&[rule(2, "--limit N")], &sources), Ok(()));
+        assert_eq!(
+            fragments_sourced(&[rule(5, r#"add_argument("--first")"#)], &sources),
+            Ok(())
+        );
+        assert_eq!(
+            fragments_sourced(
+                &[rule(2, "limit = 1 if args.first else args.limit")],
+                &sources
+            ),
+            Err("task_fragment_unsourced")
+        );
+        assert_eq!(
+            fragments_sourced(&[rule(9, "--limit")], &sources),
+            Err("task_rule_source_unavailable")
+        );
+
+        let mut over_specified = rule(2, "--limit N");
+        if let Predicate::FileContains { fragments, .. } = &mut over_specified.predicate {
+            fragments.push("args.limit = 1".into());
+        }
+        let kept = keep_sourced(
+            vec![over_specified, rule(2, "nodes[: args.limit]")],
+            &sources,
+        );
+        assert!(matches!(
+            kept.as_deref(),
+            Ok([Rule {
+                condition,
+                predicate: Predicate::FileContains { fragments, .. },
+                ..
+            }]) if fragments == &["--limit N"] && condition == "Check src/cli.py contains \"--limit N\""
+        ));
+        assert_eq!(
+            keep_sourced(vec![rule(2, "args.limit = 1")], &sources).err(),
+            Some("task_fragment_unsourced")
+        );
     }
 
     #[test]
