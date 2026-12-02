@@ -367,6 +367,20 @@ impl Account {
         Err(SourceError::Unavailable)
     }
 
+    /// Whether a live event on the booking calendar overlaps `interval`.
+    fn occupied(&self, interval: Interval) -> std::result::Result<bool, SourceError> {
+        for event in self.calendar_view(interval, PROOF_FIELDS)? {
+            if event.is_cancelled {
+                continue;
+            }
+            let (start, end) = (event.start.instant()?, event.end.instant()?);
+            if start < interval.end && end > interval.start {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn slot(
         &self,
         person: &str,
@@ -530,16 +544,21 @@ impl CalendarReader for MicrosoftCalendar {
         let zone = TimeZone::get(request.time_zone)?;
         let range = days(start, end, &zone)?;
         let person = request.person.unwrap_or(CALENDAR_OWNER);
-        let busy = self.0.busy(person, range)?;
+        let rejected = |_| SourceError::Rejected(422);
         let requested = request
             .interval
             .map(|value| {
-                Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
-                    Time::strptime("%H:%M", &value.start)?,
-                    Time::strptime("%H:%M", &value.end)?,
-                ))
+                let window = (
+                    Time::strptime("%H:%M", &value.start).map_err(rejected)?,
+                    Time::strptime("%H:%M", &value.end).map_err(rejected)?,
+                );
+                if window.0 >= window.1 {
+                    return Err(SourceError::Rejected(422));
+                }
+                Ok::<_, SourceError>(window)
             })
             .transpose()?;
+        let busy = self.0.busy(person, range)?;
         let time = |half: i8| Time::new(half / 2, (half % 2) * 30, 0, 0);
         let standard = (18_i8..34)
             .map(|half| Ok((time(half)?, time(half + 1)?)))
@@ -699,6 +718,11 @@ impl ActionSource for MicrosoftCalendar {
                 .iter()
                 .any(|busy| busy.overlaps(interval))
         {
+            return Err(SourceError::Rejected(409));
+        }
+        // Free/busy can lag behind the calendar, so also read the events on the exact calendar
+        // that will receive the booking.
+        if self.0.occupied(interval)? {
             return Err(SourceError::Rejected(409));
         }
         let title = match &input.effect {
