@@ -326,6 +326,17 @@ impl App {
         Self::initialize(connection)
     }
 
+    /// Shows the reconnect prompt after the client could not use a server reply.
+    ///
+    /// The session and composer draft stay as they were, so Ctrl+R reopens the
+    /// same session with a fresh history replay.
+    pub(crate) fn lose_sync(&mut self, error: &io::Error) {
+        self.disconnected();
+        self.error = Some(format!(
+            "Rexy lost sync with the server: {error}. Press Ctrl+R to reconnect."
+        ));
+    }
+
     fn disconnected(&mut self) {
         self.phase = Phase::Disconnected;
         self.submission = Submission::Idle;

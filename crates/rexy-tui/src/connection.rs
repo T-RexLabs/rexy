@@ -9,7 +9,7 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     },
     thread,
@@ -29,7 +29,7 @@ pub(crate) enum Notice {
 
 pub(crate) struct Connection {
     owner: Option<Owner>,
-    requests: Option<SyncSender<Call>>,
+    requests: Option<Sender<Call>>,
     notices: Receiver<Notice>,
 }
 
@@ -53,7 +53,7 @@ enum Owner {
 impl Connection {
     #[cfg(test)]
     pub(crate) fn test_requests() -> (Self, Receiver<Call>) {
-        let (requests, received) = mpsc::sync_channel(16);
+        let (requests, received) = mpsc::channel();
         let (_, notices) = mpsc::channel();
         (
             Self {
@@ -74,7 +74,7 @@ impl Connection {
         })
     }
 
-    fn spawn(command: &mut Command) -> io::Result<(Child, SyncSender<Call>, Receiver<Notice>)> {
+    fn spawn(command: &mut Command) -> io::Result<(Child, Sender<Call>, Receiver<Notice>)> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -201,7 +201,7 @@ impl Connection {
         Self::attach(Path::new("")).map(|connection| *self = connection)
     }
 
-    fn pipes(child: &mut Child) -> io::Result<(SyncSender<Call>, Receiver<Notice>)> {
+    fn pipes(child: &mut Child) -> io::Result<(Sender<Call>, Receiver<Notice>)> {
         let input = child
             .stdin
             .take()
@@ -257,9 +257,25 @@ impl Connection {
             .requests
             .as_ref()
             .ok_or_else(|| io::Error::other("Server connection is closed"))?;
-        match requests.try_send(call) {
-            Ok(()) | Err(TrySendError::Disconnected(_)) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(io::Error::other("The server request queue is full")),
+        // A closed transport reports its reason through `Notice::Closed`.
+        let _ = requests.send(call);
+        Ok(())
+    }
+
+    /// Stops using the current link after the client lost sync with it.
+    ///
+    /// Later calls fail, and replies still in flight are discarded. The owner
+    /// is kept so `reconnect` can start or attach a replacement.
+    pub(crate) fn abandon(&mut self) {
+        self.requests.take();
+        self.notices = mpsc::channel().1;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(Owner::Socket { stream, .. }) = &self.owner {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        #[cfg(windows)]
+        if let Some(Owner::Pipe { stop, .. }) = &self.owner {
+            stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -306,8 +322,10 @@ fn transport(
     mut input: impl Write + Send + 'static,
     output: impl Read + Send + 'static,
     closed: impl FnOnce(&io::Error) -> String + Send + 'static,
-) -> io::Result<(SyncSender<Call>, Receiver<Notice>)> {
-    let (request_tx, request_rx) = mpsc::sync_channel(16);
+) -> io::Result<(Sender<Call>, Receiver<Notice>)> {
+    // The transport answers one call at a time. Callers bound their own polls,
+    // so a slow reply queues later calls instead of failing them.
+    let (request_tx, request_rx) = mpsc::channel();
     let (notice_tx, notice_rx) = mpsc::channel();
     thread::Builder::new()
         .name("rexy-transport".into())
