@@ -13,6 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Command admission and publication share the staged input and pinned policy"
+)]
 pub(super) fn run(
     ledger: &mut Ledger,
     edits: &Edits,
@@ -21,6 +25,7 @@ pub(super) fn run(
     args: &Arguments,
     snapshot: &Snapshot,
     access: &crate::access::Access,
+    policy: &str,
 ) -> Result<Outcome, crate::Failure> {
     let mut publication = Publication::prepare(workspace, snapshot, &args.outputs)?;
     let git = crate::workspace_history::git::observe(workspace.path(), &args.directory);
@@ -31,6 +36,7 @@ pub(super) fn run(
             args,
             snapshot.stamp(),
             git.as_ref(),
+            policy,
         )?
         .ok_or("Command request limit")?;
     let Some(command) = ledger.claim_automatic(id)? else {

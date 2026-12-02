@@ -117,7 +117,11 @@ fn rejected(store: &Store, event: &Event) -> Result<Option<EventItem>, RemoteErr
         goal_id: None,
         source_sequence,
         attempt: None,
-        state: TaskState::NeedsReview,
+        state: if value["retrying"] == true {
+            TaskState::Repairing
+        } else {
+            TaskState::Failed
+        },
         conditions: Vec::new(),
         source_revision: None,
         observation_digest: None,

@@ -324,7 +324,7 @@ impl From<&Builtin> for Entry {
             Action::Train => ("Train", "Review", None),
             Action::VerifyFile => ("Verify workspace file", "Review", None),
             Action::FileChecks => ("File checks", "Review", None),
-            Action::TaskResult => ("Task result", "Review", None),
+            Action::TaskResult => ("Task details", "Review", None),
             Action::NewSession => ("New session", "Session", Some("Ctrl+N")),
             Action::RenameSession => ("Rename session", "Session", None),
             Action::CopySessionInfo => ("Copy session info", "Session", None),

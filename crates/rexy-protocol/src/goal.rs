@@ -107,11 +107,11 @@ pub enum TaskState {
     Working,
     /// The verifier received an observation.
     Checking,
-    /// A failed attempt scheduled a repair.
+    /// The harness will revise a rejected proposal or repair a failed attempt.
     Repairing,
     /// The verifier recorded a pass.
     Verified,
-    /// The verifier recorded a failure.
+    /// The proposal retry ended without admission, or the verifier recorded a failure.
     Failed,
     /// The current conditions or observations need review.
     NeedsReview,

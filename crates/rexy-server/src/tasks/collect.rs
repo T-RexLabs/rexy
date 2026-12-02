@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct TaskCollector<'a> {
     pub workspace: &'a Workspace,
+    pub readiness: Option<&'a sandbox::Readiness>,
     pub review: Option<&'static str>,
     pub stopping: &'a AtomicBool,
     pub deadline_ms: i64,
@@ -35,6 +36,9 @@ impl TaskCollector<'_> {
             return self.read_files(task);
         }
 
+        self.readiness
+            .ok_or("task_sandbox_unavailable")?
+            .wait_bound_probe(task.probe_policy.as_deref(), &|| self.stopped())?;
         let snapshot = self.snapshot()?;
         let staged = Workspace::open(snapshot.path()).map_err(|_| "task_snapshot_unavailable")?;
         let values = task

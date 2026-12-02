@@ -510,7 +510,7 @@ pub struct RemoteError {
 }
 
 /// The server's workspace and capability information.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ServerInfo {
     /// Display name of the configured provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -531,7 +531,7 @@ pub struct ServerInfo {
 }
 
 /// Reported status of the platform sandbox.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SandboxInfo {
     /// Platform backend name.
     pub backend: String,
@@ -545,6 +545,32 @@ pub struct SandboxInfo {
     #[serde(default)]
     pub https_grants: bool,
     /// Reason the backend could not be enabled, if any.
+    pub unavailable: Option<String>,
+    /// The standard sandbox is still starting.
+    #[serde(default)]
+    pub startup: SandboxStartup,
+    /// Readiness of the configured Rust development guest, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub development: Option<GuestStatus>,
+}
+
+/// Whether startup checks for the standard sandbox have concluded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxStartup {
+    /// The sandbox check is still running.
+    Starting,
+    /// The readiness result is available.
+    #[default]
+    Finished,
+}
+
+/// Status of an optional guest.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GuestStatus {
+    /// The guest check is still running.
+    pub starting: bool,
+    /// Why the guest could not start.
     pub unavailable: Option<String>,
 }
 
@@ -568,6 +594,9 @@ pub struct AccessRequest {
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Updated sandbox status, including a check that completed during this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxInfo>,
     /// Access awaiting an operator decision in this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<AccessRequest>,
@@ -672,6 +701,9 @@ pub struct ContextRecord {
 pub struct ActivityPage {
     /// Current observable work, if any.
     pub work: Option<WorkStep>,
+    /// Task work performed by the host between model calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_stage: Option<TaskStage>,
     /// When the active turn began model work, in Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_started_at_ms: Option<i64>,
@@ -680,6 +712,16 @@ pub struct ActivityPage {
     /// Tool dispatches recorded in the page's sequence range.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallActivity>,
+}
+
+/// A task step that the host can report while external work is in progress.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStage {
+    /// The host is qualifying the proposed checks.
+    Reviewing,
+    /// The host is collecting observations or checking them against the contract.
+    Verifying,
 }
 
 /// One durable tool dispatch shown in the transcript.

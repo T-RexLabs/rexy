@@ -72,17 +72,20 @@ pub(crate) fn validate_project_checks(checks: &ProjectChecks) -> Result<(), crat
 pub(crate) struct Commands {
     ledger: Ledger,
     path: PathBuf,
-    enabled: bool,
+    readiness: Arc<crate::sandbox::Readiness>,
 }
 
 impl Commands {
-    pub(crate) fn open(database: &Path, enabled: bool) -> Result<Self, crate::Failure> {
+    pub(crate) fn open(
+        database: &Path,
+        readiness: Arc<crate::sandbox::Readiness>,
+    ) -> Result<Self, crate::Failure> {
         let path = database.with_extension("sqlite3-commands");
         let ledger = Ledger::open(&path)?;
         Ok(Self {
             ledger,
             path,
-            enabled,
+            readiness,
         })
     }
 
@@ -117,7 +120,7 @@ impl Commands {
         snapshot: &str,
         decision: CommandDecision,
     ) -> rusqlite::Result<bool> {
-        if !self.enabled && decision == CommandDecision::Approve {
+        if !self.readiness.can_offer_commands() && decision == CommandDecision::Approve {
             return Ok(false);
         }
         self.ledger.decide(session, id, snapshot, decision)
@@ -129,13 +132,13 @@ impl Commands {
         stop: Arc<AtomicBool>,
         history: crate::workspace_history::History,
     ) -> Result<JoinHandle<()>, crate::Failure> {
-        let enabled = self.enabled;
+        let readiness = self.readiness.clone();
         let ledger = Ledger::open(&self.path)?.with_history(history);
         let lock_path = self.path.with_extension("sqlite3-command-lock");
         Ok(thread::Builder::new()
             .name("rexy-commands".into())
             .spawn(move || {
-                if let Err(error) = run(ledger, &lock_path, &workspace, &stop, enabled) {
+                if let Err(error) = run(ledger, &lock_path, &workspace, &stop, &readiness) {
                     eprintln!("Rexy command runner: {error}");
                 }
             })?)
@@ -146,7 +149,7 @@ fn register(
     gateway: &mut Gateway<'_>,
     path: &Path,
     workspace: Arc<Workspace>,
-    enabled: bool,
+    readiness: Arc<crate::sandbox::Readiness>,
     access: &Arc<crate::access::Access>,
     history: crate::workspace_history::History,
     checks: ProjectChecks,
@@ -155,7 +158,7 @@ fn register(
     gateway.register_turn_tool(tools::Propose::new(
         Ledger::open(path)?.with_history(history),
         workspace,
-        enabled,
+        readiness,
         edits,
         access.clone(),
         checks,
@@ -168,7 +171,7 @@ pub(crate) fn register_worker(
     gateway: &mut Gateway<'_>,
     database: &Path,
     workspace: Arc<Workspace>,
-    enabled: bool,
+    readiness: Arc<crate::sandbox::Readiness>,
     access: &Arc<crate::access::Access>,
     history: crate::workspace_history::History,
     checks: ProjectChecks,
@@ -177,7 +180,7 @@ pub(crate) fn register_worker(
         gateway,
         &database.with_extension("sqlite3-commands"),
         workspace,
-        enabled,
+        readiness,
         access,
         history,
         checks,
@@ -267,7 +270,7 @@ fn run(
     lock_path: &Path,
     workspace: &Workspace,
     stop: &AtomicBool,
-    enabled: bool,
+    readiness: &crate::sandbox::Readiness,
 ) -> Result<(), crate::Failure> {
     let lock = OpenOptions::new()
         .create(true)
@@ -296,7 +299,11 @@ fn run(
             eprintln!("Could not resume a command session: {error}");
             thread::park_timeout(Duration::from_secs(1));
         }
-        if let Some(command) = if enabled { ledger.claim()? } else { None } {
+        if let Some(command) = if readiness.ready() {
+            ledger.claim()?
+        } else {
+            None
+        } {
             let (state, output) = execute(&ledger, &command, workspace, stop);
             ledger.finish(command.id, state, &output)?;
         } else {

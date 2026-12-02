@@ -237,9 +237,14 @@ pub(super) struct Capture {
     pub(super) limited: bool,
 }
 
-pub(super) fn capture(
+pub(super) fn capture(command: Command, stop: &impl Fn() -> bool) -> Result<Capture, &'static str> {
+    capture_bounded(command, stop, MAX_OUTPUT)
+}
+
+pub(super) fn capture_bounded(
     mut command: Command,
     stop: &impl Fn() -> bool,
+    max_output: usize,
 ) -> Result<Capture, &'static str> {
     if stop() {
         return Err(INTERRUPTED);
@@ -258,7 +263,7 @@ pub(super) fn capture(
         })?;
     let result = loop {
         match file.metadata() {
-            Ok(info) if info.len() > MAX_OUTPUT as u64 => break Ok(None),
+            Ok(info) if info.len() > max_output as u64 => break Ok(None),
             Err(_) => break Err(FAILED),
             _ => {}
         }
@@ -279,11 +284,11 @@ pub(super) fn capture(
     let status: Option<ExitStatus> = result?;
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(0)).map_err(|_| FAILED)?;
-    file.take(MAX_OUTPUT as u64 + 1)
+    file.take(max_output as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| FAILED)?;
-    let limited = bytes.len() > MAX_OUTPUT || status.is_none();
-    bytes.truncate(MAX_OUTPUT);
+    let limited = bytes.len() > max_output || status.is_none();
+    bytes.truncate(max_output);
     Ok(Capture {
         text: String::from_utf8_lossy(&bytes).into_owned(),
         success: status.is_some_and(|status| status.success()),

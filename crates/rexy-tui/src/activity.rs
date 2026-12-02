@@ -1,6 +1,6 @@
 use rexy_protocol::{
-    ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, ToolCallActivity,
-    ToolOutcome, WorkStep,
+    ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, TaskStage,
+    ToolCallActivity, ToolOutcome, WorkStep,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,10 +42,11 @@ pub(crate) struct Activity {
     pub(crate) output_request: Option<i64>,
     pub(crate) edit_notice: Option<String>,
     records: BTreeMap<i64, Record>,
-    replies: BTreeMap<i64, i64>,
+    endings: BTreeMap<i64, TurnEnd>,
     pub(crate) tool_events: usize,
     expanded: BTreeMap<i64, bool>,
     work: Option<WorkStep>,
+    task_stage: Option<TaskStage>,
     pub(crate) started_at_ms: Option<i64>,
     pub(crate) paused_elapsed_ms: Option<u64>,
     applied: Option<BTreeSet<i64>>,
@@ -54,6 +55,11 @@ pub(crate) struct Activity {
 enum Record {
     Dispatch(ToolCallActivity),
     Observation(ActivityRecord),
+}
+
+struct TurnEnd {
+    anchor: i64,
+    replied: bool,
 }
 
 impl Activity {
@@ -66,10 +72,11 @@ impl Activity {
             output_request: None,
             edit_notice: None,
             records: BTreeMap::new(),
-            replies: BTreeMap::new(),
+            endings: BTreeMap::new(),
             tool_events: 0,
             expanded: BTreeMap::new(),
             work: None,
+            task_stage: None,
             started_at_ms: None,
             paused_elapsed_ms: None,
             applied: None,
@@ -82,6 +89,7 @@ impl Activity {
 
     pub(crate) fn ingest(&mut self, page: ActivityPage, after: i64, through: i64) {
         self.work = page.work;
+        self.task_stage = page.task_stage;
         self.started_at_ms = page.work_started_at_ms;
         for call in page.tool_calls {
             if (after < call.sequence && call.sequence <= through)
@@ -100,7 +108,23 @@ impl Activity {
     }
 
     pub(crate) fn observe_reply(&mut self, sequence: i64, anchor: i64) {
-        self.replies.insert(sequence, anchor);
+        self.endings.insert(
+            sequence,
+            TurnEnd {
+                anchor,
+                replied: true,
+            },
+        );
+    }
+
+    pub(crate) fn observe_task_stop(&mut self, sequence: i64, anchor: i64) {
+        self.endings.insert(
+            sequence,
+            TurnEnd {
+                anchor,
+                replied: false,
+            },
+        );
     }
 
     pub(crate) fn tool_turn(&self, sequence: i64) -> Option<i64> {
@@ -138,6 +162,15 @@ impl Activity {
     }
 
     pub(crate) fn work_label(&self, provider: Option<&str>) -> Option<String> {
+        if let Some(stage) = self.task_stage {
+            return Some(
+                match stage {
+                    TaskStage::Reviewing => "Reviewing task checks",
+                    TaskStage::Verifying => "Verifying changes",
+                }
+                .into(),
+            );
+        }
         Some(match self.work.as_ref()? {
             WorkStep::Preparing => "Preparing next step".into(),
             WorkStep::WaitingForModel => provider.filter(|name| !name.is_empty()).map_or_else(
@@ -189,23 +222,26 @@ impl Activity {
     pub(crate) fn turns(&self, through: i64) -> Vec<Turn<'_>> {
         let mut turns: Vec<Turn<'_>> = Vec::new();
         let mut calls = BTreeMap::new();
-        let mut replies = self.replies.range(..=through).peekable();
+        let mut endings = self.endings.range(..=through).peekable();
         for (&sequence, record) in self.records.range(..=through) {
             // A queued prompt can be delivered between tool batches for the same reply.
-            while replies.peek().is_some_and(|(&reply, _)| reply < sequence) {
-                replies.next();
+            while endings.peek().is_some_and(|(&end, _)| end < sequence) {
+                endings.next();
             }
-            let reply = replies.peek().map(|(sequence, _)| **sequence);
+            let end_sequence = endings.peek().map(|(end, _)| **end);
             let source = match record {
                 Record::Dispatch(call) => call.turn,
                 Record::Observation(record) => record.turn,
             };
-            if turns.last().is_none_or(|turn| turn.reply != reply) {
+            if turns.last().is_none_or(|turn| turn.end != end_sequence) {
                 calls.clear();
                 turns.push(Turn {
                     id: sequence,
-                    anchor: replies.peek().map_or(source, |(_, anchor)| **anchor),
-                    reply,
+                    anchor: endings.peek().map_or(source, |(_, end)| end.anchor),
+                    reply: endings
+                        .peek()
+                        .and_then(|(&end, info)| info.replied.then_some(end)),
+                    end: end_sequence,
                     tools: Vec::new(),
                     saves: 0,
                     memories: 0,
@@ -214,7 +250,7 @@ impl Activity {
             let Some(turn) = turns.last_mut() else {
                 continue;
             };
-            if reply.is_none() {
+            if end_sequence.is_none() {
                 turn.anchor = turn.anchor.max(source);
             }
             match record {
@@ -265,7 +301,7 @@ impl Activity {
                 .filter(|tool| tool.has_issue())
                 .map(Tool::detail)
                 .collect()
-        } else if turn.reply.is_none()
+        } else if turn.end.is_none()
             && !self.is_expanded(turn.id)
             && !self.expanded.contains_key(&turn.id)
         {
@@ -303,6 +339,7 @@ pub(crate) struct Turn<'a> {
     pub(crate) id: i64,
     pub(crate) anchor: i64,
     pub(crate) reply: Option<i64>,
+    end: Option<i64>,
     tools: Vec<Tool<'a>>,
     saves: usize,
     memories: usize,

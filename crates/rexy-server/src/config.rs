@@ -9,7 +9,7 @@ pub(crate) use settings::{MemoryPolicy, ModelProfile, WorkerSettings};
 use setup::Issue;
 pub(crate) use setup::{configure, setup_models, startup_failure};
 use sha2::{Digest, Sha256};
-use std::{env, fs, io, path::PathBuf, time::Duration};
+use std::{env, fs, io, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Parser)]
 #[command(about = "Serve a local Rexy workspace over standard input and output")]
@@ -62,6 +62,7 @@ pub(crate) struct Config {
     pub(crate) database: PathBuf,
     pub(crate) workspace: Workspace,
     pub(crate) info: ServerInfo,
+    pub(crate) readiness: Arc<crate::sandbox::Readiness>,
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) worker: WorkerSettings,
     pub(crate) checks: crate::commands::ProjectChecks,
@@ -148,29 +149,29 @@ impl Args {
         let shares_directory = state_dir.join("shares");
         create_state_dir(&shares_directory)?;
         let shares_path = shares_directory.join(format!("rexy-shares-{mode}.sqlite3"));
-        let sandbox = crate::sandbox::status();
-        let commands_unavailable = sandbox.unavailable.clone();
-        let info = ServerInfo {
-            provider: Some(
-                model_profile
-                    .as_ref()
-                    .map_or("Offline", ModelProfile::provider_name)
-                    .into(),
-            ),
-            account: model_profile
-                .as_ref()
-                .and_then(ModelProfile::chatgpt_account)
-                .map(str::to_owned),
-            version: VERSION,
-            workspace: workspace.to_string_lossy().into_owned(),
-            model,
-            commands_unavailable,
-            sandbox,
-        };
+        let readiness = Arc::new(crate::sandbox::Readiness::new(&workspace));
+        let sandbox = readiness.info();
         Ok(Config {
             database,
             workspace: Workspace::open(&workspace)?,
-            info,
+            info: ServerInfo {
+                provider: Some(
+                    model_profile
+                        .as_ref()
+                        .map_or("Offline", ModelProfile::provider_name)
+                        .into(),
+                ),
+                account: model_profile
+                    .as_ref()
+                    .and_then(ModelProfile::chatgpt_account)
+                    .map(str::to_owned),
+                version: VERSION,
+                workspace: workspace.to_string_lossy().into_owned(),
+                model,
+                commands_unavailable: sandbox.unavailable.clone(),
+                sandbox,
+            },
+            readiness,
             run_budget_ms: self.offline_run_budget_ms,
             worker,
             checks,

@@ -1,3 +1,4 @@
+use super::admission::RuleDraft;
 use crate::{config::ModelProfile, workspace::Workspace, Failure};
 use harness_runtime::model::{self, Content};
 use harness_store::{
@@ -6,7 +7,7 @@ use harness_store::{
     },
     GoalKind,
 };
-use rexy_server::task_rules::{Predicate, Rule, Value, CHECK, CONTRACT, SCHEMA};
+use rexy_server::task_rules::{Predicate, Value, CHECK, CONTRACT, SCHEMA};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io, io::Write as _, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
@@ -119,7 +120,7 @@ fn artifact(directory: &Path, name: &str, bytes: &[u8]) -> Result<Artifact, Fail
 struct Evaluation {
     accepted: bool,
     #[serde(default)]
-    rules: Vec<Rule>,
+    rules: Vec<RuleDraft>,
     #[serde(default)]
     passing: Vec<Sample>,
     #[serde(default)]
@@ -191,7 +192,7 @@ pub(super) fn evaluate(
     let result: Evaluation = serde_json::from_str(&text).map_err(|_| "invalid_task_evaluation")?;
     Ok(super::Evaluation {
         accepted: result.accepted,
-        rules: result.rules,
+        rules: result.rules.into_iter().map(Into::into).collect(),
         passing: result.passing.into_iter().map(Into::into).collect(),
         counterexamples: result
             .counterexamples

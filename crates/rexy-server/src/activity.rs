@@ -2,12 +2,19 @@ use crate::app::{rpc_error, store_error};
 use harness_runtime::model;
 use harness_store::{Event, EventKind, Store};
 use rexy_protocol::{
-    ActivityItem, ActivityPage, ActivityRecord, EventItem, RemoteError, ToolCallActivity,
-    ToolOutcome, WorkStep,
+    ActivityItem, ActivityPage, ActivityRecord, EventItem, RemoteError, TaskStage,
+    ToolCallActivity, ToolOutcome, WorkStep,
 };
 use serde_json::Value;
 
 const OUTPUT_BYTES: u32 = 65_536;
+
+#[derive(Default)]
+struct CurrentWork {
+    step: Option<WorkStep>,
+    started_at_ms: Option<i64>,
+    task_stage: Option<TaskStage>,
+}
 
 pub(crate) fn page(
     store: &Store,
@@ -16,28 +23,25 @@ pub(crate) fn page(
     records: Vec<ActivityRecord>,
     tool_calls: Vec<ToolCallActivity>,
 ) -> Result<ActivityPage, RemoteError> {
-    let (work, work_started_at_ms) = match streaming {
+    let active = match streaming {
         Some(streaming) => current(store, session, streaming)?,
-        None => (None, None),
+        None => CurrentWork::default(),
     };
     Ok(ActivityPage {
-        work,
-        work_started_at_ms,
+        work: active.step,
+        task_stage: active.task_stage,
+        work_started_at_ms: active.started_at_ms,
         records,
         tool_calls,
     })
 }
 
-fn current(
-    store: &Store,
-    session: &str,
-    streaming: bool,
-) -> Result<(Option<WorkStep>, Option<i64>), RemoteError> {
+fn current(store: &Store, session: &str, streaming: bool) -> Result<CurrentWork, RemoteError> {
     let work = store
         .active_work(session, crate::now_ms())
         .map_err(|error| store_error(&error))?;
     let Some(work) = work else {
-        return Ok((None, None));
+        return Ok(CurrentWork::default());
     };
     let step = if let Some(name) = work.tool {
         WorkStep::Tool {
@@ -51,10 +55,25 @@ fn current(
     } else {
         WorkStep::Preparing
     };
+    let task_stage = if matches!(step, WorkStep::Preparing) {
+        if work.handling_response.as_deref() == Some("task_request") {
+            Some(TaskStage::Reviewing)
+        } else if work.verifying_contract.as_deref() == Some(rexy_server::task_rules::CONTRACT) {
+            Some(TaskStage::Verifying)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let started = store
         .turn_started_at(session, i64::MAX)
         .map_err(|error| store_error(&error))?;
-    Ok((Some(step), started))
+    Ok(CurrentWork {
+        step: Some(step),
+        started_at_ms: started,
+        task_stage,
+    })
 }
 
 pub(crate) fn elapsed(
@@ -255,6 +274,9 @@ fn result_activity(
                 "workspace_file_too_large" => "File exceeds the read limit".into(),
                 "workspace_file_not_text" => "File is not supported text".into(),
                 "workspace_read_interrupted" => "Read interrupted".into(),
+                "workspace_staging_limit" => "Workspace exceeds snapshot limits".into(),
+                "workspace_staging_interrupted" => "Workspace staging interrupted".into(),
+                "workspace_staging_storage_full" => "Temporary storage is full".into(),
                 _ => short_text(code).replace('_', " "),
             })
         }

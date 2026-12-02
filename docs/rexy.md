@@ -79,6 +79,8 @@ Rexy saves compacted context so it can continue from it after a restart. When th
 
 During multi-step work, Rexy carries forward the model's objective, findings with saved result references, and next action. When a prerequisite blocks further work, Rexy can report what it needs and carry that prerequisite into the next turn. It also identifies identical results from repeated calls. The model can look up a saved result by sequence or by its tool name and original arguments. A lookup reads the historical observation. Use the live tool when current state matters.
 
+Rexy checks the current contents of recently read files against the hashes saved in that session. It tells the model which files changed or became unavailable, so it can reread the files that matter to the current request. This works with unstaged edits and in workspaces without Git. Use a fresh search to discover new files or changes beyond recent reads.
+
 Add `triage = { provider = "openai", model = "your-decision-model", mode = "decisions" }` as a separate field to classify user messages with the Decisions API. Use `mode = "structured"` to select a conversation model on either provider for that role. Rexy saves the classifier selection and result and uses the classification as advice for the conversation model.
 
 ### Use your ChatGPT plan
@@ -330,7 +332,7 @@ In the Rexy source workspace, start `rexy --workspace-config` to load Exa web se
 
 ## Native sandbox
 
-Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`.
+Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`. When Rexy can read the workspace's Git metadata, it also skips ignored untracked paths. Tracked files and unignored new files still pass through the normal staging limits.
 
 On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through the system package manager. The launcher gives the process a private network and process view, clears its environment, mounts system tools read-only, and bounds scratch space, process time, memory, and output. The Workspace panel shows the host's launch result. When the host rejects namespace setup, it shows Bubblewrap's diagnostic.
 
@@ -338,9 +340,19 @@ On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder a
 
 The standard guest supplies Bash, GCC, and system utilities. It has its own `PATH` and cannot use mise, Rustup, or Cargo from the host. A ready sandbox confirms that the guest can start commands. Check required tools inside the guest before relying on a build. On a host configured with mise, run the Rexy quality gate with `mise exec -- make check build doctor`.
 
+On macOS, the workspace opens while Rexy checks its guests. You can read history, write prompts, and use workspace reads during that check. A command waits for its guest to become ready. Press F1 to see the standard and Rust guest status.
+
 ### Rust development guest on macOS
 
 Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust and mise releases and the dependencies in `Cargo.lock`. It then checks that Cargo can resolve the lockfile offline. Rebuild the guest after a toolchain or lockfile change.
+
+```sh
+mise exec -- make macos-sandbox macos-dev-sandbox
+mise exec -- make install
+rexy
+```
+
+`make install` copies the built guests next to the server. Rexy selects the installed Rust guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the Rust guest check fails, the standard guest can still run new commands with its own tools. Use the environment variables below to select guest builds and a cache explicitly.
 
 ```sh
 mise exec -- make build macos-dev-sandbox
@@ -447,6 +459,8 @@ Rexy reads the file within the workspace and compares its SHA-256 digest with th
 
 On macOS and Linux, Rexy enables task verification by default for sessions with a configured model provider. A separate model request reviews the proposed rules with the bundled review instructions. The task checker uses a Bend executable built from pinned compiler output. It checks observed file contents or CLI results against the qualified rules. Keep the state directory outside the workspace.
 
+The bundled reviewer receives the same versioned check format as the work model and recent user messages that can clarify the request. Rexy supplies the check descriptions from the validated rules. The latest request still authorizes the work. The TUI shows when Rexy reviews the checks and verifies the changes.
+
 On macOS, if a development image is next to the standard image, new CLI tasks record its identity for verification. That guest uses fresh build storage and verifies its image bytes before each probe. A substitute image cannot verify an existing task.
 
 To supply your own approved evaluator and registry, use:
@@ -460,7 +474,7 @@ Set `REXY_TASK_VERIFICATION=off` to disable the bundled verifier for a broker. A
 
 Ask Rexy to change a file or fix a local command-line program. Rexy proposes rules before applying direct edits. The evaluator can accept, refine, or reject those rules. Rexy checks the saved file or runs approved probes in a private workspace copy. Repository probes require a working native sandbox. Build commands must leave any products in private scratch, such as `/tmp` in the sandbox.
 
-The conversation shows the current task state. Open **Task result** in Ctrl+P or run `/task-result` for the latest task. Add the request number shown in the conversation to open an earlier task. The report shows the conditions, their source references, and the result of each attempt. Rexy can make up to two automatic repairs after the first attempt. If an action outcome is unknown or if verification cannot establish a result, the task needs review.
+The conversation shows the verdict below the reply, with the number of checks that passed when available. If Rexy cannot prepare the checks after one retry, the conversation shows where it stopped and why. If verification cannot establish the result, the task shows **Could not verify**. Click **Task details** on the task row to inspect that task. You can also open **Task details** in Ctrl+P or run `/task-result` for the latest task. Add the request number shown in the conversation to open an earlier task. The report shows the conditions, their source references, and the result of each attempt. Rexy can make up to two automatic repairs after the first verification attempt.
 
 ### Task evaluator interface
 
