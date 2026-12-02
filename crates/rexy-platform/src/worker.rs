@@ -502,7 +502,12 @@ pub(crate) fn existing_proof(
 fn match_proof(proof: Proof, input: &Apply) -> std::result::Result<Proof, SourceError> {
     let correct_target = match &input.effect {
         Effect::Book { .. } | Effect::BookEvent { .. } => {
-            !proof.target.is_empty() && proof.revision == "1"
+            !proof.target.is_empty()
+                && if proof.reference.starts_with("mock://") {
+                    proof.revision == "1"
+                } else {
+                    !proof.revision.is_empty()
+                }
         }
         Effect::Respond {
             invite, revision, ..

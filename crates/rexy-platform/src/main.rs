@@ -77,6 +77,9 @@ enum Command {
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
+
+    /// Authorize the configured Microsoft 365 test calendar for Personal.
+    SignInMicrosoftCalendar,
     /// Clear known local platform databases and credentials.
     Reset,
     /// Sign a webhook body from standard input with the selected workspace key.
@@ -135,6 +138,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::SignInMicrosoftCalendar => sources::sign_in_microsoft_calendar(&state()?).await,
         Command::Reset => {
             let state = state()?;
             let _lock = operations::state_lock(&state)?;
@@ -231,14 +235,7 @@ async fn serve(
 
     let membership_db = directory.join("connected.sqlite");
     auth::initialize_local_memberships(&mut data::initialize(&membership_db)?)?;
-    let operator =
-        if checks::requires_operator(directory)? || checks::requires_operator(&shared_directory)? {
-            operations::private_state(directory)?;
-            operations::private_state(&shared_directory)?;
-            Some(Arc::new(auth::Operator::initialize(directory)?))
-        } else {
-            None
-        };
+    let (operator, microsoft_calendar) = local_operator(directory, &shared_directory)?;
     let mock_listener = operations::listener(0).await?;
     let mock_origin = format!("http://{}", mock_listener.local_addr()?);
     let stop = Arc::new(AtomicBool::new(false));
@@ -291,6 +288,7 @@ async fn serve(
             &models,
             operator.is_some(),
             github,
+            microsoft_calendar,
         );
     }
     let (evaluation, requested_stop) = match mode {
@@ -321,6 +319,21 @@ async fn serve(
         worker.map_err(|_| "Platform worker panicked")??;
     }
     Ok(())
+}
+
+fn local_operator(directory: &Path, shared: &Path) -> Result<(Option<Arc<auth::Operator>>, bool)> {
+    let microsoft_calendar = sources::Sources::microsoft_configured(directory)?;
+    let operator = if microsoft_calendar
+        || checks::requires_operator(directory)?
+        || checks::requires_operator(shared)?
+    {
+        operations::private_state(directory)?;
+        operations::private_state(shared)?;
+        Some(Arc::new(auth::Operator::initialize(directory)?))
+    } else {
+        None
+    };
+    Ok((operator, microsoft_calendar))
 }
 
 fn spawn_worker(
@@ -372,7 +385,11 @@ fn local_workspace(
         credentials.source().to_owned(),
     )?;
     let (checks, github) = checks::configure(directory, &mut db, workspace.id, seed)?;
-    let sources = sources::Sources::new(mock_origin.to_owned(), credentials.source().to_owned());
+    let mut sources =
+        sources::Sources::new(mock_origin.to_owned(), credentials.source().to_owned());
+    if workspace.id == auth::PERSONAL_WORKSPACE {
+        sources = sources.with_microsoft_calendar(directory, credentials.source())?;
+    }
     let app = Arc::new(http::App {
         state: directory.to_owned(),
         membership_db: workspace.membership_db.to_owned(),

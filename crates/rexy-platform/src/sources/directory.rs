@@ -2,7 +2,7 @@ use super::{Document, HttpSimulation, MeetingNote, Person, Query};
 use crate::Result;
 use std::sync::Arc;
 
-trait DirectoryReader: Send + Sync {
+pub(super) trait DirectoryReader: Send + Sync {
     fn people(&self, name: &str, team: Option<&str>) -> Result<Vec<Person>>;
 }
 
@@ -16,6 +16,10 @@ pub struct DirectorySources(Vec<Arc<dyn DirectoryReader>>);
 
 impl DirectorySources {
     pub(super) fn simulation(source: HttpSimulation) -> Self {
+        Self::new(source)
+    }
+
+    pub(super) fn new(source: impl DirectoryReader + 'static) -> Self {
         Self(vec![Arc::new(source)])
     }
 

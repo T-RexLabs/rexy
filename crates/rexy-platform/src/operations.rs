@@ -74,9 +74,15 @@ pub fn print_startup(
     models: &Configured,
     sign_in_required: bool,
     github: [checks::GitHubMode; 2],
+    microsoft_calendar: bool,
 ) {
     println!("State directory: {}", directory.display());
-    println!("Calendar, files, messages and telemetry: fixtures (seed {seed})");
+    if microsoft_calendar {
+        println!("Personal calendar: Microsoft 365 delegated connection");
+        println!("Other sources: fixtures (seed {seed})");
+    } else {
+        println!("Calendar, files, messages and telemetry: fixtures (seed {seed})");
+    }
     println!(
         "GitHub CI: Personal {}; Checkout Engineering {}",
         github[0].label(),

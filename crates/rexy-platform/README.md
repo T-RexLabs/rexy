@@ -103,6 +103,28 @@ Each plan fixes the capability version, policy identity, input, and allowed acti
 
 The platform records card opens, dismissals, corrections, and submits without storing draft text as feedback. After three distinct drafts where you choose the same alternative, Settings offers a personal preference. You can edit its name before accepting it, dismiss it, or remove it later. An accepted preference changes the ordering of eligible cards. Automation settings govern actions.
 
+## Microsoft 365 test calendar
+
+Personal can use a delegated Microsoft 365 work or school calendar. Configure a public client in the test tenant with the loopback redirect `http://localhost/calendar/callback` and delegated `User.Read` and `Calendars.ReadWrite`. Rexy uses the authorization code flow with PKCE and requests `offline_access` for token refresh. [Microsoft identity platform authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
+
+Create an owner-only Platform state directory. Add `microsoft-calendar.json` there with the test tenant, application and user object IDs, the mailbox address, and the controlled test contacts. The contact key is a Rexy identifier.
+
+```json
+{
+  "tenant": "11111111-1111-1111-1111-111111111111",
+  "client": "22222222-2222-2222-2222-222222222222",
+  "account": "33333333-3333-3333-3333-333333333333",
+  "mailbox": "owner@example.test",
+  "contacts": {
+    "test-attendee": {"name": "Test attendee", "address": "guest@example.test"}
+  }
+}
+```
+
+Run `rexy-platform --state PATH sign-in-microsoft-calendar` and open its authorization URL. Start `rexy-platform --state PATH serve --offline` to keep model traffic local during the test. The browser asks for the local operator key. Rexy checks the delegated account and calendar at sign-in and refresh. It stores tokens in the private state directory. Removing or changing the configuration stops reads and writes through that grant. Sign in again to activate a changed configuration.
+
+This lane offers timed, single-slot bookings for the owner's default calendar. It reads availability for the owner and selected contact before the write. It uses the saved action ID as the provider transaction ID and checks the actual event in the destination calendar before reporting completion. The check compares attendee, start and end instants, event identity, and cancellation state. If Rexy cannot read back that event, it records an unconfirmed outcome. Shared workspaces use their current connected sources. [Graph availability](https://learn.microsoft.com/en-us/graph/api/calendar-getschedule?view=graph-rest-1.0) · [Graph event resource](https://learn.microsoft.com/en-us/graph/api/resources/event?view=graph-rest-1.0)
+
 ## GitHub connections
 
 Open **Connections** to inspect the current context's GitHub identity and repository grants. **Test read** checks access to the selected repository and shows the result below the grant list. You can also ask for failed checks from the composer and select a repository from the card.
