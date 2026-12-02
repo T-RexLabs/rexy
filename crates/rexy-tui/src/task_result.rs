@@ -91,6 +91,11 @@ pub(crate) fn transcript_text(update: &TaskUpdate) -> String {
             "\n{} Rexy continued without verification.",
             stop_reason(update.diagnostic.as_deref())
         );
+    } else if update.diagnostic.as_deref() == Some("task_attempts_exhausted") {
+        let _ = write!(
+            text,
+            "\nRexy stopped after the last repair attempt. The changes are still in the workspace for review."
+        );
     } else if matches!(update.state, TaskState::NeedsReview) {
         let reason = match update.diagnostic.as_deref() {
             Some("task_request_superseded") => "A newer request replaced this task.",
@@ -178,6 +183,29 @@ mod tests {
         assert_eq!(
             transcript_text(&update),
             "Task #2 · Could not verify · attempt 1\nRexy could not confirm the result of a workspace action."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_final_failed_attempt_reports_that_rexy_stopped() -> serde_json::Result<()> {
+        let failed = |attempt: i64, diagnostic: Option<&str>| {
+            serde_json::from_value::<TaskUpdate>(serde_json::json!({
+                "goal_id": 1,
+                "source_sequence": 2,
+                "attempt": attempt,
+                "state": "failed",
+                "conditions": [],
+                "diagnostic": diagnostic
+            }))
+        };
+        assert_eq!(
+            transcript_text(&failed(3, Some("task_attempts_exhausted"))?),
+            "Task #2 · Failed · attempt 3\nRexy stopped after the last repair attempt. The changes are still in the workspace for review."
+        );
+        assert_eq!(
+            transcript_text(&failed(1, None)?),
+            "Task #2 · Failed · attempt 1"
         );
         Ok(())
     }

@@ -73,7 +73,14 @@ pub(crate) fn project(
                 .into_iter()
                 .find(|attempt| attempt.verification.as_ref() == Some(&certificate))
                 .map(|attempt| attempt.number);
-            update.diagnostic = certificate.diagnostic;
+            let exhausted = matches!(update.state, TaskState::Failed)
+                && update
+                    .attempt
+                    .is_some_and(|attempt| attempt >= super::MAX_ATTEMPTS);
+            // A final failure schedules no repair, so the client must say the task stopped.
+            update.diagnostic = certificate
+                .diagnostic
+                .or_else(|| exhausted.then(|| "task_attempts_exhausted".to_owned()));
             let observed: Evidence = decode(store, &certificate.evidence_digest)?;
             update.observation_digest = Some(certificate.evidence_digest);
             if let EvidenceBody::Observed { observation } = observed.body {
