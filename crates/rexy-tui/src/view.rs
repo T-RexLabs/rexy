@@ -1534,6 +1534,15 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
             muted(),
         ));
     }
+    if let Phase::Stopped(reason) = &app.phase {
+        if let Some(problem) = sign_in_problem(info, reason) {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                format!("Sign-in  {problem}"),
+                activity_style(Tone::Error, &app.ui.theme.activity),
+            ));
+        }
+    }
     lines.extend([
         Line::raw(""),
         Line::raw(format!("Sandbox  {backend} {sandbox_status}")),
@@ -1561,6 +1570,37 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
         }
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+}
+
+/// Explains a sign-in stop using the provider the server reported.
+fn sign_in_problem(info: &rexy_protocol::ServerInfo, reason: &str) -> Option<String> {
+    if !matches!(
+        reason,
+        "provider_unauthorized" | "chatgpt_account_needs_attention"
+    ) {
+        return None;
+    }
+    let provider = info.provider.as_deref().map(clean);
+    let text = match provider.as_deref() {
+        Some("ChatGPT") => {
+            "ChatGPT sign-in was rejected or has expired. Run `rexy login`, then press Ctrl+R."
+                .to_owned()
+        }
+        Some("Anthropic") => {
+            "Anthropic rejected the API key (401). Check ANTHROPIC_API_KEY, then press Ctrl+R."
+                .to_owned()
+        }
+        Some("OpenAI") => {
+            "OpenAI rejected the API key (401). Check OPENAI_API_KEY, then press Ctrl+R.".to_owned()
+        }
+        Some(other) => {
+            format!("{other} rejected the credentials (401). Check them, then press Ctrl+R.")
+        }
+        None => {
+            "The provider rejected the credentials (401). Check them, then press Ctrl+R.".to_owned()
+        }
+    };
+    Some(text)
 }
 
 fn workspace_label(path: &str) -> Cow<'_, str> {
@@ -3724,6 +3764,38 @@ mod tests {
             !render(&mut app)?,
             "the first Page Up should leave the bottom",
         );
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_details_explain_a_rejected_sign_in() -> io::Result<()> {
+        for (provider, expected) in [
+            ("OpenAI", "OpenAI rejected the API key (401)"),
+            ("ChatGPT", "rexy login"),
+        ] {
+            let mut app = App::new(None, crate::ui::Ui::default());
+            app.phase = Phase::Stopped("provider_unauthorized".into());
+            app.info = Some(rexy_protocol::ServerInfo {
+                version: rexy_protocol::VERSION,
+                workspace: "/local/project".into(),
+                model: "gpt".into(),
+                account: None,
+                provider: Some(provider.into()),
+                commands_unavailable: None,
+                sandbox: rexy_protocol::SandboxInfo {
+                    backend: "Fixture".into(),
+                    output_publication: false,
+                    external_inputs: false,
+                    https_grants: false,
+                    unavailable: None,
+                    startup: rexy_protocol::SandboxStartup::Finished,
+                    development: None,
+                },
+            });
+            app.show_workspace = true;
+            let display = screen(&app, 100, 20)?;
+            assert!(display.contains(expected), "{display}");
+        }
         Ok(())
     }
 
