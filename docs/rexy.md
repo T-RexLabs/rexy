@@ -468,7 +468,7 @@ Set `REXY_TASK_VERIFICATION=off` to disable the bundled verifier for a broker. A
 
 Ask Rexy to change a file or fix a local command-line program. Rexy proposes rules before applying direct edits. The evaluator can accept, refine, or reject those rules. Rexy checks the saved file or runs approved probes in a private workspace copy. Repository probes require a working native sandbox. Build commands must leave any products in private scratch, such as `/tmp` in the sandbox.
 
-The conversation shows the current task state. Open **Task result** in Ctrl+P or run `/task-result` for the latest task. Add the request number shown in the conversation to open an earlier task. The report shows the conditions, their source references, and the result of each attempt. Rexy can make up to two automatic repairs after the first attempt. If an action outcome is unknown or if verification cannot establish a result, the task needs review.
+The conversation shows the verdict below the reply, with the number of checks that passed when available. If Rexy cannot prepare the checks after one retry, the conversation shows where it stopped and why. If verification cannot establish the result, the task shows **Could not verify**. Click **Task details** on the task row to inspect that task. You can also open **Task details** in Ctrl+P or run `/task-result` for the latest task. Add the request number shown in the conversation to open an earlier task. The report shows the conditions, their source references, and the result of each attempt. Rexy can make up to two automatic repairs after the first verification attempt.
 
 ### Task evaluator interface
 

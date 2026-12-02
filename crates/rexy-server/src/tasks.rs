@@ -127,8 +127,9 @@ impl Tasks {
         if sequence != latest {
             return Ok(Err("task_request_superseded"));
         }
-        let Ok(proposed) = serde_json::from_value::<Vec<Rule>>(proposal.clone()) else {
-            return Ok(Err("invalid_task_rules"));
+        let proposed = match serde_json::from_value::<Vec<Rule>>(proposal.clone()) {
+            Ok(proposed) => proposed,
+            Err(error) => return Ok(Err(rule_format_diagnostic(&error))),
         };
         Ok(self.evaluate(store, lease, latest, &request, &proposed, deadline_ms))
     }
@@ -300,6 +301,16 @@ impl Tasks {
             }
         }
         Ok(true)
+    }
+}
+
+fn rule_format_diagnostic(error: &serde_json::Error) -> &'static str {
+    match error.to_string().as_str() {
+        "missing field `argv`" => "task_rule_missing_argv",
+        "missing field `directory`" => "task_rule_missing_directory",
+        "missing field `exit_code`" => "task_rule_missing_exit_code",
+        "missing field `stdout`" => "task_rule_missing_stdout",
+        _ => "invalid_task_rules",
     }
 }
 

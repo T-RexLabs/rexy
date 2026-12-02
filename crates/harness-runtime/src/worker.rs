@@ -1248,11 +1248,6 @@ impl Run<'_, '_> {
                 .store
                 .finish_model_turn(&self.lease, turn.input_sequence, false, now)?,
             Err(code) => {
-                let payload = serde_json::to_vec(&json!({
-                    "source_sequence": sequence,
-                    "code": code,
-                    "task_rules": rules.is_some(),
-                }))?;
                 let followup = if rules.is_some() {
                     let current = self
                         .store
@@ -1262,6 +1257,12 @@ impl Run<'_, '_> {
                 } else {
                     true
                 };
+                let payload = serde_json::to_vec(&json!({
+                    "source_sequence": sequence,
+                    "code": code,
+                    "task_rules": rules.is_some(),
+                    "retrying": followup,
+                }))?;
                 self.store.record_goal_rejection(
                     &self.lease,
                     turn.input_sequence,

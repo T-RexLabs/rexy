@@ -1,28 +1,35 @@
 use rexy_protocol::{TaskState, TaskUpdate};
 use std::fmt::Write as _;
 
+pub(crate) const DETAILS_LINK: &str = "Task details · Ctrl+P";
+
 #[derive(Default)]
 pub(crate) struct History {
-    pub(crate) line: Option<usize>,
-    updates: Vec<TaskUpdate>,
+    updates: Vec<(i64, TaskUpdate)>,
 }
 
 impl History {
-    pub(crate) fn record(&mut self, update: TaskUpdate) -> String {
-        let result = format!("Task #{} · {}", update.source_sequence, label(&update));
-        self.updates.push(update);
-        result
+    pub(crate) fn record(&mut self, sequence: i64, update: TaskUpdate) {
+        self.updates.push((sequence, update));
+    }
+
+    pub(crate) fn update_at(&self, through: i64) -> Option<(i64, &TaskUpdate)> {
+        self.updates
+            .iter()
+            .rev()
+            .find(|(sequence, _)| *sequence <= through)
+            .map(|(sequence, update)| (*sequence, update))
     }
 
     pub(crate) fn details(&self) -> String {
-        let Some(latest) = self.updates.last() else {
+        let Some((_, latest)) = self.updates.last() else {
             return "No task results.".into();
         };
         let mut text = format!("Task #{} · {}\n", latest.source_sequence, label(latest));
         if let Some(digest) = &latest.contract_digest {
             let _ = writeln!(text, "Contract {digest}");
         }
-        for update in &self.updates {
+        for (_, update) in &self.updates {
             if matches!(update.state, TaskState::Checking) {
                 continue;
             }
@@ -56,17 +63,105 @@ impl History {
     }
 }
 
+pub(crate) fn stopped_before_verification(update: &TaskUpdate) -> bool {
+    update.goal_id.is_none() && matches!(update.state, TaskState::Failed | TaskState::NeedsReview)
+}
+
+pub(crate) fn transcript_text(update: &TaskUpdate) -> String {
+    let status = if matches!(update.state, TaskState::Verified) {
+        let passed = update
+            .conditions
+            .iter()
+            .filter(|condition| condition.matched == Some(true))
+            .count();
+        match passed {
+            0 => "Verified".into(),
+            1 => "Verified · 1 check passed".into(),
+            _ => format!("Verified · {passed} checks passed"),
+        }
+    } else {
+        label(update)
+    };
+    let mut text = format!("Task #{} · {status}", update.source_sequence);
+    if stopped_before_verification(update) {
+        let _ = write!(text, "\n{}", stop_reason(update.diagnostic.as_deref()));
+    } else if matches!(update.state, TaskState::NeedsReview) {
+        let reason = match update.diagnostic.as_deref() {
+            Some("task_request_superseded") => "A newer request replaced this task.",
+            Some("task_action_outcome_unknown") => {
+                "Rexy could not confirm the result of a workspace action."
+            }
+            Some("task_sandbox_unavailable") => {
+                "The sandbox for the command checks is unavailable."
+            }
+            _ => "The checks did not establish the result.",
+        };
+        let _ = write!(text, "\n{reason}");
+    }
+    text
+}
+
 fn label(update: &TaskUpdate) -> String {
+    if stopped_before_verification(update) {
+        return "Stopped before verification".into();
+    }
+    if update.goal_id.is_none() && matches!(update.state, TaskState::Repairing) {
+        return "Retrying task checks".into();
+    }
     let state = match update.state {
         TaskState::Working => "Working",
-        TaskState::Checking => "Checking",
+        TaskState::Checking => "Verifying changes",
         TaskState::Repairing => "Repairing",
         TaskState::Verified => "Verified",
         TaskState::Failed => "Failed",
-        TaskState::NeedsReview => "Needs review",
+        TaskState::NeedsReview => "Could not verify",
     };
     update.attempt.map_or_else(
         || state.into(),
         |attempt| format!("{state} · attempt {attempt}"),
     )
+}
+
+fn stop_reason(diagnostic: Option<&str>) -> &'static str {
+    match diagnostic {
+        Some("task_rule_missing_argv") => "The proposed command check was missing its command.",
+        Some("task_rule_missing_directory") => {
+            "The proposed command check was missing its working directory."
+        }
+        Some("task_rule_missing_exit_code") => {
+            "The proposed command check was missing its expected exit code."
+        }
+        Some("task_rule_missing_stdout") => {
+            "The proposed command check was missing its expected output."
+        }
+        Some("task_sandbox_unavailable" | "task_probe_environment_unavailable") => {
+            "The sandbox for the proposed command checks is unavailable."
+        }
+        Some("task_evaluator_unavailable") => {
+            "The reviewer for the proposed checks is unavailable."
+        }
+        _ => "Rexy could not prepare the task checks.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unconfirmed_action_reports_why_verification_stopped() -> serde_json::Result<()> {
+        let update = serde_json::from_value(serde_json::json!({
+            "goal_id": 1,
+            "source_sequence": 2,
+            "attempt": 1,
+            "state": "needs_review",
+            "conditions": [],
+            "diagnostic": "task_action_outcome_unknown"
+        }))?;
+        assert_eq!(
+            transcript_text(&update),
+            "Task #2 · Could not verify · attempt 1\nRexy could not confirm the result of a workspace action."
+        );
+        Ok(())
+    }
 }

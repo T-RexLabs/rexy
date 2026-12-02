@@ -2013,6 +2013,12 @@ fn default_bend_task_repairs_and_reopens_a_verified_result() -> Result<(), Failu
     autonomous_task(TaskCase::BundledFile)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn malformed_task_rules_stop_after_one_retry_and_reopen_the_diagnostic() -> Result<(), Failure> {
+    autonomous_task(TaskCase::Rejected)
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn default_bend_task_builds_a_rust_regression_in_the_private_guest() -> Result<(), Failure> {
@@ -2040,6 +2046,7 @@ enum TaskCase {
     FileRepair,
     CliRepair,
     BundledFile,
+    Rejected,
     #[cfg(target_os = "macos")]
     BundledRust,
     Missing,
@@ -2050,7 +2057,7 @@ enum TaskCase {
 impl TaskCase {
     fn bundled(self) -> bool {
         match self {
-            Self::BundledFile => true,
+            Self::BundledFile | Self::Rejected => true,
             #[cfg(target_os = "macos")]
             Self::BundledRust => true,
             _ => false,
@@ -2119,7 +2126,6 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
         &config,
         settings("openai", "chat/completions", listener.local_addr()?.port()),
     )?;
-    let fixture = thread::spawn(move || task_provider(&listener, case, path, before, after));
     let start = || {
         connect_configured(root.path(), &workspace, &config, false, |command| {
             if case.bundled() {
@@ -2138,12 +2144,48 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     let (server, mut call) = start()?;
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
+    let fixture = thread::spawn(move || task_provider(&listener, case, path, before, after));
     call(
         "session.send",
         json!({"session":"shared","message_id":"task","text":prompt}),
     )?;
     let states = task_updates(&mut call, case)?;
+    assert_task_outcome(case, &states, &workspace.join(path), before, after)?;
+    fixture.join().map_err(|_| "Task provider stopped")??;
+    drop(call);
+    drop(server);
+
+    let (_server, mut reopened) = start()?;
+    reopened("initialize", json!({"version":VERSION}))?;
+    reopened("session.open", json!({"session":"shared"}))?;
+    assert_eq!(collect_task_updates(&mut reopened)?, states);
+    if case.bundled() {
+        assert_bundled_registry(&root.path().join("state"))?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_task_outcome(
+    case: TaskCase,
+    states: &[Value],
+    path: &Path,
+    before: &str,
+    after: &str,
+) -> Result<(), Failure> {
     match case {
+        TaskCase::Rejected => {
+            assert_eq!(states.len(), 2);
+            assert_eq!(states[0]["state"], "repairing");
+            assert_eq!(states[1]["state"], "failed");
+            for state in states {
+                assert_eq!(state["diagnostic"], "task_rule_missing_stdout");
+                assert_eq!(state["goal_id"], Value::Null);
+                assert_eq!(state["contract_digest"], Value::Null);
+                assert_eq!(state["observation_digest"], Value::Null);
+            }
+            assert_eq!(fs::read_to_string(path)?, before);
+        }
         TaskCase::Missing => assert_eq!(states.len(), 3),
         TaskCase::Exhausted => {
             assert_eq!(
@@ -2160,23 +2202,12 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
                     .count(),
                 2
             );
-            assert_eq!(fs::read_to_string(workspace.join(path))?, before);
+            assert_eq!(fs::read_to_string(path)?, before);
         }
         _ => {
-            assert_task_repair(&states, cli)?;
-            assert_eq!(fs::read_to_string(workspace.join(path))?, after);
+            assert_task_repair(states, case.cli())?;
+            assert_eq!(fs::read_to_string(path)?, after);
         }
-    }
-    fixture.join().map_err(|_| "Task provider stopped")??;
-    drop(call);
-    drop(server);
-
-    let (_server, mut reopened) = start()?;
-    reopened("initialize", json!({"version":VERSION}))?;
-    reopened("session.open", json!({"session":"shared"}))?;
-    assert_eq!(collect_task_updates(&mut reopened)?, states);
-    if case.bundled() {
-        assert_bundled_registry(&root.path().join("state"))?;
     }
     Ok(())
 }
@@ -2236,15 +2267,10 @@ fn task_provider(
     let proposal = json!({"finish":"task_request","source_sequence":source,"rules":[
         {"condition":"Meet the requested result","source_sequence":source,"predicate":predicate}
     ]});
-    let mut submitted = proposal.clone();
-    if case.rust() {
-        let predicate = submitted["rules"][0]["predicate"]
-            .as_object_mut()
-            .ok_or("Missing Rust predicate")?;
-        let build = predicate.remove("build").ok_or("Missing build command")?;
-        predicate.insert("build_argv".into(), build);
+    submit_task_proposal(listener, connection, case, &proposal)?;
+    if case == TaskCase::Rejected {
+        return Ok(());
     }
-    write_openai_stream(connection, "openai-fixture", &submitted.to_string())?;
 
     if case.bundled() {
         task_provider_review(listener, case, &source, &proposal, before, after)?;
@@ -2302,6 +2328,53 @@ fn task_provider(
         "openai-fixture",
         &json!({"finish":"reply","text":"Ready for verification."}).to_string(),
     )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn submit_task_proposal(
+    listener: &TcpListener,
+    mut connection: TcpStream,
+    case: TaskCase,
+    proposal: &Value,
+) -> Result<(), Failure> {
+    let mut submitted = proposal.clone();
+    if case.rust() {
+        let predicate = submitted["rules"][0]["predicate"]
+            .as_object_mut()
+            .ok_or("Missing Rust predicate")?;
+        let build = predicate.remove("build").ok_or("Missing build command")?;
+        predicate.insert("build_argv".into(), build);
+    }
+    if case.bundled() {
+        let mut malformed = submitted.clone();
+        if !case.rust() {
+            malformed["rules"][0]["predicate"] = task_rust_predicate("1200");
+        }
+        malformed["rules"][0]["predicate"]
+            .as_object_mut()
+            .ok_or("Missing CLI predicate")?
+            .remove("stdout");
+        write_openai_stream(connection, "openai-fixture", &malformed.to_string())?;
+        let (retry, _, body) = read_provider_request(listener)?;
+        let projection = model_projection(&body)?;
+        let message = projection["messages"]
+            .as_array()
+            .and_then(|messages| {
+                messages
+                    .iter()
+                    .find(|message| message["kind"] == "goal_proposal_rejected")
+            })
+            .and_then(|message| message["text"].as_str())
+            .ok_or("Retry omitted the task rejection")?;
+        let diagnostic: Value = serde_json::from_str(message)?;
+        assert_eq!(diagnostic["code"], "task_rule_missing_stdout");
+        assert_eq!(diagnostic["retrying"], true);
+        connection = retry;
+        if case == TaskCase::Rejected {
+            submitted = malformed;
+        }
+    }
+    write_openai_stream(connection, "openai-fixture", &submitted.to_string())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2363,6 +2436,7 @@ fn task_updates(call: &mut Call, case: TaskCase) -> Result<Vec<Value>, Failure> 
             let finished = match case {
                 TaskCase::Missing => update["state"] == "needs_review",
                 TaskCase::Exhausted => update["state"] == "failed" && update["attempt"] == 3,
+                TaskCase::Rejected => update["state"] == "failed",
                 _ => update["state"] == "verified",
             };
             if finished {
@@ -2418,7 +2492,7 @@ fn assert_task_repair(states: &[Value], cli: bool) -> Result<(), Failure> {
     assert_eq!(
         states
             .iter()
-            .filter(|state| state["state"] == "repairing")
+            .filter(|state| state["state"] == "repairing" && !state["goal_id"].is_null())
             .count(),
         1
     );

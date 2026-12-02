@@ -59,6 +59,7 @@ pub(crate) struct Viewport {
     pub(crate) rendered_command_scroll: Option<u16>,
     activity: Vec<(Rect, i64)>,
     edits: Vec<(Rect, i64)>,
+    tasks: Vec<(Rect, i64)>,
 }
 
 impl Viewport {
@@ -82,6 +83,13 @@ impl Viewport {
             .iter()
             .find(|(area, _)| area.contains(ratatui_core::layout::Position::new(column, row)))
             .map(|(_, id)| *id)
+    }
+
+    pub(crate) fn task_at(&self, column: u16, row: u16) -> Option<i64> {
+        self.tasks
+            .iter()
+            .find(|(area, _)| area.contains(ratatui_core::layout::Position::new(column, row)))
+            .map(|(_, source)| *source)
     }
 }
 
@@ -1066,8 +1074,11 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
             if block.toggle_activity {
                 viewport.activity.push((inset_row(visible), sequence));
             }
-            if let Some((id, link)) = block.visible_edit_link(visible, skip) {
-                viewport.edits.push((link, id));
+            if let Some((kind, link)) = block.visible_link(visible, skip) {
+                match kind {
+                    TranscriptLink::Edit(id) => viewport.edits.push((link, id)),
+                    TranscriptLink::Task(source) => viewport.tasks.push((link, source)),
+                }
             }
             block.draw(frame, visible, skip, selected);
         }
@@ -1114,7 +1125,13 @@ struct TranscriptBlock {
     padding: usize,
     user: Option<UserAlignment>,
     toggle_activity: bool,
-    edit_link: Option<(i64, u16)>,
+    link: Option<(TranscriptLink, u16)>,
+}
+
+#[derive(Clone, Copy)]
+enum TranscriptLink {
+    Edit(i64),
+    Task(i64),
 }
 
 impl TranscriptBlock {
@@ -1145,7 +1162,7 @@ impl TranscriptBlock {
             padding,
             user,
             toggle_activity: false,
-            edit_link: None,
+            link: None,
         }
     }
 
@@ -1179,6 +1196,16 @@ impl TranscriptBlock {
             lines.push(details);
         }
         Self::new(lines, entry.kind, area, ui)
+    }
+
+    fn task(update: &rexy_protocol::TaskUpdate, area: Rect, ui: &Ui) -> Self {
+        let mut lines = text_rows(&crate::task_result::transcript_text(update));
+        let link = crate::task_result::DETAILS_LINK;
+        lines.push(Line::styled(link, Style::new().fg(ACCENT)));
+        let mut block = Self::new(lines, LineKind::Assistant, area, ui);
+        let link_width = u16::try_from(link.width()).unwrap_or_default();
+        block.link = Some((TranscriptLink::Task(update.source_sequence), link_width));
+        block
     }
 
     fn applied_edit(preview: &Preview, area: Rect, ui: &Ui) -> Self {
@@ -1220,12 +1247,12 @@ impl TranscriptBlock {
             None
         };
         let mut block = Self::new(lines, LineKind::AppliedEdit, area, ui);
-        block.edit_link = edit_link;
+        block.link = edit_link.map(|(id, width)| (TranscriptLink::Edit(id), width));
         block
     }
 
-    fn visible_edit_link(&self, visible: Rect, skip: usize) -> Option<(i64, Rect)> {
-        let (id, width) = self.edit_link?;
+    fn visible_link(&self, visible: Rect, skip: usize) -> Option<(TranscriptLink, Rect)> {
+        let (kind, width) = self.link?;
         let offset = self.rows.checked_sub(1 + skip)?;
         if offset >= usize::from(visible.height) || width == 0 || self.width == 0 {
             return None;
@@ -1237,7 +1264,7 @@ impl TranscriptBlock {
             self.width.min(width),
             1,
         );
-        Some((id, link))
+        Some((kind, link))
     }
 
     fn draw(self, frame: &mut Frame, area: Rect, skip: usize, selected: bool) {
@@ -1334,6 +1361,7 @@ fn tool_rows(text: &str) -> Vec<Line<'static>> {
 
 enum TranscriptEntry<'a> {
     Message(&'a crate::app::Line),
+    Task(&'a rexy_protocol::TaskUpdate),
     Activity(Vec<Detail>, bool),
 }
 
@@ -1370,6 +1398,10 @@ fn transcript_blocks(
             )
         })
         .collect();
+    messages.extend(
+        app.task_updates_at(through)
+            .map(|(sequence, update)| (sequence, sequence, TranscriptEntry::Task(update))),
+    );
     let turns = app.activity.turns(through);
     let mut tool_counts = std::collections::BTreeMap::new();
     for turn in &turns {
@@ -1393,6 +1425,7 @@ fn transcript_blocks(
                 let tool_count = tool_counts.get(&sequence).copied();
                 TranscriptBlock::message(entry, area, &app.ui, tool_count, today)
             }
+            TranscriptEntry::Task(update) => TranscriptBlock::task(update, area, &app.ui),
             TranscriptEntry::Activity(details, toggle) => {
                 let lines = activity_rows(details, &app.ui.theme.activity);
                 let mut block = TranscriptBlock::new(lines, LineKind::Tool, area, &app.ui);
