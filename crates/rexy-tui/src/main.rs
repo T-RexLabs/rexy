@@ -199,6 +199,7 @@ fn run(args: &Args) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("Run Rexy in an interactive terminal."));
     }
+    restore_terminal_on_panic();
     let mut screen = Screen::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let result = run_client(&mut terminal, &mut screen, args.clone());
@@ -246,6 +247,22 @@ fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -
             }
         }
     }
+}
+
+/// Leaves the alternate screen before the panic message prints, so it stays visible.
+fn restore_terminal_on_panic() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(
+            io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = terminal::disable_raw_mode();
+        report(info);
+    }));
 }
 
 struct Screen {
@@ -401,8 +418,12 @@ fn interact(
                 {
                     return Ok(Some(issue));
                 }
-                notice => app.notice(notice, connection)?,
+                notice => {
+                    let result = app.notice(notice, connection);
+                    recover(result, app, connection);
+                }
             }
+            next_draw = Instant::now();
             if sending && !app.sending_prompt() {
                 next_draw = Instant::now();
                 break;
@@ -412,12 +433,15 @@ fn interact(
             }
         }
         if Instant::now() >= next_refresh {
-            app.refresh(connection)?;
+            let result = app.refresh(connection);
+            recover(result, app, connection);
             next_refresh = Instant::now() + Duration::from_millis(200);
         }
         if Instant::now() >= next_draw {
             draw_frame(terminal, app, &mut selection)?;
-            next_draw = Instant::now() + Duration::from_millis(40);
+            // Input and server replies request the next frame. The idle frame
+            // keeps relative times current without redrawing an unchanged screen.
+            next_draw = Instant::now() + IDLE_FRAME;
         }
         let wait = if app.sending_prompt()
             || app.replaying
@@ -431,12 +455,27 @@ fn interact(
         if event::poll(wait.min(until_draw))? {
             next_draw = Instant::now();
             if let Some(input) = screen.read(terminal)? {
-                if terminal_input(input, app, connection, &mut selection)? {
+                let result = terminal_input(input, app, connection, &mut selection);
+                if recover(result, app, connection) {
                     return Ok(None);
                 }
             }
         }
     }
+}
+
+const IDLE_FRAME: Duration = Duration::from_secs(1);
+
+/// Keeps the client open after a call or reply it could not handle.
+///
+/// The link is abandoned because later replies may depend on the failed one.
+/// The app shows the reason and reconnects to the same session on Ctrl+R.
+fn recover<T: Default>(result: io::Result<T>, app: &mut App, connection: &mut Connection) -> T {
+    result.unwrap_or_else(|error| {
+        connection.abandon();
+        app.lose_sync(&error);
+        T::default()
+    })
 }
 
 fn draw_frame(
@@ -583,5 +622,48 @@ impl PendingWorkspace {
             }
             None => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rexy_protocol::Call;
+
+    #[test]
+    fn calls_queue_while_the_server_is_slow_to_answer() -> io::Result<()> {
+        let (connection, calls) = Connection::test_requests();
+        for _ in 0..64 {
+            connection.send(Call::List)?;
+        }
+        assert_eq!(calls.try_iter().count(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reply_the_client_cannot_read_offers_a_reconnect_instead_of_quitting() {
+        let (mut connection, _calls) = Connection::test_requests();
+        let mut app = App::new(None, ui::Ui::default());
+        app.phase = app::Phase::Ready;
+        app.session = Some("main".into());
+        app.composer = composer::Composer::from_draft("unsent draft".into(), 12);
+
+        let result = app.notice(
+            Notice::Reply(Call::List, serde_json::json!("not a session list")),
+            &connection,
+        );
+        assert!(result.is_err());
+        recover(result, &mut app, &mut connection);
+
+        assert!(app.phase == app::Phase::Disconnected);
+        assert!(app
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Ctrl+R")));
+        assert_eq!(app.session.as_deref(), Some("main"));
+        assert_eq!(app.composer.text, "unsent draft");
+        // Replies to calls sent on the abandoned link must not reach the app.
+        assert!(connection.send(Call::List).is_err());
+        assert!(connection.receive().is_none());
     }
 }
