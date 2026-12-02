@@ -2193,11 +2193,11 @@ fn autonomous_file_task_repairs_a_false_completion_and_reopens_the_verdict() -> 
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-#[ignore = "requires REXY_TEST_TASK_SANDBOX (macOS guest build)"]
+#[ignore = "requires REXY_TEST_TASK_SANDBOX and a ready native sandbox"]
 fn autonomous_repository_task_rejects_a_hardcoded_cli_and_repairs_it() -> Result<(), Failure> {
     assert!(
         std::env::var_os("REXY_TEST_TASK_SANDBOX").is_some(),
-        "REXY_TEST_TASK_SANDBOX must name the macOS sandbox build"
+        "Set REXY_TEST_TASK_SANDBOX to the macOS sandbox build, or to linux for Bubblewrap"
     );
     autonomous_task(TaskCase::CliRepair)
 }
