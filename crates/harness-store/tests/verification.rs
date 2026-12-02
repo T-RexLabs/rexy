@@ -82,18 +82,29 @@ fn start(
 #[test]
 fn process_errors_and_forged_digests_are_recorded_for_review() -> TestResult {
     let forged = r#"printf '%s' '{"schema":1,"goal_id":1,"contract_digest":"wrong","evidence_digest":"wrong","verifier_digest":"wrong","verdict":"pass","checks":[],"diagnostic":null}'"#;
-    for (command, diagnostic) in [
-        (forged, "verifier_response_identity"),
-        ("exit 19", "verifier_exit"),
-        ("printf malformed", "verifier_response_shape"),
-        ("/bin/sleep 10", "verifier_timeout"),
-        ("/usr/bin/head -c 70000 /dev/zero", "verifier_output_limit"),
+    // Cases that end on their own get a generous budget: the first launch of a freshly
+    // written executable can be slow (macOS scans it), which must not read as a timeout.
+    let ends = Duration::from_secs(5);
+    for (command, diagnostic, timeout) in [
+        (forged, "verifier_response_identity", ends),
+        ("exit 19", "verifier_exit", ends),
+        ("printf malformed", "verifier_response_shape", ends),
+        (
+            "/bin/sleep 10",
+            "verifier_timeout",
+            Duration::from_millis(400),
+        ),
+        (
+            "/usr/bin/head -c 70000 /dev/zero",
+            "verifier_output_limit",
+            ends,
+        ),
     ] {
         let dir = tempfile::tempdir()?;
         let registry = registry(dir.path(), command)?;
         let pin = registry.active_pin("fixture").ok_or("missing approval")?;
         let (mut store, lease, id) = start(&dir.path().join("db"), pin)?;
-        let certificate = Coordinator::new(&registry, Duration::from_millis(400)).verify(
+        let certificate = Coordinator::new(&registry, timeout).verify(
             &mut store,
             &lease,
             id,
