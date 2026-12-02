@@ -25,7 +25,7 @@ If you use mise to activate your development tools, run `mise exec -- make check
 
 On macOS or Linux with a ready native sandbox, Python 3, and tmux, run `mise exec -- make tui-recovery`. The test uses an offline session in a temporary workspace. It restarts the server while a queue edit is open and checks the composer cursor, the queued follow-up, and the saved command output.
 
-Run `mise exec -- make tui-native-acceptance` on Linux or on a Mac with both guests built. On Linux, install Bubblewrap, the system C compiler, and `prlimit`. On macOS, build the standard and development guests with `make macos-sandbox macos-dev-sandbox`. Both hosts require Python 3 and tmux.
+Run `mise exec -- make tui-native-acceptance` on Linux or on a Mac with both guests built. On Linux, install Bubblewrap with `--disable-userns` support, the system C compiler, and `prlimit`. On macOS, build the standard and development guests with `make macos-sandbox macos-dev-sandbox`. Both hosts require Python 3 and tmux.
 
 This target installs the candidate into a temporary directory, qualifies the native backend and compiler, runs TUI recovery with both server launch modes, and checks a repository patch after server restart. It also checks the Bend task against two inputs and runs the Rust guest regression on macOS. An unavailable backend, missing compiler, or skipped test fails this check. Keep its output with the candidate revision. GitHub hosts the Linux run. Run macOS acceptance on a Mac with Apple Virtualization because the hosted macOS runners do not support nested virtualization. [GitHub runner limitations](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners)
 

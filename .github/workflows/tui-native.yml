@@ -11,10 +11,10 @@ permissions:
 
 jobs:
   linux-native:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CC: clang-14
+      CC: clang-18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -24,7 +24,8 @@ jobs:
         run: |
           rustup toolchain install 1.89.0 --profile minimal
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap clang-14 tmux util-linux
+          sudo apt-get install -y --no-install-recommends bubblewrap clang-18 tmux util-linux
+          /usr/bin/bwrap --version
 
       - name: Exercise the installed TUI with Bubblewrap
         shell: bash
