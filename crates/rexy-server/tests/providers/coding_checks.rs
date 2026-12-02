@@ -25,9 +25,10 @@ fn named_check_resumes_after_restart_and_repairs_a_grouped_patch() -> Result<(),
     )?;
     let start = || {
         connect_configured(root.path(), &project, &config, true, |command| {
-            command
-                .env("REXY_MACOS_SANDBOX_DIR", &sandbox)
-                .env_remove("REXY_MACOS_DEV_SANDBOX_DIR");
+            command.env("REXY_MACOS_SANDBOX_DIR", &sandbox).env(
+                "REXY_MACOS_DEV_SANDBOX_DIR",
+                root.path().join("no-rust-guest"),
+            );
         })
     };
     let (server, mut call) = start()?;

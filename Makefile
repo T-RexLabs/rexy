@@ -1,4 +1,4 @@
-.PHONY: help build install uninstall tui tui-smoke tui-recovery tui-training platform-build platform-dev platform-demo platform-doctor doctor check macos-sandbox macos-dev-sandbox windows-sandbox
+.PHONY: help build install uninstall tui tui-smoke tui-recovery tui-native-acceptance tui-training platform-build platform-dev platform-demo platform-doctor doctor check macos-sandbox macos-dev-sandbox windows-sandbox
 
 export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
 target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
@@ -16,6 +16,7 @@ help:
 		'  make tui     Open Rexy or set up a provider.' \
 		'  make tui-smoke  Try Rexy in a temporary offline workspace.' \
 		'  make tui-recovery  Check draft and queue recovery in tmux.' \
+		'  make tui-native-acceptance  Test the installed client with the native command sandbox.' \
 		'  make tui-training  Test the installed client, server, and checker in tmux.' \
 		'  make platform-dev  Build and run the local platform.' \
 		'  make platform-demo  Try the platform offline with disposable state.' \
@@ -77,6 +78,9 @@ tui-smoke: build
 
 tui-recovery: build
 	python3 scripts/check-tui-recovery.py "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" "$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)"
+
+tui-native-acceptance:
+	bash scripts/check-tui-native.sh
 
 tui-training:
 	@set -eu; \
