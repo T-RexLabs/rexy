@@ -148,6 +148,7 @@ struct Account {
     credential: Mutex<oauth::Credential>,
     client: ureq::Agent,
     api: Url,
+    issuer: String,
     signing_key: String,
     calendar: String,
     grant: String,
@@ -168,6 +169,7 @@ impl MicrosoftCalendar {
             directory: directory.to_owned(),
             client: agent(),
             api: Url::parse(GRAPH)?,
+            issuer: oauth::Endpoints::PRODUCTION.issuer.to_owned(),
             credential: Mutex::new(credential),
             signing_key: signing_key.to_owned(),
             calendar,
@@ -224,9 +226,16 @@ impl Account {
             .lock()
             .map_err(|_| SourceError::Unavailable)?;
         if credential.expires_at <= now().saturating_add(60_000) {
-            *credential = credential
-                .renew(&self.directory, &self.connection)
+            let endpoints = oauth::Endpoints {
+                issuer: &self.issuer,
+                graph: self.api.as_str(),
+            };
+            let next = credential
+                .renew(endpoints, &self.connection)
                 .map_err(|_| SourceError::Unavailable)?;
+            next.save(&self.directory)
+                .map_err(|_| SourceError::Unavailable)?;
+            *credential = next;
         }
         Ok(format!("Bearer {}", credential.access))
     }

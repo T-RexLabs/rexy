@@ -46,7 +46,32 @@ pub(super) struct Credential {
     pub(super) expires_at: i64,
 }
 
+/// Where to reach the Microsoft identity platform and Graph.
+#[derive(Clone, Copy)]
+pub(super) struct Endpoints<'a> {
+    pub(super) issuer: &'a str,
+    pub(super) graph: &'a str,
+}
+
+impl Endpoints<'static> {
+    pub(super) const PRODUCTION: Self = Self {
+        issuer: ISSUER,
+        graph: GRAPH,
+    };
+}
+
 pub(crate) async fn sign_in(directory: &Path) -> Result<()> {
+    sign_in_with(directory, Endpoints::PRODUCTION, |url| {
+        println!("Open this URL to authorize the test calendar:\n{url}");
+    })
+    .await
+}
+
+async fn sign_in_with(
+    directory: &Path,
+    endpoints: Endpoints<'_>,
+    announce: impl FnOnce(&Url),
+) -> Result<()> {
     let _lock = crate::operations::state_lock(directory)?;
     auth::require_private_directory(directory)?;
     let connection =
@@ -59,7 +84,7 @@ pub(crate) async fn sign_in(directory: &Path) -> Result<()> {
     let verifier = random()?;
     let state = random()?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let mut url = endpoint(&connection, "authorize")?;
+    let mut url = endpoint(endpoints, &connection, "authorize")?;
     url.query_pairs_mut().extend_pairs([
         ("client_id", connection.client.as_str()),
         ("response_type", "code"),
@@ -101,7 +126,7 @@ pub(crate) async fn sign_in(directory: &Path) -> Result<()> {
             }
         }),
     );
-    println!("Open this URL to authorize the test calendar:\n{url}");
+    announce(&url);
     let router = router.layer(axum::middleware::map_response(
         |mut response: axum::response::Response| async move {
             response.headers_mut().insert(
@@ -120,8 +145,15 @@ pub(crate) async fn sign_in(directory: &Path) -> Result<()> {
     server.abort();
     let code = outcome??.ok_or("Microsoft Calendar authorization was declined")?;
     let directory = directory.to_owned();
+    let issuer = endpoints.issuer.to_owned();
+    let graph = endpoints.graph.to_owned();
     tokio::task::spawn_blocking(move || {
+        let endpoints = Endpoints {
+            issuer: &issuer,
+            graph: &graph,
+        };
         let response = exchange(
+            endpoints,
             &connection,
             &[
                 ("grant_type", "authorization_code"),
@@ -130,7 +162,7 @@ pub(crate) async fn sign_in(directory: &Path) -> Result<()> {
                 ("redirect_uri", &callback),
             ],
         )?;
-        let credential = qualify(&connection, response, None)?;
+        let credential = qualify(endpoints, &connection, response, None)?;
         credential.save(&directory)?;
         println!("Microsoft Calendar authorized for the configured Personal account.");
         Ok(())
@@ -166,7 +198,7 @@ impl Credential {
         Ok(credential)
     }
 
-    fn save(&self, directory: &Path) -> Result<()> {
+    pub(super) fn save(&self, directory: &Path) -> Result<()> {
         auth::require_private_directory(directory)?;
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         serde_json::to_writer(&mut file, self)?;
@@ -178,33 +210,36 @@ impl Credential {
         Ok(())
     }
 
-    pub(super) fn renew(&self, directory: &Path, connection: &Connection) -> Result<Self> {
+    pub(super) fn renew(&self, endpoints: Endpoints<'_>, connection: &Connection) -> Result<Self> {
         let response = exchange(
+            endpoints,
             connection,
             &[
                 ("grant_type", "refresh_token"),
                 ("refresh_token", &self.refresh),
             ],
         )?;
-        let next = qualify(connection, response, Some(self))?;
-        next.save(directory)?;
-        Ok(next)
+        qualify(endpoints, connection, response, Some(self))
     }
 }
 
-fn endpoint(connection: &Connection, action: &str) -> Result<Url> {
+fn endpoint(endpoints: Endpoints<'_>, connection: &Connection, action: &str) -> Result<Url> {
     Ok(Url::parse(&format!(
-        "{ISSUER}/{}/oauth2/v2.0/{action}",
-        connection.tenant
+        "{}/{}/oauth2/v2.0/{action}",
+        endpoints.issuer, connection.tenant
     ))?)
 }
 
-fn exchange(connection: &Connection, parameters: &[(&str, &str)]) -> Result<Response> {
+fn exchange(
+    endpoints: Endpoints<'_>,
+    connection: &Connection,
+    parameters: &[(&str, &str)],
+) -> Result<Response> {
     let mut form = parameters.to_vec();
     form.extend([("client_id", connection.client.as_str()), ("scope", SCOPE)]);
     let response: Response = super::request(
         super::agent()
-            .post(endpoint(connection, "token")?.as_str())
+            .post(endpoint(endpoints, connection, "token")?.as_str())
             .send_form(&form),
     )?;
     if !response.token_type.eq_ignore_ascii_case("bearer")
@@ -238,6 +273,7 @@ struct Calendar {
 }
 
 fn qualify(
+    endpoints: Endpoints<'_>,
     connection: &Connection,
     response: Response,
     previous: Option<&Credential>,
@@ -246,7 +282,7 @@ fn qualify(
     let bearer = format!("Bearer {}", response.access_token);
     let account: Identity = super::request(
         client
-            .get(&format!("{GRAPH}/me"))
+            .get(&format!("{}/me", endpoints.graph))
             .query("$select", "id,mail,userPrincipalName")
             .set("Authorization", &bearer)
             .call(),
@@ -261,7 +297,7 @@ fn qualify(
     }
     let calendar: Calendar = super::request(
         client
-            .get(&format!("{GRAPH}/me/calendar"))
+            .get(&format!("{}/me/calendar", endpoints.graph))
             .query("$select", "id")
             .set("Prefer", r#"IdType="ImmutableId""#)
             .set("Authorization", &bearer)
