@@ -49,6 +49,9 @@ pub struct Context<'a> {
     /// Initiating requester.
     pub actor: &'a str,
     /// Worker deadline in Unix milliseconds, when a worker limit applies.
+    ///
+    /// Return before it. The lease ends shortly after, and an outcome reported once the
+    /// lease has ended is not recorded.
     pub deadline_ms: Option<i64>,
     /// Immutable request bytes supplied by the trusted goal registry.
     pub request_payload: &'a [u8],

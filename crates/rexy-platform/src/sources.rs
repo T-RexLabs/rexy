@@ -287,7 +287,11 @@ struct HttpSimulation {
     origin: String,
     token: String,
     client: ureq::Agent,
+    /// Unix milliseconds after which no request may still be running.
+    deadline_ms: Option<i64>,
 }
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -301,7 +305,10 @@ pub enum SourceError {
 
 impl Sources {
     pub fn new(origin: String, token: String) -> Self {
-        let simulation = HttpSimulation::new(origin, token);
+        Self::from_simulation(HttpSimulation::new(origin, token))
+    }
+
+    fn from_simulation(simulation: HttpSimulation) -> Self {
         Self {
             calendar: CalendarSources::new(SimulationCalendar(simulation.clone()), Vec::new()),
             directory: DirectorySources::simulation(simulation.clone()),
@@ -311,6 +318,17 @@ impl Sources {
             notifications: Arc::new(simulation.clone()),
             simulation,
         }
+    }
+
+    /// Returns these sources with every request bounded by `deadline_ms` (Unix milliseconds).
+    ///
+    /// A worker tool reads through these so it returns before its lease expires: each
+    /// request is cut short at the deadline, and none starts once the deadline has passed.
+    #[must_use]
+    pub fn before(&self, deadline_ms: i64) -> Self {
+        let mut simulation = self.simulation.clone();
+        simulation.deadline_ms = Some(deadline_ms);
+        Self::from_simulation(simulation)
     }
 
     pub fn apply(&self, input: &Apply) -> std::result::Result<Proof, SourceError> {
@@ -345,9 +363,27 @@ impl HttpSimulation {
             token,
             client: ureq::AgentBuilder::new()
                 .redirects(0)
-                .timeout(Duration::from_secs(2))
+                .timeout(REQUEST_TIMEOUT)
                 .build(),
+            deadline_ms: None,
         }
+    }
+
+    /// The time this request may take, or `Unavailable` once the deadline has passed.
+    fn request_timeout(&self) -> std::result::Result<Duration, SourceError> {
+        let Some(deadline_ms) = self.deadline_ms else {
+            return Ok(REQUEST_TIMEOUT);
+        };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|now| i64::try_from(now.as_millis()).ok())
+            .ok_or(SourceError::Unavailable)?;
+        let remaining = u64::try_from(deadline_ms.saturating_sub(now_ms))
+            .ok()
+            .filter(|remaining| *remaining > 0)
+            .ok_or(SourceError::Unavailable)?;
+        Ok(REQUEST_TIMEOUT.min(Duration::from_millis(remaining)))
     }
 
     fn read<T: DeserializeOwned>(&self, input: &Query) -> Result<T> {
@@ -360,9 +396,11 @@ impl HttpSimulation {
         input: &impl Serialize,
     ) -> std::result::Result<T, SourceError> {
         let body = serde_json::to_string(input).map_err(|_| SourceError::Invalid)?;
+        let timeout = self.request_timeout()?;
         decode(
             self.client
                 .post(&format!("{}{path}", self.origin))
+                .timeout(timeout)
                 .set("Authorization", &format!("Bearer {}", self.token))
                 .set("Content-Type", "application/json")
                 .send_string(&body),
@@ -380,6 +418,7 @@ impl ActionSource for HttpSimulation {
         match self
             .client
             .get(&path)
+            .timeout(self.request_timeout()?)
             .set("Authorization", &format!("Bearer {}", self.token))
             .call()
         {
@@ -411,4 +450,60 @@ fn decode<T: DeserializeOwned>(
         return Err(SourceError::Invalid);
     }
     serde_json::from_slice(&bytes).map_err(|_| SourceError::Invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+        time::{Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    fn reads_stop_at_the_deadline_instead_of_the_request_timeout() -> Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let server = thread::spawn(move || -> std::io::Result<()> {
+            let (mut socket, _) = listener.accept()?;
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line)?;
+            thread::sleep(Duration::from_millis(1_500));
+            let body = r#"{"team":"checkout","services":["gateway"]}"#;
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            Ok(())
+        });
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+        let started = Instant::now();
+        let result = Sources::new(origin, "token".into())
+            .before(now + 300)
+            .telemetry
+            .scope();
+        let elapsed = started.elapsed();
+        server.join().map_err(|_| "server thread failed")??;
+        assert!(result.is_err());
+        assert!(elapsed < Duration::from_millis(1_000), "took {elapsed:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_passed_deadline_sends_no_request() -> Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+        let result = Sources::new(origin, "token".into())
+            .before(now - 1)
+            .telemetry
+            .scope();
+        assert!(result.is_err());
+        assert!(listener.accept().is_err(), "a request reached the source");
+        Ok(())
+    }
 }

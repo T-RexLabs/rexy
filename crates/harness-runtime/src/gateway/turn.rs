@@ -13,6 +13,9 @@ pub struct TurnContext<'a> {
     /// Initiating session owner.
     pub actor: &'a str,
     /// Worker deadline in Unix milliseconds.
+    ///
+    /// Return before it. The lease ends shortly after, and an outcome reported once the
+    /// lease has ended is not recorded.
     pub deadline_ms: i64,
     pub(super) store: &'a Store,
 }
