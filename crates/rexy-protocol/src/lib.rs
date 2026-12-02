@@ -701,6 +701,9 @@ pub struct ContextRecord {
 pub struct ActivityPage {
     /// Current observable work, if any.
     pub work: Option<WorkStep>,
+    /// Task work performed by the host between model calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_stage: Option<TaskStage>,
     /// When the active turn began model work, in Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_started_at_ms: Option<i64>,
@@ -709,6 +712,16 @@ pub struct ActivityPage {
     /// Tool dispatches recorded in the page's sequence range.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallActivity>,
+}
+
+/// A task step that the host can report while external work is in progress.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStage {
+    /// The host is qualifying the proposed checks.
+    Reviewing,
+    /// The host is collecting observations or checking them against the contract.
+    Verifying,
 }
 
 /// One durable tool dispatch shown in the transcript.

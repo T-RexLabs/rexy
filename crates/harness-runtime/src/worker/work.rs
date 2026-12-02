@@ -12,6 +12,8 @@ struct State {
     goal_proposals_available: bool,
     task_rules_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    task_rule_schema: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     progress: Option<WorkProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<Waiting>,
@@ -47,6 +49,10 @@ impl Run<'_, '_> {
                 .finalizer
                 .as_deref()
                 .is_some_and(super::Finalizer::task_rules_available),
+            task_rule_schema: self
+                .finalizer
+                .as_deref()
+                .and_then(super::Finalizer::task_rule_schema),
             progress,
             waiting,
             repeated_results,

@@ -1,6 +1,6 @@
 use rexy_protocol::{
-    ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, ToolCallActivity,
-    ToolOutcome, WorkStep,
+    ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, TaskStage,
+    ToolCallActivity, ToolOutcome, WorkStep,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +46,7 @@ pub(crate) struct Activity {
     pub(crate) tool_events: usize,
     expanded: BTreeMap<i64, bool>,
     work: Option<WorkStep>,
+    task_stage: Option<TaskStage>,
     pub(crate) started_at_ms: Option<i64>,
     pub(crate) paused_elapsed_ms: Option<u64>,
     applied: Option<BTreeSet<i64>>,
@@ -75,6 +76,7 @@ impl Activity {
             tool_events: 0,
             expanded: BTreeMap::new(),
             work: None,
+            task_stage: None,
             started_at_ms: None,
             paused_elapsed_ms: None,
             applied: None,
@@ -87,6 +89,7 @@ impl Activity {
 
     pub(crate) fn ingest(&mut self, page: ActivityPage, after: i64, through: i64) {
         self.work = page.work;
+        self.task_stage = page.task_stage;
         self.started_at_ms = page.work_started_at_ms;
         for call in page.tool_calls {
             if (after < call.sequence && call.sequence <= through)
@@ -159,6 +162,15 @@ impl Activity {
     }
 
     pub(crate) fn work_label(&self, provider: Option<&str>) -> Option<String> {
+        if let Some(stage) = self.task_stage {
+            return Some(
+                match stage {
+                    TaskStage::Reviewing => "Reviewing task checks",
+                    TaskStage::Verifying => "Verifying changes",
+                }
+                .into(),
+            );
+        }
         Some(match self.work.as_ref()? {
             WorkStep::Preparing => "Preparing next step".into(),
             WorkStep::WaitingForModel => provider.filter(|name| !name.is_empty()).map_or_else(

@@ -457,6 +457,8 @@ Rexy reads the file within the workspace and compares its SHA-256 digest with th
 
 On macOS and Linux, Rexy enables task verification by default for sessions with a configured model provider. A separate model request reviews the proposed rules with the bundled review instructions. The task checker uses a Bend executable built from pinned compiler output. It checks observed file contents or CLI results against the qualified rules. Keep the state directory outside the workspace.
 
+The bundled reviewer receives the same versioned check format as the work model and recent user messages that can clarify the request. Rexy supplies the check descriptions from the validated rules. The latest request still authorizes the work. The TUI shows when Rexy reviews the checks and verifies the changes.
+
 On macOS, if a development image is next to the standard image, new CLI tasks record its identity for verification. That guest uses fresh build storage and verifies its image bytes before each probe. A substitute image cannot verify an existing task.
 
 To supply your own approved evaluator and registry, use:

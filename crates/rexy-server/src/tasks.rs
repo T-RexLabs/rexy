@@ -1,5 +1,6 @@
 //! Qualifies task rules under a trusted policy and drives verification and repair.
 
+mod admission;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod bundled;
 mod collect;
@@ -10,7 +11,7 @@ pub(crate) use report::project;
 
 use crate::{app::ACTOR, now_ms, workspace, workspace::Workspace, Failure};
 use harness_runtime::{
-    model::TurnProposal,
+    model::{Message, TurnProposal},
     worker::{Error, Finalizer},
 };
 use harness_store::{
@@ -119,6 +120,7 @@ impl Tasks {
         lease: &Lease,
         sequence: i64,
         proposal: &serde_json::Value,
+        messages: &[Message],
         deadline_ms: i64,
     ) -> Result<Result<Qualified, &'static str>, Error> {
         let Some((latest, request)) = store.latest_user_message(lease.session())? else {
@@ -127,48 +129,70 @@ impl Tasks {
         if sequence != latest {
             return Ok(Err("task_request_superseded"));
         }
-        let proposed = match serde_json::from_value::<Vec<Rule>>(proposal.clone()) {
+        let proposed = if self.bundled {
+            serde_json::from_value::<Vec<admission::RuleDraft>>(proposal.clone())
+                .map(|drafts| drafts.into_iter().map(Rule::from).collect())
+        } else {
+            serde_json::from_value::<Vec<Rule>>(proposal.clone())
+        };
+        let proposed = match proposed {
             Ok(proposed) => proposed,
             Err(error) => return Ok(Err(rule_format_diagnostic(&error))),
         };
-        Ok(self.evaluate(store, lease, latest, &request, &proposed, deadline_ms))
+        if let Err(code) = validate_rules(
+            &proposed,
+            self.readiness.can_offer_commands(),
+            !self.bundled,
+        ) {
+            return Ok(Err(code));
+        }
+        let context = if self.bundled { messages } else { &[] };
+        let mut sources = admission::sources(latest, &request, context);
+        for rule in &proposed {
+            let key = rule.source_sequence.to_string();
+            if let serde_json::map::Entry::Vacant(entry) = sources.entry(key) {
+                match saved_source(store, lease.session(), latest, rule.source_sequence) {
+                    Ok(source) => {
+                        entry.insert(source);
+                    }
+                    Err(code) => return Ok(Err(code)),
+                }
+            }
+        }
+        Ok(self.evaluate(latest, &sources, &proposed, deadline_ms))
     }
 
     fn evaluate(
         &self,
-        store: &Store,
-        lease: &Lease,
         sequence: i64,
-        request: &[u8],
+        sources: &serde_json::Map<String, serde_json::Value>,
         proposed: &[Rule],
         deadline_ms: i64,
     ) -> Result<Qualified, &'static str> {
-        validate_rules(proposed, self.readiness.can_offer_commands())?;
         let (pin, evaluator_digest) = self.contract()?;
-        let mut sources = serde_json::Map::new();
-        sources.insert(
-            sequence.to_string(),
-            json!(String::from_utf8_lossy(request)),
-        );
-        for rule in proposed
-            .iter()
-            .filter(|rule| rule.source_sequence != sequence)
-        {
-            let source = saved_source(store, lease.session(), sequence, rule.source_sequence)?;
-            sources.insert(rule.source_sequence.to_string(), source);
-        }
-        let input = serde_json::to_vec(&json!({
+        let mut input = json!({
             "schema": 1,
             "source_sequence": sequence,
             "sources": sources,
             "proposed": proposed,
-        }))
-        .map_err(|_| "invalid_task_rules")?;
-        let mut response = self.review_rules(pin, input, deadline_ms)?;
+        });
+        if self.bundled {
+            input["task_rule_schema"] = admission::schema(true);
+        }
+        let input = serde_json::to_vec(&input).map_err(|_| "invalid_task_rules")?;
+        let response = self.review_rules(pin, input, deadline_ms)?;
         if !response.accepted {
             return Err("task_requirements_need_review");
         }
-        validate_rules(&response.rules, self.readiness.can_offer_commands())?;
+        validate_rules(
+            &response.rules,
+            self.readiness.can_offer_commands(),
+            !self.bundled,
+        )
+        .map_err(|code| match code {
+            "invalid_task_predicate" | "task_rule_count" => "task_review_invalid_rules",
+            _ => code,
+        })?;
         if response
             .rules
             .iter()
@@ -179,7 +203,7 @@ impl Tasks {
         qualify_controls(&response)?;
         let probe_policy = self.probe_policy(&response.rules)?;
         let private_rules = if self.bundled {
-            private_rules(proposed, &mut response.rules)
+            private_rules(proposed, &response.rules)
         } else {
             Vec::new()
         };
@@ -323,19 +347,31 @@ impl Finalizer for Tasks {
         true
     }
 
-    fn propose_task(
+    fn task_rule_schema(&self) -> Option<serde_json::Value> {
+        Some(admission::schema(self.bundled))
+    }
+
+    fn propose_task_with_context(
         &mut self,
         store: &mut Store,
         lease: &Lease,
         source_sequence: i64,
         proposal: &serde_json::Value,
+        messages: &[Message],
         deadline_ms: i64,
     ) -> Result<Result<(), &'static str>, Error> {
         let key = task_key(lease.session(), source_sequence);
         if store.goal_for_key(ACTOR, &key)?.is_some() {
             return Ok(Ok(()));
         }
-        let qualified = match self.qualify(store, lease, source_sequence, proposal, deadline_ms)? {
+        let qualified = match self.qualify(
+            store,
+            lease,
+            source_sequence,
+            proposal,
+            messages,
+            deadline_ms,
+        )? {
             Ok(qualified) => qualified,
             Err(code) => return Ok(Err(code)),
         };
@@ -421,19 +457,17 @@ struct Qualified {
     contract_digest: String,
 }
 
-fn private_rules(proposed: &[Rule], accepted: &mut [Rule]) -> Vec<usize> {
-    let mut private = Vec::new();
-    for (index, rule) in accepted.iter_mut().enumerate() {
-        if let Some(public) = proposed
-            .iter()
-            .find(|original| original.predicate == rule.predicate)
-        {
-            rule.condition.clone_from(&public.condition);
-        } else {
-            private.push(index);
-        }
-    }
-    private
+fn private_rules(proposed: &[Rule], accepted: &[Rule]) -> Vec<usize> {
+    accepted
+        .iter()
+        .enumerate()
+        .filter_map(|(index, rule)| {
+            (!proposed
+                .iter()
+                .any(|original| original.predicate == rule.predicate))
+            .then_some(index)
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -501,12 +535,16 @@ fn saved_source(
     }))
 }
 
-fn validate_rules(rules: &[Rule], sandbox: bool) -> Result<(), &'static str> {
+fn validate_rules(
+    rules: &[Rule],
+    sandbox: bool,
+    legacy_description: bool,
+) -> Result<(), &'static str> {
     if rules.is_empty() || rules.len() > MAX_RULES {
         return Err("task_rule_count");
     }
     for rule in rules {
-        if rule.condition.trim().is_empty() || rule.condition.len() > 256 {
+        if legacy_description && !admission::valid_legacy_description(rule) {
             return Err("task_condition_invalid");
         }
         match &rule.predicate {

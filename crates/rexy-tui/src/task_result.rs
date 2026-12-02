@@ -134,6 +134,16 @@ fn stop_reason(diagnostic: Option<&str>) -> &'static str {
         Some("task_rule_missing_stdout") => {
             "The proposed command check was missing its expected output."
         }
+        Some("task_condition_invalid") => "A task check description was blank or too long.",
+        Some("invalid_task_evaluation" | "task_review_invalid_rules") => {
+            "The task reviewer returned an invalid check plan."
+        }
+        Some("task_requirements_need_review") => {
+            "The task reviewer could not establish checks for the requested outcome."
+        }
+        Some("task_rule_controls_failed") => {
+            "The reviewed checks did not distinguish a passing result from a failing result."
+        }
         Some("task_sandbox_unavailable" | "task_probe_environment_unavailable") => {
             "The sandbox for the proposed command checks is unavailable."
         }

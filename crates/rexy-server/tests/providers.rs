@@ -2035,6 +2035,12 @@ fn malformed_task_rules_stop_after_one_retry_and_reopen_the_diagnostic() -> Resu
     autonomous_task(TaskCase::Rejected)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn invalid_task_review_stops_without_editing_and_reopens_the_diagnostic() -> Result<(), Failure> {
+    autonomous_task(TaskCase::InvalidReview)
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn default_bend_task_builds_a_rust_regression_in_the_private_guest() -> Result<(), Failure> {
@@ -2063,6 +2069,7 @@ enum TaskCase {
     CliRepair,
     BundledFile,
     Rejected,
+    InvalidReview,
     #[cfg(target_os = "macos")]
     BundledRust,
     Missing,
@@ -2073,7 +2080,7 @@ enum TaskCase {
 impl TaskCase {
     fn bundled(self) -> bool {
         match self {
-            Self::BundledFile | Self::Rejected => true,
+            Self::BundledFile | Self::Rejected | Self::InvalidReview => true,
             #[cfg(target_os = "macos")]
             Self::BundledRust => true,
             _ => false,
@@ -2100,6 +2107,9 @@ impl TaskCase {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+const TASK_NOTE_REQUEST: &str = "Write Approved and a trailing newline to note.txt.";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     let cli = case.cli();
     let root = tempfile::tempdir()?;
@@ -2124,12 +2134,7 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
             "printf '%s\n' \"$1\"\n",
         )
     } else {
-        (
-            "Write Approved and a trailing newline to note.txt.",
-            "note.txt",
-            "Pending\n",
-            "Approved\n",
-        )
+        (TASK_NOTE_REQUEST, "note.txt", "Pending\n", "Approved\n")
     };
     if case != TaskCase::Missing {
         fs::write(workspace.join(path), before)?;
@@ -2161,6 +2166,16 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
     let fixture = thread::spawn(move || task_provider(&listener, case, path, before, after));
+    let prompt = if case == TaskCase::BundledFile {
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"original","text":prompt}),
+        )?;
+        wait_for_reply(&mut call, "I can make that change.")?;
+        "Go ahead and make that change."
+    } else {
+        prompt
+    };
     call(
         "session.send",
         json!({"session":"shared","message_id":"task","text":prompt}),
@@ -2190,12 +2205,20 @@ fn assert_task_outcome(
     after: &str,
 ) -> Result<(), Failure> {
     match case {
-        TaskCase::Rejected => {
+        TaskCase::Rejected | TaskCase::InvalidReview => {
             assert_eq!(states.len(), 2);
             assert_eq!(states[0]["state"], "repairing");
+            assert_eq!(states[0]["diagnostic"], "task_rule_missing_stdout");
             assert_eq!(states[1]["state"], "failed");
+            assert_eq!(
+                states[1]["diagnostic"],
+                if case == TaskCase::InvalidReview {
+                    "task_rule_controls_failed"
+                } else {
+                    "task_rule_missing_stdout"
+                }
+            );
             for state in states {
-                assert_eq!(state["diagnostic"], "task_rule_missing_stdout");
                 assert_eq!(state["goal_id"], Value::Null);
                 assert_eq!(state["contract_digest"], Value::Null);
                 assert_eq!(state["observation_digest"], Value::Null);
@@ -2223,6 +2246,17 @@ fn assert_task_outcome(
         _ => {
             assert_task_repair(states, case.cli())?;
             assert_eq!(fs::read_to_string(path)?, after);
+            if case == TaskCase::BundledFile {
+                let passed = states.last().ok_or("Missing saved task")?;
+                assert_eq!(
+                    passed["conditions"][0]["condition"],
+                    "Check contents of note.txt"
+                );
+                assert_ne!(
+                    passed["conditions"][0]["source_sequence"],
+                    passed["source_sequence"]
+                );
+            }
         }
     }
     Ok(())
@@ -2257,6 +2291,11 @@ fn task_provider(
     after: &str,
 ) -> Result<(), Failure> {
     use sha2::{Digest, Sha256};
+    if case == TaskCase::BundledFile {
+        let (connection, _, body) = read_provider_request(listener)?;
+        let answer = json!({"finish":"reply","text":"I can make that change."});
+        write_fixture_reply(connection, &body, &answer)?;
+    }
     let after_probes = || {
         read_provider_request_within(
             listener,
@@ -2265,31 +2304,26 @@ fn task_provider(
     };
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?;
-    assert_eq!(work_state(&projection)?["task_rules_available"], true);
-    let source = projection["messages"]
-        .as_array()
-        .ok_or("Missing messages")?
-        .iter()
-        .find(|item| item["kind"] == "message")
-        .ok_or("Missing user request")?["sequence"]
-        .clone();
-    let predicate = if case.rust() {
-        task_rust_predicate("1200")
-    } else if case == TaskCase::CliRepair {
-        json!({"kind":"cli","argv":["/bin/sh","price.sh","1200"],"directory":".","exit_code":0,"stdout":"1200\n"})
-    } else {
-        json!({"kind":"file_text","path":path,"expected":after})
-    };
-    let proposal = json!({"finish":"task_request","source_sequence":source,"rules":[
-        {"condition":"Meet the requested result","source_sequence":source,"predicate":predicate}
-    ]});
+    let work = work_state(&projection)?;
+    assert_eq!(work["task_rules_available"], true);
+    let proposal = fixture_task_proposal(case, &projection, path, after)?;
     submit_task_proposal(listener, connection, case, &proposal)?;
     if case == TaskCase::Rejected {
         return Ok(());
     }
 
     if case.bundled() {
-        task_provider_review(listener, case, &source, &proposal, before, after)?;
+        task_provider_review(
+            listener,
+            case,
+            &proposal,
+            &work["task_rule_schema"],
+            before,
+            after,
+        )?;
+    }
+    if case == TaskCase::InvalidReview {
+        return Ok(());
     }
 
     let (connection, _, body) = read_provider_request(listener)?;
@@ -2347,6 +2381,44 @@ fn task_provider(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn fixture_task_proposal(
+    case: TaskCase,
+    projection: &Value,
+    path: &str,
+    after: &str,
+) -> Result<Value, Failure> {
+    let messages = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?;
+    let source = messages
+        .iter()
+        .rfind(|item| item["kind"] == "message")
+        .ok_or("Missing user request")?["sequence"]
+        .clone();
+    let rule_source = if case == TaskCase::BundledFile {
+        let original = messages
+            .iter()
+            .find(|item| item["text"] == TASK_NOTE_REQUEST)
+            .ok_or("The working model lost the original request")?;
+        &original["sequence"]
+    } else {
+        &source
+    };
+    let predicate = if case.rust() {
+        task_rust_predicate("1200")
+    } else if case == TaskCase::CliRepair {
+        json!({"kind":"cli","argv":["/bin/sh","price.sh","1200"],"directory":".","exit_code":0,"stdout":"1200\n"})
+    } else {
+        json!({"kind":"file_text","path":path,"expected":after})
+    };
+    let mut rule = json!({"source_sequence":rule_source,"predicate":predicate});
+    if !case.bundled() {
+        rule["condition"] = json!("Meet the requested result");
+    }
+    Ok(json!({"finish":"task_request","source_sequence":source,"rules":[rule]}))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn submit_task_proposal(
     listener: &TcpListener,
     mut connection: TcpStream,
@@ -2397,8 +2469,8 @@ fn submit_task_proposal(
 fn task_provider_review(
     listener: &TcpListener,
     case: TaskCase,
-    source: &Value,
     proposal: &Value,
+    schema: &Value,
     before: &str,
     after: &str,
 ) -> Result<(), Failure> {
@@ -2413,12 +2485,25 @@ fn task_provider_review(
             .as_str()
             .ok_or("Missing criteria")?,
     )?;
+    let source = &proposal["source_sequence"];
     assert_eq!(&request["source_sequence"], source);
+    assert_eq!(&request["task_rule_schema"], schema);
+    assert_eq!(schema["version"], 1);
+    assert_eq!(schema["examples"][1]["predicate"]["stdout"], "sample\n");
+    assert!(schema["examples"][0].get("condition").is_none());
     assert_eq!(
         request["proposed"][0]["predicate"],
         proposal["rules"][0]["predicate"]
     );
-    let review = if case.rust() {
+    if case == TaskCase::BundledFile {
+        let original = proposal["rules"][0]["source_sequence"].to_string();
+        assert_eq!(request["sources"][original], TASK_NOTE_REQUEST);
+        assert_eq!(
+            request["sources"][source.to_string()],
+            "Go ahead and make that change."
+        );
+    }
+    let mut review = if case.rust() {
         let observation =
             |value| json!({"kind":"process","exit_code":0,"stdout":format!("{value}\n")});
         json!({"accepted":true,"rules":[
@@ -2431,9 +2516,15 @@ fn task_provider_review(
             "passing":[{"kind":"file","text":after}],
             "counterexamples":[[{"kind":"file","text":before}]]})
     };
+    if case == TaskCase::BundledFile {
+        review["rules"][0]["condition"] = json!("é".repeat(129));
+    }
+    if case == TaskCase::InvalidReview {
+        review["rules"][0]["condition"] = json!(" ");
+        review["passing"][0]["text"] = json!(before);
+    }
     let answer = json!({"finish":"reply","text":review.to_string()});
-    write_fixture_reply(connection, &body, &answer)?;
-    Ok(())
+    write_fixture_reply(connection, &body, &answer)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2452,17 +2543,17 @@ fn task_updates(call: &mut Call, case: TaskCase) -> Result<Vec<Value>, Failure> 
             let finished = match case {
                 TaskCase::Missing => update["state"] == "needs_review",
                 TaskCase::Exhausted => update["state"] == "failed" && update["attempt"] == 3,
-                TaskCase::Rejected => update["state"] == "failed",
+                TaskCase::Rejected | TaskCase::InvalidReview => update["state"] == "failed",
                 _ => update["state"] == "verified",
             };
             if finished {
                 return Ok(states);
             }
         }
-        if states
-            .iter()
-            .any(|update| update["state"] == "needs_review")
-            || Instant::now() >= deadline
+        if states.iter().any(|update| {
+            update["state"] == "needs_review"
+                || update["state"] == "failed" && update["goal_id"].is_null()
+        }) || Instant::now() >= deadline
         {
             return Err(format!("Task did not verify: {states:?}").into());
         }

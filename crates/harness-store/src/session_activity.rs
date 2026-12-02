@@ -13,6 +13,10 @@ pub struct ActiveWork {
     pub tool_id: Option<String>,
     /// Whether a recorded model request still has no response.
     pub awaiting_model: bool,
+    /// Finish kind of a saved response that the host is still handling.
+    pub handling_response: Option<String>,
+    /// Contract of a goal currently awaiting evidence or its verifier.
+    pub verifying_contract: Option<String>,
 }
 
 impl Store {
@@ -27,7 +31,16 @@ impl Store {
                 "SELECT
                tool.tool, tool.id,
                EXISTS(SELECT 1 FROM model_turns WHERE session_id = r.session_id
-                      AND handled = 0 AND output_sequence IS NULL)
+                      AND handled = 0 AND output_sequence IS NULL),
+               (SELECT json_extract(CAST(p.bytes AS TEXT), '$.content.finish')
+                FROM model_turns t
+                JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
+                JOIN payloads p ON p.digest = e.payload_digest
+                WHERE t.session_id = r.session_id AND t.handled = 0 AND t.suppressed = 0
+                ORDER BY t.input_sequence DESC LIMIT 1),
+               (SELECT g.contract_id FROM goals g JOIN requests req ON req.id = g.request_id
+                WHERE req.session_id = r.session_id AND g.status = 'awaiting_evidence'
+                ORDER BY g.id DESC LIMIT 1)
              FROM runs r
              LEFT JOIN actions tool ON tool.id = (
                 SELECT a.id FROM actions a
@@ -42,6 +55,8 @@ impl Store {
                         tool: row.get(0)?,
                         tool_id: row.get(1)?,
                         awaiting_model: row.get(2)?,
+                        handling_response: row.get(3)?,
+                        verifying_contract: row.get(4)?,
                     })
                 },
             )

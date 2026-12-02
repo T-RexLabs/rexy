@@ -2312,6 +2312,7 @@ mod tests {
             app.activity.ingest(
                 ActivityPage {
                     work: Some(step),
+                    task_stage: None,
                     work_started_at_ms: Some(1000),
                     records: Vec::new(),
                     tool_calls: Vec::new(),
@@ -2916,6 +2917,7 @@ mod tests {
         app.activity.ingest(
             ActivityPage {
                 work: Some(WorkStep::WaitingForModel),
+                task_stage: None,
                 work_started_at_ms: None,
                 records,
                 tool_calls: Vec::new(),
