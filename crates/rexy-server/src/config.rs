@@ -64,6 +64,7 @@ pub(crate) struct Config {
     pub(crate) info: ServerInfo,
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) worker: WorkerSettings,
+    pub(crate) checks: crate::commands::ProjectChecks,
     pub(crate) provider: Box<dyn Provider + Send>,
     pub(crate) model_profile: Option<ModelProfile>,
     pub(crate) triage: Option<Classifier>,
@@ -103,6 +104,7 @@ impl Args {
             extension_settings.discover_workspace_skills();
         }
         let worker = settings.worker();
+        let checks = settings.checks();
         let (provider, triage, model_profile): (Box<dyn Provider + Send>, _, _) = if self.offline {
             (
                 Box::new(Offline(Duration::from_millis(
@@ -171,6 +173,7 @@ impl Args {
             info,
             run_budget_ms: self.offline_run_budget_ms,
             worker,
+            checks,
             provider,
             model_profile,
             triage,

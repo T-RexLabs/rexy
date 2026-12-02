@@ -133,6 +133,14 @@ fn serve_workspace(
     let workspace_files = workspace.clone();
     let goals = goals::open(&config.workspace_path, &config.database, &workspace_files);
     let enabled = config.info.commands_unavailable.is_none();
+    let command_status = serde_json::json!({
+        "command": {
+            "available": enabled,
+            "reason": config.info.commands_unavailable,
+            "sandbox": config.info.sandbox.backend,
+            "development_guest": enabled && sandbox::development_enabled()
+        }
+    });
     let commands = commands::Commands::open(&config.database, enabled)?;
     let edits = edits::Edits::open(&config.database, workspace.clone())?;
     let stop = Arc::new(AtomicBool::new(false));
@@ -163,8 +171,10 @@ fn serve_workspace(
                 &worker_extensions,
                 &worker_access,
                 worker_history.clone(),
+                config.checks,
             )
             .map_err(|error| error.to_string())?;
+            gateway.set_host_status(command_status);
             gateway
                 .register_turn_tool(workspace_history::ReadHistory(worker_history.clone()))
                 .map_err(|error| error.to_string())?;
@@ -357,6 +367,7 @@ fn worker_gateway(
     extensions: &extensions::Registry,
     access: &Arc<access::Access>,
     history: workspace_history::History,
+    checks: commands::ProjectChecks,
 ) -> Result<Gateway<'static>, Failure> {
     let mut gateway = Gateway::new();
     commands::register_worker(
@@ -366,6 +377,7 @@ fn worker_gateway(
         enabled,
         access,
         history,
+        checks,
     )?;
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
@@ -378,17 +390,15 @@ fn worker_gateway(
 
 fn stop_workers(
     stop: &AtomicBool,
-    commands: Option<thread::JoinHandle<()>>,
+    commands: thread::JoinHandle<()>,
     runs: thread::JoinHandle<Result<(), String>>,
 ) -> Result<(), Failure> {
     stop.store(true, Ordering::Relaxed);
     runs.thread().unpark();
-    if let Some(commands) = commands {
-        commands.thread().unpark();
-        commands
-            .join()
-            .map_err(|_| "command worker stopped unexpectedly")?;
-    }
+    commands.thread().unpark();
+    commands
+        .join()
+        .map_err(|_| "command worker stopped unexpectedly")?;
     runs.join()
         .map_err(|_| "worker thread stopped unexpectedly")??;
     Ok(())

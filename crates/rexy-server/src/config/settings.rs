@@ -20,6 +20,7 @@ pub(super) struct Settings {
     memory: Option<MemoryPolicy>,
     extensions: Option<crate::extensions::Settings>,
     worker: Option<WorkerSettings>,
+    checks: Option<crate::commands::ProjectChecks>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -126,6 +127,9 @@ impl Settings {
             if project.extensions.is_some() {
                 settings.extensions = project.extensions;
             }
+            if project.checks.is_some() {
+                settings.checks = project.checks;
+            }
         }
         settings.manual_conversation = settings.conversation.is_some();
         if user.is_none() && settings.conversation.is_none() {
@@ -147,11 +151,18 @@ impl Settings {
                 )?;
             }
         }
+        if let Some(checks) = &settings.checks {
+            crate::commands::validate_project_checks(checks)?;
+        }
         Ok(settings)
     }
 
     pub(super) fn worker(&self) -> WorkerSettings {
         self.worker.unwrap_or_default()
+    }
+
+    pub(super) fn checks(&mut self) -> crate::commands::ProjectChecks {
+        self.checks.take().unwrap_or_default()
     }
 
     pub(super) fn has_conversation(&self) -> bool {

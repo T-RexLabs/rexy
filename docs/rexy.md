@@ -277,7 +277,9 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 
 ## Workspace tools
 
-`workspace.search` accepts a file or directory, several literal patterns, a file suffix, and nearby lines. Use `workspace.read` with `first` and `count` for the passage you need. The default result uses numbered text. Set `format` to `items` for individual line objects. Continue a partial result with its cursor and file revision.
+`workspace.search` accepts a file or directory, several literal search strings, a file suffix, and nearby lines. Both `workspace.list` and `workspace.search` accept a path pattern relative to the selected directory. For example, `src/**/*.rs` matches Rust files under `src`. Use `*` and `?` within a name and a whole `**` component for zero or more directories. A pattern makes `workspace.list` recursive. The existing workspace visibility and scan limits still apply.
+
+Use `workspace.read` with `first` and `count` for the passage you need. The default result uses numbered text. Set `format` to `items` for individual line objects. Continue a partial result with its cursor and file revision.
 
 `workspace.apply_patch` groups related edits under one edit ID. Pass a Codex-style patch with `*** Begin Patch`, file sections, and `*** End Patch`. File sections can update files with context hunks, add files in existing directories, or delete files. Pass the current revision for each existing file. Set `preview: true` to review the combined diff in F3. Rexy checks every file before writing. If a separate process changes a target during application or an I/O failure interrupts the patch, Rexy reports the interruption and preserves completed writes. Inspect the reported files before retrying.
 
@@ -374,6 +376,24 @@ Long diffs show a partial preview. Click **Open full diff** in the transcript to
 Ask for a preview to stage a diff. Press F3 to review staged edits. An edit that was pending before an upgrade still needs approval.
 
 When Rexy requests access outside the workspace, press F7 to see the operation and exact target. Press A to allow it once or D to deny it. Supported commands can receive a read-only copy of an approved input at `/workspace/.rexy-input`. Commands start with network access off. On Linux, a qualified HTTPS relay can grant one command GET access to an approved host and port. The command uses `curl --unix-socket /tmp/rexy-https.sock http://localhost/PATH`. Linux commands can also declare text files to publish on success. Mac and Windows commands have a read-only project snapshot and private scratch.
+
+## Project checks
+
+Declare named validation commands in the trusted project's `.rexy/config.lua` and start Rexy with `--workspace-config`. Each check gives an exact argument list and an optional workspace-relative directory.
+
+```lua
+return {
+    checks = {
+        ["tui-tests"] = {
+            argv = {"mise", "exec", "--", "cargo", "test", "--locked", "-p", "rexy-tui"},
+        },
+    },
+}
+```
+
+Rexy can call `workspace.command` with `check = "tui-tests"` and `preview = false` when the configured sandbox has the required tools. On macOS this example requires the Rust development guest. The TUI shows when checks are unavailable. Press F1 for the sandbox reason.
+
+A reviewed command can set `preview = true` and `resume = true`. After the command settles, Rexy can continue from its saved outcome, including after a server restart. `workspace.command_result` returns the command state, snapshot, exit code, and saved output. For more output, pass `stream` and the returned byte `offset` for that stream. Cargo compiler diagnostics are included when the check emits Cargo JSON. A check applies to the recorded snapshot.
 
 ## Command approvals
 

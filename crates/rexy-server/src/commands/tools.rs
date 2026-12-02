@@ -1,7 +1,6 @@
-use super::{automatic, Arguments, Ledger, PINS};
+use super::{automatic, output, Arguments, Ledger, ProjectChecks, PINS};
 use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
@@ -15,6 +14,7 @@ pub(super) struct Propose {
     enabled: bool,
     edits: crate::edits::Edits,
     access: Arc<crate::access::Access>,
+    checks: ProjectChecks,
 }
 
 impl Propose {
@@ -24,6 +24,7 @@ impl Propose {
         enabled: bool,
         edits: crate::edits::Edits,
         access: Arc<crate::access::Access>,
+        checks: ProjectChecks,
     ) -> Self {
         Self {
             ledger,
@@ -31,7 +32,32 @@ impl Propose {
             enabled,
             edits,
             access,
+            checks,
         }
+    }
+
+    fn arguments(&self, arguments: &Value) -> Result<Arguments, &'static str> {
+        let Some(check) = arguments.get("check") else {
+            return Arguments::parse(arguments);
+        };
+        let check = check
+            .as_str()
+            .and_then(|name| self.checks.get(name))
+            .ok_or("project_check_unavailable")?;
+        let mut arguments = arguments
+            .as_object()
+            .cloned()
+            .ok_or("invalid_command_arguments")?;
+        if arguments
+            .keys()
+            .any(|key| !matches!(key.as_str(), "check" | "preview" | "edit_id" | "resume"))
+        {
+            return Err("invalid_command_arguments");
+        }
+        arguments.remove("check");
+        arguments.insert("argv".into(), json!(check.argv));
+        arguments.insert("directory".into(), json!(check.directory));
+        Arguments::parse(&Value::Object(arguments))
     }
 
     fn request(
@@ -49,7 +75,7 @@ impl Propose {
         {
             return Ok(self.outcome(context.session, id));
         }
-        let args = Arguments::parse(arguments)?;
+        let args = self.arguments(arguments)?;
         let work = crate::mode::writable(context.store(), context.session);
         if !work && (args.edit_id.is_some() || !args.outputs.is_empty()) {
             return Err("workspace_write_requires_work");
@@ -169,11 +195,20 @@ impl TurnTool for Propose {
                 "argv":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"}},
                 "directory":{"type":"string","description":"Workspace-relative directory, or . for the root."},
                 "preview":{"type":"boolean"},
+                "resume":{"type":"boolean","description":"When preview is true, resume this session with the saved outcome after review and execution."},
                 "outputs":{"type":"array","maxItems":8,"items":{"type":"string"}},
                 "external_input":{"type":"string"},
                 "edit_id":{"type":"integer","minimum":1,"description":"Edit to apply only to the staged copy before running."}
             }
         });
+        if !self.checks.is_empty() {
+            schema["required"] = json!(["preview"]);
+            schema["oneOf"] = json!([{"required":["argv"]},{"required":["check"]}]);
+            schema["properties"]["check"] = json!({
+                "enum":self.checks.keys().collect::<Vec<_>>(),
+                "description":"Trusted project check. Supply check in place of argv and directory. Use preview=false for a direct sandbox check, or preview=true with edit_id to check a reviewable patch."
+            });
+        }
         if self.access.https_grants {
             schema["properties"]["https_origin"] = json!({
                 "type":"string",
@@ -194,7 +229,7 @@ impl TurnTool for Propose {
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
-        Arguments::parse(arguments).map(|_| ())
+        self.arguments(arguments).map(|_| ())
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
@@ -229,7 +264,8 @@ impl ResultTool {
         Self { ledger }
     }
 
-    fn read(&self, session: &str, id: i64) -> Result<Value, &'static str> {
+    fn read(&self, session: &str, request: &output::Request) -> Result<Value, &'static str> {
+        let id = request.id;
         let command = self
             .ledger
             .get(session, id)
@@ -239,15 +275,13 @@ impl ResultTool {
             .ledger
             .output(session, id)
             .map_err(|_| "command_storage")?;
-        let output = output.map(|output| {
-            json!({
-                "exit_code":output.exit_code,"detail":output.detail,
-                "stdout":tail(&output.stdout), "stderr":tail(&output.stderr),
-                "truncated":output.stdout.len() > 240 || output.stderr.len() > 240,
-            })
-        });
+        let output = output
+            .as_ref()
+            .map(|output| request.render(output))
+            .transpose()?;
         Ok(json!({
-            "command_id":id, "state":command.state, "output":output,
+            "command_id":id, "state":command.state, "snapshot":command.snapshot,
+            "edit_id":command.edit_id, "output":output,
         }))
     }
 }
@@ -258,22 +292,28 @@ impl TurnTool for ResultTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read the recorded outcome of a command request in this session. Output is a bounded excerpt; use the recorded state and exit code to report the result."
+        "Read a command's saved state, snapshot, exit code, diagnostics, and output. To read more, pass stream=stdout or stderr and the next byte offset for that stream."
     }
 
     fn argument_schema(&self) -> Value {
         json!({
             "type":"object","additionalProperties":false,"required":["id"],
-            "properties":{"id":{"type":"integer","minimum":1}}
+            "properties":{
+                "id":{"type":"integer","minimum":1},
+                "stream":{"enum":["stdout","stderr"]},
+                "offset":{"type":"integer","minimum":0}
+            }
         })
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
-        result_id(arguments).map(|_| ())
+        output::Request::parse(arguments).map(|_| ())
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
-        match result_id(arguments).and_then(|id| self.read(context.session, id)) {
+        match output::Request::parse(arguments)
+            .and_then(|request| self.read(context.session, &request))
+        {
             Ok(output) => Outcome::Succeeded(output),
             Err(error) => Outcome::Failed(error),
         }
@@ -282,27 +322,4 @@ impl TurnTool for ResultTool {
     fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
         Some(Outcome::Failed("command_result_interrupted"))
     }
-}
-
-fn result_id(arguments: &Value) -> Result<i64, &'static str> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Input {
-        id: i64,
-    }
-    let input: Input =
-        serde_json::from_value(arguments.clone()).map_err(|_| "invalid_command_id")?;
-    if input.id > 0 {
-        Ok(input.id)
-    } else {
-        Err("invalid_command_id")
-    }
-}
-
-fn tail(text: &str) -> &str {
-    let mut start = text.len().saturating_sub(240);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    &text[start..]
 }

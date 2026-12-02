@@ -1,6 +1,7 @@
 //! Durable command approval and execution for the Rexy host.
 
 mod automatic;
+mod output;
 mod store;
 mod tools;
 
@@ -12,6 +13,7 @@ use rexy_protocol::{
 use serde::Deserialize;
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     fs::{OpenOptions, TryLockError},
     path::{Path, PathBuf},
     sync::{
@@ -36,6 +38,36 @@ pub(crate) const PINS: [Capability<'static>; 2] = [
         version: "1",
     },
 ];
+
+pub(crate) type ProjectChecks = BTreeMap<String, ProjectCheck>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectCheck {
+    argv: Vec<String>,
+    #[serde(default = "root")]
+    directory: String,
+}
+
+pub(crate) fn validate_project_checks(checks: &ProjectChecks) -> Result<(), crate::Failure> {
+    if checks.len() > 16 {
+        return Err("Configure at most 16 project checks".into());
+    }
+    for (name, check) in checks {
+        if name.is_empty()
+            || name.len() > 40
+            || !name
+                .bytes()
+                .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+        {
+            return Err(
+                "Use lowercase letters, digits, hyphens, or underscores in check names".into(),
+            );
+        }
+        Arguments::parse(&serde_json::json!({"argv":check.argv,"directory":check.directory}))?;
+    }
+    Ok(())
+}
 
 pub(crate) struct Commands {
     ledger: Ledger,
@@ -96,21 +128,17 @@ impl Commands {
         workspace: Arc<Workspace>,
         stop: Arc<AtomicBool>,
         history: crate::workspace_history::History,
-    ) -> Result<Option<JoinHandle<()>>, crate::Failure> {
-        if !self.enabled {
-            return Ok(None);
-        }
+    ) -> Result<JoinHandle<()>, crate::Failure> {
+        let enabled = self.enabled;
         let ledger = Ledger::open(&self.path)?.with_history(history);
         let lock_path = self.path.with_extension("sqlite3-command-lock");
-        Ok(Some(
-            thread::Builder::new()
-                .name("rexy-commands".into())
-                .spawn(move || {
-                    if let Err(error) = run(ledger, &lock_path, &workspace, &stop) {
-                        eprintln!("Rexy command runner: {error}");
-                    }
-                })?,
-        ))
+        Ok(thread::Builder::new()
+            .name("rexy-commands".into())
+            .spawn(move || {
+                if let Err(error) = run(ledger, &lock_path, &workspace, &stop, enabled) {
+                    eprintln!("Rexy command runner: {error}");
+                }
+            })?)
     }
 }
 
@@ -121,6 +149,7 @@ fn register(
     enabled: bool,
     access: &Arc<crate::access::Access>,
     history: crate::workspace_history::History,
+    checks: ProjectChecks,
 ) -> Result<(), crate::Failure> {
     let edits = crate::edits::Edits::open(path, workspace.clone())?;
     gateway.register_turn_tool(tools::Propose::new(
@@ -129,6 +158,7 @@ fn register(
         enabled,
         edits,
         access.clone(),
+        checks,
     ))?;
     gateway.register_turn_tool(tools::ResultTool::new(Ledger::open(path)?))?;
     Ok(())
@@ -141,6 +171,7 @@ pub(crate) fn register_worker(
     enabled: bool,
     access: &Arc<crate::access::Access>,
     history: crate::workspace_history::History,
+    checks: ProjectChecks,
 ) -> Result<(), crate::Failure> {
     register(
         gateway,
@@ -149,6 +180,7 @@ pub(crate) fn register_worker(
         enabled,
         access,
         history,
+        checks,
     )
 }
 
@@ -164,6 +196,8 @@ struct Arguments {
     outputs: Vec<String>,
     external_input: Option<String>,
     https_origin: Option<String>,
+    #[serde(default)]
+    resume: bool,
 }
 
 fn root() -> String {
@@ -187,6 +221,7 @@ impl Arguments {
                 .chars()
                 .any(crate::review_character_is_hidden)
             || args.edit_id.is_some_and(|id| id <= 0)
+            || (args.resume && args.preview == Some(false))
             || args.external_input.as_ref().is_some_and(|path| {
                 args.preview != Some(false)
                     || path.len() > 512
@@ -232,6 +267,7 @@ fn run(
     lock_path: &Path,
     workspace: &Workspace,
     stop: &AtomicBool,
+    enabled: bool,
 ) -> Result<(), crate::Failure> {
     let lock = OpenOptions::new()
         .create(true)
@@ -256,7 +292,11 @@ fn run(
         eprintln!("Could not recover related findings: {error}");
     }
     while !stop.load(Ordering::Relaxed) {
-        if let Some(command) = ledger.claim()? {
+        if let Err(error) = ledger.dispatch_resumptions() {
+            eprintln!("Could not resume a command session: {error}");
+            thread::park_timeout(Duration::from_secs(1));
+        }
+        if let Some(command) = if enabled { ledger.claim()? } else { None } {
             let (state, output) = execute(&ledger, &command, workspace, stop);
             ledger.finish(command.id, state, &output)?;
         } else {

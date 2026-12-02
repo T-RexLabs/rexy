@@ -265,6 +265,27 @@ impl Store {
         message: &crate::Message<'_>,
         now_ms: i64,
     ) -> Result<bool, Error> {
+        self.queue_finding(message, now_ms, false)
+    }
+
+    /// Delivers a trusted host finding that wakes its owned session once.
+    ///
+    /// # Errors
+    /// Returns an error for an unauthorized session or a failed write.
+    pub fn enqueue_waking_finding(
+        &mut self,
+        message: &crate::Message<'_>,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        self.queue_finding(message, now_ms, true)
+    }
+
+    fn queue_finding(
+        &mut self,
+        message: &crate::Message<'_>,
+        now_ms: i64,
+        wakes: bool,
+    ) -> Result<bool, Error> {
         crate::require_value(message.id, "finding ID")?;
         let transaction = self.write()?;
         let authorized: bool = transaction.query_row(
@@ -284,9 +305,17 @@ impl Store {
         )?;
         if inserted == 1 {
             transaction.execute(
-                "INSERT INTO related_findings VALUES (last_insert_rowid())",
-                [],
+                "INSERT INTO related_findings (inbox_ordinal, wakes) VALUES (last_insert_rowid(), ?1)",
+                [wakes],
             )?;
+            if wakes {
+                crate::activations::queue_activation(
+                    &transaction,
+                    message.session,
+                    now_ms,
+                    crate::ActivationReason::Inbox,
+                )?;
+            }
         }
         transaction.commit()?;
         Ok(inserted == 1)

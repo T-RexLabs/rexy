@@ -3,6 +3,43 @@
 use harness_store::{EventKind, Message, Store};
 
 #[test]
+fn host_completion_wakes_once_and_advances_the_model_source(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = tempfile::tempdir()?;
+    let database = path.path().join("session.sqlite3");
+    let mut store = Store::open(&database)?;
+    store.open_session("main", "owner")?;
+    let completion = Message {
+        session: "main",
+        id: "completion:1",
+        actor: "owner",
+        payload: b"Check settled",
+    };
+    assert!(store.enqueue_waking_finding(&completion, 1)?);
+    drop(store);
+
+    let mut store = Store::open(&database)?;
+    assert!(!store.enqueue_waking_finding(&completion, 2)?);
+    let lease = store
+        .claim_next(2, 10)?
+        .ok_or("Missing completion activation")?;
+    assert_eq!(store.import_inbox(&lease, 3)?, 1);
+    assert_eq!(store.import_inbox(&lease, 4)?, 0);
+    let context = store.project_model_context("main", 0, 10, 1_000)?;
+    let delivery = context
+        .records
+        .iter()
+        .find(|record| record.delivery)
+        .ok_or("Missing completion")?;
+    assert_eq!(delivery.kind, "related_finding");
+    assert_eq!(delivery.bytes, completion.payload);
+    assert!(store.has_undelivered_context("main", 0, delivery.sequence)?);
+    assert!(!store.enqueue_waking_finding(&completion, 5)?);
+    assert_eq!(store.activations("main")?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn findings_wait_without_a_wake_and_import_once_after_restart(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;

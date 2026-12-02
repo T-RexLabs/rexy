@@ -1778,9 +1778,16 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
     } else {
         None
     };
+    let checks_unavailable = !app.show_workspace
+        && matches!(app.phase, Phase::Ready)
+        && app
+            .info
+            .as_ref()
+            .is_some_and(|info| info.commands_unavailable.is_some());
     app.status
         .as_deref()
         .or(edit_notice)
+        .or(checks_unavailable.then_some("Checks unavailable · F1 Workspace"))
         .map(|status| (status, muted()))
 }
 
@@ -3657,7 +3664,7 @@ mod tests {
     fn workspace_view_wraps_sandbox_reason_on_a_narrow_terminal() -> io::Result<()> {
         let reason = "Bubblewrap cannot create an isolated user namespace.".to_owned();
         let mut app = App::new(None, crate::ui::Ui::default());
-        app.show_workspace = true;
+        app.phase = Phase::Ready;
         app.info = Some(rexy_protocol::ServerInfo {
             version: rexy_protocol::VERSION,
             workspace: "/local/project".into(),
@@ -3673,6 +3680,8 @@ mod tests {
                 unavailable: Some(reason),
             },
         });
+        assert!(screen(&app, 44, 13)?.contains("Checks unavailable · F1 Workspace"));
+        app.show_workspace = true;
         let display = screen(&app, 44, 13)?;
         assert!(
             display.contains("Sandbox  Bubblewrap unavailable"),

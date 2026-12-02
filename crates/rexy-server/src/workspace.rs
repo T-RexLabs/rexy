@@ -14,11 +14,13 @@ use std::{
 };
 
 mod edit;
+mod pattern;
 mod stage;
 
 pub(crate) use edit::{
     valid_text, Apply, Image, Patch, MAX_EDIT_BYTES, MAX_REPLACEMENT_FILE_BYTES,
 };
+pub(crate) use pattern::PathPattern;
 pub(crate) use stage::Snapshot;
 
 const MAX_DEPTH: usize = 24;
@@ -87,7 +89,7 @@ pub(crate) struct ReadPage {
     pub(crate) revision: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Entry {
     pub(crate) path: String,
     pub(crate) directory: bool,
@@ -104,6 +106,7 @@ pub(crate) struct SearchOptions {
     pub(crate) queries: Vec<String>,
     pub(crate) suffix: Option<String>,
     pub(crate) context: usize,
+    pub(crate) pattern: Option<PathPattern>,
 }
 
 #[derive(Serialize)]
@@ -189,6 +192,38 @@ impl Workspace {
 
     pub(crate) fn list(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Page<Entry>, Error> {
         self.matching_entries(path, "", stop)
+    }
+
+    pub(crate) fn list_matching(
+        &self,
+        path: &str,
+        pattern: &PathPattern,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Page<Entry>, Error> {
+        let directory = self.directory(path, stop)?;
+        let mut items = Vec::new();
+        let mut remaining = MAX_SCAN_ENTRIES;
+        let completed = walk_entries(
+            &directory,
+            path,
+            &mut remaining,
+            stop,
+            &|directory| pattern.may_descend(path, directory),
+            &mut |_, _, entry| {
+                if pattern.matches(path, &entry.path) {
+                    if items.len() == MAX_LIST_ITEMS {
+                        return Ok(false);
+                    }
+                    items.push(entry.clone());
+                }
+                Ok(true)
+            },
+        )?;
+        items.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        Ok(Page {
+            items,
+            truncated: !completed,
+        })
     }
 
     pub(crate) fn references(&self, prefix: &str) -> Result<Vec<Entry>, Error> {
@@ -306,20 +341,55 @@ impl Workspace {
         let mut search = Search {
             options,
             items: Vec::new(),
-            entries: 0,
             bytes: 0,
             truncated: false,
             stop,
         };
         match self.directory(path, stop) {
-            Ok(directory) => search.walk(&directory, path)?,
+            Ok(directory) => {
+                let mut remaining = MAX_SCAN_ENTRIES;
+                let complete = walk_entries(
+                    &directory,
+                    path,
+                    &mut remaining,
+                    stop,
+                    &|directory| {
+                        options
+                            .pattern
+                            .as_ref()
+                            .is_none_or(|pattern| pattern.may_descend(path, directory))
+                    },
+                    &mut |directory, name, entry| {
+                        if search.bytes >= MAX_SEARCH_BYTES || search.items.len() == MAX_SEARCH_HITS
+                        {
+                            return Ok(false);
+                        }
+                        if !entry.directory
+                            && options
+                                .pattern
+                                .as_ref()
+                                .is_none_or(|pattern| pattern.matches(path, &entry.path))
+                        {
+                            search.file(directory, name, &entry.path)?;
+                        }
+                        Ok(true)
+                    },
+                )?;
+                search.truncated |= !complete;
+            }
             Err(error) if path == "." || error == Error::Interrupted => return Err(error),
             Err(_) => {
                 let (parent, name) = split_file(path)?;
                 let directory = self.directory(parent, stop)?;
                 require_visible_name(&directory, name, stop)?;
                 open_regular(&directory, name)?;
-                search.file(&directory, name, path)?;
+                if options
+                    .pattern
+                    .as_ref()
+                    .is_none_or(|pattern| pattern.matches(parent, path))
+                {
+                    search.file(&directory, name, path)?;
+                }
             }
         }
         Ok(Page {
@@ -347,43 +417,48 @@ impl Workspace {
 struct Search<'a, F> {
     options: &'a SearchOptions,
     items: Vec<SearchMatch>,
-    entries: usize,
     bytes: usize,
     truncated: bool,
     stop: &'a F,
 }
 
-impl<F: Fn() -> bool> Search<'_, F> {
-    fn walk(&mut self, directory: &Dir, path: &str) -> Result<(), Error> {
-        for entry in directory.entries().map_err(|_| Error::Unavailable)? {
-            if (self.stop)() {
-                return Err(Error::Interrupted);
-            }
-            if self.entries == MAX_SCAN_ENTRIES
-                || self.bytes >= MAX_SEARCH_BYTES
-                || self.items.len() == MAX_SEARCH_HITS
-            {
-                self.truncated = true;
-                break;
-            }
-            self.entries += 1;
-            let Ok(entry) = entry else { continue };
-            let Some(visible) = visible_entry(directory, path, &entry) else {
-                continue;
-            };
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if visible.directory {
-                if let Ok(child) = open_directory(directory, name) {
-                    self.walk(&child, &visible.path)?;
+fn walk_entries(
+    directory: &Dir,
+    path: &str,
+    remaining: &mut usize,
+    stop: &impl Fn() -> bool,
+    descend: &impl Fn(&str) -> bool,
+    visit: &mut impl FnMut(&Dir, &str, &Entry) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    for entry in directory.entries().map_err(|_| Error::Unavailable)? {
+        if stop() {
+            return Err(Error::Interrupted);
+        }
+        if *remaining == 0 {
+            return Ok(false);
+        }
+        *remaining -= 1;
+        let Ok(entry) = entry else { continue };
+        let Some(visible) = visible_entry(directory, path, &entry) else {
+            continue;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !visit(directory, name, &visible)? {
+            return Ok(false);
+        }
+        if visible.directory && descend(&visible.path) {
+            if let Ok(child) = open_directory(directory, name) {
+                if !walk_entries(&child, &visible.path, remaining, stop, descend, visit)? {
+                    return Ok(false);
                 }
-            } else {
-                self.file(directory, name, &visible.path)?;
             }
         }
-        Ok(())
     }
+    Ok(true)
+}
 
+impl<F: Fn() -> bool> Search<'_, F> {
     fn file(&mut self, directory: &Dir, name: &str, path: &str) -> Result<(), Error> {
         if self
             .options
@@ -753,12 +828,22 @@ mod tests {
             .items
             .is_empty());
         assert!(workspace
+            .list_matching(
+                ".",
+                &PathPattern::parse("**/*.txt").map_err(io::Error::other)?,
+                &|| false
+            )
+            .map_err(to_io)?
+            .items
+            .is_empty());
+        assert!(workspace
             .search(
                 ".",
                 &SearchOptions {
                     queries: vec!["contents".into()],
                     suffix: None,
-                    context: 0
+                    context: 0,
+                    pattern: Some(PathPattern::parse("**/*").map_err(io::Error::other)?),
                 },
                 &|| false
             )

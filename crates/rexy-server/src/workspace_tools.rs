@@ -1,4 +1,6 @@
-use crate::workspace::{self, Page, ReadPage, ReadPosition, ReadRange, SearchOptions, Workspace};
+use crate::workspace::{
+    self, Page, PathPattern, ReadPage, ReadPosition, ReadRange, SearchOptions, Workspace,
+};
 use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -62,21 +64,22 @@ impl TurnTool for Adapter {
 
     fn description(&self) -> &'static str {
         match self.kind {
-            Kind::List => "List files and subdirectories in one workspace directory.",
+            Kind::List => "List files and subdirectories. Set pattern to find paths recursively, for example **/*.rs.",
             Kind::Read => {
                 "Read compact numbered lines from a UTF-8 workspace file. Use first and count to target the relevant code or documentation. Continue with next.first, next.offset, and revision. Offset is a UTF-8 byte position within the first line. Request format=items for individual line objects."
             }
             Kind::Search => {
-                "Find exact strings in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives. Narrow results with suffix, e.g. .rs, and request up to five lines of context on each side."
+                "Find exact strings in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives. Narrow results with pattern, e.g. **/*.rs, or suffix, e.g. .rs. Request up to five lines of context on each side."
             }
         }
     }
 
     fn argument_schema(&self) -> Value {
         let directory = json!({"type":"string","description":"Workspace-relative directory. Use . for the workspace root."});
+        let pattern = json!({"type":"string","maxLength":512,"description":"Relative to path (the parent for a single file). * and ? match within a name. ** as a whole segment matches zero or more directories."});
         match self.kind {
             Kind::List => json!({
-                "type":"object","properties":{"path":directory},"required":["path"],"additionalProperties":false,
+                "type":"object","properties":{"path":directory,"pattern":pattern},"required":["path"],"additionalProperties":false,
             }),
             Kind::Read => json!({
                 "type":"object",
@@ -97,6 +100,7 @@ impl TurnTool for Adapter {
                     "query":{"type":"string","minLength":1,"maxLength":256},
                     "queries":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":256}},
                     "suffix":{"type":"string","minLength":1,"maxLength":128},
+                    "pattern":pattern,
                     "context":{"type":"integer","minimum":0,"maximum":5}
                 },
                 "required":["path"],"additionalProperties":false,
@@ -125,7 +129,11 @@ impl TurnTool for Adapter {
             Err(code) => return Outcome::Failed(code),
         };
         let result = match arguments {
-            Arguments::List { path } => self.workspace.list(&path, &stop).and_then(fit),
+            Arguments::List { path, pattern } => match pattern {
+                Some(pattern) => self.workspace.list_matching(&path, &pattern, &stop),
+                None => self.workspace.list(&path, &stop),
+            }
+            .and_then(fit),
             Arguments::Read {
                 path,
                 range,
@@ -157,7 +165,14 @@ impl Kind {
             Self::List => {
                 let input: List = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
                 directory(&input.path)?;
-                Ok(Arguments::List { path: input.path })
+                Ok(Arguments::List {
+                    path: input.path,
+                    pattern: input
+                        .pattern
+                        .as_deref()
+                        .map(PathPattern::parse)
+                        .transpose()?,
+                })
             }
             Self::Read => {
                 let input: Read = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
@@ -210,6 +225,11 @@ impl Kind {
                         queries,
                         suffix: input.suffix,
                         context: input.context,
+                        pattern: input
+                            .pattern
+                            .as_deref()
+                            .map(PathPattern::parse)
+                            .transpose()?,
                     },
                 })
             }
@@ -228,6 +248,7 @@ fn directory(path: &str) -> Result<(), &'static str> {
 #[serde(deny_unknown_fields)]
 struct List {
     path: String,
+    pattern: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -260,6 +281,7 @@ struct Search {
     query: Option<String>,
     queries: Option<Vec<String>>,
     suffix: Option<String>,
+    pattern: Option<String>,
     #[serde(default)]
     context: usize,
 }
@@ -274,6 +296,7 @@ fn read_count() -> usize {
 enum Arguments {
     List {
         path: String,
+        pattern: Option<PathPattern>,
     },
     Read {
         path: String,

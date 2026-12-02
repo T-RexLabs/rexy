@@ -127,6 +127,9 @@ impl Ledger {
                     params![id, git.to_string()],
                 )?;
             }
+            if command.resume {
+                transaction.execute("INSERT INTO command_resumptions VALUES (?1)", [id])?;
+            }
             Some(id)
         } else {
             transaction.query_row(
@@ -136,6 +139,46 @@ impl Ledger {
         };
         transaction.commit()?;
         Ok(id)
+    }
+
+    pub(super) fn dispatch_resumptions(&self) -> Result<(), crate::Failure> {
+        let mut query = self.connection.prepare(
+            "SELECT c.id, c.session, c.state, c.snapshot FROM command_resumptions r
+             JOIN commands c ON c.id = r.command
+             WHERE c.state NOT IN ('pending', 'approved', 'running') ORDER BY c.id LIMIT 16",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut store = harness_store::Store::open(self.database.with_extension("sqlite3"))?;
+        for (id, session, state, snapshot) in rows {
+            let payload = serde_json::to_vec(&serde_json::json!({"command_completion":{
+                "id":id, "state":state, "snapshot":snapshot
+            }}))?;
+            store.enqueue_waking_finding(
+                &harness_store::Message {
+                    session: &session,
+                    id: &format!("rexy-command-result:{id}"),
+                    actor: crate::app::ACTOR,
+                    payload: &payload,
+                },
+                crate::now_ms(),
+            )?;
+            // The session inbox deduplicates replay if interrupted before this delete.
+            self.connection
+                .execute("DELETE FROM command_resumptions WHERE command = ?1", [id])?;
+        }
+        Ok(())
     }
 
     fn guidance(&self, session: &str) -> String {
@@ -504,6 +547,7 @@ mod tests {
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,
+            resume: false,
         };
         let snap = "a".repeat(64);
         let id = ledger
@@ -609,6 +653,7 @@ mod tests {
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,
+            resume: false,
         };
         let snapshot = "a".repeat(64);
         let mut ids = Vec::new();
@@ -731,6 +776,7 @@ mod tests {
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,
+            resume: false,
         };
         let snap = "a".repeat(64);
         let id = ledger

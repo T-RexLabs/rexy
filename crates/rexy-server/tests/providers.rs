@@ -15,6 +15,9 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "providers/coding_checks.rs"]
+mod coding_checks;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod support;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;

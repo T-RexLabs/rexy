@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS command_git (
 
 CREATE INDEX IF NOT EXISTS commands_by_session ON commands(session, id);
 CREATE INDEX IF NOT EXISTS due_commands ON commands(id) WHERE state = 'approved';
+
+CREATE TABLE IF NOT EXISTS command_resumptions (
+    command INTEGER PRIMARY KEY REFERENCES commands(id)
+) STRICT;
+
 CREATE INDEX IF NOT EXISTS completed_commands ON commands(argv, directory, policy, resolved_at DESC, id DESC)
     WHERE state IN ('succeeded', 'failed');
 

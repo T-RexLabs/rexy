@@ -56,8 +56,9 @@ const CONTEXT_SELECT: &str = "SELECT e.sequence, e.kind,
           SELECT g.id FROM goals g WHERE g.request_id = CAST(e.message_id AS INTEGER)
       ) END),
       substr(p.bytes, 1, ?3), length(p.bytes) > ?3,
-      e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result'), e.action_id, a.state
+      delivery.sequence IS NOT NULL, e.action_id, a.state
       FROM events e JOIN payloads p ON p.digest = e.payload_digest
+      LEFT JOIN context_deliveries delivery ON delivery.session_id = e.session_id AND delivery.sequence = e.sequence
       LEFT JOIN actions a ON a.id = e.action_id
       LEFT JOIN goals action_goal ON action_goal.id = a.goal_id
       WHERE e.session_id = ?1 AND e.kind IN (
@@ -144,7 +145,7 @@ impl Store {
         };
         let new_limit = limit - u32::from(through > settled && limit > 1);
         let mut next_query = self.connection.prepare(&format!(
-            "{CONTEXT_SELECT} AND e.sequence > ?2 AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
+            "{CONTEXT_SELECT} AND e.sequence > ?2 AND delivery.sequence IS NOT NULL
              ORDER BY e.sequence LIMIT ?4"
         ))?;
         let next_rows = next_query.query_map(
@@ -185,7 +186,7 @@ impl Store {
         )?;
         let conversation: Vec<_> = dialogue.iter().map(|record| record.sequence).collect();
         let mut prior_query = self.connection.prepare(&format!(
-            "{CONTEXT_SELECT} AND (e.sequence <= ?2 OR e.kind NOT IN ('request', 'message', 'timer', 'goal_retry', 'child_result'))
+            "{CONTEXT_SELECT} AND (e.sequence <= ?2 OR delivery.sequence IS NULL)
              ORDER BY e.sequence DESC LIMIT ?4"
         ))?;
         let prior_rows = prior_query.query_map(
@@ -259,10 +260,9 @@ impl Store {
         // instruction and the most recent steering messages.
         let mut statement = self.connection.prepare(&format!(
             "{CONTEXT_SELECT} AND e.sequence > ?5 AND e.sequence <= ?2
-             AND e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')
-             ORDER BY e.sequence = (SELECT MIN(sequence) FROM events
-                 WHERE session_id = ?1 AND sequence > ?5 AND sequence <= ?2
-                  AND kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result')) DESC,
+             AND delivery.sequence IS NOT NULL
+             ORDER BY e.sequence = (SELECT MIN(sequence) FROM context_deliveries
+                 WHERE session_id = ?1 AND sequence > ?5 AND sequence <= ?2) DESC,
                  e.sequence DESC LIMIT ?4"
         ))?;
         let rows = statement.query_map(
@@ -323,14 +323,15 @@ impl Store {
                         'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT)
                     ) AS BLOB) ELSE substr(p.bytes, 1, ?3) END,
                     length(p.bytes) > ?3,
-                    e.kind IN ('request', 'message', 'timer', 'goal_retry', 'child_result'),
+                    delivery.sequence IS NOT NULL,
                     e.action_id, CASE WHEN e.kind = 'tool_result' THEN a.state END
              FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             LEFT JOIN context_deliveries delivery ON delivery.session_id = e.session_id AND delivery.sequence = e.sequence
              LEFT JOIN actions a ON a.id = e.action_id
              LEFT JOIN goals g ON g.id = a.goal_id
              WHERE e.session_id = ?1 AND e.sequence > ?2 AND (
-                 (e.kind IN ('request','message','timer','goal_retry','child_result') AND e.sequence <= ?5)
-                 OR e.kind IN ('tool_rejected','goal_proposal_rejected','related_finding')
+                 (delivery.sequence IS NOT NULL AND e.sequence <= ?5)
+                 OR (delivery.sequence IS NULL AND e.kind IN ('tool_rejected','goal_proposal_rejected','related_finding'))
                  OR (e.kind IN ('tool_intent','tool_result') AND
                      (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt))
                  OR (e.kind = 'model_output' AND EXISTS (
@@ -386,9 +387,8 @@ impl Store {
         checkpoint: i64,
     ) -> Result<bool, Error> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1
-             AND sequence > ?2 AND sequence <= ?3
-             AND kind IN ('request','message','timer','goal_retry','child_result'))",
+            "SELECT EXISTS(SELECT 1 FROM context_deliveries WHERE session_id = ?1
+             AND sequence > ?2 AND sequence <= ?3)",
             params![session, delivered, checkpoint],
             |row| row.get(0),
         )?)

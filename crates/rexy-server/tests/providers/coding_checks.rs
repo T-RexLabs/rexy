@@ -1,0 +1,305 @@
+use super::*;
+
+const WAITING: &str = "Approve the saved check to continue.";
+const DONE: &str = "The corrected range check passed.";
+const HEADER: &str = "int limit(int value);\n";
+const ORIGINAL: &str = "int limit(int value) { return value; }";
+const INCOMPLETE: &str = "int limit(int value) { return value > LIMIT_MAX ? LIMIT_MAX : value; }";
+const FIXED: &str =
+    "int limit(int value) { return value < 0 ? 0 : (value > LIMIT_MAX ? LIMIT_MAX : value); }";
+
+#[test]
+fn named_check_resumes_after_restart_and_repairs_a_grouped_patch() -> Result<(), Failure> {
+    let Some(sandbox) = std::env::var_os("REXY_TEST_TASK_SANDBOX") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    setup_project(&project)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || drive_provider(&listener));
+    let start = || {
+        connect_configured(root.path(), &project, &config, true, |command| {
+            command
+                .env("REXY_MACOS_SANDBOX_DIR", &sandbox)
+                .env_remove("REXY_MACOS_DEV_SANDBOX_DIR");
+        })
+    };
+    let (server, mut call) = start()?;
+    let info = call("initialize", json!({"version":VERSION}))?;
+    assert!(info["commands_unavailable"].is_null(), "{info}");
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"fix",
+        "text":"Clamp the C function to the inclusive range 0–10 and run the project's check."}),
+    )?;
+    let waiting = wait_for_reply(&mut call, WAITING)?;
+    let pending = &waiting["commands"][0];
+    assert_eq!(pending["state"], "pending");
+    let first_snapshot = pending["snapshot"].clone();
+    drop(call);
+    drop(server);
+
+    let (_server, mut call) = start()?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "command.decide",
+        json!({"session":"shared","id":pending["id"],
+        "snapshot":first_snapshot,"decision":"approve"}),
+    )?;
+    wait_for_command(&mut call, "shared", "succeeded")?;
+    let final_page = wait_for_reply(&mut call, DONE)?;
+    let records = final_page["commands"]
+        .as_array()
+        .ok_or("Missing check records")?;
+    assert_eq!(records.len(), 2);
+    let failure = records
+        .iter()
+        .find(|row| row["state"] == "failed")
+        .ok_or("Missing counterexample")?;
+    let success = records
+        .iter()
+        .find(|row| row["state"] == "succeeded")
+        .ok_or("Missing successful check")?;
+    assert_eq!(failure["snapshot"], first_snapshot);
+    assert_ne!(failure["snapshot"], success["snapshot"]);
+    assert_eq!(
+        fs::read_to_string(project.join("src/limit.c"))?,
+        format!("#include \"limit.h\"\n{FIXED}\n")
+    );
+    let db = fs::read_dir(root.path().join("state"))?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("workspace-")
+                    .and_then(|name| name.strip_suffix(".sqlite3"))
+                    .is_some_and(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+            })
+        })
+        .ok_or("Missing session database")?;
+    let db = rusqlite::Connection::open_with_flags(
+        db.path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let wake_count: i64 = db.query_row(
+        "SELECT count(*) FROM events WHERE session_id='shared' AND kind='related_finding'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(wake_count, 1);
+    fixture
+        .join()
+        .map_err(|_| "Coding check fixture panicked")??;
+    Ok(())
+}
+
+fn setup_project(project: &Path) -> Result<(), Failure> {
+    fs::create_dir_all(project.join("src"))?;
+    fs::create_dir_all(project.join(".rexy"))?;
+    fs::write(
+        project.join(".rexy/config.lua"),
+        r#"return {checks = { range = {
+        argv = {"/bin/sh", "-c", "cc -std=c99 -I src src/limit.c tests.c -o /tmp/rexy-check && /tmp/rexy-check"}
+    }}}"#,
+    )?;
+    fs::write(
+        project.join("src/limit.c"),
+        format!("#include \"limit.h\"\n{ORIGINAL}\n"),
+    )?;
+    fs::write(project.join("src/limit.h"), HEADER)?;
+    fs::write(
+        project.join("src/design.md"),
+        "int limit(int value) is the function.\n",
+    )?;
+    fs::write(
+        project.join("tests.c"),
+        r#"#include "limit.h"
+#include <stdio.h>
+int main(void) {
+    if (limit(11) != 10 || limit(2) != 2 || limit(-1) != 0) {
+        fputs("Expected -1 to clamp to 0\n", stderr);
+        for (int i = 0; i < 1700; ++i) fputc('x', stderr);
+        fputs("\nEnd of counterexample output\n", stderr);
+        return 1;
+    }
+    puts("Range check passed");
+    return 0;
+}
+"#,
+    )?;
+    Ok(())
+}
+
+fn drive_provider(listener: &TcpListener) -> Result<(), Failure> {
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let command = projection["turn_tools"]
+        .as_array()
+        .ok_or("Missing tools")?
+        .iter()
+        .find(|tool| tool["name"] == "workspace.command")
+        .ok_or("Missing command adapter")?;
+    assert_eq!(
+        command["arguments"]["properties"]["check"]["enum"],
+        json!(["range"])
+    );
+    assert_eq!(
+        work_state(&projection)?["host"]["command"]["available"],
+        true
+    );
+    send_tools(
+        connection,
+        &json!([
+            {"name":"workspace.list","arguments":{"path":".","pattern":"src/**/*.?"}},
+            {"name":"workspace.search","arguments":{"path":".","pattern":"src/**/*.?","query":"int limit","context":1}}
+        ]),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let listing = result(&body, "workspace.list")?;
+    let matches = result(&body, "workspace.search")?;
+    assert_eq!(listing["items"].as_array().map(Vec::len), Some(2));
+    let files = matches["items"].as_array().ok_or("Missing code matches")?;
+    assert_eq!(files.len(), 2);
+    let revision = |path| {
+        files
+            .iter()
+            .find(|hit| hit["path"] == path)
+            .map(|hit| hit["revision"].clone())
+            .ok_or("Missing file revision")
+    };
+    patch(connection,
+        &format!("*** Update File: src/limit.c\n@@\n-{ORIGINAL}\n+{INCOMPLETE}\n*** Update File: src/limit.h\n@@\n+#define LIMIT_MAX 10\n {HEADER}"),
+        &json!({"src/limit.c":revision("src/limit.c")?,"src/limit.h":revision("src/limit.h")?}))?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    assert_eq!(result(&body, "workspace.apply_patch")?["state"], "applied");
+    send_tools(
+        connection,
+        &json!([{"name":"workspace.command","arguments":{"check":"range","preview":true,"resume":true}}]),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let pending = result(&body, "workspace.command")?;
+    assert_eq!(pending["approval_required"], true);
+    send_reply(connection, WAITING)?;
+    repair_after_check(listener, &pending["command_id"])
+}
+
+fn repair_after_check(listener: &TcpListener, id: &Value) -> Result<(), Failure> {
+    let (connection, _, body) = read_provider_request(listener)?;
+    assert!(model_projection(&body)?
+        .to_string()
+        .contains("command_completion"));
+    send_tools(
+        connection,
+        &json!([{"name":"workspace.command_result","arguments":{"id":id}}]),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let failure = result(&body, "workspace.command_result")?;
+    assert_eq!(failure["state"], "failed");
+    assert_eq!(failure["output"]["exit_code"], 1);
+    assert!(failure["output"]["stderr"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("Expected -1 to clamp to 0")));
+    let next = failure["output"]["next"]["stderr"]
+        .as_u64()
+        .ok_or("Missing output cursor")?;
+    send_tools(
+        connection,
+        &json!([
+            {"name":"workspace.command_result","arguments":{"id":id,"stream":"stderr","offset":next}},
+            {"name":"workspace.read","arguments":{"path":"src/limit.c","first":2,"count":1}}
+        ]),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let page = result(&body, "workspace.command_result")?;
+    assert_eq!(page["snapshot"], failure["snapshot"]);
+    assert!(page["output"]["text"]
+        .as_str()
+        .is_some_and(|text| text.ends_with("End of counterexample output\n")));
+    let read = result(&body, "workspace.read")?;
+    patch(
+        connection,
+        &format!("*** Update File: src/limit.c\n@@\n-{INCOMPLETE}\n+{FIXED}\n"),
+        &json!({"src/limit.c":read["revision"]}),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    assert_eq!(result(&body, "workspace.apply_patch")?["state"], "applied");
+    send_tools(
+        connection,
+        &json!([{"name":"workspace.command","arguments":{"check":"range","preview":false}}]),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let passed = result(&body, "workspace.command")?;
+    assert_eq!(passed["state"], "succeeded");
+    assert_eq!(passed["output"]["stdout"], "Range check passed\n");
+    assert_ne!(passed["snapshot"], failure["snapshot"]);
+    send_reply(connection, DONE)
+}
+
+fn patch(connection: TcpStream, body: &str, revisions: &Value) -> Result<(), Failure> {
+    send_tools(
+        connection,
+        &json!([{"name":"workspace.apply_patch","arguments":{
+            "patch":format!("*** Begin Patch\n{}*** End Patch", body), "revisions":revisions,"preview":false
+        }}]),
+    )
+}
+
+fn send_tools(connection: TcpStream, calls: &Value) -> Result<(), Failure> {
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"turn_tools","calls":calls}).to_string(),
+    )
+}
+
+fn send_reply(connection: TcpStream, text: &str) -> Result<(), Failure> {
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":text}).to_string(),
+    )
+}
+
+fn result(body: &Value, tool: &str) -> Result<Value, Failure> {
+    let projection = model_projection(body)?;
+    let messages = projection["messages"]
+        .as_array()
+        .ok_or("Missing tool history")?;
+    let value = messages
+        .iter()
+        .rev()
+        .filter(|item| item["kind"] == "tool_result")
+        .filter_map(|item| item["text"].as_str())
+        .filter_map(|text| serde_json::from_str::<Value>(text).ok());
+    let field = match tool {
+        "workspace.list" | "workspace.search" => "items",
+        "workspace.read" => "revision",
+        "workspace.apply_patch" => "edit_id",
+        _ => "command_id",
+    };
+    let mut values = value.filter(|value| value.get(field).is_some());
+    if tool == "workspace.list" {
+        return values
+            .find(|value| {
+                value["items"].as_array().is_some_and(|items| {
+                    items
+                        .first()
+                        .is_some_and(|item| item.get("directory").is_some())
+                })
+            })
+            .ok_or_else(|| format!("Missing {tool} result in {projection}").into());
+    }
+    values
+        .next()
+        .ok_or_else(|| format!("Missing {tool} result in {projection}").into())
+}

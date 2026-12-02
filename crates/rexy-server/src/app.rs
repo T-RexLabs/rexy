@@ -1214,16 +1214,20 @@ impl Server {
         }
     }
 
-    fn project_finding(&self, digest: &str) -> Result<EventItem, RemoteError> {
+    fn project_finding(&self, digest: &str) -> Result<Option<EventItem>, RemoteError> {
         let bytes = self
             .store
             .payload(digest)
             .map_err(|error| store_error(&error))?;
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|_| rpc_error(-32002, "Invalid saved finding"))?;
+        if value.get("command_completion").is_some() {
+            // The Commands panel already projects this command from its ledger.
+            return Ok(None);
+        }
         let finding = serde_json::from_value(value["finding"].clone())
             .map_err(|_| rpc_error(-32002, "Invalid saved finding"))?;
-        Ok(EventItem::RelatedFinding { finding })
+        Ok(Some(EventItem::RelatedFinding { finding }))
     }
 
     fn project_tool_result(
@@ -1323,7 +1327,12 @@ impl Server {
                     }
                 }
             }
-            EventKind::RelatedFinding => self.project_finding(&event.payload_digest)?,
+            EventKind::RelatedFinding => {
+                let Some(item) = self.project_finding(&event.payload_digest)? else {
+                    return Ok(None);
+                };
+                item
+            }
             EventKind::ToolResult => {
                 let Some(tool) = self.project_tool_result(session, event)? else {
                     return Ok(None);

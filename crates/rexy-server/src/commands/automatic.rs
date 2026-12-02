@@ -1,11 +1,11 @@
-use super::{detail, Arguments, Ledger};
+use super::{detail, output as render, Arguments, Ledger};
 use crate::{
     edits::Edits,
     sandbox,
     workspace::{Patch, Snapshot, Workspace},
 };
 use harness_runtime::gateway::{Outcome, TurnContext};
-use rexy_protocol::{CommandOutput, CommandState, EditState};
+use rexy_protocol::{CommandState, EditState};
 use serde_json::json;
 use std::{
     cell::Cell,
@@ -89,16 +89,9 @@ pub(super) fn result(ledger: &Ledger, session: &str, id: i64) -> Result<Outcome,
     }
     Ok(Outcome::Succeeded(json!({
         "command_id": id, "state": command.state, "approval_required": false,
-        "output": ledger.output(session, id)?.as_ref().map(output_summary),
+        "snapshot": command.snapshot,
+        "output": ledger.output(session, id)?.as_ref().map(render::summary),
     })))
-}
-
-fn output_summary(output: &CommandOutput) -> serde_json::Value {
-    json!({
-        "exit_code": output.exit_code, "detail": output.detail,
-        "stdout": output.stdout.chars().take(2000).collect::<String>(),
-        "stderr": output.stderr.chars().take(2000).collect::<String>(),
-    })
 }
 
 struct Publication(Vec<Patch>);

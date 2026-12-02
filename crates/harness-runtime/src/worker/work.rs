@@ -8,7 +8,7 @@ use serde::Serialize;
 pub(super) const WORK_STATE: &str = "work_state";
 
 #[derive(Serialize)]
-struct State {
+struct State<'a> {
     goal_proposals_available: bool,
     task_rules_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -17,6 +17,8 @@ struct State {
     waiting: Option<Waiting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     repeated_results: Vec<RepeatedResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<&'a serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -48,6 +50,7 @@ impl Run<'_, '_> {
             progress,
             waiting,
             repeated_results,
+            host: self.gateway.host_status(),
         };
         Ok(note(0, WORK_STATE, &serde_json::to_string(&state)?))
     }
