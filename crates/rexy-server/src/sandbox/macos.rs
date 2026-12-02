@@ -81,13 +81,13 @@ impl Artifacts {
         Ok(artifacts)
     }
 
-    fn verify(&self) -> io::Result<()> {
+    fn verify(&self, stopping: &impl Fn() -> bool) -> io::Result<()> {
         let mut verify = Command::new("/usr/bin/codesign");
         verify
             .env_clear()
             .args(["--verify", "--strict"])
             .arg(&self.launcher);
-        let signed = capture(verify, Duration::from_secs(3), 8192, &|| false)?.into_text();
+        let signed = capture(verify, Duration::from_secs(3), 8192, stopping)?.into_text();
         if !signed.is_success() {
             return Err(io::Error::other(
                 "The native virtual machine launcher has an invalid signature.",
@@ -95,7 +95,7 @@ impl Artifacts {
         }
         let mut command = Command::new(&self.launcher);
         command.env_clear().arg("--available");
-        let available = capture(command, Duration::from_secs(3), 8192, &|| false)?.into_text();
+        let available = capture(command, Duration::from_secs(3), 8192, stopping)?.into_text();
         if !available.is_success() {
             return Err(io::Error::other(
                 "Apple Virtualization is unavailable on this host.",
@@ -221,16 +221,16 @@ pub(super) fn verification_policy() -> io::Result<Option<String>> {
         .map(|profile| format!("{}{}", super::VERIFICATION_POLICY_PREFIX, profile.identity)))
 }
 
-pub(super) fn development_readiness() -> Result<(), String> {
+pub(super) fn development_readiness(stopping: &impl Fn() -> bool) -> Result<(), String> {
     let check = || {
         let Some(mut profile) = Development::selected()? else {
             return Ok(());
         };
-        profile.artifacts.verify()?;
+        profile.artifacts.verify(stopping)?;
         let root = tempfile::tempdir()?;
         let source = root.path().join("project");
         fs::create_dir(&source)?;
-        let snapshot = workspace::Workspace::open(&source)?.stage(&|| false)?;
+        let snapshot = workspace::Workspace::open(&source)?.stage(stopping)?;
         let disk = cache::Disk::scratch(root.path())?;
         profile.artifacts.development = Some(DevelopmentLaunch {
             cache: disk.path().into(),
@@ -250,7 +250,7 @@ mise exec -- cargo --version"#,
             ],
             Duration::from_secs(60),
             false,
-            &|| false,
+            stopping,
         )?;
         require_success(&output)
     };
@@ -289,7 +289,7 @@ pub(super) fn execute_development(
             "The development guest must be outside editable workspace paths.",
         ));
     }
-    profile.artifacts.verify()?;
+    profile.artifacts.verify(stopping)?;
     let scratch = tempfile::tempdir()?;
     let mut disk = if let Some(cache_root) = &profile.cache_root {
         cache::Disk::for_workspace(cache_root, snapshot, &profile.identity, scratch.path())?
@@ -315,13 +315,19 @@ pub(super) fn execute_development(
     Ok(output)
 }
 
-pub(super) fn readiness() -> Result<(), String> {
+pub(super) fn configured() -> Result<(), String> {
+    Artifacts::locate()
+        .map(|_| ())
+        .map_err(|error| format!("Apple Virtualization check failed: {error}"))
+}
+
+pub(super) fn readiness(stopping: &impl Fn() -> bool) -> Result<(), String> {
     let check = || {
         let artifacts = Artifacts::locate()?;
-        artifacts.verify()?;
+        artifacts.verify(stopping)?;
         let temp = tempfile::tempdir()?;
         let workspace = workspace::Workspace::open(temp.path())?;
-        let snapshot = workspace.stage(&|| false)?;
+        let snapshot = workspace.stage(stopping)?;
         let (output, _) = invoke(
             &artifacts,
             &snapshot,
@@ -329,7 +335,7 @@ pub(super) fn readiness() -> Result<(), String> {
             &["/usr/bin/true"],
             Duration::from_secs(20),
             false,
-            &|| false,
+            stopping,
         )?;
         require_success(&output)
     };
@@ -344,7 +350,7 @@ pub(super) fn execute(
     stopping: &impl Fn() -> bool,
 ) -> io::Result<RunOutput> {
     let artifacts = Artifacts::locate()?;
-    artifacts.verify()?;
+    artifacts.verify(stopping)?;
     invoke(
         &artifacts, snapshot, directory, argv, timeout, false, stopping,
     )
@@ -623,7 +629,7 @@ pub(super) fn qualify_development(checks: &mut Vec<&'static str>) -> io::Result<
     let Some(mut profile) = Development::selected()? else {
         return Err(io::Error::other("The development guest is not configured"));
     };
-    profile.artifacts.verify()?;
+    profile.artifacts.verify(&|| false)?;
     let root = tempfile::tempdir()?;
     let source = root.path().join("project");
     fs::create_dir(&source)?;

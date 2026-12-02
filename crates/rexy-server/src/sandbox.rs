@@ -8,6 +8,7 @@ mod macos;
 mod output;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod process;
+mod readiness;
 #[cfg(target_os = "linux")]
 pub(crate) mod relay;
 #[cfg(windows)]
@@ -16,6 +17,7 @@ mod windows;
 mod windows_result;
 
 use crate::workspace::Workspace;
+pub(crate) use readiness::{Probe, Readiness};
 use rexy_protocol::SandboxInfo;
 use serde::Serialize;
 use std::{fs, io};
@@ -39,8 +41,8 @@ pub(crate) fn status() -> SandboxInfo {
         } else {
             "Apple Virtualization"
         },
-        macos::readiness()
-            .and_then(|()| macos::development_readiness())
+        macos::readiness(&|| false)
+            .and_then(|()| macos::development_readiness(&|| false))
             .err(),
     );
     #[cfg(windows)]
@@ -50,6 +52,10 @@ pub(crate) fn status() -> SandboxInfo {
         std::env::consts::OS,
         Some("A native backend is unavailable on this platform.".into()),
     );
+    info(backend, unavailable)
+}
+
+fn info(backend: &str, unavailable: Option<String>) -> SandboxInfo {
     #[cfg(target_os = "linux")]
     let https_grants = unavailable.is_none() && linux::relay_ready();
     #[cfg(not(target_os = "linux"))]
@@ -60,15 +66,9 @@ pub(crate) fn status() -> SandboxInfo {
         external_inputs: unavailable.is_none() && EXTERNAL_INPUT_SUPPORTED,
         https_grants,
         unavailable,
+        startup: rexy_protocol::SandboxStartup::Finished,
+        development: None,
     }
-}
-
-pub(crate) fn workspace_status(workspace: &std::path::Path) -> SandboxInfo {
-    #[cfg(target_os = "macos")]
-    macos::set_workspace(workspace);
-    #[cfg(not(target_os = "macos"))]
-    let _ = workspace;
-    status()
 }
 
 #[derive(Serialize)]

@@ -23,7 +23,6 @@ fn named_check_resumes_after_restart_and_repairs_a_grouped_patch() -> Result<(),
         &config,
         settings("openai", "chat/completions", listener.local_addr()?.port()),
     )?;
-    let fixture = thread::spawn(move || drive_provider(&listener));
     let start = || {
         connect_configured(root.path(), &project, &config, true, |command| {
             command
@@ -32,9 +31,10 @@ fn named_check_resumes_after_restart_and_repairs_a_grouped_patch() -> Result<(),
         })
     };
     let (server, mut call) = start()?;
-    let info = call("initialize", json!({"version":VERSION}))?;
+    let info = sandbox_info(&mut call)?;
     assert!(info["commands_unavailable"].is_null(), "{info}");
     call("session.open", json!({"session":"shared"}))?;
+    let fixture = thread::spawn(move || drive_provider(&listener));
     call(
         "session.send",
         json!({"session":"shared","message_id":"fix",

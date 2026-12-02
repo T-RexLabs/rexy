@@ -23,6 +23,22 @@ mod support;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Call = Box<dyn FnMut(&str, Value) -> Result<Value, Failure>>;
 
+fn sandbox_info(call: &mut Call) -> Result<Value, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let info = call("initialize", json!({"version":VERSION}))?;
+        if info["sandbox"]["startup"] != "starting"
+            && info["sandbox"]["development"]["starting"] != true
+        {
+            return Ok(info);
+        }
+        if Instant::now() >= deadline {
+            return Err("The sandbox check did not finish".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 struct Server(Child);
 
 impl Drop for Server {
@@ -2588,7 +2604,6 @@ fn default_improvement_worker_compares_saved_failures_and_recovers_its_report(
         restart.recv_timeout(Duration::from_secs(30))?;
         Ok(())
     };
-    let fixture = thread::spawn(move || recovery_provider(&listener, Some(first_draft)));
     let start = || {
         connect_configured(root.path(), &workspace, &config, false, |command| {
             command
@@ -2601,9 +2616,10 @@ fn default_improvement_worker_compares_saved_failures_and_recovers_its_report(
     };
 
     let (server, mut call) = start()?;
-    let info = call("initialize", json!({"version":VERSION}))?;
+    let info = sandbox_info(&mut call)?;
     assert!(info["commands_unavailable"].is_null(), "{info}");
     call("session.open", json!({"session":"old"}))?;
+    let fixture = thread::spawn(move || recovery_provider(&listener, Some(first_draft)));
     let active = improve(&mut call, json!({"action":"list"}))?["active"].clone();
     observe_checkout_failures(&mut call)?;
     draft_request.recv_timeout(Duration::from_secs(30))?;
@@ -2741,7 +2757,7 @@ fn observed_command_failure_qualifies_a_reviewed_guidance_change() -> Result<(),
                 .env("REXY_GOAL_REGISTRY", &registry)
                 .env_remove("REXY_MACOS_SANDBOX_DIR");
         })?;
-    let handshake = call("initialize", json!({"version":VERSION}))?;
+    let handshake = sandbox_info(&mut call)?;
     if !handshake["commands_unavailable"].is_null() {
         let condition = format!(
             "Native observation unavailable: {}",

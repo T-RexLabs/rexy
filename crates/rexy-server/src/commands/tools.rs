@@ -11,7 +11,7 @@ use std::{
 pub(super) struct Propose {
     ledger: Ledger,
     workspace: Arc<Workspace>,
-    enabled: bool,
+    readiness: Arc<crate::sandbox::Readiness>,
     edits: crate::edits::Edits,
     access: Arc<crate::access::Access>,
     checks: ProjectChecks,
@@ -21,7 +21,7 @@ impl Propose {
     pub(super) fn new(
         ledger: Ledger,
         workspace: Arc<Workspace>,
-        enabled: bool,
+        readiness: Arc<crate::sandbox::Readiness>,
         edits: crate::edits::Edits,
         access: Arc<crate::access::Access>,
         checks: ProjectChecks,
@@ -29,7 +29,7 @@ impl Propose {
         Self {
             ledger,
             workspace,
-            enabled,
+            readiness,
             edits,
             access,
             checks,
@@ -65,9 +65,6 @@ impl Propose {
         context: &TurnContext<'_>,
         arguments: &Value,
     ) -> Result<Outcome, &'static str> {
-        if !self.enabled {
-            return Err("workspace_command_unavailable");
-        }
         if let Some(id) = self
             .ledger
             .find_action(context.action_id)
@@ -86,6 +83,8 @@ impl Propose {
         if !args.outputs.is_empty() && !crate::sandbox::OUTPUT_PUBLICATION_SUPPORTED {
             return Err("workspace_output_publication_unavailable");
         }
+        let automatic = args.preview == Some(false);
+        let policy = self.command_policy(context, automatic)?;
         let started = Instant::now();
         let next = Cell::new(started);
         let paused = Cell::new(false);
@@ -113,7 +112,7 @@ impl Propose {
         if args.directory != "." && !snapshot.path().join(&args.directory).is_dir() {
             return Err("command_directory_unavailable");
         }
-        if args.preview == Some(false) {
+        if automatic {
             if args.edit_id.is_some() {
                 return Err("command_preview_required");
             }
@@ -139,6 +138,7 @@ impl Propose {
                 &args,
                 &snapshot,
                 &self.access,
+                &policy,
             )
             .map_err(|error| {
                 eprintln!("Rexy automatic command: {error}");
@@ -160,10 +160,31 @@ impl Propose {
                 &args,
                 &binding,
                 git.as_ref(),
+                &policy,
             )
             .map_err(|_| "command_storage")?
             .ok_or("command_request_limit")
             .map(pending)
+    }
+
+    fn command_policy(
+        &self,
+        context: &TurnContext<'_>,
+        automatic: bool,
+    ) -> Result<String, &'static str> {
+        let stopping = || {
+            self.access.stopping()
+                || crate::now_ms() >= context.deadline_ms
+                || context.pause_requested()
+        };
+        self.readiness.wait_standard(&stopping)?;
+        if !automatic {
+            return Ok(super::POLICY.into());
+        }
+        if self.readiness.wait_development(&stopping)? {
+            return crate::sandbox::automatic_policy().map_err(|_| "automatic_command_unavailable");
+        }
+        Ok(crate::sandbox::AUTOMATIC_POLICY.into())
     }
 
     fn outcome(&self, session: &str, id: i64) -> Outcome {
@@ -185,11 +206,11 @@ impl TurnTool for Propose {
     }
 
     fn available(&self) -> bool {
-        self.enabled
+        self.readiness.can_offer_commands()
     }
 
     fn description(&self) -> &'static str {
-        if crate::sandbox::development_enabled() {
+        if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with network off. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools and private Cargo cache. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
             "Run a command in a private native sandbox with network off. It uses the sandbox's executables and PATH. On macOS, the Linux guest cannot use host-installed development tools such as mise. Use workspace.read and workspace.search for source inspection. Pass an argv array and preview=false to run now. If the platform supports output publication, list workspace-relative text files in outputs to publish after a successful run in Work mode. Omit outputs for a read-only workspace. On supported platforms, set external_input to an absolute file or directory to request a read-only copy mounted at /workspace/.rexy-input for this command. Set preview=true and pass edit_id only to review a command against a pending edit."

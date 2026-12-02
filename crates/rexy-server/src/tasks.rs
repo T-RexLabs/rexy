@@ -39,7 +39,7 @@ const MAX_VALUE: usize = 4096;
 pub(crate) struct Tasks {
     registry: Registry,
     workspace: Arc<Workspace>,
-    sandbox: bool,
+    readiness: Arc<crate::sandbox::Readiness>,
     bundled: bool,
     stopping: Arc<AtomicBool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -49,7 +49,7 @@ pub(crate) struct Tasks {
 impl Tasks {
     pub(crate) fn open(
         workspace: Arc<Workspace>,
-        sandbox: bool,
+        readiness: Arc<crate::sandbox::Readiness>,
         stopping: Arc<AtomicBool>,
         database: &Path,
         profile: Option<crate::config::ModelProfile>,
@@ -83,7 +83,7 @@ impl Tasks {
         let tasks = Self {
             registry,
             workspace,
-            sandbox,
+            readiness,
             bundled: configured.is_none(),
             stopping,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -143,7 +143,7 @@ impl Tasks {
         proposed: &[Rule],
         deadline_ms: i64,
     ) -> Result<Qualified, &'static str> {
-        validate_rules(proposed, self.sandbox)?;
+        validate_rules(proposed, self.readiness.can_offer_commands())?;
         let (pin, evaluator_digest) = self.contract()?;
         let mut sources = serde_json::Map::new();
         sources.insert(
@@ -168,7 +168,7 @@ impl Tasks {
         if !response.accepted {
             return Err("task_requirements_need_review");
         }
-        validate_rules(&response.rules, self.sandbox)?;
+        validate_rules(&response.rules, self.readiness.can_offer_commands())?;
         if response
             .rules
             .iter()
@@ -202,6 +202,9 @@ impl Tasks {
                 .iter()
                 .any(|rule| matches!(rule.predicate, Predicate::Cli { .. }))
         {
+            if crate::sandbox::development_enabled() && !self.readiness.can_offer_development() {
+                return Ok(Some(crate::sandbox::AUTOMATIC_POLICY.into()));
+            }
             return crate::sandbox::verification_policy()
                 .map(Some)
                 .map_err(|_| "task_probe_environment_unavailable");
@@ -259,7 +262,7 @@ impl Tasks {
                 Some("task_request_superseded")
             } else if uncertain || store.unsettled_turn_actions(session, task.source_sequence)? {
                 Some("task_action_outcome_unknown")
-            } else if !self.sandbox
+            } else if !self.readiness.can_offer_commands()
                 && task
                     .rules
                     .iter()
@@ -278,6 +281,7 @@ impl Tasks {
                 };
                 let mut collector = collect::TaskCollector {
                     workspace: &self.workspace,
+                    readiness: Some(&self.readiness),
                     review,
                     stopping: &self.stopping,
                     deadline_ms,

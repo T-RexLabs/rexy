@@ -1,0 +1,272 @@
+use rexy_protocol::{GuestStatus, SandboxInfo, SandboxStartup};
+use std::{
+    io,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+const STARTING: &str = "Starting sandbox.";
+
+/// Probe results are published once. Pending checks permit requests but cannot authorize execution.
+pub(crate) struct Readiness {
+    standard: OnceLock<SandboxInfo>,
+    development: Option<OnceLock<Result<(), String>>>,
+}
+
+impl Readiness {
+    pub(crate) fn new(workspace: &Path) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            super::macos::set_workspace(workspace);
+            match super::macos::configured() {
+                Ok(()) => Self {
+                    standard: OnceLock::new(),
+                    development: super::development_enabled().then(OnceLock::new),
+                },
+                Err(reason) => Self {
+                    standard: OnceLock::from(super::info("Apple Virtualization", Some(reason))),
+                    development: None,
+                },
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = workspace;
+            Self {
+                standard: OnceLock::from(super::status()),
+                development: None,
+            }
+        }
+    }
+
+    pub(crate) fn info(&self) -> SandboxInfo {
+        let mut info = self.standard.get().cloned().unwrap_or_else(|| {
+            let mut info = super::info("Apple Virtualization", Some(STARTING.into()));
+            info.startup = SandboxStartup::Starting;
+            info
+        });
+        info.development = self.development.as_ref().map(|probe| {
+            let result = probe.get();
+            GuestStatus {
+                starting: result.is_none(),
+                unavailable: result.and_then(|outcome| outcome.as_ref().err()).cloned(),
+            }
+        });
+        info
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.standard
+            .get()
+            .is_some_and(|info| info.unavailable.is_none())
+    }
+
+    pub(crate) fn can_offer_commands(&self) -> bool {
+        self.standard
+            .get()
+            .is_none_or(|info| info.unavailable.is_none())
+    }
+
+    pub(crate) fn can_offer_development(&self) -> bool {
+        self.development
+            .as_ref()
+            .is_some_and(|probe| probe.get().is_none_or(Result::is_ok))
+    }
+
+    pub(crate) fn host_status(&self) -> serde_json::Value {
+        let info = self.info();
+        serde_json::json!({
+            "command": {
+                "available": info.unavailable.is_none(),
+                "starting": info.startup == SandboxStartup::Starting,
+                "reason": info.unavailable,
+                "sandbox": info.backend,
+                "development_guest": info.development.as_ref().is_some_and(|guest| {
+                    !guest.starting && guest.unavailable.is_none()
+                }),
+                "development": info.development
+            }
+        })
+    }
+
+    pub(crate) fn wait_standard(&self, stopping: &impl Fn() -> bool) -> Result<(), &'static str> {
+        if wait(&self.standard, stopping)?.unavailable.is_some() {
+            return Err("workspace_command_unavailable");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn wait_development(
+        &self,
+        stopping: &impl Fn() -> bool,
+    ) -> Result<bool, &'static str> {
+        self.development
+            .as_ref()
+            .map_or(Ok(false), |probe| Ok(wait(probe, stopping)?.is_ok()))
+    }
+
+    pub(crate) fn wait_bound_probe(
+        &self,
+        policy: Option<&str>,
+        stopping: &impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
+        self.wait_standard(stopping)
+            .map_err(|reason| match reason {
+                "workspace_command_unavailable" => "task_sandbox_unavailable",
+                _ => reason,
+            })?;
+        #[cfg(target_os = "macos")]
+        if self.development.is_some()
+            && policy.is_some_and(|policy| {
+                policy.starts_with(super::VERIFICATION_POLICY_PREFIX)
+                    || policy.starts_with(super::DEVELOPMENT_POLICY_PREFIX)
+            })
+            && !self.wait_development(stopping)?
+        {
+            return Err("task_probe_environment_unavailable");
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = policy;
+        Ok(())
+    }
+}
+
+fn wait<'a, T>(
+    probe: &'a OnceLock<T>,
+    stopping: &impl Fn() -> bool,
+) -> Result<&'a T, &'static str> {
+    loop {
+        if stopping() {
+            return Err("sandbox_start_interrupted");
+        }
+        if let Some(result) = probe.get() {
+            return Ok(result);
+        }
+        thread::park_timeout(Duration::from_millis(25));
+    }
+}
+
+/// Keeps the startup probe owned by the broker and cancels it on shutdown.
+pub(crate) struct Probe {
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Probe {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "macOS starts a fallible probe thread"
+        )
+    )]
+    pub(crate) fn start(readiness: &Arc<Readiness>, stop: &Arc<AtomicBool>) -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
+        let worker = if readiness.standard.get().is_none() {
+            let readiness = readiness.clone();
+            let stop = stop.clone();
+            Some(
+                thread::Builder::new()
+                    .name("rexy-sandbox-startup".into())
+                    .spawn(move || {
+                        let stopping = || stop.load(Ordering::Relaxed);
+                        let standard = super::macos::readiness(&stopping);
+                        if stopping() {
+                            return;
+                        }
+                        let unavailable = standard.as_ref().err().cloned();
+                        let _ = readiness
+                            .standard
+                            .set(super::info("Apple Virtualization", unavailable));
+                        if let Some(development) = &readiness.development {
+                            let result = standard
+                                .and_then(|()| super::macos::development_readiness(&stopping));
+                            let _ = development.set(result);
+                        }
+                    })?,
+            )
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        let worker = {
+            let _ = readiness;
+            None
+        };
+        Ok(Self {
+            stop: stop.clone(),
+            worker,
+        })
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn pending_checks_wait_and_development_failure_leaves_standard_ready() {
+        let readiness = Readiness {
+            standard: OnceLock::new(),
+            development: Some(OnceLock::new()),
+        };
+        assert_eq!(readiness.info().startup, SandboxStartup::Starting);
+        assert!(readiness.can_offer_commands());
+        assert!(!readiness.ready());
+        let polled = Cell::new(false);
+        assert_eq!(
+            readiness.wait_standard(&|| polled.replace(true)),
+            Err("sandbox_start_interrupted")
+        );
+        assert!(readiness
+            .standard
+            .set(super::super::info("fixture", None))
+            .is_ok());
+        assert!(readiness.ready());
+        assert!(readiness.wait_standard(&|| false).is_ok());
+        assert!(readiness
+            .info()
+            .development
+            .is_some_and(|guest| guest.starting));
+        if let Some(development) = &readiness.development {
+            assert!(development.set(Err("Rust fixture failed".into())).is_ok());
+        }
+        assert_eq!(readiness.wait_development(&|| false), Ok(false));
+        assert!(!readiness.can_offer_development());
+        assert!(readiness.ready());
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            readiness.wait_bound_probe(Some(super::super::VERIFICATION_POLICY_PREFIX), &|| false),
+            Err("task_probe_environment_unavailable")
+        );
+    }
+
+    #[test]
+    fn a_failed_standard_check_closes_command_admission() {
+        let readiness = Readiness {
+            standard: OnceLock::from(super::super::info("fixture", Some("missing guest".into()))),
+            development: None,
+        };
+        assert!(!readiness.can_offer_commands());
+        assert!(!readiness.ready());
+        assert_eq!(
+            readiness.wait_standard(&|| false),
+            Err("workspace_command_unavailable")
+        );
+    }
+}

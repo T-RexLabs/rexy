@@ -95,13 +95,8 @@ impl Ledger {
         command: &super::Arguments,
         snapshot: &str,
         git: Option<&serde_json::Value>,
+        policy: &str,
     ) -> rusqlite::Result<Option<i64>> {
-        let policy = if command.preview == Some(false) {
-            crate::sandbox::automatic_policy()
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?
-        } else {
-            super::POLICY.into()
-        };
         let argv = serde_json::to_string(&command.argv)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         let guidance = self.guidance(session);
@@ -551,14 +546,28 @@ mod tests {
         };
         let snap = "a".repeat(64);
         let id = ledger
-            .request("tool-1", "session", &args, &snap, None)?
+            .request(
+                "tool-1",
+                "session",
+                &args,
+                &snap,
+                None,
+                super::super::POLICY,
+            )?
             .ok_or("command not saved")?;
         assert!(ledger.claim()?.is_none());
         drop(ledger);
 
         let mut ledger = Ledger::open(&db)?;
         assert_eq!(
-            ledger.request("tool-1", "session", &args, &snap, None)?,
+            ledger.request(
+                "tool-1",
+                "session",
+                &args,
+                &snap,
+                None,
+                super::super::POLICY
+            )?,
             Some(id)
         );
         assert!(!ledger.decide("other", id, &snap, CommandDecision::Approve)?);
@@ -675,6 +684,7 @@ mod tests {
                     &command,
                     &snapshot,
                     Some(&git),
+                    super::super::POLICY,
                 )?
                 .ok_or("missing command")?;
             assert!(ledger.decide(session, id, &snapshot, CommandDecision::Approve)?);
@@ -780,7 +790,14 @@ mod tests {
         };
         let snap = "a".repeat(64);
         let id = ledger
-            .request(&format!("tool-{number}"), session, &args, &snap, None)?
+            .request(
+                &format!("tool-{number}"),
+                session,
+                &args,
+                &snap,
+                None,
+                super::super::POLICY,
+            )?
             .ok_or("command not saved")?;
         assert!(ledger.decide(session, id, &snap, CommandDecision::Approve)?);
         assert_eq!(ledger.claim()?.ok_or("approval not claimed")?.id, id);

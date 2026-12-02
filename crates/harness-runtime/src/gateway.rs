@@ -153,7 +153,7 @@ pub enum Error {
 pub struct Gateway<'a> {
     tools: Vec<Box<dyn Tool + 'a>>,
     turn_tools: Vec<Box<dyn TurnTool + 'a>>,
-    host_status: Option<Value>,
+    host_status: Option<Box<dyn Fn() -> Value + 'a>>,
 }
 
 impl<'a> Gateway<'a> {
@@ -165,11 +165,16 @@ impl<'a> Gateway<'a> {
 
     /// Supplies trusted host status to the model's work state for this gateway.
     pub fn set_host_status(&mut self, status: Value) {
-        self.host_status = Some(status);
+        self.set_host_status_source(move || status.clone());
     }
 
-    pub(crate) fn host_status(&self) -> Option<&Value> {
-        self.host_status.as_ref()
+    /// Reads current host status when preparing a model request.
+    pub fn set_host_status_source(&mut self, status: impl Fn() -> Value + 'a) {
+        self.host_status = Some(Box::new(status));
+    }
+
+    pub(crate) fn host_status(&self) -> Option<Value> {
+        self.host_status.as_ref().map(|status| status())
     }
 
     /// Adds one host-owned tool adapter.

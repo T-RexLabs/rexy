@@ -1504,7 +1504,10 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
     let body = section(frame, area, "Workspace details");
     let model = app.current_model.as_deref();
     let backend = clean(&info.sandbox.backend);
-    let sandbox_status = if info.sandbox.unavailable.is_some() {
+    let starting = info.sandbox.startup == rexy_protocol::SandboxStartup::Starting;
+    let sandbox_status = if starting {
+        "starting"
+    } else if info.sandbox.unavailable.is_some() {
         "unavailable"
     } else {
         "ready"
@@ -1535,8 +1538,21 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
         Line::raw(""),
         Line::raw(format!("Sandbox  {backend} {sandbox_status}")),
     ]);
-    if let Some(reason) = &info.sandbox.unavailable {
+    if let Some(reason) = info.sandbox.unavailable.as_ref().filter(|_| !starting) {
         lines.push(Line::styled(clean(reason), muted()));
+    }
+    if let Some(guest) = &info.sandbox.development {
+        let status = if guest.starting {
+            "starting"
+        } else if guest.unavailable.is_some() {
+            "unavailable"
+        } else {
+            "ready"
+        };
+        lines.push(Line::raw(format!("Rust development guest  {status}")));
+        if let Some(reason) = &guest.unavailable {
+            lines.push(Line::styled(clean(reason), muted()));
+        }
     }
     if info.sandbox.unavailable != info.commands_unavailable {
         if let Some(reason) = &info.commands_unavailable {
@@ -1811,16 +1827,32 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
     } else {
         None
     };
-    let checks_unavailable = !app.show_workspace
-        && matches!(app.phase, Phase::Ready)
-        && app
-            .info
-            .as_ref()
-            .is_some_and(|info| info.commands_unavailable.is_some());
+    let sandbox_status = app
+        .info
+        .as_ref()
+        .filter(|_| !app.show_workspace)
+        .and_then(|info| {
+            if info.sandbox.startup == rexy_protocol::SandboxStartup::Starting {
+                Some("Starting sandbox · F1 Workspace")
+            } else if info.commands_unavailable.is_some() && app.phase == Phase::Ready {
+                Some("Checks unavailable · F1 Workspace")
+            } else if let Some(guest) = &info.sandbox.development {
+                if guest.starting {
+                    Some("Starting Rust sandbox · F1 Workspace")
+                } else {
+                    guest
+                        .unavailable
+                        .as_ref()
+                        .map(|_| "Rust sandbox unavailable · F1 Workspace")
+                }
+            } else {
+                None
+            }
+        });
     app.status
         .as_deref()
+        .or(sandbox_status)
         .or(edit_notice)
-        .or(checks_unavailable.then_some("Checks unavailable · F1 Workspace"))
         .map(|status| (status, muted()))
 }
 
@@ -3711,6 +3743,8 @@ mod tests {
                 external_inputs: false,
                 https_grants: false,
                 unavailable: Some(reason),
+                startup: rexy_protocol::SandboxStartup::Finished,
+                development: None,
             },
         });
         assert!(screen(&app, 44, 13)?.contains("Checks unavailable · F1 Workspace"));

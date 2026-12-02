@@ -338,6 +338,8 @@ On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder a
 
 The standard guest supplies Bash, GCC, and system utilities. It has its own `PATH` and cannot use mise, Rustup, or Cargo from the host. A ready sandbox confirms that the guest can start commands. Check required tools inside the guest before relying on a build. On a host configured with mise, run the Rexy quality gate with `mise exec -- make check build doctor`.
 
+On macOS, the workspace opens while Rexy checks its guests. You can read history, write prompts, and use workspace reads during that check. A command waits for its guest to become ready. Press F1 to see the standard and Rust guest status.
+
 ### Rust development guest on macOS
 
 Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust and mise releases and the dependencies in `Cargo.lock`. It then checks that Cargo can resolve the lockfile offline. Rebuild the guest after a toolchain or lockfile change.
@@ -348,7 +350,7 @@ mise exec -- make install
 rexy
 ```
 
-`make install` copies the built guests next to the server. Rexy selects the installed Rust guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. Use the environment variables below to select guest builds and a cache explicitly.
+`make install` copies the built guests next to the server. Rexy selects the installed Rust guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the Rust guest check fails, the standard guest can still run new commands with its own tools. Use the environment variables below to select guest builds and a cache explicitly.
 
 ```sh
 mise exec -- make build macos-dev-sandbox

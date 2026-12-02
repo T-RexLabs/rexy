@@ -1412,6 +1412,10 @@ impl App {
     }
 
     fn update_workspace_policy(&mut self, page: &mut EventPage) {
+        if let (Some(info), Some(sandbox)) = (self.info.as_mut(), page.sandbox.take()) {
+            info.commands_unavailable.clone_from(&sandbox.unavailable);
+            info.sandbox = sandbox;
+        }
         self.workspace_mode = page.mode;
         self.access = page.access.take();
         if self
@@ -3389,6 +3393,8 @@ mod tests {
                     external_inputs: false,
                     https_grants: false,
                     unavailable: None,
+                    startup: rexy_protocol::SandboxStartup::Finished,
+                    development: None,
                 },
             };
             app.accept_server(info, &connection)?;
