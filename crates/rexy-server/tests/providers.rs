@@ -324,7 +324,9 @@ fn connect_configured(
     override_config: bool,
     setup: impl FnOnce(&mut Command),
 ) -> Result<(Server, Call), Failure> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rexy-server"));
+    let executable = std::env::var_os("REXY_TEST_SERVER")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
+    let mut command = Command::new(executable);
     command
         .arg("--workspace")
         .arg(workspace)

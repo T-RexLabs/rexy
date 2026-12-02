@@ -1,0 +1,41 @@
+name: Native TUI acceptance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      CC: clang-14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install native acceptance prerequisites
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap clang-14 tmux util-linux
+
+      - name: Exercise the installed TUI with Bubblewrap
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p build/verification
+          make tui-native-acceptance 2>&1 | tee build/verification/linux-native.log
+
+      - name: Retain native acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: linux-native-evidence-${{ github.run_attempt }}
+          path: build/verification/linux-native.log

@@ -78,7 +78,7 @@ class Fixture:
             [*self.tmux, "kill-server"], env=self.env, check=False, stderr=subprocess.DEVNULL
         )
         if self.broker is not None and self.broker.poll() is None:
-            self.broker.terminate()
+            self.broker.kill()
             self.broker.wait(timeout=10)
 
     def wait(self, predicate, label):
