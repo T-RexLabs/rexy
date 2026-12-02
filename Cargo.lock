@@ -1596,6 +1596,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "ureq",
+ "url",
 ]
 
 [[package]]

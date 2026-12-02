@@ -65,18 +65,37 @@ pub trait CheckSource: Send + Sync {
     fn failures(&self, grant: &ReadGrant, branch: Option<&str>) -> Result<Vec<Check>>;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GitHubMode {
+    Fixtures,
+    HostConfigured,
+    Degraded,
+}
+
+impl GitHubMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fixtures => "fixtures",
+            Self::HostConfigured => "host-configured (not probed)",
+            Self::Degraded => "degraded (check connection configuration)",
+        }
+    }
+}
+
 pub fn configure(
     directory: &Path,
     db: &mut Connection,
     workspace: &str,
     seed: u64,
-) -> Result<Box<dyn CheckSource>> {
+) -> Result<(Box<dyn CheckSource>, GitHubMode)> {
     let accounts = account_files(directory)?;
     let legacy = directory.join("github-connection.json");
+    let has_primary = legacy.try_exists()?;
     let mut sources = BTreeMap::<String, Box<dyn CheckSource>>::new();
+    let mut mode = GitHubMode::HostConfigured;
     if let Some(source) = configured_account(db, workspace, connections::PRIMARY, &legacy)? {
         sources.insert(connections::PRIMARY.into(), Box::new(source));
-    } else if accounts.is_empty() && !legacy.try_exists()? && !connections::was_live(db)? {
+    } else if accounts.is_empty() && !has_primary && !connections::was_live(db)? {
         connections::initialize(db, workspace)?;
         sources.insert(connections::PRIMARY.into(), Box::new(FixtureChecks));
         if !matches!(seed, 42 | 43) {
@@ -99,16 +118,22 @@ pub fn configure(
                 );
             }
         }
+        mode = GitHubMode::Fixtures;
     } else {
         connections::disconnect_live(db, workspace)?;
+        if has_primary || accounts.is_empty() {
+            mode = GitHubMode::Degraded;
+        }
     }
     for (id, path) in accounts {
         if let Some(source) = configured_account(db, workspace, &id, &path)? {
             sources.insert(id, Box::new(source));
+        } else {
+            mode = GitHubMode::Degraded;
         }
     }
     connections::revoke_unconfigured(db, &sources.keys().cloned().collect::<BTreeSet<_>>())?;
-    Ok(Box::new(Accounts(sources)))
+    Ok((Box::new(Accounts(sources)), mode))
 }
 
 fn configured_account(
@@ -165,6 +190,22 @@ fn account_files(directory: &Path) -> Result<BTreeMap<String, PathBuf>> {
         accounts.insert(format!("github:{name}"), path);
     }
     Ok(accounts)
+}
+
+pub fn inspect(directory: &Path, workspace: &str) -> Result<Option<GitHubMode>> {
+    let mut files = account_files(directory)?;
+    let primary = directory.join("github-connection.json");
+    if primary.try_exists()? {
+        files.insert(connections::PRIMARY.into(), primary);
+    }
+    let mut mode = None;
+    for path in files.values() {
+        if !matches!(github::GitHubChecks::load(path, workspace), Ok(Some(_))) {
+            return Ok(Some(GitHubMode::Degraded));
+        }
+        mode = Some(GitHubMode::HostConfigured);
+    }
+    Ok(mode)
 }
 
 pub fn requires_operator(directory: &Path) -> Result<bool> {

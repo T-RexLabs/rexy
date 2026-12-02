@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead as _, BufReader},
+    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -58,6 +59,7 @@ impl Fixture {
 struct Server {
     child: Child,
     origin: String,
+    startup: Vec<String>,
 }
 
 impl Drop for Server {
@@ -73,15 +75,22 @@ impl Server {
     }
 
     fn start_seeded(directory: &Path, seed: &str) -> Result<Self> {
-        let child = Command::new(HOST)
-            .arg("--state")
-            .arg(directory)
-            .args(["serve", "--port", "0", "--offline", "--seed", seed])
-            .stdout(Stdio::piped())
-            .spawn()?;
+        Self::spawn(Command::new(HOST).arg("--state").arg(directory).args([
+            "serve",
+            "--port",
+            "0",
+            "--offline",
+            "--seed",
+            seed,
+        ]))
+    }
+
+    fn spawn(command: &mut Command) -> Result<Self> {
+        let child = command.stdout(Stdio::piped()).spawn()?;
         let mut server = Self {
             child,
             origin: String::new(),
+            startup: Vec::new(),
         };
         let stdout = server.child.stdout.take().ok_or("No startup output")?;
         for line in BufReader::new(stdout).lines() {
@@ -90,6 +99,7 @@ impl Server {
                 origin.clone_into(&mut server.origin);
                 return Ok(server);
             }
+            server.startup.push(line);
         }
         Err("No listening address".into())
     }
@@ -132,6 +142,20 @@ impl Server {
         let (status, output) = self.request("GET", path, &[], &Value::Null)?;
         assert_eq!(status, 200, "{output}");
         Ok(output)
+    }
+
+    fn ready(&self) -> Result<Value> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (code, response) = self.request("GET", "/readyz", &[], &Value::Null)?;
+            if code == 200 {
+                return Ok(response);
+            }
+            assert_eq!(code, 503, "{response}");
+            assert_eq!(response["status"], "not_ready");
+            assert!(Instant::now() < deadline, "Not ready: {response}");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn send(&self, method: &str, path: &str, input: &Value, expected: u16) -> Result<Value> {
@@ -185,6 +209,310 @@ impl Server {
 
 fn job(value: &Value) -> Result<&str> {
     Ok(value["key"].as_str().ok_or("Missing receipt key")?)
+}
+
+#[test]
+fn demo_uses_disposable_fixtures_with_provider_credentials_and_a_busy_port() -> Result {
+    let workspace = tempfile::tempdir()?;
+    let state_parent = tempfile::tempdir()?;
+    let existing = workspace.path().join("rexy-platform-state");
+    fs::create_dir(&existing)?;
+    let marker = existing.join("github-connection.json");
+    fs::write(&marker, "not a connection")?;
+    let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = busy.local_addr()?.port().to_string();
+    let server = Server::spawn(
+        Command::new(HOST)
+            .current_dir(workspace.path())
+            .env("TMPDIR", state_parent.path())
+            .env("TEMP", state_parent.path())
+            .env("PLATFORM_STATE", &existing)
+            .env("PLATFORM_PORT", &port)
+            .env("REMOTE_DRAFTS", "1")
+            .env("OPENAI_API_KEY", "synthetic-demo-credential")
+            .env("OPENAI_BASE_URL", "invalid gateway placeholder")
+            .env("OPENAI_DECISIONS_URL", "invalid gateway placeholder")
+            .args(["demo", "--seed", "101"]),
+    )?;
+    assert_ne!(server.origin, format!("http://127.0.0.1:{port}"));
+    let summary = server.startup.join("\n");
+    let path = server
+        .startup
+        .iter()
+        .find_map(|line| line.strip_prefix("State directory: "))
+        .ok_or("Missing state path")?;
+    assert!(Path::new(path).is_absolute());
+    assert!(Path::new(path).starts_with(state_parent.path()));
+    assert!(summary.contains("fixtures (seed 101)"));
+    assert!(summary.contains("GitHub CI: Personal fixtures; Checkout Engineering fixtures"));
+    assert!(summary.contains("Models: chat local fixture; routing local rules"));
+    assert!(summary.contains("Draft refinement: local"));
+    assert!(summary.contains("Sign-in: not required"));
+    assert!(!summary.contains("synthetic-demo-credential"));
+    assert_eq!(server.ready()?["status"], "ready");
+    assert_eq!(
+        server
+            .request(
+                "GET",
+                "/readyz",
+                &[("Host", "example.invalid")],
+                &Value::Null
+            )?
+            .0,
+        403
+    );
+    let browse = server.draft("demo", 1, "Find documents", None)?;
+    assert!(browse["card"]["documents"]
+        .as_array()
+        .is_some_and(|documents| !documents.is_empty()));
+    assert_eq!(fs::read_to_string(marker)?, "not a connection");
+    assert_eq!(fs::read_dir(existing)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn startup_errors_explain_how_to_recover_from_a_busy_port_and_locked_state() -> Result {
+    let fixture = Fixture::new()?;
+    let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let failed = Command::new(HOST)
+        .arg("--state")
+        .arg(&fixture.directory)
+        .args([
+            "serve",
+            "--offline",
+            "--port",
+            &busy.local_addr()?.port().to_string(),
+        ])
+        .output()?;
+    assert!(!failed.status.success());
+    let message = String::from_utf8(failed.stderr)?;
+    assert!(message.contains("already in use"));
+    assert!(message.contains("serve --port 0"));
+    assert!(!fixture.directory.join("connected.sqlite").exists());
+
+    let server = fixture.start()?;
+    assert_eq!(server.ready()?["status"], "ready");
+    for args in [
+        &["serve", "--offline", "--port", "0"][..],
+        &["doctor", "--offline"],
+    ] {
+        let failed = Command::new(HOST)
+            .arg("--state")
+            .arg(&fixture.directory)
+            .args(args)
+            .output()?;
+        assert!(!failed.status.success());
+        let message = String::from_utf8(failed.stderr)?;
+        assert!(message.contains("state is already in use"));
+        assert!(message.contains("Stop the other instance or choose a different --state"));
+    }
+    Ok(())
+}
+
+#[test]
+fn platform_doctor_is_read_only_and_validates_local_configuration() -> Result {
+    let fixture = Fixture::new()?;
+    let doctor = |args: &[&str]| {
+        Command::new(HOST)
+            .arg("--state")
+            .arg(&fixture.directory)
+            .arg("doctor")
+            .args(args)
+            .env("OPENAI_API_KEY", "invalid credential")
+            .output()
+    };
+    let fresh = doctor(&["--offline"])?;
+    assert!(fresh.status.success());
+    assert!(!fixture.directory.exists());
+
+    let invalid = doctor(&["--dev"])?;
+    assert!(!invalid.status.success());
+    let error = String::from_utf8(invalid.stderr)?;
+    assert!(error.contains("OPENAI_API_KEY"));
+    assert!(!error.contains("invalid credential"));
+    assert!(!fixture.directory.exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::create_dir(&fixture.directory)?;
+        let config = fixture.directory.join("github-connection.json");
+        fs::write(&config, "{}")?;
+        fs::set_permissions(&fixture.directory, fs::Permissions::from_mode(0o755))?;
+        let unsafe_directory = doctor(&["--offline"])?;
+        assert!(!unsafe_directory.status.success());
+        assert!(String::from_utf8(unsafe_directory.stderr)?.contains("owner-only"));
+        fs::set_permissions(&fixture.directory, fs::Permissions::from_mode(0o700))?;
+        let invalid_connector = doctor(&["--offline"])?;
+        assert!(!invalid_connector.status.success());
+        assert!(
+            String::from_utf8(invalid_connector.stdout)?.contains("GitHub CI (Personal): degraded")
+        );
+        assert_eq!(fs::read_dir(&fixture.directory)?.count(), 1);
+        assert_eq!(fs::read_to_string(config)?, "{}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_gateway_handles_chat_and_only_explicitly_configured_decisions() -> Result {
+    use axum::{routing::post, Router};
+    use std::sync::{atomic::AtomicBool, Arc};
+    let decision_called = Arc::new(AtomicBool::new(false));
+    let gateway = Router::new()
+        .route("/openai/v1/responses", post(gateway_chat))
+        .route("/classify", post(gateway_decision))
+        .with_state(Arc::clone(&decision_called));
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move { axum::serve(listener, gateway).await });
+
+    let workspace = tempfile::tempdir()?;
+    fs::write(
+        workspace.path().join(".env"),
+        "OPENAI_API_KEY=synthetic-gateway-credential\nOPENAI_BASE_URL=https://unused.example/v1\n",
+    )?;
+    let command = |state: &str| {
+        let mut command = Command::new(HOST);
+        command
+            .current_dir(workspace.path())
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("OPENAI_DECISIONS_URL")
+            .env("OPENAI_BASE_URL", format!("http://{address}/openai/v1/"))
+            .args(["--state", state, "serve", "--dev", "--port", "0"])
+            .args(["--chat-model", "gateway-chat"]);
+        command
+    };
+
+    let local = Server::spawn(&mut command("local-routing"))?;
+    let settings = local.get("/settings")?;
+    assert_eq!(settings["responses"], true);
+    assert_eq!(settings["decisions"], false);
+    assert_eq!(settings["remote_drafts"], false);
+    let browse = local.send(
+        "POST",
+        "/chat",
+        &json!({"id":"browse","text":"Find documents"}),
+        200,
+    )?;
+    assert!(browse["card"]["documents"].is_array());
+    assert_gateway_reply(&local, "Say hello")?;
+
+    let remote = Server::spawn(
+        command("remote-routing")
+            .env("OPENAI_DECISIONS_URL", format!("http://{address}/classify"))
+            .args(["--decision-model", "gateway-decisions", "--remote-drafts"]),
+    )?;
+    let settings = remote.get("/settings")?;
+    assert_eq!(settings["decisions"], true);
+    assert_eq!(settings["remote_drafts"], true);
+    // The Decisions fixture declines the card, so this reaches Responses instead.
+    assert_gateway_reply(&remote, "Find documents")?;
+    assert!(decision_called.load(std::sync::atomic::Ordering::Acquire));
+    Ok(())
+}
+
+async fn gateway_chat(
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> ([(axum::http::HeaderName, &'static str); 1], String) {
+    assert_eq!(
+        headers["authorization"],
+        "Bearer synthetic-gateway-credential"
+    );
+    assert_eq!(body["model"], "gateway-chat");
+    assert_eq!(body["stream"], true);
+    let reply = json!({"finish":"reply","text":"Reply from the custom gateway"});
+    let completed = json!({"type":"response.completed","response":{
+        "id":"gateway-reply","model":"gateway-chat","status":"completed",
+        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":reply.to_string()}]}],
+        "usage":{"input_tokens":8,"output_tokens":4}
+    }});
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+        format!("data: {completed}\n\n"),
+    )
+}
+
+async fn gateway_decision(
+    axum::extract::State(called): axum::extract::State<
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    >,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::Json<Value> {
+    assert_eq!(
+        headers["authorization"],
+        "Bearer synthetic-gateway-credential"
+    );
+    assert_eq!(body["model"], "gateway-decisions");
+    assert_eq!(body["input"], "Find documents");
+    called.store(true, std::sync::atomic::Ordering::Release);
+    axum::Json(json!({"answers":[{"name":"route","type":"refusal"}]}))
+}
+
+fn assert_gateway_reply(server: &Server, text: &str) -> Result {
+    let chat = server.send("POST", "/chat", &json!({"id":"fixture","text":text}), 202)?;
+    let key = job(&chat)?;
+    server.wait(key, "completed")?;
+    let work = server.get(&format!("/work/{key}"))?;
+    assert!(work["findings_html"]
+        .as_str()
+        .is_some_and(|html| html.contains("Reply from the custom gateway")));
+    Ok(())
+}
+
+#[test]
+fn gateway_settings_reject_an_implicit_public_endpoint() -> Result {
+    let workspace = tempfile::tempdir()?;
+    let dotenv = workspace.path().join(".env");
+    fs::write(
+        &dotenv,
+        "OPENAI_BASE_URL='https://gateway.example/openai/v1' # literal\n",
+    )?;
+    let doctor = || {
+        let mut doctor = Command::new(HOST);
+        doctor
+            .current_dir(workspace.path())
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("OPENAI_BASE_URL")
+            .env_remove("OPENAI_DECISIONS_URL")
+            .args(["doctor", "--dev"]);
+        doctor
+    };
+    let missing_key = doctor().output()?;
+    assert!(!missing_key.status.success());
+    assert!(String::from_utf8(missing_key.stderr)?.contains("OPENAI_API_KEY"));
+
+    let missing_decisions = doctor()
+        .env("OPENAI_API_KEY", "synthetic-gateway-credential")
+        .arg("--remote-drafts")
+        .output()?;
+    assert!(!missing_decisions.status.success());
+    assert!(String::from_utf8(missing_decisions.stderr)?.contains("OPENAI_DECISIONS_URL"));
+
+    fs::write(
+        &dotenv,
+        "OPENAI_DECISIONS_URL=https://gateway.example/classify\n",
+    )?;
+    let decisions_only = doctor()
+        .env("OPENAI_API_KEY", "synthetic-gateway-credential")
+        .output()?;
+    assert!(decisions_only.status.success());
+    let summary = String::from_utf8(decisions_only.stdout)?;
+    assert!(summary.contains("chat local fixture; routing custom Decisions endpoint"));
+
+    let invalid = doctor()
+        .env(
+            "OPENAI_BASE_URL",
+            "https://gateway.example/v1?key=synthetic-private",
+        )
+        .output()?;
+    assert!(!invalid.status.success());
+    let diagnostic = String::from_utf8(invalid.stderr)?;
+    assert!(diagnostic.contains("OPENAI_BASE_URL"));
+    assert!(!diagnostic.contains("synthetic-private"));
+    Ok(())
 }
 
 #[test]
@@ -350,8 +678,7 @@ fn failed_check_reads_and_saved_results_require_the_same_active_workspace_grant(
     Ok(())
 }
 
-#[test]
-fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> Result {
+fn with_unavailable_github() -> Result<Fixture> {
     let fixture = Fixture::new()?;
     fs::create_dir_all(&fixture.directory)?;
     #[cfg(unix)]
@@ -359,11 +686,37 @@ fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> 
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&fixture.directory, fs::Permissions::from_mode(0o700))?;
     }
-    let connection = fixture.directory.join("github-connection.json");
     fs::write(
-        &connection,
+        fixture.directory.join("github-connection.json"),
         r#"{"token_env":"REXY_TEST_INTENTIONALLY_UNSET_GITHUB_TOKEN_831","user_id":7,"repositories":{"checkout/api":10}}"#,
     )?;
+    Ok(fixture)
+}
+
+#[test]
+fn readiness_stays_available_when_a_provisioned_connector_is_unavailable() -> Result {
+    let fixture = with_unavailable_github()?;
+    let server = Server::start(&fixture.directory)?;
+    let ready = server.ready()?;
+    assert_eq!(ready["status"], "degraded");
+    assert_eq!(
+        ready["workers_ready"],
+        json!({"personal":true,"checkout":true})
+    );
+    assert_eq!(
+        ready["github_ci_degraded"],
+        json!({"personal":true,"checkout":false})
+    );
+    assert!(server
+        .startup
+        .iter()
+        .any(|line| line.contains("Sign-in: required")));
+    Ok(())
+}
+
+#[test]
+fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> Result {
+    let fixture = with_unavailable_github()?;
     let server = Server::start(&fixture.directory)?;
     let origin = &server.origin;
     let page = ureq::get(&format!("{origin}/operator"))
@@ -442,7 +795,7 @@ fn provisioned_connections_require_operator_sign_in_even_when_disconnected() -> 
     );
     drop(server);
 
-    fs::remove_file(connection)?;
+    fs::remove_file(fixture.directory.join("github-connection.json"))?;
     let reopened = Server::start(&fixture.directory)?;
     assert_eq!(
         reopened

@@ -16,6 +16,7 @@ type AccessToken = Box<dyn FnMut(Duration) -> Result<String, Error> + Send>;
 /// Streams model output from the Responses API using a key or a renewable token.
 pub struct Responses {
     selection: Selection,
+    endpoint: String,
     prompt: String,
     access_token: AccessToken,
     agent: ureq::Agent,
@@ -45,6 +46,7 @@ impl Responses {
         );
         Ok(Self {
             selection: Selection { provider, model },
+            endpoint: ENDPOINT.to_owned(),
             prompt,
             access_token: Box::new(access_token),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
@@ -61,15 +63,33 @@ impl Responses {
         credential: impl Into<String>,
         instructions: &str,
     ) -> Result<Self, Error> {
+        Self::with_api_key_at(model, credential, ENDPOINT, instructions)
+    }
+
+    /// Configures API-key authentication for a full Responses endpoint URL.
+    ///
+    /// The endpoint is part of the provider identity used when resuming requests.
+    ///
+    /// # Errors
+    /// Rejects invalid model, credential, or endpoint configuration. Plain HTTP
+    /// is permitted only on loopback.
+    pub fn with_api_key_at(
+        model: impl Into<String>,
+        credential: impl Into<String>,
+        endpoint: &str,
+        instructions: &str,
+    ) -> Result<Self, Error> {
         let model = model.into();
         let credential = credential.into();
         if model.trim().is_empty() || !wire::valid_credential(&credential) {
             return Err(wire::invalid_configuration());
         }
+        let endpoint = wire::endpoint(endpoint)?;
         let prompt = wire::prompt(instructions);
-        let provider = wire::revision(API_PROVIDER, ENDPOINT, &prompt);
+        let provider = wire::revision(API_PROVIDER, &endpoint, &prompt);
         Ok(Self {
             selection: Selection { provider, model },
+            endpoint,
             prompt,
             access_token: Box::new(move |_| Ok(credential.clone())),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
@@ -79,7 +99,6 @@ impl Responses {
 
     fn stream(
         &mut self,
-        endpoint: &str,
         request: &Request,
         timeout: Duration,
         on_draft: &mut dyn FnMut(&str),
@@ -124,7 +143,7 @@ impl Responses {
         }
         let response = self
             .agent
-            .post(endpoint)
+            .post(&self.endpoint)
             .timeout(duration)
             .set("Authorization", &format!("Bearer {token}"))
             .set("Content-Type", "application/json")
@@ -166,7 +185,7 @@ impl Provider for Responses {
     }
 
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
-        self.stream(ENDPOINT, request, timeout, &mut |_| {})
+        self.stream(request, timeout, &mut |_| {})
     }
 
     fn complete_with_progress(
@@ -175,7 +194,7 @@ impl Provider for Responses {
         timeout: Duration,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Response, Error> {
-        self.stream(ENDPOINT, request, timeout, on_draft)
+        self.stream(request, timeout, on_draft)
     }
 }
 
@@ -346,6 +365,7 @@ mod tests {
             Responses::configured("fixture-model".into(), "registration", "", |_| {
                 Ok("synthetic-access".into())
             })?;
+        provider.endpoint = endpoint;
         let request = Request {
             schema: SCHEMA,
             session: "fixture".into(),
@@ -356,8 +376,7 @@ mod tests {
             memory: Vec::new(),
             max_output_tokens: 48,
         };
-        let response =
-            provider.stream(&endpoint, &request, Duration::from_millis(200), &mut |_| {});
+        let response = provider.complete(&request, Duration::from_millis(200));
         release.send(())?;
         fixture
             .join()
@@ -432,11 +451,14 @@ mod tests {
             )
         });
         let mut provider = if api_key {
-            Responses::with_api_key("fixture-model", "synthetic-access", "")?
+            Responses::with_api_key_at("fixture-model", "synthetic-access", &endpoint, "")?
         } else {
-            Responses::configured("fixture-model".into(), "registration", "", |_| {
-                Ok("synthetic-access".into())
-            })?
+            let mut provider =
+                Responses::configured("fixture-model".into(), "registration", "", |_| {
+                    Ok("synthetic-access".into())
+                })?;
+            provider.endpoint = endpoint;
+            provider
         };
         assert_eq!(provider.enforces_output_limit(), api_key);
         let request = Request {
@@ -449,7 +471,8 @@ mod tests {
             memory: Vec::new(),
             max_output_tokens: 48,
         };
-        let result = provider.stream(&endpoint, &request, Duration::from_secs(3), &mut |_| {})?;
+        let result =
+            provider.complete_with_progress(&request, Duration::from_secs(3), &mut |_| {})?;
         worker.join().map_err(|_| "Response fixture panicked")??;
         assert_eq!(
             result.content,
@@ -457,6 +480,22 @@ mod tests {
                 text: "fixture".into()
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn api_key_gateway_has_a_distinct_provider_identity() -> Result<(), Error> {
+        let direct = Responses::with_api_key("fixture-model", "synthetic-access", "")?;
+        let gateway = |endpoint| {
+            Responses::with_api_key_at("fixture-model", "synthetic-access", endpoint, "")
+        };
+        assert_eq!(direct.selection(), gateway(ENDPOINT)?.selection());
+        assert_ne!(
+            direct.selection(),
+            gateway("https://gateway.example/v1/responses")?.selection()
+        );
+        assert!(gateway("http://gateway.example/v1/responses").is_err());
+        assert!(gateway("https://gateway.example/v1/responses?key=synthetic").is_err());
         Ok(())
     }
 

@@ -12,6 +12,7 @@ pub struct Decider {
     drafts: bool,
     client: ureq::Agent,
     endpoint: String,
+    custom_endpoint: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -30,12 +31,19 @@ impl Prediction {
 }
 
 impl Decider {
-    pub fn configured(model: String, credential: String, drafts: bool) -> Self {
+    pub fn configured(
+        model: String,
+        credential: String,
+        drafts: bool,
+        endpoint: Option<String>,
+    ) -> Self {
+        let custom_endpoint = endpoint.is_some();
         Self {
             model,
             credential,
             drafts,
-            endpoint: ENDPOINT.to_owned(),
+            endpoint: endpoint.unwrap_or_else(|| ENDPOINT.to_owned()),
+            custom_endpoint,
             client: ureq::AgentBuilder::new()
                 .redirects(0)
                 .timeout(Duration::from_secs(3))
@@ -45,6 +53,10 @@ impl Decider {
 
     pub fn accepts_drafts(&self) -> bool {
         self.drafts
+    }
+
+    pub fn is_custom(&self) -> bool {
+        self.custom_endpoint
     }
 
     pub fn predict(&self, input: &str, instructions: &str, choices: &[(&str, &str)]) -> Prediction {
@@ -83,12 +95,6 @@ impl Decider {
         select_answers(&reply, questions).ok()
     }
 
-    #[cfg(test)]
-    pub(crate) fn at_fixture(mut self, endpoint: String) -> Self {
-        self.endpoint = endpoint;
-        self
-    }
-
     fn choice(
         &self,
         endpoint: &str,
@@ -125,6 +131,9 @@ impl Decider {
             .set("Content-Type", "application/json")
             .send_string(&body.to_string())
             .map_err(|_| ())?;
+        if response.status() != 200 {
+            return Err(());
+        }
         let mut bytes = Vec::new();
         response
             .into_reader()
@@ -326,9 +335,12 @@ mod tests {
                 serde_json::json!({"answers":[answer(&questions[0],"single")?,answer(&questions[1],"2026-12-04")?,answer(&questions[2],"previous")?]}),
             )
         })?;
-        let provider =
-            super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true)
-                .at_fixture(url);
+        let provider = super::Decider::configured(
+            "fixture".to_owned(),
+            "test-only".to_owned(),
+            true,
+            Some(url),
+        );
         let today = date("2026-11-30").ok_or("Invalid fixture date")?;
         let history = [CalendarOccurrence {
             date: "2026-11-27".to_owned(),
@@ -369,9 +381,12 @@ mod tests {
                 serde_json::json!({"answers":[answer(&questions[0],"window")?,answer(&questions[1],"parsed")?,answer(&questions[2],"parsed")?]}),
             )
         })?;
-        let provider =
-            super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true)
-                .at_fixture(url);
+        let provider = super::Decider::configured(
+            "fixture".to_owned(),
+            "test-only".to_owned(),
+            true,
+            Some(url),
+        );
         let today = date("2026-11-30").ok_or("Invalid fixture date")?;
         let mut timing = Timing::from_draft(message, today);
         timing.refine(&provider, message, today, "Europe/Stockholm", &[]);
@@ -407,9 +422,12 @@ mod tests {
                 answer(&questions[2],"parsed")?
             ]}))
         })?;
-        let provider =
-            super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true)
-                .at_fixture(url);
+        let provider = super::Decider::configured(
+            "fixture".to_owned(),
+            "test-only".to_owned(),
+            true,
+            Some(url),
+        );
         let today = date("2026-11-30").ok_or("Invalid fixture date")?;
         let mut timing = Timing::from_draft(message, today);
         timing.refine(&provider, message, today, "Europe/Stockholm", &[]);
@@ -435,7 +453,7 @@ mod tests {
         })?;
         let draft = "I need some time with Jan";
         let decider =
-            super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true);
+            super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), true, None);
         let answer = decider.predict_at(
             &url,
             draft,
@@ -500,10 +518,12 @@ mod tests {
             42,
             &providers::Configured {
                 chat: None,
-                decision: Some(
-                    super::Decider::configured("fixture".to_owned(), "test-only".to_owned(), false)
-                        .at_fixture(url),
-                ),
+                decision: Some(super::Decider::configured(
+                    "fixture".to_owned(),
+                    "test-only".to_owned(),
+                    false,
+                    Some(url),
+                )),
             },
             &stop,
         )?;
@@ -517,7 +537,7 @@ mod tests {
                 worker_app.checks.as_ref(),
                 None,
                 worker_app.decider.as_ref(),
-                &worker_app.stopping,
+                &worker_app.worker,
                 &authority,
             )
         });

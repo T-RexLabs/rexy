@@ -27,6 +27,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
 ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+url = "=2.5.9"
 
 [build-dependencies]
 cc = "=1.11.0"

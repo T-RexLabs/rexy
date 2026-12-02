@@ -43,10 +43,10 @@ Choose a model provider on first launch, then describe what you want to do. For 
 ### Browser
 
 ```sh
-make platform-dev PLATFORM_OFFLINE=1
+make platform-demo
 ```
 
-Open `http://127.0.0.1:8787` and try **Find a document** or **Book a meeting**. The preview uses simulated workplace data and needs no account or API key. [Platform guide](crates/rexy-platform/README.md#start-locally)
+Open the URL printed in your terminal and try **Find a document** or **Book a meeting**. The preview uses simulated workplace data and local models, needs no account or API key, and discards its state on a normal stop. [Platform guide](crates/rexy-platform/README.md#start-locally)
 
 ## What Rexy does
 

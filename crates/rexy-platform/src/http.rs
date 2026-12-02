@@ -7,7 +7,7 @@ use crate::{
     decision::{Decider, Prediction},
     digest, discussions, feedback, improvements, now,
     sources::{Delivery, Effect, Event, Sources},
-    work, workflows, Result,
+    work, worker, workflows, Result,
 };
 use axum::{
     body::Bytes,
@@ -24,16 +24,7 @@ use axum::{
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    convert::Infallible,
-    net::SocketAddr,
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use std::{convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 pub struct App {
     pub state: PathBuf,
@@ -44,10 +35,11 @@ pub struct App {
     pub address: SocketAddr,
     pub sources: Sources,
     pub checks: Box<dyn checks::CheckSource>,
+    pub github: checks::GitHubMode,
     pub credentials: Credentials,
     pub decider: Option<Decider>,
     pub responses: bool,
-    pub stopping: Arc<AtomicBool>,
+    pub worker: worker::Lifecycle,
     pub drafts: Arc<tokio::sync::Semaphore>,
 }
 
@@ -213,6 +205,59 @@ pub fn router(app: Shared) -> Router {
         .with_state(app)
 }
 
+pub fn readiness(workspaces: [Shared; 2]) -> Router {
+    Router::new()
+        .route("/readyz", get(ready))
+        .layer(middleware::map_response(headers))
+        .with_state(workspaces)
+}
+
+async fn ready(State([personal, shared]): State<[Shared; 2]>, headers: HeaderMap) -> Api<Response> {
+    check_host(personal.address, &headers)?;
+    let workers_ready = [personal.worker.is_ready(), shared.worker.is_ready()];
+    let github_degraded =
+        [personal.github, shared.github].map(|mode| mode == checks::GitHubMode::Degraded);
+    Ok(readiness_response(workers_ready, github_degraded))
+}
+
+fn readiness_response(workers_ready: [bool; 2], github_degraded: [bool; 2]) -> Response {
+    let (code, status) = if workers_ready.contains(&false) {
+        (StatusCode::SERVICE_UNAVAILABLE, "not_ready")
+    } else if github_degraded.contains(&true) {
+        (StatusCode::OK, "degraded")
+    } else {
+        (StatusCode::OK, "ready")
+    };
+    (
+        code,
+        Json(json!({
+            "status": status,
+            "workers_ready": {"personal":workers_ready[0], "checkout":workers_ready[1]},
+            "github_ci_degraded": {"personal":github_degraded[0], "checkout":github_degraded[1]}
+        })),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_workers_are_required_but_github_is_optional() {
+        for workers in [[false, true], [true, false], [false, false]] {
+            assert_eq!(
+                readiness_response(workers, [true, false]).status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        assert_eq!(
+            readiness_response([true, true], [true, false]).status(),
+            StatusCode::OK
+        );
+    }
+}
+
 #[derive(Debug)]
 struct ApiError(StatusCode, &'static str);
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "Check the request fields.");
@@ -274,13 +319,18 @@ impl IntoResponse for ApiError {
     }
 }
 
-async fn local_host(State(app): State<Shared>, request: Request, next: Next) -> Api<Response> {
-    let address = app.address.to_string();
-    let local = format!("localhost:{}", app.address.port());
-    let host = field(request.headers(), header::HOST);
+fn check_host(address: SocketAddr, headers: &HeaderMap) -> Api<()> {
+    let local = format!("localhost:{}", address.port());
+    let address = address.to_string();
+    let host = field(headers, header::HOST);
     if host != Some(address.as_str()) && host != Some(local.as_str()) {
         return Err(DENIED);
     }
+    Ok(())
+}
+
+async fn local_host(State(app): State<Shared>, request: Request, next: Next) -> Api<Response> {
+    check_host(app.address, request.headers())?;
     if !app.can_access()? {
         return Err(DENIED);
     }
@@ -1222,7 +1272,7 @@ async fn updates(
     let stream = futures_util::stream::unfold(
         (app, headers, String::new()),
         |(app, headers, mut previous)| async move {
-            while !app.stopping.load(Ordering::Relaxed) {
+            while !app.worker.is_stopping() {
                 if !app.operator_session(&headers) || !matches!(app.can_access(), Ok(true)) {
                     return None;
                 }

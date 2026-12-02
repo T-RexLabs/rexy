@@ -1,4 +1,4 @@
-.PHONY: help build install uninstall tui tui-smoke tui-recovery tui-training platform-dev doctor check macos-sandbox macos-dev-sandbox windows-sandbox
+.PHONY: help build install uninstall tui tui-smoke tui-recovery tui-training platform-build platform-dev platform-demo platform-doctor doctor check macos-sandbox macos-dev-sandbox windows-sandbox
 
 export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
 target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
@@ -18,6 +18,8 @@ help:
 		'  make tui-recovery  Check draft and queue recovery in tmux.' \
 		'  make tui-training  Test the installed client, server, and checker in tmux.' \
 		'  make platform-dev  Build and run the local platform.' \
+		'  make platform-demo  Try the platform offline with disposable state.' \
+		'  make platform-doctor  Check local platform configuration and state.' \
 		'  make doctor  Check the local harness database.' \
 		'  make macos-sandbox  Build the native macOS command runner.' \
 		'  make macos-dev-sandbox  Build the opt-in macOS Rust development guest.' \
@@ -79,13 +81,19 @@ export PLATFORM_STATE ?= rexy-platform-state
 export PLATFORM_PORT ?= 8787
 export SEED ?= 42
 
-platform-dev:
+platform-build:
 	cargo build --locked -p rexy-platform --bin rexy-platform
+
+platform-dev platform-doctor: platform-build
 	@set -eu; \
-	set -- serve --dev --port "$$PLATFORM_PORT" --seed "$$SEED"; \
+	if [ "$@" = platform-dev ]; then set -- serve --dev --port "$$PLATFORM_PORT" --seed "$$SEED"; \
+	else set -- doctor --dev; fi; \
 	if [ "$$PLATFORM_OFFLINE" = 1 ]; then set -- "$$@" --offline; \
 	elif [ "$$REMOTE_DRAFTS" = 1 ]; then set -- "$$@" --remote-drafts; fi; \
 	exec "$$REXY_BUILD_BIN_DIR/rexy-platform$(exe_suffix)" --state "$$PLATFORM_STATE" "$$@"
+
+platform-demo: platform-build
+	"$$REXY_BUILD_BIN_DIR/rexy-platform$(exe_suffix)" demo --seed "$$SEED"
 
 doctor: build
 	"$$REXY_BUILD_BIN_DIR/harness-cli$(exe_suffix)" doctor

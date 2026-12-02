@@ -11,10 +11,18 @@ For browser UI changes, see the [platform UX guide](docs/ux.md) and [browser rev
 Run this from the repository root.
 
 ```sh
+make platform-demo
+```
+
+Open the URL printed in the terminal and try **Find documents**. The demo picks an available loopback port and uses only fixtures and local models. It ignores `PLATFORM_STATE`, `PLATFORM_PORT`, provider credentials, and remote-draft settings. Use `SEED=101` to try a different fixture. Press Ctrl+C to stop and remove the temporary state. An abrupt kill may leave the directory printed at startup behind.
+
+To keep your work between launches, run:
+
+```sh
 make platform-dev
 ```
 
-Open the URL in the terminal. The default address is `http://127.0.0.1:8787`. No sign-in is required. One process opens the start page and starts the seeded services on a second loopback HTTP socket. Use `PLATFORM_STATE`, `PLATFORM_PORT`, and `SEED` to select an isolated state directory, port, or seed. The default seed is 42. The same seed gives the same initial people, calendar, documents, and telemetry.
+Open the URL in the terminal. The default address is `http://127.0.0.1:8787`. Sign-in is only required for workspaces provisioned with live GitHub access. One process serves the start page and starts the seeded services on a second loopback HTTP socket. Use `PLATFORM_STATE`, `PLATFORM_PORT`, and `SEED` to select the state directory, port, or seed. The default seed is 42. The same seed gives the same initial people, calendar, documents, and telemetry. The startup summary shows the absolute state path, model and source modes, whether typed drafts can be sent to a remote service, and whether sign-in is required.
 
 Rexy opens in **Personal**. Select the current workspace at the top of the sidebar to switch between **Personal** and **Checkout Engineering**, or select **Browse workspaces** to open the directory. The switcher resumes the last page you left in each context in the current browser tab. Each context has separate source data, settings, discussions, and machine credentials. Personal uses the existing state directory. The shared fixture uses `workspaces/checkout` below it. Open a recent discussion to return to its conversation and outputs. A discussion enters history after a harness worker claims it. Drafts that only show a suggestion stay on Home. Select the profile at the bottom of the sidebar to open **Settings**.
 
@@ -45,15 +53,37 @@ The JSON event and scheduling APIs use machine credentials in `connected-credent
 
 To clear the seeded state, stop the dev server and run `cargo run --locked -p rexy-platform -- reset`. Use `--state PATH` before `reset` if you chose another state directory. Reset removes the connected dev databases and credentials and recognizes the former note prototype's state. Use a separate state directory for this platform and the standalone Rexy harness.
 
+## Diagnose the local host
+
+Run `make platform-doctor` with the same `PLATFORM_STATE`, `PLATFORM_OFFLINE`, and `REMOTE_DRAFTS` values as `make platform-dev`. The doctor checks the selected model configuration, existing state locks, state directory permissions, and provisioned GitHub configuration without creating state files or printing credentials. It exits unsuccessfully if the state is in use, checks fail, or GitHub configuration needs attention. It does not check provider access over the network. To check a running instance instead, request `/readyz` on the printed URL:
+
+```sh
+curl -sS http://127.0.0.1:8787/readyz
+```
+
+The loopback endpoint does not require operator sign-in and returns no credentials or paths. It returns HTTP 503 with `not_ready` until both workspace workers are initialized, or if either is unavailable or stopping. HTTP 200 means both workers are ready; `degraded` means a GitHub CI adapter was unavailable at startup. This check does not send a model request, test upstream availability, or indicate that a specific job is complete.
+
 ## Models
 
-`make platform-dev` checks the process environment first, then reads `OPENAI_API_KEY` from the repository root's `.env`. With a key, it uses `gpt-6.2-sol` through the Responses API for chat and investigations and `gpt-6-luna` through the Decisions API for submitted messages and event routing.
+`make platform-dev` checks the process environment first, then reads `OPENAI_API_KEY`, `OPENAI_BASE_URL`, and `OPENAI_DECISIONS_URL` from the repository root's `.env`. With a key and no custom URLs, it uses `gpt-6.2-sol` through the Responses API for chat and investigations and `gpt-6-luna` through the Decisions API for submitted messages and event routing.
 
 On Send, a confident card choice opens that card. If Decisions returns no card or is unavailable, the harness receives the original message. A follow-up continues in the same harness session. Card previews while typing do not start an investigation. When enabled in Settings, automatic investigations start only after Send and a scoped card choice with current sources.
 
 Run `make platform-dev REMOTE_DRAFTS=1` to send settled drafts to Decisions. A local preview appears first. Decisions can refine it or abstain. An uncertain event judgment requires review where it could change the action. Workspace policy and current source data determine which operations can proceed.
 
-Run `make platform-dev PLATFORM_OFFLINE=1` to use deterministic routing and investigation summaries regardless of whether a key exists. With no key, the standard dev command also uses the local fixture. The models section in Settings shows the current mode.
+Run `make platform-dev PLATFORM_OFFLINE=1` to use deterministic routing and investigation summaries regardless of provider configuration. Without a key or custom URLs, the standard dev command also uses the local fixture. The Models section in Settings shows which adapters are enabled.
+
+### Custom model gateway
+
+Set `OPENAI_API_KEY` to your gateway key in the process environment or repo-root `.env`. Then run:
+
+```sh
+OPENAI_BASE_URL=https://gateway.example/openai/v1 make platform-dev
+```
+
+Rexy appends `/responses` to the base URL, preserving its path. The gateway must support the streaming Responses API and JSON output. If it uses a different model ID, run `cargo run --locked -p rexy-platform -- serve --dev --chat-model YOUR_MODEL` with the same environment or `.env`.
+
+With a custom base URL, card and event routing stay local unless you also set `OPENAI_DECISIONS_URL` to the **full** Decisions endpoint. Both endpoints use `OPENAI_API_KEY`. Either custom URL disables defaults for unconfigured endpoints, so Rexy never falls back to the public OpenAI API in gateway mode. `REMOTE_DRAFTS=1` requires an explicit Decisions endpoint in gateway mode. URLs must use HTTPS except on loopback and cannot include credentials, a query, or a fragment. `make platform-doctor` validates the configuration without contacting the gateway.
 
 ## Event inputs and receipts
 
@@ -99,7 +129,7 @@ The notification driver uses the seeded local source. It checks workspace member
 
 ## Evaluation
 
-The platform runs the seeded calendar suite at startup and once per day. Each case starts a separate platform instance with generated connections, a fresh database, and no model credentials. Booking, duplicate submission, and provider readback go through the ordinary platform API. The suite checks that a mismatched readback requires review.
+A persistent platform host runs the seeded calendar suite at startup and once per day. The disposable demo skips the background suite. Each case starts a separate platform instance with generated connections, a fresh database, and no model credentials. Booking, duplicate submission, and provider readback go through the ordinary platform API. The suite checks that a mismatched readback requires review.
 
 Use the authenticated `GET /evaluation` endpoint to read the ten most recent reports. Each case records HTTP requests, provider writes, timing, a card and attendee grade, and Bend evidence. Runs do not use or change the served workspace's data.
 

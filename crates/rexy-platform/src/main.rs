@@ -16,6 +16,7 @@ mod improvements;
 mod investigation;
 mod markdown;
 mod mock;
+mod operations;
 mod providers;
 mod simulation;
 mod sources;
@@ -28,7 +29,7 @@ use sha2::{Digest as _, Sha256};
 use std::{
     fs,
     io::{self, Read as _},
-    net::{Ipv4Addr, SocketAddr},
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -42,8 +43,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[derive(Parser)]
 #[command(about = "Rexy local chat, search, and event host")]
 struct Cli {
-    #[arg(long, global = true, default_value = "rexy-platform-state")]
-    state: PathBuf,
+    /// State directory (default: rexy-platform-state).
+    #[arg(long, global = true)]
+    state: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -56,6 +58,16 @@ enum Command {
         port: u16,
         #[arg(long, default_value_t = 42)]
         seed: u64,
+        #[command(flatten)]
+        providers: providers::Options,
+    },
+    /// Try the platform offline with disposable state and an available loopback port.
+    Demo {
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+    },
+    /// Check local platform configuration and state without starting the host.
+    Doctor {
         #[command(flatten)]
         providers: providers::Options,
     },
@@ -73,16 +85,42 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let state = || operations::absolute_state(cli.state.as_deref());
     match cli.command {
         Command::Serve {
             port,
             seed,
             providers,
-        } => serve(&cli.state, port, seed, providers.configure()?, None).await,
+        } => {
+            serve(
+                &state()?,
+                port,
+                seed,
+                providers.configure()?,
+                HostMode::Persistent,
+            )
+            .await
+        }
+        Command::Demo { seed } => {
+            if cli.state.is_some() {
+                return Err("The demo uses disposable state. Omit --state.".into());
+            }
+            let temporary = operations::demo_state()?;
+            let directory = std::path::absolute(temporary.path())?;
+            serve(
+                &directory,
+                0,
+                seed,
+                providers::Configured::offline(),
+                HostMode::Demo,
+            )
+            .await
+        }
+        Command::Doctor { providers } => operations::doctor(&state()?, &providers.configure()?),
         Command::Evaluate { seed } => {
+            let state = state()?;
             let report =
-                tokio::task::spawn_blocking(move || evaluation::evaluate(&cli.state, seed))
-                    .await??;
+                tokio::task::spawn_blocking(move || evaluation::evaluate(&state, seed)).await??;
             println!("{}", serde_json::to_string_pretty(&report)?);
             if report["status"] != "passed" {
                 return Err("The seeded platform evaluation did not pass".into());
@@ -90,11 +128,12 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Reset => {
-            let _lock = lock(&cli.state)?;
-            reset(&cli.state)
+            let state = state()?;
+            let _lock = operations::state_lock(&state)?;
+            reset(&state)
         }
         Command::Sign => {
-            let credentials = auth::Credentials::load(&cli.state)?;
+            let credentials = auth::Credentials::load(&state()?)?;
             let mut bytes = Vec::new();
             io::stdin().lock().take(16_385).read_to_end(&mut bytes)?;
             if bytes.len() > 16_384 {
@@ -106,31 +145,10 @@ async fn main() -> Result<()> {
     }
 }
 
-fn lock(path: &Path) -> Result<fs::File> {
-    if !path.try_exists()? {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        builder.create(path)?;
-    }
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.join("serve.lock"))?;
-    file.try_lock()
-        .map_err(|_| "Platform state is already in use")?;
-    Ok(file)
-}
-
 fn reset(path: &Path) -> Result<()> {
     let shared = path.join("workspaces").join(auth::SHARED_WORKSPACE);
     if shared.is_dir() {
-        let _lock = lock(&shared)?;
+        let _lock = operations::state_lock(&shared)?;
         reset_workspace(&shared)?;
     }
     reset_workspace(path)
@@ -175,30 +193,37 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
+enum HostMode {
+    Persistent,
+    Demo,
+    Evaluation(evaluation::IsolatedServer),
+}
+
 async fn serve(
     directory: &Path,
     port: u16,
     seed: u64,
     models: providers::Configured,
-    isolated: Option<evaluation::IsolatedServer>,
+    mode: HostMode,
 ) -> Result<()> {
-    let _lock = lock(directory)?;
+    let _lock = operations::state_lock(directory)?;
     let shared_directory = directory.join("workspaces").join(auth::SHARED_WORKSPACE);
-    let _shared_lock = lock(&shared_directory)?;
+    let _shared_lock = operations::state_lock(&shared_directory)?;
+    let listener = operations::listener(port).await?;
+    let address = listener.local_addr()?;
+
     let membership_db = directory.join("connected.sqlite");
     auth::initialize_local_memberships(&mut data::initialize(&membership_db)?)?;
     let operator =
         if checks::requires_operator(directory)? || checks::requires_operator(&shared_directory)? {
-            auth::require_private_directory(directory)?;
-            auth::require_private_directory(&shared_directory)?;
+            operations::private_state(directory)?;
+            operations::private_state(&shared_directory)?;
             Some(Arc::new(auth::Operator::initialize(directory)?))
         } else {
             None
         };
-    let mock_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let mock_listener = operations::listener(0).await?;
     let mock_origin = format!("http://{}", mock_listener.local_addr()?);
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-    let address: SocketAddr = listener.local_addr()?;
     let stop = Arc::new(AtomicBool::new(false));
     let (personal, mock_personal) = local_workspace(
         &WorkspaceState {
@@ -228,46 +253,46 @@ async fn serve(
         &stop,
     )?;
     let mock_router = mock_personal.nest(shared_path, mock_shared);
-    let frontend =
-        http::router(Arc::clone(&personal)).nest(shared_path, http::router(Arc::clone(&shared)));
+    let frontend = http::router(Arc::clone(&personal))
+        .nest(shared_path, http::router(Arc::clone(&shared)))
+        .merge(http::readiness([
+            Arc::clone(&personal),
+            Arc::clone(&shared),
+        ]));
 
     let (failure, mut failures) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(async move { axum::serve(mock_listener, mock_router).await });
-    let drivers = [personal, shared].map(|app| {
-        let failure = failure.clone();
-        let chat = models.chat.clone();
-        std::thread::spawn(move || {
-            let result = workflows::Authority::open(&app.membership_db, app.workspace).and_then(
-                |authority| {
-                    worker::run(
-                        &app.state,
-                        &app.sources,
-                        app.checks.as_ref(),
-                        chat,
-                        app.decider.as_ref(),
-                        &app.stopping,
-                        &authority,
-                    )
-                },
-            );
-            let _ = failure.send(());
-            result
-        })
-    });
+    let github = [personal.github, shared.github];
+    let drivers =
+        [personal, shared].map(|app| spawn_worker(app, models.chat.clone(), failure.clone()));
     drop(failure);
-    let (evaluation, requested_stop) = evaluation::control(directory, seed, address, isolated);
+    if !matches!(mode, HostMode::Evaluation(_)) {
+        operations::print_startup(
+            directory,
+            address,
+            seed,
+            &models,
+            operator.is_some(),
+            github,
+        );
+    }
+    let (evaluation, requested_stop) = match mode {
+        HostMode::Persistent => (Some(evaluation::schedule(directory.to_owned(), seed)), None),
+        HostMode::Demo => (None, None),
+        HostMode::Evaluation(isolated) => (None, Some(isolated.start(address))),
+    };
     let signal = Arc::clone(&stop);
     let shutdown = async move {
         tokio::select! {
             () = evaluation::wait_for_shutdown(requested_stop) => (),
             _ = failures.recv() => (),
         }
-        signal.store(true, Ordering::Relaxed);
+        signal.store(true, Ordering::Release);
     };
     let result = axum::serve(listener, frontend)
         .with_graceful_shutdown(shutdown)
         .await;
-    stop.store(true, Ordering::Relaxed);
+    stop.store(true, Ordering::Release);
     if let Some(task) = evaluation {
         task.abort();
     }
@@ -279,6 +304,29 @@ async fn serve(
         worker.map_err(|_| "Platform worker panicked")??;
     }
     Ok(())
+}
+
+fn spawn_worker(
+    app: Arc<http::App>,
+    chat: Option<providers::ChatSettings>,
+    failure: tokio::sync::mpsc::UnboundedSender<()>,
+) -> std::thread::JoinHandle<Result<()>> {
+    std::thread::spawn(move || {
+        let result =
+            workflows::Authority::open(&app.membership_db, app.workspace).and_then(|authority| {
+                worker::run(
+                    &app.state,
+                    &app.sources,
+                    app.checks.as_ref(),
+                    chat,
+                    app.decider.as_ref(),
+                    &app.worker,
+                    &authority,
+                )
+            });
+        let _ = failure.send(());
+        result
+    })
 }
 
 struct WorkspaceState<'a> {
@@ -306,7 +354,7 @@ fn local_workspace(
         seed,
         credentials.source().to_owned(),
     )?;
-    let checks = checks::configure(directory, &mut db, workspace.id, seed)?;
+    let (checks, github) = checks::configure(directory, &mut db, workspace.id, seed)?;
     let sources = sources::Sources::new(mock_origin.to_owned(), credentials.source().to_owned());
     let app = Arc::new(http::App {
         state: directory.to_owned(),
@@ -317,10 +365,11 @@ fn local_workspace(
         address,
         sources,
         checks,
+        github,
         credentials,
         decider: models.decision.clone(),
         responses: models.chat.is_some(),
-        stopping: Arc::clone(stop),
+        worker: worker::Lifecycle::new(Arc::clone(stop)),
         drafts: Arc::new(tokio::sync::Semaphore::new(8)),
     });
     Ok((app, mock_router))

@@ -38,25 +38,6 @@ struct CaseResult {
     http_calls: usize,
 }
 
-pub(crate) fn control(
-    directory: &Path,
-    seed: u64,
-    address: SocketAddr,
-    isolated: Option<IsolatedServer>,
-) -> (
-    Option<tokio::task::JoinHandle<()>>,
-    Option<tokio::sync::oneshot::Receiver<()>>,
-) {
-    if let Some(isolated) = isolated {
-        let _ = isolated.ready.send(address);
-        (None, Some(isolated.stop))
-    } else {
-        println!("Connected HTTP fixtures use seed {seed}.");
-        println!("Rexy Platform is listening at http://{address}");
-        (Some(schedule(directory.to_owned(), seed)), None)
-    }
-}
-
 pub(crate) async fn wait_for_shutdown(stop: Option<tokio::sync::oneshot::Receiver<()>>) {
     if let Some(stop) = stop {
         let _ = stop.await;
@@ -65,7 +46,7 @@ pub(crate) async fn wait_for_shutdown(stop: Option<tokio::sync::oneshot::Receive
     }
 }
 
-fn schedule(directory: PathBuf, seed: u64) -> tokio::task::JoinHandle<()> {
+pub(crate) fn schedule(directory: PathBuf, seed: u64) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let directory = directory.clone();
@@ -209,6 +190,13 @@ pub(crate) struct IsolatedServer {
     pub stop: tokio::sync::oneshot::Receiver<()>,
 }
 
+impl IsolatedServer {
+    pub(crate) fn start(self, address: SocketAddr) -> tokio::sync::oneshot::Receiver<()> {
+        let _ = self.ready.send(address);
+        self.stop
+    }
+}
+
 struct Fixture {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     finished: mpsc::Receiver<()>,
@@ -238,16 +226,13 @@ impl Fixture {
         let (stop, waiter) = tokio::sync::oneshot::channel();
         let (finished, completion) = mpsc::sync_channel(1);
         tokio::runtime::Handle::current().spawn(async move {
-            let models = crate::providers::Configured {
-                chat: None,
-                decision: None,
-            };
+            let models = crate::providers::Configured::offline();
             if let Err(error) = crate::serve(
                 &path,
                 0,
                 seed,
                 models,
-                Some(IsolatedServer {
+                crate::HostMode::Evaluation(IsolatedServer {
                     ready,
                     stop: waiter,
                 }),
