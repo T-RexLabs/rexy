@@ -2368,6 +2368,70 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     if case.bundled() {
         assert_bundled_registry(&root.path().join("state"))?;
     }
+    if matches!(case, TaskCase::BundledFile | TaskCase::FileRepair) {
+        assert_task_executions(&root.path().join("state"), &states, case.bundled())?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_task_executions(state: &Path, updates: &[Value], bundled: bool) -> Result<(), Failure> {
+    use harness_store::{
+        verification::{CheckerExecution, ExecutionStatus},
+        Store, Verdict,
+    };
+    let database = fs::read_dir(state)?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("workspace-")
+                    .and_then(|name| name.strip_suffix(".sqlite3"))
+                    .is_some_and(|digest| digest.len() == 64)
+            })
+        })
+        .ok_or("Missing task database")?;
+    let store = Store::open_read_only(database.path())?;
+    let goal = updates
+        .last()
+        .and_then(|update| update["goal_id"].as_i64())
+        .ok_or("Missing goal")?;
+    let records = store.verification_executions(goal)?;
+    assert_eq!(records.len(), 2);
+    for (record, verdict) in records.iter().zip([Verdict::Fail, Verdict::Pass]) {
+        let update = updates.iter().find(|update| {
+            update["attempt"] == record.attempt
+                && update["observation_digest"] == record.certificate.evidence_digest
+                && update["contract_digest"] == record.certificate.contract_digest
+        });
+        assert!(update.is_some(), "missing task update for {record:?}");
+        assert_eq!(record.session, "shared");
+        assert_eq!(record.certificate.verdict, verdict);
+        match (&record.execution, bundled) {
+            (
+                ExecutionStatus::Reported {
+                    checker:
+                        CheckerExecution::Bend {
+                            artifact_digest,
+                            verdict: Some(result),
+                        },
+                },
+                true,
+            ) => {
+                assert_eq!(*result, verdict);
+                assert!(artifact_digest.starts_with("sha256:"));
+            }
+            (
+                ExecutionStatus::Reported {
+                    checker: CheckerExecution::Rust { verdict: result },
+                },
+                false,
+            ) => {
+                assert_eq!(*result, verdict);
+            }
+            otherwise => return Err(format!("unexpected execution {otherwise:?}").into()),
+        }
+    }
+    assert_eq!([records[0].attempt, records[1].attempt], [1, 2]);
     Ok(())
 }
 

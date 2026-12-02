@@ -214,6 +214,7 @@ impl Registry {
             },
             input,
             timeout,
+            false,
         )
     }
 

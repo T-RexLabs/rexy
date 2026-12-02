@@ -1,6 +1,6 @@
 use super::{
-    persistence, Certificate, Collector, CollectorId, Coordinator, Evidence, EvidenceBody,
-    Observation, Registry, Subject, SCHEMA,
+    persistence, Certificate, CheckerExecution, Collector, CollectorId, Coordinator, Evidence,
+    EvidenceBody, ExecutionStatus, Observation, Registry, Subject, SCHEMA,
 };
 use crate::{
     ContractPin, GoalKind, GoalStatus, Lease, Retry, RunOutcome, Store, Submission, Verdict,
@@ -97,12 +97,17 @@ fn assert_rejected(
     let before = store.goal(certificate.goal_id)?;
     let saved = store.verification(certificate.goal_id)?;
     let events = store.events("session", 0)?;
-    let error = persistence::record(store, lease, certificate, 6)
+    let executions = store.verification_executions(certificate.goal_id)?;
+    let error = persistence::record(store, lease, certificate, &ExecutionStatus::Unreported, 6)
         .err()
         .ok_or_else(|| format!("certificate was accepted: {certificate:?}"))?;
     assert_eq!(store.goal(certificate.goal_id)?, before);
     assert_eq!(store.verification(certificate.goal_id)?, saved);
     assert_eq!(store.events("session", 0)?, events);
+    assert_eq!(
+        store.verification_executions(certificate.goal_id)?,
+        executions
+    );
     Ok(error)
 }
 
@@ -146,7 +151,7 @@ fn completion_laws_bind_goal_contract_and_evidence_in_sqlite() -> TestResult {
     ));
     assert_oracle(["awaiting", "unbound", "pass", "current"], "rejected")?;
 
-    persistence::record(&mut store, &lease, &valid, 4)?;
+    persistence::record(&mut store, &lease, &valid, &ExecutionStatus::Unreported, 4)?;
     assert_eq!(store.verification(id)?, Some(valid.clone()));
     assert_eq!(
         store.goal(id)?.ok_or("missing goal")?.status,
@@ -174,7 +179,7 @@ fn completion_laws_reject_evidence_from_a_previous_attempt() -> TestResult {
         diagnostic: Some("fixture_uncertainty".into()),
         ..previous.clone()
     };
-    persistence::record(&mut store, &lease, &review, 2)?;
+    persistence::record(&mut store, &lease, &review, &ExecutionStatus::Unreported, 2)?;
     store.finish_run(&lease, RunOutcome::Succeeded, 3)?;
     let retry = Retry {
         goal_id: id,
@@ -190,7 +195,13 @@ fn completion_laws_reject_evidence_from_a_previous_attempt() -> TestResult {
     let error = assert_rejected(&mut store, &lease, &previous)?;
     assert!(evidence_binding_error(&error), "{error:?}");
     assert_oracle(["awaiting", "unbound", "pass", "current"], "rejected")?;
-    persistence::record(&mut store, &lease, &current, 7)?;
+    persistence::record(
+        &mut store,
+        &lease,
+        &current,
+        &ExecutionStatus::Unreported,
+        7,
+    )?;
     assert_eq!(store.verification(id)?, Some(current));
     assert_eq!(
         store.goal(id)?.ok_or("missing goal")?.status,
@@ -231,15 +242,21 @@ impl Collector for Snapshot {
     }
 }
 
-fn registry(root: &Path, verdict: &str) -> Result<Registry, Box<dyn Error>> {
+fn registry(root: &Path, verdict: &str, report: bool) -> Result<Registry, Box<dyn Error>> {
+    let report = u8::from(report);
     let script = format!(
         r#"#!/bin/sh
 set -eu
 input=$(/bin/cat)
 field() {{ printf '%s' "$input" | /usr/bin/sed -nE 's/.*"'"$1"'":"([^"]+)".*/\1/p'; }}
 goal=$(printf '%s' "$input" | /usr/bin/sed -nE 's/.*"goal_id":([0-9]+).*/\1/p')
+if [ "{report}" = "1" ]; then
+    test "$REXY_CHECK_REPORT" = "1"
+    printf '{{"schema":1,"checker":{{"engine":"rust","verdict":"{verdict}"}},"certificate":'
+fi
 printf '{{"schema":1,"goal_id":%s,"contract_digest":"%s","evidence_digest":"%s","verifier_digest":"%s","verdict":"{verdict}","checks":[{{"id":"fixture-check","result":"{verdict}"}}],"diagnostic":null}}' \
   "$goal" "$(field contract_digest)" "$(field evidence_digest)" "$(field verifier_digest)"
+if [ "{report}" = "1" ]; then printf '}}'; fi
 "#
     );
     let verifier_digest = format!("sha256:{:x}", Sha256::digest(script.as_bytes()));
@@ -278,7 +295,7 @@ fn completion_laws_distinguish_passing_failing_and_unconfirmed_evidence() -> Tes
         ("needs_review", Ok("original"), "needs_review", None),
     ] {
         let directory = tempfile::tempdir()?;
-        let registry = registry(directory.path(), reported)?;
+        let registry = registry(directory.path(), reported, false)?;
         let pin = registry.active_pin("fixture").ok_or("missing approval")?;
         let mut store = Store::open(directory.path().join("store.sqlite"))?;
         let id = admit(&mut store, "first", pin)?;
@@ -299,6 +316,10 @@ fn completion_laws_distinguish_passing_failing_and_unconfirmed_evidence() -> Tes
         assert_eq!(decision, expected, "{reported}, {revision:?}");
         assert_eq!(result.diagnostic.as_deref(), diagnostic);
         assert_eq!(store.verification(id)?, Some(result));
+        assert_eq!(
+            store.verification_executions(id)?[0].execution,
+            ExecutionStatus::Unreported
+        );
         let source = if revision == Ok("original") {
             "current"
         } else {
@@ -306,6 +327,89 @@ fn completion_laws_distinguish_passing_failing_and_unconfirmed_evidence() -> Tes
         };
         assert_oracle(["awaiting", "bound", reported, source], decision)?;
     }
+    Ok(())
+}
+
+#[test]
+fn recovered_execution_uses_pending_evidence_and_rejects_a_stale_pass() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let registry = registry(directory.path(), "pass", true)?;
+    let pin = registry.active_pin("fixture").ok_or("missing approval")?;
+    let database = directory.path().join("store.sqlite");
+    let mut store = Store::open(&database)?;
+    let id = admit(&mut store, "interrupted", pin)?;
+    let lease = claim(&mut store, 1)?;
+    persistence::begin(&mut store, &lease, id, 2)?;
+    let evidence = Evidence {
+        schema: SCHEMA,
+        goal_id: id,
+        contract_digest: pin.digest.into(),
+        collector: collector_id(),
+        action_ids: Vec::new(),
+        observed_at_ms: 2,
+        body: EvidenceBody::Observed {
+            observation: observation(),
+        },
+    };
+    let bytes = serde_json::to_vec(&evidence)?;
+    let pending = persistence::save_evidence(&mut store, &lease, &evidence, &bytes, 2)?;
+    assert!(store.verification_executions(id)?.is_empty());
+    drop(store);
+
+    let mut store = Store::open(&database)?;
+    store.reconcile(102)?;
+    let lease = claim(&mut store, 102)?;
+    let result = Coordinator::new(&registry, Duration::from_secs(2)).verify(
+        &mut store,
+        &lease,
+        id,
+        &mut Snapshot(Ok("changed")),
+        &|| 103,
+    )?;
+    assert_eq!(result.verdict, Verdict::NeedsReview);
+    assert_eq!(result.evidence_digest, pending);
+    assert_eq!(
+        result.diagnostic.as_deref(),
+        Some("source_revision_changed")
+    );
+    drop(store);
+
+    let records = Store::open_read_only(&database)?.verification_executions(id)?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].certificate, result);
+    assert_eq!(
+        records[0].execution,
+        ExecutionStatus::Reported {
+            checker: CheckerExecution::Rust {
+                verdict: Verdict::Pass
+            }
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn unavailable_approved_binary_does_not_report_execution() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let registry = registry(directory.path(), "pass", true)?;
+    fs::remove_file(directory.path().join("checker"))?;
+    let pin = registry.active_pin("fixture").ok_or("missing approval")?;
+    let mut store = Store::open(directory.path().join("store.sqlite"))?;
+    let id = admit(&mut store, "missing-checker", pin)?;
+    let lease = claim(&mut store, 1)?;
+    let result = Coordinator::new(&registry, Duration::from_secs(2)).verify(
+        &mut store,
+        &lease,
+        id,
+        &mut Snapshot(Ok("original")),
+        &|| 2,
+    )?;
+    assert!(result.verifier_digest.is_some());
+    assert_eq!(result.verdict, Verdict::NeedsReview);
+    assert_eq!(result.diagnostic.as_deref(), Some("verifier_unavailable"));
+    let records = store.verification_executions(id)?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].execution, ExecutionStatus::NotStarted);
     Ok(())
 }
 
@@ -336,7 +440,13 @@ fn a_durable_failed_attempt_schedules_one_repair_after_lease_expiry() -> TestRes
     let mut failed = certificate(&mut store, &stale_lease, id, 3)?;
     failed.verdict = Verdict::Fail;
     failed.checks[0].result = Verdict::Fail;
-    persistence::record(&mut store, &stale_lease, &failed, 3)?;
+    persistence::record(
+        &mut store,
+        &stale_lease,
+        &failed,
+        &ExecutionStatus::Unreported,
+        3,
+    )?;
     drop(store);
 
     let mut store = Store::open(&database)?;

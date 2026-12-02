@@ -1,7 +1,8 @@
-use super::{Certificate, Error, Evidence};
+use super::{Certificate, Error, Evidence, ExecutionRecord, ExecutionStatus, CHECK_REPORT_SCHEMA};
 use crate::{
     goals::read_goal,
     history::{append_run_event, save_payload, RunEvent},
+    migrations::EXECUTION_SCHEMA_VERSION,
     notifications::{record_goal_outcome, GoalOutcome},
     scheduler::require_lease,
     Error as StoreError, GoalStatus, Lease, Store, StoredGoal, Verdict,
@@ -106,9 +107,11 @@ pub(super) fn record(
     store: &mut Store,
     lease: &Lease,
     certificate: &Certificate,
+    execution: &ExecutionStatus,
     now_ms: i64,
 ) -> Result<(), Error> {
     let bytes = serde_json::to_vec(certificate)?;
+    let execution_json = serde_json::to_string(execution)?;
     let transaction = store.write()?;
     require_lease(&transaction, lease, now_ms)?;
     let attempt = require_pending(
@@ -139,6 +142,12 @@ pub(super) fn record(
             digest,
             now_ms
         ],
+    )?;
+    let verification_id = transaction.last_insert_rowid();
+    transaction.execute(
+        "INSERT INTO verification_executions (verification_id, schema, status_json)
+         VALUES (?1, ?2, ?3)",
+        params![verification_id, CHECK_REPORT_SCHEMA, execution_json],
     )?;
     let kind = if certificate.diagnostic.is_some() && certificate.verdict == Verdict::NeedsReview {
         "verification_error"
@@ -182,6 +191,51 @@ fn require_pending(
 }
 
 impl Store {
+    /// Reads verification execution history for all recorded attempts at a goal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read or decode the records.
+    pub fn verification_executions(&self, goal_id: i64) -> Result<Vec<ExecutionRecord>, Error> {
+        let query = if self.schema_version()? >= EXECUTION_SCHEMA_VERSION {
+            "SELECT v.id, r.session_id, v.attempt_number, v.certificate_digest, v.at_ms,
+                    p.bytes, x.status_json
+             FROM verifications v JOIN goals g ON g.id = v.goal_id
+             JOIN requests r ON r.id = g.request_id
+             JOIN payloads p ON p.digest = v.certificate_digest
+             LEFT JOIN verification_executions x ON x.verification_id = v.id
+             WHERE v.goal_id = ?1 ORDER BY v.id"
+        } else {
+            "SELECT v.id, r.session_id, v.attempt_number, v.certificate_digest, v.at_ms,
+                    p.bytes, NULL
+             FROM verifications v JOIN goals g ON g.id = v.goal_id
+             JOIN requests r ON r.id = g.request_id
+             JOIN payloads p ON p.digest = v.certificate_digest
+             WHERE v.goal_id = ?1 ORDER BY v.id"
+        };
+        let mut statement = self.connection.prepare(query)?;
+        let mut rows = statement.query([goal_id])?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            let bytes: Vec<u8> = row.get(5)?;
+            let status_json: Option<String> = row.get(6)?;
+            let execution = match status_json {
+                Some(json) => serde_json::from_str(&json)?,
+                None => ExecutionStatus::Historical,
+            };
+            records.push(ExecutionRecord {
+                verification_id: row.get(0)?,
+                session: row.get(1)?,
+                attempt: row.get(2)?,
+                certificate_digest: row.get(3)?,
+                recorded_at_ms: row.get(4)?,
+                certificate: serde_json::from_slice(&bytes)?,
+                execution,
+            });
+        }
+        Ok(records)
+    }
+
     /// Reads the most recent verification certificate for the goal's current attempt.
     ///
     /// # Errors

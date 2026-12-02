@@ -57,6 +57,11 @@ enum Command {
         #[arg(long)]
         goal: i64,
     },
+    /// Inspect the verifier executions recorded for a goal.
+    VerificationExecutions {
+        #[arg(long)]
+        goal: i64,
+    },
     /// List recorded scheduler wake-ups for a session.
     Activations {
         #[arg(long)]
@@ -188,6 +193,11 @@ impl Cli {
             } => self.reply(&self.send(session, actor, id, text)?),
             Command::ScheduleTimer(timer) => self.schedule_timer(timer),
             Command::Status { goal } => self.reply(&self.status(*goal)?),
+            Command::VerificationExecutions { goal } => {
+                let store = Store::open_read_only(&self.db)?;
+                let records = store.verification_executions(*goal)?;
+                self.reply(&json!({"schema": 1, "goal_id": goal, "executions": records}))
+            }
             Command::Activations { session } => self.activations(session),
             Command::Notifications { actor, limit } => self.notifications(actor, *limit),
             Command::AckNotification { actor, id } => self.acknowledge_notification(actor, *id),
