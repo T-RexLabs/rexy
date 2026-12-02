@@ -8,7 +8,7 @@ The Ubuntu job compiles the bundled checker with Clang 18. The Ubuntu and macOS 
 
 Send every change to `main` through a pull request. Use a Conventional Commit subject for the PR title, such as `fix(tui): keep the composer ready during startup`. Squash merge with the PR title as the commit subject. A breaking change uses `!` in the title or a `BREAKING CHANGE:` footer in the final commit body. [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
 
-Require one independent approval and the `PR title`, `acceptance`, and `macos-install` checks on `main`. Require the branch to be current before merging. Review changes to these checks as part of the pull request. [GitHub branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+The `main` ruleset requires a pull request and the `PR title`, `acceptance`, and `macos-install` checks, and allows only squash merges. It requires no approving review, so a sole maintainer can merge their own change once the checks pass. Require the branch to be current before merging. Review changes to these checks as part of the pull request. [GitHub rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
 
 ## Version selection
 
