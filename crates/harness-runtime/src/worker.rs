@@ -108,6 +108,24 @@ impl Error {
     }
 }
 
+/// Why a host declined a task proposal.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Rejection {
+    /// Stable diagnostic code explained to the model.
+    pub code: &'static str,
+    /// Bounded observation that shows the proposing model what to change.
+    pub detail: Option<String>,
+}
+
+impl From<&'static str> for Rejection {
+    fn from(code: &'static str) -> Self {
+        Self { code, detail: None }
+    }
+}
+
+/// Code for a proposal sent after the request's task was already accepted.
+pub const TASK_ALREADY_ACCEPTED: &str = "task_already_accepted";
+
 /// A trusted host callback for goals whose model and tool work reached a safe boundary.
 pub trait Finalizer {
     /// Checks a model proposal against the user's stored request before admitting a goal.
@@ -156,8 +174,10 @@ pub trait Finalizer {
         rules: &serde_json::Value,
         _messages: &[model::Message],
         deadline_ms: i64,
-    ) -> Result<Result<(), &'static str>, Error> {
-        self.propose_task(store, lease, source_sequence, rules, deadline_ms)
+    ) -> Result<Result<(), Rejection>, Error> {
+        Ok(self
+            .propose_task(store, lease, source_sequence, rules, deadline_ms)?
+            .map_err(Rejection::from))
     }
 
     /// Reports whether this host qualifies task-specific rules.
@@ -1336,28 +1356,34 @@ impl Run<'_, '_> {
                     &request.messages,
                     self.deadline,
                 )?,
-                None => host.propose_goal(self.store, &self.lease, sequence, now)?,
+                None => host
+                    .propose_goal(self.store, &self.lease, sequence, now)?
+                    .map_err(Rejection::from),
             },
-            (true, None) => Err("goal_proposals_disabled"),
-            (false, _) => Err("goal_source_not_visible"),
+            (true, None) => Err("goal_proposals_disabled".into()),
+            (false, _) => Err("goal_source_not_visible".into()),
         };
         match decision {
             Ok(()) => self
                 .store
                 .finish_model_turn(&self.lease, turn.input_sequence, false, now)?,
-            Err(code) => {
+            Err(rejection) => {
                 let outcome = if rules.is_some() {
-                    self.task_rejection_outcome(sequence)?
+                    self.task_rejection_outcome(sequence, rejection.code)?
                 } else {
                     RejectionOutcome::RETRY
                 };
-                let payload = serde_json::to_vec(&json!({
+                let mut payload = json!({
                     "source_sequence": sequence,
-                    "code": code,
+                    "code": rejection.code,
                     "task_rules": rules.is_some(),
                     "retrying": outcome.retrying,
                     "unverified": outcome.unverified,
-                }))?;
+                });
+                if let Some(detail) = rejection.detail {
+                    payload["detail"] = detail.into();
+                }
+                let payload = serde_json::to_vec(&payload)?;
                 self.store.record_goal_rejection(
                     &self.lease,
                     turn.input_sequence,
@@ -1371,11 +1397,24 @@ impl Run<'_, '_> {
     }
 
     /// Decides how a rejected task proposal continues for the current request.
-    fn task_rejection_outcome(&self, sequence: i64) -> Result<RejectionOutcome, Error> {
+    fn task_rejection_outcome(&self, sequence: i64, code: &str) -> Result<RejectionOutcome, Error> {
         let current = self
             .store
             .latest_user_message(self.lease.session())?
             .map_or(sequence, |(sequence, _)| sequence);
+        if code == TASK_ALREADY_ACCEPTED {
+            // The model gets one reminder to edit; a second repeat ends the turn,
+            // which asks the host to check the result as before.
+            let repeats = self
+                .store
+                .repeated_task_proposals(self.lease.session(), current)?
+                + 1;
+            return Ok(RejectionOutcome {
+                retrying: repeats == 1,
+                unverified: false,
+                followup: repeats == 1,
+            });
+        }
         let rejections = self.store.task_rejections(self.lease.session(), current)? + 1;
 
         let threshold = self
