@@ -131,6 +131,7 @@ impl Supervisor {
             Request::Hello { .. } => Reply::Hello {
                 version: SUPERVISOR_VERSION,
                 stale: self.stale(self.build),
+                executable: self.exe.clone(),
             },
             Request::Open(open) => self.open(&open).unwrap_or_else(|error| Reply::Failed {
                 message: error.to_string(),

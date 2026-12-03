@@ -172,8 +172,9 @@ fn clients_share_one_server_per_workspace_until_it_is_stopped() -> Result<()> {
         supervisor.call(&Request::Hello { version: 1 })?,
         Reply::Hello {
             version: 1,
-            stale: false
-        }
+            stale: false,
+            executable,
+        } if executable.canonicalize()? == Path::new(env!("CARGO_BIN_EXE_rexy-server")).canonicalize()?
     ));
     let endpoint = ready(supervisor.open(root, Settings::default(), false)?)?;
     assert!(matches!(initialize(&endpoint)?, ReplyBody::Success { .. }));

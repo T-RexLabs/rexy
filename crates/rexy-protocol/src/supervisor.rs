@@ -179,6 +179,8 @@ pub enum Reply {
         version: u32,
         /// The supervisor executable changed on disk since it started.
         stale: bool,
+        /// Server executable the supervisor runs.
+        executable: PathBuf,
     },
     /// The workspace server is ready at this endpoint.
     Ready {
