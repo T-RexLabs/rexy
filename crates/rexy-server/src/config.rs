@@ -219,6 +219,14 @@ fn workspace_directory(path: &std::path::Path) -> Result<PathBuf, super::Failure
     Ok(workspace)
 }
 
+impl Config {
+    /// Returns true when the person at this machine is the only client:
+    /// a private stdio server or one the supervisor started for them.
+    pub(crate) fn local_operator(&self) -> bool {
+        self.listen.is_none() || self.supervision.supervised
+    }
+}
+
 pub(crate) fn workspace_identity(path: &std::path::Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }

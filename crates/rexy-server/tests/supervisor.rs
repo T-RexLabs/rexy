@@ -49,7 +49,7 @@ impl Supervisor {
         }
         let supervisor = Self {
             child: command.spawn()?,
-            socket: root.join("state").join("run").join(SUPERVISOR_SOCKET),
+            socket: supervisor::run_dir(Some(&root.join("state")))?.join(SUPERVISOR_SOCKET),
         };
         let until = Instant::now() + Duration::from_secs(12);
         while !supervisor.socket.exists() {

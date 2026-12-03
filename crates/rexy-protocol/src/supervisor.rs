@@ -6,6 +6,7 @@
 
 use crate::RemoteError;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io,
@@ -47,8 +48,12 @@ pub fn forwarded_env() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Directory that holds the supervisor and workspace server sockets for a
-/// state directory. Each state directory has its own supervisor.
+/// Directory that holds the supervisor and workspace server sockets and
+/// logs for a state directory. Each state directory has its own supervisor.
+///
+/// The directory is in the per-user runtime or temporary directory, so its
+/// socket paths stay within the Unix socket path limit however long the
+/// state directory path is.
 ///
 /// # Errors
 /// Returns an error when the state directory is unavailable.
@@ -57,7 +62,31 @@ pub fn run_dir(state_dir: Option<&Path>) -> io::Result<PathBuf> {
         Some(path) => path.to_path_buf(),
         None => crate::state::default_state_dir()?,
     };
-    Ok(state.join("run"))
+    let state = state
+        .canonicalize()
+        .or_else(|_| std::path::absolute(&state))?;
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(std::env::temp_dir);
+    let digest = Sha256::digest(state.as_os_str().as_encoded_bytes());
+    Ok(base.join(format!("rexy-{}", short_hex(&digest))))
+}
+
+/// File name of a workspace server's socket, without its extension.
+#[must_use]
+pub fn server_name(workspace: &Path, offline: bool) -> String {
+    let mut digest = Sha256::new();
+    digest.update(workspace.as_os_str().as_encoded_bytes());
+    digest.update([0, u8::from(offline)]);
+    short_hex(&digest.finalize())
+}
+
+/// First 12 hexadecimal digits of a digest, which keeps socket paths short.
+fn short_hex(digest: &impl std::fmt::LowerHex) -> String {
+    let mut hex = format!("{digest:x}");
+    hex.truncate(12);
+    hex
 }
 
 /// Sends one request to the supervisor at `socket` and reads its reply.

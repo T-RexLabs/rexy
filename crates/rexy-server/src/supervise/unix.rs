@@ -8,7 +8,6 @@ use rexy_protocol::{
     write_frame, RemoteError,
 };
 use rustix::process::{kill_process, Pid, Signal};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -191,9 +190,9 @@ impl Supervisor {
     }
 
     fn start(&self, (workspace, offline): &Key, open: &Open) -> Result<Started, Failure> {
-        let id = server_id(workspace, *offline);
-        let endpoint = self.run_dir.join(format!("ws-{id}.sock"));
-        let log_path = self.run_dir.join(format!("ws-{id}.log"));
+        let name = supervisor::server_name(workspace, *offline);
+        let endpoint = self.run_dir.join(format!("{name}.sock"));
+        let log_path = self.run_dir.join(format!("{name}.log"));
         let log = fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -401,13 +400,6 @@ fn terminate(mut servers: Vec<Server>) -> usize {
         let _ = server.child.wait();
     }
     count
-}
-
-fn server_id(workspace: &Path, offline: bool) -> String {
-    let mut digest = Sha256::new();
-    digest.update(workspace.as_os_str().as_encoded_bytes());
-    digest.update([0, u8::from(offline)]);
-    format!("{:x}", digest.finalize())[..16].to_owned()
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {

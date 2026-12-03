@@ -112,6 +112,7 @@ fn serve_workspace(
     transport: broker::Transport,
 ) -> Result<(), Failure> {
     let (store, extensions, improvements) = open_workspace_features(&mut config)?;
+    let local_operator = config.local_operator();
     let routes = improvements
         .as_ref()
         .ok()
@@ -259,11 +260,10 @@ fn serve_workspace(
             models,
             goals,
             improvements,
-            local_improvement_review: config.listen.is_none(),
+            local_improvement_review: local_operator,
         },
     )));
-    let automation =
-        start_improvement_worker(!config.offline && config.listen.is_none(), &server, &stop);
+    let automation = start_improvement_worker(!config.offline && local_operator, &server, &stop);
     let result = match &automation {
         Ok(_) if report_ready => startup::report(&startup::Report::Ready)
             .and_then(|()| transport.serve(&server, &stop, &watch)),
@@ -353,7 +353,8 @@ fn open_workspace_features(config: &mut config::Config) -> Result<WorkspaceFeatu
         .exists();
     let mut settings = std::mem::take(&mut config.extension_settings);
     if has_guidance
-        && (config.listen.is_some() || improvements::Improvements::has_decisions(&config.database)?)
+        && (!config.local_operator()
+            || improvements::Improvements::has_decisions(&config.database)?)
     {
         settings.skip_workspace_skills();
     }
@@ -365,7 +366,7 @@ fn open_workspace_features(config: &mut config::Config) -> Result<WorkspaceFeatu
         &config.database,
         config.model_profile.as_ref(),
         &extensions,
-        config.listen.is_none(),
+        config.local_operator(),
         || store.owned_sessions(app::ACTOR),
     );
     if has_guidance && improvement_state.is_err() {
