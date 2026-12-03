@@ -102,9 +102,6 @@ impl Collector for ReceiptState {
     }
 }
 
-/// The checker is a separate process, and a loaded CI runner can take seconds to start it.
-const CHECKER_TIME: Duration = Duration::from_secs(30);
-
 fn response(id: &str, content: Content) -> Response {
     Response {
         schema: model::SCHEMA,
@@ -212,7 +209,7 @@ fn run_trial(
         path: receipt.clone(),
         use_requested_value,
     })?;
-    let mut finalizer = ContractFinalizer::new(&registry, CHECKER_TIME);
+    let mut finalizer = ContractFinalizer::new(&registry, Duration::from_secs(2));
     finalizer.register(ReceiptState(receipt.clone()))?;
     assert_eq!(
         Worker::new(Limits::default())?.run_next_with(
