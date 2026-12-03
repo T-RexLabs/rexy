@@ -55,7 +55,7 @@ pub(crate) enum Command {
     #[command(hide = true)]
     Configure(setup::Options),
     #[command(hide = true)]
-    SetupModels,
+    SetupModels(setup::ModelOptions),
 }
 
 pub(crate) struct Config {

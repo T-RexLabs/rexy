@@ -1,5 +1,5 @@
 use crate::Failure;
-use harness_runtime::model::{triage::Classifier, Anthropic, OpenAi, Provider};
+use harness_runtime::model::{catalog, triage::Classifier, Anthropic, OpenAi, Provider};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -7,6 +7,7 @@ use std::{
     io::{self, Read},
     num::NonZeroU32,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Default, Deserialize)]
@@ -346,6 +347,57 @@ impl ModelSettings {
         Ok(provider)
     }
 
+    /// Lists the models the selected key can use, which also proves the
+    /// provider accepts the key. `None` means the endpoint has no model list.
+    pub(super) fn models(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
+        let Access {
+            credential,
+            endpoint,
+        } = self.access()?;
+        let listed = match self.provider {
+            Backend::Openai => catalog::openai_models(&credential, endpoint.as_deref(), timeout),
+            Backend::Anthropic => {
+                catalog::anthropic_models(&credential, endpoint.as_deref(), timeout)
+            }
+            Backend::Chatgpt => return Err("ChatGPT uses browser sign-in.".into()),
+        }
+        .map_err(|error| self.listing_failure(error.code))?;
+        Ok(listed.map(|models| {
+            models
+                .into_iter()
+                .map(|model| rexy_protocol::ChatGptModel {
+                    id: model.id,
+                    label: model.label,
+                })
+                .collect()
+        }))
+    }
+
+    fn listing_failure(&self, code: &str) -> Failure {
+        let (name, key, base) = match self.provider {
+            Backend::Anthropic => ("Anthropic", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+            Backend::Openai | Backend::Chatgpt => ("OpenAI", "OPENAI_API_KEY", "OPENAI_BASE_URL"),
+        };
+        let source = if self.env_file.is_some() {
+            "the workspace .env file"
+        } else {
+            "the terminal environment"
+        };
+        match code {
+            "provider_unauthorized" => format!("{name} rejected the API key. Check {key} in {source}."),
+            "provider_deadline" | "provider_transport" => format!(
+                "Rexy could not reach {name}. Check the network connection and any {base} in {source}."
+            ),
+            "provider_rate_limit" => format!("{name} is rate limiting this key. Try again shortly."),
+            "provider_configuration" => format!("Check {key} and any {base} in {source}."),
+            _ => format!("{name} could not list models ({code})."),
+        }
+        .into()
+    }
+
     /// Resolves the key and endpoint from one source, so a base URL can only
     /// come from where the key itself came from.
     fn access(&self) -> Result<Access, Failure> {
@@ -355,27 +407,30 @@ impl ModelSettings {
                     "A .env file can supply a key for an official provider endpoint.".into(),
                 );
             }
-            let (key, base_url) = match self.provider {
-                Backend::Openai => ("OPENAI_API_KEY", Some(BASE_URL)),
-                Backend::Anthropic => ("ANTHROPIC_API_KEY", None),
+            let key = match self.provider {
+                Backend::Openai => "OPENAI_API_KEY",
+                Backend::Anthropic => "ANTHROPIC_API_KEY",
                 Backend::Chatgpt => return Err("ChatGPT uses browser sign-in.".into()),
             };
-            let file = super::setup::file_access(path, key, base_url)?;
+            let file = super::setup::file_access(path, key, base_url_name(self.provider))?;
             return Ok(Access {
                 credential: file.credential,
-                endpoint: file.base_url.as_deref().map(chat_endpoint).transpose()?,
+                endpoint: file
+                    .base_url
+                    .as_deref()
+                    .map(|base| provider_endpoint(self.provider, base))
+                    .transpose()?,
             });
         }
         let credential = self.credential()?;
-        let endpoint = match (&self.endpoint, self.provider) {
+        let endpoint = match (&self.endpoint, base_url_name(self.provider)) {
             (Some(endpoint), _) => Some(endpoint.clone()),
-            (None, Backend::Openai) => env::var(BASE_URL)
+            (None, Some(name)) => env::var(name)
                 .ok()
                 .filter(|value| !value.is_empty())
-                .as_deref()
-                .map(chat_endpoint)
+                .map(|base| provider_endpoint(self.provider, &base))
                 .transpose()?,
-            (None, Backend::Anthropic | Backend::Chatgpt) => None,
+            (None, None) => None,
         };
         Ok(Access {
             credential,
@@ -419,17 +474,32 @@ struct Access {
     endpoint: Option<String>,
 }
 
-const BASE_URL: &str = "OPENAI_BASE_URL";
+/// The setting that overrides a provider's base URL, read from the same
+/// source as its key.
+fn base_url_name(provider: Backend) -> Option<&'static str> {
+    match provider {
+        Backend::Openai => Some("OPENAI_BASE_URL"),
+        Backend::Anthropic => Some("ANTHROPIC_BASE_URL"),
+        Backend::Chatgpt => None,
+    }
+}
 
-/// Maps an OpenAI-compatible base URL such as `https://gateway/v1` to its
-/// Chat Completions endpoint. The provider validates the scheme and host.
-fn chat_endpoint(base_url: &str) -> Result<String, Failure> {
-    let invalid = || format!("Set {BASE_URL} to an absolute HTTPS URL.");
+/// Maps a base URL to the provider's request endpoint, following each SDK's
+/// convention: an `OpenAI` base such as `https://gateway/v1` gains
+/// `/chat/completions`, an Anthropic base such as `https://gateway` gains
+/// `/v1/messages`. The provider validates the scheme and host.
+fn provider_endpoint(provider: Backend, base_url: &str) -> Result<String, Failure> {
+    let (name, suffix): (_, &[&str]) = match provider {
+        Backend::Openai => ("OPENAI_BASE_URL", &["chat", "completions"]),
+        Backend::Anthropic => ("ANTHROPIC_BASE_URL", &["v1", "messages"]),
+        Backend::Chatgpt => return Err("ChatGPT uses the official Responses endpoint.".into()),
+    };
+    let invalid = || format!("Set {name} to an absolute HTTPS URL.");
     let mut url = url::Url::parse(base_url).map_err(|_| invalid())?;
     url.path_segments_mut()
         .map_err(|()| invalid())?
         .pop_if_empty()
-        .extend(["chat", "completions"]);
+        .extend(suffix);
     Ok(url.into())
 }
 
@@ -502,11 +572,28 @@ mod tests {
 
     #[test]
     fn a_base_url_must_be_an_absolute_url() {
-        assert!(chat_endpoint("gateway.example/v1").is_err());
-        assert!(chat_endpoint("mailto:gateway@example").is_err());
+        let openai = |base| provider_endpoint(Backend::Openai, base);
+        assert!(openai("gateway.example/v1").is_err());
+        assert!(openai("mailto:gateway@example").is_err());
         assert!(matches!(
-            chat_endpoint("http://127.0.0.1:8080").as_deref(),
+            openai("http://127.0.0.1:8080").as_deref(),
             Ok("http://127.0.0.1:8080/chat/completions")
         ));
+    }
+
+    #[test]
+    fn a_dotenv_anthropic_base_url_routes_its_own_key_to_the_gateway() -> Result<(), Failure> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(".env");
+        std::fs::write(
+            &path,
+            "ANTHROPIC_API_KEY=synthetic-token\nANTHROPIC_BASE_URL=https://gateway.example/anthropic\nOPENAI_BASE_URL=https://other.example/v1\n",
+        )?;
+        let settings = ModelSettings::for_setup(Backend::Anthropic, "model".to_owned(), Some(path));
+        assert_eq!(
+            settings.access()?.endpoint.as_deref(),
+            Some("https://gateway.example/anthropic/v1/messages")
+        );
+        Ok(())
     }
 }

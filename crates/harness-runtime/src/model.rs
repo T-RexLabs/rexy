@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::{collections::VecDeque, time::Duration};
 
 mod anthropic;
+pub mod catalog;
 mod openai;
 mod responses;
 pub mod triage;

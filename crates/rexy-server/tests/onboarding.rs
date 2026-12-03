@@ -6,9 +6,11 @@ use rexy_protocol::{
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::BufReader,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
     path::Path,
     process::{Command, Stdio},
+    thread,
 };
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -76,6 +78,82 @@ fn embedded_first_run_saves_a_provider_without_copying_the_key() -> TestResult<(
         fs::read_to_string(config_directory(root).join("provider.json"))?,
         saved
     );
+    Ok(())
+}
+
+#[test]
+fn setup_lists_models_through_the_dotenv_gateway_and_reports_a_rejected_key() -> TestResult<()> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let dotenv = root.join(".env");
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let gateway = thread::spawn(move || -> std::io::Result<Vec<String>> {
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept()?;
+            let mut request = Vec::new();
+            for line in BufReader::new(socket.try_clone()?).lines() {
+                let line = line?;
+                if line.is_empty() {
+                    break;
+                }
+                request.push(line);
+            }
+            let accepted = request
+                .iter()
+                .any(|line| line == "x-api-key: synthetic-fixture-key");
+            let (status, body) = if accepted {
+                (
+                    "200 OK",
+                    r#"{"data":[{"id":"claude-fixture","display_name":"Claude Fixture"}]}"#,
+                )
+            } else {
+                (
+                    "401 Unauthorized",
+                    r#"{"error":{"type":"authentication_error"}}"#,
+                )
+            };
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
+            seen.push(request.remove(0));
+        }
+        Ok(seen)
+    });
+    let list = |key: &str| -> TestResult<std::process::Output> {
+        fs::write(
+            &dotenv,
+            format!("ANTHROPIC_API_KEY={key}\nANTHROPIC_BASE_URL=http://{address}/proxy\n"),
+        )?;
+        Ok(server(root)
+            .args(["setup-models", "--provider", "anthropic", "--env-file"])
+            .arg(&dotenv)
+            .output()?)
+    };
+
+    let accepted = list("synthetic-fixture-key")?;
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&accepted.stdout)?,
+        json!([{"id": "claude-fixture", "label": "Claude Fixture"}])
+    );
+    let rejected = list("wrong-fixture-key")?;
+    assert!(!rejected.status.success());
+    let message = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        message.contains("Anthropic rejected the API key"),
+        "{message}"
+    );
+    assert!(!message.contains("wrong-fixture-key"), "{message}");
+    let seen = gateway.join().map_err(|_| "gateway fixture failed")??;
+    assert_eq!(seen, ["GET /proxy/v1/models?limit=1000 HTTP/1.1"; 2]);
     Ok(())
 }
 
