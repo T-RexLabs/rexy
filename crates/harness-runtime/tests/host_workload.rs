@@ -102,6 +102,9 @@ impl Collector for ReceiptState {
     }
 }
 
+/// The checker is a separate process, and a loaded CI runner can take seconds to start it.
+const CHECKER_TIME: Duration = Duration::from_secs(30);
+
 fn response(id: &str, content: Content) -> Response {
     Response {
         schema: model::SCHEMA,
@@ -209,7 +212,7 @@ fn run_trial(
         path: receipt.clone(),
         use_requested_value,
     })?;
-    let mut finalizer = ContractFinalizer::new(&registry, Duration::from_secs(2));
+    let mut finalizer = ContractFinalizer::new(&registry, CHECKER_TIME);
     finalizer.register(ReceiptState(receipt.clone()))?;
     assert_eq!(
         Worker::new(Limits::default())?.run_next_with(
@@ -226,9 +229,9 @@ fn run_trial(
     let store = Store::open(&database)?;
     let goal = store.goal(id)?.ok_or("missing goal")?;
     assert_eq!(goal.kind.as_str(), "receipt.record");
-    assert_eq!(goal.status, verdict.goal_status());
     let certificate = store.verification(id)?.ok_or("missing verification")?;
-    assert_eq!(certificate.verdict, verdict);
+    assert_eq!(certificate.verdict, verdict, "{:?}", certificate.diagnostic);
+    assert_eq!(goal.status, verdict.goal_status());
     assert_eq!(certificate.contract_digest, pin.digest);
     assert_eq!(store.goal_tools(id)?[0].version, RECORD.version);
     let events = store.events("request", 0)?;
