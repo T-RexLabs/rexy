@@ -226,9 +226,9 @@ fn run_trial(
     let store = Store::open(&database)?;
     let goal = store.goal(id)?.ok_or("missing goal")?;
     assert_eq!(goal.kind.as_str(), "receipt.record");
-    assert_eq!(goal.status, verdict.goal_status());
     let certificate = store.verification(id)?.ok_or("missing verification")?;
-    assert_eq!(certificate.verdict, verdict);
+    assert_eq!(certificate.verdict, verdict, "{:?}", certificate.diagnostic);
+    assert_eq!(goal.status, verdict.goal_status());
     assert_eq!(certificate.contract_digest, pin.digest);
     assert_eq!(store.goal_tools(id)?[0].version, RECORD.version);
     let events = store.events("request", 0)?;
