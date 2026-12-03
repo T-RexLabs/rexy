@@ -148,7 +148,12 @@ impl Client {
         Err("MCP tool catalog exceeds its page limit")
     }
 
-    fn request(&mut self, method: &str, params: &Value, deadline: Instant) -> Result<Value, Error> {
+    pub(super) fn request(
+        &mut self,
+        method: &str,
+        params: &Value,
+        deadline: Instant,
+    ) -> Result<Value, Error> {
         self.next_id = self.next_id.checked_add(1).ok_or("MCP session exhausted")?;
         let id = self.next_id;
         let message = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
@@ -198,7 +203,12 @@ impl Client {
         }
         let response = request
             .send_string(&message.to_string())
-            .map_err(|_| "MCP transport failed")?;
+            .map_err(|error| match error {
+                ureq::Error::Status(429, _) => "MCP rate limit reached",
+                ureq::Error::Status(401 | 403, _) => "MCP access rejected",
+                ureq::Error::Status(_, _) => "MCP HTTP request failed",
+                ureq::Error::Transport(_) => "MCP transport failed",
+            })?;
         if self.session.is_none() {
             self.session = response
                 .header("Mcp-Session-Id")

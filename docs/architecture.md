@@ -47,7 +47,7 @@ A session holds the conversation and can contain several goals. A run is one per
 | Verification | Goal ID, contract revision, verifier build, evidence reference, verdict | Verifier coordinator |
 | Trial | Scenario and seed, full version set, final state, grades, cost | Evaluation service |
 
-Treat model context as a view of the event history. Keep the event history durable so the harness can resume after context truncation or worker failure. The event log records what the model saw and what tools did. A separate inbox receives new messages at any time. Transfer inbox messages into the session history at the start of a run or between model calls.
+Treat model context as a view of the event history. Keep the event history durable so the harness can resume after context truncation or worker failure. The event log records what the model saw and what tools did. A separate inbox receives new messages at any time. Transfer inbox messages into the session history at the start of a run or between model calls. An explicit deferred follow-up remains in the durable inbox until a successful run boundary with no active goals; it is not delivered as steering or used to suppress a repair. Release it and schedule its wake-up in the same transaction that closes the run.
 
 `harness-core` defines goal identity, pinned contract revisions, and lifecycle states. The SQLite store records a verification certificate, event, and goal transition in one transaction. The approved coordinator owns this write path.
 

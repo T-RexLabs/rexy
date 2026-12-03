@@ -256,6 +256,12 @@ pub enum Call {
         /// Whether to grant access once.
         approve: bool,
     },
+    /// Inspect measured usage from saved model responses in a session.
+    #[serde(rename = "session.usage")]
+    SessionUsage {
+        /// Session to inspect.
+        session: String,
+    },
     /// Admit a user message once by its stable ID.
     #[serde(rename = "session.send")]
     Send {
@@ -264,6 +270,16 @@ pub enum Call {
         /// Stable ID to reuse on retry.
         message_id: String,
         /// User's message.
+        text: String,
+    },
+    /// Admit a prompt that waits until current work finishes successfully.
+    #[serde(rename = "session.send_after")]
+    SendAfter {
+        /// Destination session.
+        session: String,
+        /// Stable ID to reuse on retry.
+        message_id: String,
+        /// User's follow-up.
         text: String,
     },
     /// List prompts that the worker has not imported.
@@ -667,6 +683,9 @@ pub struct QueuedPrompt {
     pub revision: i64,
     /// Full current prompt text.
     pub text: String,
+    /// Whether this prompt waits for current work to finish.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
 }
 
 /// A change that the session owner can make before delivery.
@@ -680,6 +699,21 @@ pub enum QueueChange {
     },
     /// Remove the prompt from delivery.
     Withdraw,
+}
+
+/// Usage reported for the saved main conversation responses.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct UsageReport {
+    /// Number of saved responses.
+    pub responses: u64,
+    /// Sum of measured input tokens.
+    pub input_tokens: u64,
+    /// Number of responses with input token measurements.
+    pub input_measurements: u64,
+    /// Sum of measured output tokens.
+    pub output_tokens: u64,
+    /// Number of responses with output token measurements.
+    pub output_measurements: u64,
 }
 
 /// Context recorded for the latest model request.

@@ -233,6 +233,28 @@ pub(crate) fn close_run(
             "schema": 1, "status": outcome.as_str(), "ended_at_ms": now_ms
         }),
     )?;
+    if outcome == RunOutcome::Succeeded {
+        // An accepted task can span successful runs while an independent
+        // check schedules repairs. A follow-up waits for those goals too.
+        let released = transaction.execute(
+            "UPDATE deferred_messages SET released = 1
+             WHERE released = 0 AND inbox_ordinal IN (
+                 SELECT ordinal FROM deliverable_inbox WHERE session_id = ?1 AND consumed_sequence IS NULL
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM requests r JOIN goals g ON g.request_id = r.id
+                 WHERE r.session_id = ?1 AND g.status IN ('queued','running','awaiting_verification','cancelling')
+             )",
+            [lease.session()],
+        )?;
+        if released > 0 {
+            crate::activations::queue_activation(
+                transaction,
+                lease.session(),
+                now_ms,
+                crate::activations::ActivationReason::Inbox,
+            )?;
+        }
+    }
     transaction.execute(
         "UPDATE activations SET status = 'satisfied'
          WHERE session_id = ?1 AND status = 'pending' AND NOT EXISTS (

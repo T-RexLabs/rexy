@@ -2733,7 +2733,7 @@ mod tests {
             "The worker has taken this prompt",
             "Enter Save",
             "Esc Back",
-            "Alt+Enter New line",
+            "Ctrl+J New line",
         ] {
             assert!(display.contains(label), "{display}");
         }

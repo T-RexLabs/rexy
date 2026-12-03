@@ -208,6 +208,16 @@ impl WrapLayout {
     }
 }
 
+/// Ctrl+J sends LF in a raw terminal; plain Enter sends CR.
+pub(crate) fn is_line_break(key: KeyEvent) -> bool {
+    (key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL)
+        || (key.code == KeyCode::Enter
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT))
+}
+
 pub(crate) fn is_word_erase(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('w') && key.modifiers == KeyModifiers::CONTROL
 }

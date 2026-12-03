@@ -1,4 +1,5 @@
 mod mcp;
+mod web;
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
@@ -29,6 +30,7 @@ pub(crate) struct Settings {
     skills: Vec<PathBuf>,
     plugins: Vec<PathBuf>,
     mcp: BTreeMap<String, mcp::Config>,
+    web: web::Settings,
     allow: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     discover_workspace_skills: bool,
@@ -50,6 +52,7 @@ pub(crate) struct Registry {
     catalog: Vec<Extension>,
     skills: BTreeMap<String, Skill>,
     remotes: Vec<mcp::RemoteTool>,
+    web: Vec<web::Tool>,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +145,18 @@ impl Registry {
                 offline,
                 deadline,
             )?;
+        }
+        registry.web = settings.web.tools(offline)?;
+        if !offline {
+            registry.catalog.push(Extension {
+                kind: "builtin".into(),
+                name: "web".into(),
+                detail: if registry.web.is_empty() {
+                    "Disabled".into()
+                } else {
+                    "Public search and page reading; connects on demand".into()
+                },
+            });
         }
         Ok(registry)
     }
@@ -397,6 +412,7 @@ impl Registry {
             .values()
             .map(TurnTool::capability)
             .chain(self.remotes.iter().map(TurnTool::capability))
+            .chain(self.web.iter().map(TurnTool::capability))
             .collect()
     }
 
@@ -405,6 +421,9 @@ impl Registry {
             gateway.register_turn_tool(skill.clone())?;
         }
         for tool in &self.remotes {
+            gateway.register_turn_tool(tool.clone())?;
+        }
+        for tool in &self.web {
             gateway.register_turn_tool(tool.clone())?;
         }
         Ok(())

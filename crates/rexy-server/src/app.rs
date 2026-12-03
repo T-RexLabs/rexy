@@ -231,6 +231,7 @@ impl Server {
                 target,
             } => self.fork(&session, through, &target),
             Call::SessionContext { session } => self.context(&session),
+            Call::SessionUsage { session } => self.usage(&session),
             Call::SessionRename { session, title } => {
                 self.require_owner(&session)?;
                 self.store.rename_session(&session, ACTOR, &title).map_err(
@@ -247,7 +248,12 @@ impl Server {
                 session,
                 message_id,
                 text,
-            } => self.send(&session, &message_id, &text),
+            } => self.send(&session, &message_id, &text, false),
+            Call::SendAfter {
+                session,
+                message_id,
+                text,
+            } => self.send(&session, &message_id, &text, true),
             Call::SessionQueue { session } => self.queue(&session),
             Call::QueueRevise {
                 session,
@@ -579,6 +585,21 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         self.pin_session(target)?;
         Ok(json!({ "session": target }))
+    }
+
+    fn usage(&self, session: &str) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        let usage = self
+            .store
+            .conversation_usage(session)
+            .map_err(|error| store_error(&error))?;
+        encode(rexy_protocol::UsageReport {
+            responses: usage.responses,
+            input_tokens: usage.input_tokens,
+            input_measurements: usage.input_measurements,
+            output_tokens: usage.output_tokens,
+            output_measurements: usage.output_measurements,
+        })
     }
 
     fn context(&self, session: &str) -> Result<Value, RemoteError> {
@@ -1001,7 +1022,13 @@ impl Server {
         }
     }
 
-    fn send(&mut self, session: &str, message_id: &str, text: &str) -> Result<Value, RemoteError> {
+    fn send(
+        &mut self,
+        session: &str,
+        message_id: &str,
+        text: &str,
+        after_current: bool,
+    ) -> Result<Value, RemoteError> {
         require_id(session)?;
         require_id(message_id)?;
         validate_prompt(text)?;
@@ -1012,10 +1039,12 @@ impl Server {
             payload: text.as_bytes(),
         };
         let now = super::now_ms();
-        let added = self
-            .store
-            .enqueue_owned(&message, now)
-            .map_err(|error| store_error(&error))?;
+        let added = if after_current {
+            self.store.enqueue_owned_after_current(&message, now)
+        } else {
+            self.store.enqueue_owned(&message, now)
+        }
+        .map_err(|error| store_error(&error))?;
         // A failure between these writes leaves an admitted message for reconciliation.
         self.store
             .activate(session, now)
@@ -1036,6 +1065,7 @@ impl Server {
                 ordinal: message.ordinal,
                 revision: message.revision,
                 text: String::from_utf8_lossy(&message.payload).into_owned(),
+                deferred: message.deferred,
             })
             .collect();
         encode(prompts)

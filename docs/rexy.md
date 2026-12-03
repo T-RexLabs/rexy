@@ -120,7 +120,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Key | Action |
 |---|---|
 | Enter | Send the message. |
-| Alt+Enter | Insert a line break. |
+| Ctrl+J or Alt+Enter | Insert a line break in the composer or queued-prompt editor. Shift+Enter also works when the terminal reports it separately from Enter. |
 | Up or Down | Move between visible rows in the composer or queued-prompt editor. |
 | Ctrl+W | Delete the previous word in the active text field. |
 | Ctrl+_ | Undo the last edit in the composer or queued-prompt editor. |
@@ -158,13 +158,15 @@ Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy
 
 Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
 
+Run `/usage` to inspect the provider-reported token measurements for all saved main-conversation responses in the current session, including tool proposals. Rexy identifies partial or missing measurements. These totals exclude inherited replies, calls that did not save a response, and separate evaluator or routing requests. They are not a billing or quota estimate.
+
 The command palette and the model, session, and activity pickers open over the conversation. Dialogs grow with the terminal. Taller terminals show more results and give search fields extra padding. Slash commands and file suggestions appear directly above the composer.
 
 Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter to jump to a result, then use Page Up or Page Down to read around it. Esc returns to the latest reply. Select a saved reply and press Ctrl+B to fork into a new session in the same workspace. The fork inherits the conversation through that reply and starts with fresh tool approvals, actions, and the workspace's default model. Its next model request includes the inherited messages that fit within the context limit.
 
 Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider. Select a prompt or reply and press Enter to jump to it.
 
-When a reply is in progress, Enter queues the next prompt. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+_ restores any draft you had there before.
+When a reply is in progress, Enter submits a prompt for the next safe delivery boundary. Use `/steer MESSAGE` to explicitly correct current work at that boundary. Use `/queue-next MESSAGE` for independent follow-up work that must wait for the current run to end normally and any active goal checks or repairs to settle. If no work is active, the follow-up is delivered normally. A held follow-up stays in the durable queue across suspension and restart; it does not interrupt verification or wake a suspended run. Resume the current work or withdraw the follow-up if you no longer need it. The queue marks held prompts as **After current**. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+_ restores any draft you had there before.
 
 If the server stops while the TUI is open, Ctrl+R brings back the session and any open queue edit. Rexy checks the current prompt revision before you can save the edit. For an attached session, start the server at the same endpoint before pressing Ctrl+R.
 
@@ -352,7 +354,7 @@ Use `/extensions` to see the workspace catalog. Complete `@skill:` or `@mcp:` wi
 
 Rexy loads the shared skill and MCP components of Agent Plugins 1.0 and 1.1, legacy Codex packages, and Copilot packages. An imported MCP server requires an explicit allow list. Rexy supports Streamable HTTP and exposes only allowed tools advertised as read-only. Configure bearer credentials through a direct MCP entry. Stdio servers, hosted app registrations, hooks, and client-specific commands or agents are outside the current import support. [OpenAI plugin packaging](https://developers.openai.com/plugins/build/plugins) · [Copilot plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) · [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
-In the Rexy source workspace, start `rexy --workspace-config` to load Exa web search and page reading in Work mode. Rexy sends the search query or page URL to Exa. The hosted tools can run without an API key. MCP results up to 64 KiB are saved with the turn. The model can read a saved result in pages with `session.tool_result`. [Exa MCP](https://exa.ai/mcp)
+Online Rexy sessions provide built-in `web.search` and `web.fetch` without project configuration or a separate API key. They connect on demand to the hosted Exa MCP service and send the public query or page URL to that service. Do not include private workspace contents or credentials in web queries. The tools are unavailable in offline mode; they do not grant network access to commands. Use `/extensions` to see whether web research is enabled. A connectivity or rate-limit failure is reported as a tool failure, not as a successful lookup. Use `session.tool_result` to recover saved output omitted from the model context. Set `extensions = { web = { enabled = false } }` in trusted configuration to disable the built-in tools. An explicit `endpoint` in that table can select another compatible MCP service, with a distinct capability pin; a substituted service is restricted to Work mode. [Exa MCP](https://exa.ai/mcp)
 
 ## Native sandbox
 

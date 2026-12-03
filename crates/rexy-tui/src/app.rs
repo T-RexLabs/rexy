@@ -519,7 +519,9 @@ impl App {
                     Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {
                         self.edits.save_diff(id, None);
                     }
-                    Call::Send { .. } => self.submission = Submission::Idle,
+                    Call::Send { .. } | Call::SendAfter { .. } => {
+                        self.submission = Submission::Idle;
+                    }
                     Call::ModelCatalog { .. } => {
                         self.unanswered.remove(&Unanswered::ModelCatalog);
                         self.models = None;
@@ -558,21 +560,7 @@ impl App {
             Call::Initialize { .. } => {
                 self.accept_server(serde_json::from_value(result)?, connection)?;
             }
-            Call::List => {
-                let ids: Vec<String> = serde_json::from_value(result)?;
-                let sessions = ids
-                    .into_iter()
-                    .map(|session| SessionSummary {
-                        session,
-                        tags: Vec::new(),
-                        title: None,
-                        fallback_title: None,
-                        preview: None,
-                        activity_ms: None,
-                    })
-                    .collect();
-                self.session_catalog(sessions, connection)?;
-            }
+            Call::List => self.legacy_session_catalog(result, connection)?,
             Call::SessionCatalog => {
                 self.session_catalog(serde_json::from_value(result)?, connection)?;
             }
@@ -592,6 +580,12 @@ impl App {
             }
             Call::Open { session } => self.open_reply(session, connection)?,
             Call::SessionFork { target, .. } => self.open_reply(target, connection)?,
+            Call::SessionUsage { session } => {
+                if self.session.as_deref() == Some(&session) && !self.has_surface() {
+                    let usage: rexy_protocol::UsageReport = serde_json::from_value(result)?;
+                    self.show_result("Session usage", usage_text(&usage));
+                }
+            }
             Call::SessionContext { session } => {
                 self.context_reply(&session, result)?;
             }
@@ -610,7 +604,7 @@ impl App {
             | Call::ModelSelect { .. }) => {
                 self.session_policy_reply(call, result, connection)?;
             }
-            Call::Send { .. } => self.send_reply(&result, connection)?,
+            Call::Send { .. } | Call::SendAfter { .. } => self.send_reply(&result, connection)?,
             call @ (Call::SessionQueue { .. } | Call::QueueRevise { .. }) => {
                 self.queue_reply(call, result, connection)?;
             }
@@ -959,11 +953,28 @@ impl App {
         };
         self.composer = Composer::default();
         self.pending_send = None;
+        self.restore_command_draft();
         self.follow_latest();
         if !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
             self.phase = Phase::Queued;
         }
         self.refresh(connection)
+    }
+
+    fn legacy_session_catalog(&mut self, result: Value, connection: &Connection) -> io::Result<()> {
+        let ids: Vec<String> = serde_json::from_value(result)?;
+        let sessions = ids
+            .into_iter()
+            .map(|session| SessionSummary {
+                session,
+                tags: Vec::new(),
+                title: None,
+                fallback_title: None,
+                preview: None,
+                activity_ms: None,
+            })
+            .collect();
+        self.session_catalog(sessions, connection)
     }
 
     fn context_reply(&mut self, session: &str, result: Value) -> io::Result<()> {
@@ -1784,7 +1795,7 @@ impl App {
             {
                 self.reference_key(key.code);
             }
-        } else if key.modifiers.contains(KeyModifiers::CONTROL) {
+        } else if key.modifiers.contains(KeyModifiers::CONTROL) && !composer::is_line_break(key) {
             self.control_key(key.code, connection)?;
         } else if let Some(command) = self.ui.key(key).map(str::to_owned) {
             self.run_local(&command, "", connection)?;
@@ -2701,6 +2712,22 @@ impl App {
         Ok(())
     }
 
+    fn session_call(
+        &self,
+        call: impl FnOnce(String) -> Call,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        if let Some(session) = self.session.clone() {
+            connection.send(call(session))?;
+        }
+        Ok(())
+    }
+
+    fn show_activity(&mut self) {
+        self.activity.detail_offset = 0;
+        self.activity.position = Some(self.activity.turns(i64::MAX).len().saturating_sub(1));
+    }
+
     fn run_builtin(
         &mut self,
         name: &str,
@@ -2723,10 +2750,18 @@ impl App {
                 return self.workspace_history_call(command.action, arguments, connection);
             }
             Action::Queue => self.show_queue(connection)?,
+            Action::Steer | Action::QueueNext => {
+                return self.send_action(
+                    arguments,
+                    matches!(command.action, Action::QueueNext),
+                    connection,
+                )
+            }
+            Action::Usage => {
+                self.session_call(|session| Call::SessionUsage { session }, connection)?;
+            }
             Action::Context => {
-                if let Some(session) = self.session.clone() {
-                    connection.send(Call::SessionContext { session })?;
-                }
+                self.session_call(|session| Call::SessionContext { session }, connection)?;
             }
             Action::Sessions => self.request_session_catalog(connection)?,
             Action::NewSession => self.new_session(connection)?,
@@ -2762,11 +2797,7 @@ impl App {
                 )
             }
 
-            Action::Activity => {
-                self.activity.detail_offset = 0;
-                self.activity.position =
-                    Some(self.activity.turns(i64::MAX).len().saturating_sub(1));
-            }
+            Action::Activity => self.show_activity(),
             Action::ToolActivity => {
                 self.activity.tools = self.activity.tools.cycle();
                 self.local_notice(format!(
@@ -2781,16 +2812,10 @@ impl App {
             }
             Action::Commands => self.commands.open(),
             Action::Edits => self.edits.open(),
-            Action::Pause | Action::Resume => {
-                if let Some(session) = self.session.clone() {
-                    let call = if matches!(command.action, Action::Pause) {
-                        Call::Interrupt { session }
-                    } else {
-                        Call::Resume { session }
-                    };
-                    connection.send(call)?;
-                }
+            Action::Pause => {
+                self.session_call(|session| Call::Interrupt { session }, connection)?;
             }
+            Action::Resume => self.session_call(|session| Call::Resume { session }, connection)?,
             Action::Memory
             | Action::Remember
             | Action::Forget
@@ -3270,9 +3295,10 @@ impl App {
     }
 
     fn editor_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
-        if !key
-            .modifiers
-            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+        if !composer::is_line_break(key)
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
             && !self.sending_prompt()
             && self.slash_key(key.code, connection)?
         {
@@ -3308,13 +3334,7 @@ impl App {
             KeyCode::Esc if self.jump.is_some() => self.follow_latest(),
             _ if self.phase == Phase::Connecting => {}
             _ if self.sending_prompt() => {}
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
-            {
-                self.insert("\n");
-            }
+            _ if composer::is_line_break(key) => self.insert("\n"),
             KeyCode::Enter => self.send(connection)?,
             KeyCode::Tab => self.complete(connection)?,
             KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::ALT) => {
@@ -3389,22 +3409,73 @@ impl App {
             }
             return Ok(());
         }
+        self.send_prompt(self.composer.text.clone(), false, connection)
+    }
+
+    fn send_action(
+        &mut self,
+        arguments: &str,
+        after_current: bool,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let command = if after_current {
+            "/queue-next"
+        } else {
+            "/steer"
+        };
+        let source = self.composer.text.trim().split_once(char::is_whitespace);
+        if arguments.trim().is_empty()
+            || !source.is_some_and(|(name, text)| {
+                name.eq_ignore_ascii_case(command) && text.trim() == arguments.trim()
+            })
+        {
+            self.error = Some(format!("Enter {command} MESSAGE in the composer."));
+            return Ok(false);
+        }
+        self.send_prompt(arguments.to_owned(), after_current, connection)?;
+        // Keep the command draft until the server acknowledges the message.
+        Ok(false)
+    }
+
+    fn send_prompt(
+        &mut self,
+        text: String,
+        after_current: bool,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        if self.sending_prompt()
+            || matches!(self.phase, Phase::Connecting | Phase::Disconnected)
+            || self.unanswered.contains(&Unanswered::Open)
+        {
+            return Ok(());
+        }
         if let Some(session) = self.session.clone() {
-            let text = self.composer.text.clone();
+            // The original command text is the retry identity, not only its
+            // payload, because /steer and /queue-next have different intent.
+            let draft = self.composer.text.clone();
             let id = match &self.pending_send {
-                Some((id, previous)) if previous == &text => id.clone(),
+                Some((id, previous)) if previous == &draft => id.clone(),
                 _ => identifier(16)?,
             };
-            self.pending_send = Some((id.clone(), text.clone()));
+            self.pending_send = Some((id.clone(), draft));
             self.error = None;
             self.status = None;
             self.activity.edit_notice = None;
             self.persist_draft();
-            connection.send(Call::Send {
-                session,
-                message_id: id,
-                text,
-            })?;
+            let call = if after_current {
+                Call::SendAfter {
+                    session,
+                    message_id: id,
+                    text,
+                }
+            } else {
+                Call::Send {
+                    session,
+                    message_id: id,
+                    text,
+                }
+            };
+            connection.send(call)?;
             self.submission = Submission::Sending;
         }
         Ok(())
@@ -3458,6 +3529,28 @@ impl App {
         );
         self.show_result("Task details", text);
     }
+}
+
+fn usage_text(usage: &rexy_protocol::UsageReport) -> String {
+    let measurement = |tokens: u64, count: u64| {
+        if count == 0 {
+            "Not reported".to_owned()
+        } else {
+            let partial = if count < usage.responses {
+                " (partial)"
+            } else {
+                ""
+            };
+            format!(
+                "{tokens} tokens{partial}; {count}/{} responses measured",
+                usage.responses
+            )
+        }
+    };
+    format!("Saved conversation responses: {}\nInput: {}\nOutput: {}\n\nIncludes tool-proposal responses. Excludes inherited history, unsaved calls and separate evaluator or classifier requests. No cost or quota estimate.",
+        usage.responses,
+        measurement(usage.input_tokens, usage.input_measurements),
+        measurement(usage.output_tokens, usage.output_measurements))
 }
 
 pub(crate) fn clean(text: &str) -> String {
@@ -3965,6 +4058,52 @@ mod tests {
         assert!(app.composer.text.is_empty());
         app.open_reply("saved".into(), &connection)?;
         assert_eq!(app.composer.text, "Unsent in saved session");
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_prompt_command_preserves_unrelated_drafts_and_sends_the_selected_intent(
+    ) -> io::Result<()> {
+        let (connection, requests) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.open_reply("saved-session".into(), &connection)?;
+        assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+        app.composer = Composer::at_end("Unrelated draft".into());
+        assert!(!app.run_builtin("queue-next", "Follow-up", &connection)?);
+        assert_eq!(app.composer.text, "Unrelated draft");
+        assert!(requests.try_recv().is_err());
+        app.composer = Composer::at_end("/queue-next Follow-up".into());
+        app.send(&connection)?;
+        assert!(
+            matches!(requests.try_recv(), Ok(Call::SendAfter { text, .. }) if text == "Follow-up")
+        );
+        assert_eq!(app.composer.text, "/queue-next Follow-up");
+        Ok(())
+    }
+
+    #[test]
+    fn line_break_shortcuts_edit_without_submitting_until_enter() -> io::Result<()> {
+        let (connection, requests) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.open_reply("saved-session".into(), &connection)?;
+        assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+        app.input(Input::Paste("First line".into()), &connection)?;
+        for key in [
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        ] {
+            app.input(Input::Key(key), &connection)?;
+            app.input(Input::Paste("Next line".into()), &connection)?;
+            assert!(requests.try_recv().is_err());
+        }
+        let expected = "First line\nNext line\nNext line\nNext line";
+        assert_eq!(app.composer.text, expected);
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert!(matches!(requests.try_recv(), Ok(Call::Send { text, .. }) if text == expected));
         Ok(())
     }
 

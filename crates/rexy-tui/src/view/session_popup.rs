@@ -386,7 +386,12 @@ fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect) {
         .map(|index| {
             let item = &queue.rows[index];
             choice(list.width, index == queue.position, "", "", |width| {
-                vec![Span::raw(trim_menu_text(&first_line(&item.text), width))]
+                let label = if item.deferred {
+                    format!("After current: {}", first_line(&item.text))
+                } else {
+                    first_line(&item.text)
+                };
+                vec![Span::raw(trim_menu_text(&label, width))]
             })
         })
         .collect::<Vec<_>>();
@@ -402,7 +407,7 @@ fn queue_editor(frame: &mut Frame, queue: &Queue, composer: &Composer, scene: Re
     } else {
         ("Enter", "Save")
     };
-    let actions = [primary, BACK, ("Alt+Enter", "New line")];
+    let actions = [primary, BACK, ("Ctrl+J", "New line")];
     let body = sheet(
         frame,
         scene,
