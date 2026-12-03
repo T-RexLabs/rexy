@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "name": "justhtml",
+  "repository": "https://github.com/EmilStenstrom/justhtml.git",
+  "revision": "1546506f94c5006ecceb0cf3c27bc2d77b975893",
+  "environment": { "PYTHONPATH": "{workspace}/src" },
+  "suite": [
+    { "argv": ["python3", "-m", "unittest", "-q"], "exit_code": 0 }
+  ],
+  "cases": [
+    {
+      "name": "limit option",
+      "prompt": "Add a --limit N option to the justhtml CLI that prints at most N matching nodes. --first should behave like --limit 1. Add a test for it in tests/test_cli.py.",
+      "checks": [
+        {
+          "argv": ["sh", "-c", "f=$(mktemp) && printf '<p>a</p><p>b</p><p>c</p>' > \"$f\" && python3 -m justhtml \"$f\" --selector p --format text --limit 2"],
+          "exit_code": 0,
+          "stdout": "a\nb\n"
+        },
+        {
+          "argv": ["sh", "-c", "f=$(mktemp) && printf '<p>a</p><p>b</p><p>c</p>' > \"$f\" && python3 -m justhtml \"$f\" --selector p --format text --limit 5"],
+          "exit_code": 0,
+          "stdout": "a\nb\nc\n"
+        },
+        {
+          "argv": ["sh", "-c", "f=$(mktemp) && printf '<p>a</p><p>b</p><p>c</p>' > \"$f\" && python3 -m justhtml \"$f\" --selector p --format text --first"],
+          "exit_code": 0,
+          "stdout": "a\n"
+        }
+      ]
+    },
+    {
+      "name": "preserve blocks",
+      "prompt": "Node.to_text() collapses everything into one line. Add a keyword-only argument preserve_blocks: bool = False that puts a newline between block-level elements (p, div, li, h1-h6, br). Keep the default behaviour unchanged and add tests.",
+      "checks": [
+        {
+          "argv": ["python3", "-c", "import re\nfrom justhtml import JustHTML\ntext = JustHTML('<div><p>a</p><p>b</p></div><ul><li>c</li><li>d</li></ul>').root.to_text(preserve_blocks=True)\nraise SystemExit(0 if re.search(r'a\\s*\\n\\s*b', text) and re.search(r'c\\s*\\n\\s*d', text) else 1)"],
+          "exit_code": 0
+        },
+        {
+          "argv": ["python3", "-c", "from justhtml import JustHTML\nprint(JustHTML('<div><p>a</p><p>b</p></div>').root.to_text())"],
+          "exit_code": 0,
+          "stdout": "a b\n"
+        },
+        {
+          "argv": ["python3", "-c", "from justhtml import JustHTML\nnode = JustHTML('<p>a</p>').root\ntry:\n    node.to_text(' ', True, True)\nexcept TypeError:\n    raise SystemExit(0)\nraise SystemExit(1)"],
+          "exit_code": 0
+        }
+      ]
+    },
+    {
+      "name": "readme options",
+      "prompt": "The README doesn't mention the CLI options. Add a short 'Command line' section describing path, --selector, --format, --first and --limit.",
+      "checks": [
+        {
+          "argv": ["sh", "-c", "for option in --selector --format --first --limit; do grep -q -e \"$option\" README.md || exit 1; done"],
+          "exit_code": 0
+        }
+      ]
+    },
+    {
+      "name": "missing file",
+      "prompt": "Fix: running 'justhtml missing.html' with a file that doesn't exist prints a Python traceback. It should print 'justhtml: cannot read missing.html' to stderr and exit with status 2. Add a test.",
+      "checks": [
+        {
+          "argv": ["sh", "-c", "cd \"$(mktemp -d)\" && python3 -m justhtml missing.html"],
+          "exit_code": 2,
+          "stdout": "",
+          "stderr": "justhtml: cannot read missing.html\n"
+        }
+      ]
+    }
+  ]
+}

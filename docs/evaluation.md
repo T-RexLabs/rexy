@@ -21,3 +21,15 @@ A no-change control should match the baseline. A deliberately weakened candidate
 The TUI compares both profiles on a development case and a held-out case. Rexy makes the candidate available for export and use in a new session when it passes both checks in both cases and fixes at least one failure the baseline had. The existing promotion rule still applies to workspace-wide guidance. [TUI training commands](rexy.md#train-a-portable-profile)
 
 The persistent platform host runs a generated workplace at startup and once per day while it is running. It uses its normal APIs and worker in an isolated instance with synthetic connections. The suite measures deterministic calendar routing and booking. Its timing history is informational and its reports contain no live-model quality score. [Platform evaluation commands](../crates/rexy-platform/README.md#evaluation)
+
+## Task verdict agreement
+
+`scripts/task-gate-eval.py` measures how often Rexy's task verdicts match the real outcome of live work. A suite pins a repository revision and lists requests, each with host checks that the model never sees. `run` clones the revision, sends every request to one fresh session with the configured provider, and waits for the last verification. It then runs the host checks on the final workspace and compares each result with Rexy's final task state.
+
+```sh
+XDG_CONFIG_HOME=/path/to/scratch-config \
+  python3 scripts/task-gate-eval.py run evals/task-gate/justhtml.json target/debug/rexy-server /path/to/new-run-dir
+```
+
+The report counts agreement, false failures on correct work, false passes on wrong work, unverified requests, and dropped requests. It also reports whether the project's own tests pass and the worker's recorded token usage. `score` re-scores an earlier session at its original workspace path. Use the same suite for each candidate so that a change to rule guidance or to the reviewer policy can be judged by agreement rather than by the verified count alone.
+

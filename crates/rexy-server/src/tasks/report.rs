@@ -1,3 +1,4 @@
+use super::collect::Measured;
 use crate::app::{rpc_error, store_error};
 use harness_runtime::worker::Error;
 use harness_store::{
@@ -5,7 +6,7 @@ use harness_store::{
     Event, EventKind, Store, Verdict,
 };
 use rexy_protocol::{EventItem, RemoteError, TaskCondition, TaskState, TaskUpdate};
-use rexy_server::task_rules::{Measurements, Task, Value, CONTRACT};
+use rexy_server::task_rules::{Baseline, Measurements, Rule, Task, Value, CONTRACT};
 use std::fmt::Write as _;
 
 pub(crate) fn project(
@@ -182,13 +183,42 @@ pub(super) fn repair_reason(store: &Store, certificate: &Certificate) -> Result<
     Ok(truncate(&report, 1500).into())
 }
 
+/// Explains to the proposing model why a rule disagrees with its baseline.
+pub(super) fn baseline_mismatch(rule: &Rule, baseline: Baseline, now: &Measured) -> String {
+    let expectation = match baseline {
+        Baseline::Fails => {
+            "should fail before the change, but it already passes, so it cannot show the change"
+        }
+        Baseline::Passes => "should already pass, but it fails before the change",
+    };
+    let mut text = format!(
+        "{}: {expectation}. Observed before the change: {}",
+        rule.condition,
+        display(&now.value)
+    );
+    if !now.diagnostic.is_empty() {
+        let _ = write!(text, ". Output tail: {:?}", safe_text(&now.diagnostic));
+    }
+    truncate(&text, 900).into()
+}
+
 fn display(value: &Value) -> String {
     match value {
         Value::File { digest } => format!("SHA-256 {digest}"),
-        Value::Process { exit_code, stdout } => format!(
-            "Exit {exit_code}, stdout {:?}",
-            truncate(&safe_text(stdout), 384)
-        ),
+        Value::Process {
+            exit_code,
+            stdout,
+            stderr,
+        } => {
+            let shown = format!(
+                "Exit {exit_code}, stdout {:?}",
+                truncate(&safe_text(stdout), 384)
+            );
+            match stderr {
+                Some(stderr) => format!("{shown}, stderr {:?}", truncate(&safe_text(stderr), 384)),
+                None => shown,
+            }
+        }
         Value::Fragments { found } => {
             let present = found.iter().filter(|found| **found).count();
             format!("{present} of {} fragments present", found.len())

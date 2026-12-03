@@ -19,7 +19,7 @@ use harness_store::{
     ContractPin, GoalStatus, Lease, Retry, Store, Submission, Verdict,
 };
 use rexy_server::task_rules::{
-    Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT, SCHEMA,
+    Baseline, Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT, SCHEMA,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -37,6 +37,8 @@ const MAX_ATTEMPTS: i64 = 3;
 const MAX_RULES: usize = 8;
 const MAX_VALUE: usize = 4096;
 const MAX_FRAGMENTS: usize = 8;
+/// Explains a rule set that could not be measured before the change.
+const BASELINE_UNAVAILABLE: &str = "Rexy could not run every rule on the current workspace. Start each CLI rule's command with workspace.command first and use the exact form that ran.";
 /// Task rejections after which the latest request may change files without verification.
 pub(crate) const UNVERIFIED_AFTER_REJECTIONS: i64 = 2;
 
@@ -127,12 +129,12 @@ impl Tasks {
         proposal: &serde_json::Value,
         messages: &[Message],
         deadline_ms: i64,
-    ) -> Result<Result<Qualified, &'static str>, Error> {
+    ) -> Result<Result<Qualified, Rejection>, Error> {
         let Some((latest, request)) = store.latest_user_message(lease.session())? else {
-            return Ok(Err("task_request_unavailable"));
+            return Ok(Err("task_request_unavailable".into()));
         };
         if sequence != latest {
-            return Ok(Err("task_request_superseded"));
+            return Ok(Err("task_request_superseded".into()));
         }
         let proposed = if self.bundled {
             serde_json::from_value::<Vec<admission::RuleDraft>>(proposal.clone())
@@ -142,14 +144,14 @@ impl Tasks {
         };
         let proposed = match proposed {
             Ok(proposed) => proposed,
-            Err(error) => return Ok(Err(rule_format_diagnostic(&error))),
+            Err(error) => return Ok(Err(rule_format_diagnostic(&error).into())),
         };
         if let Err(code) = validate_rules(
             &proposed,
             self.readiness.can_offer_commands(),
             !self.bundled,
         ) {
-            return Ok(Err(code));
+            return Ok(Err(code.into()));
         }
         let context = if self.bundled { messages } else { &[] };
         let mut sources = admission::sources(latest, &request, context);
@@ -160,19 +162,83 @@ impl Tasks {
                     Ok(source) => {
                         entry.insert(source);
                     }
-                    Err(code) => return Ok(Err(code)),
+                    Err(code) => return Ok(Err(code.into())),
                 }
             }
         }
         let proposed = if self.bundled {
             match keep_sourced(proposed, &sources) {
                 Ok(kept) => kept,
-                Err(code) => return Ok(Err(code)),
+                Err(code) => return Ok(Err(code.into())),
             }
         } else {
             proposed
         };
-        Ok(self.evaluate(latest, &sources, &proposed, deadline_ms))
+        if self.bundled {
+            // The model's own rules meet the workspace before the reviewer sees them.
+            let measured = match self.measure_before_change(&proposed, deadline_ms) {
+                Ok(measured) => measured,
+                Err(rejection) => return Ok(Err(rejection)),
+            };
+            if let Err(rejection) = proposed_baseline(&proposed, &measured) {
+                return Ok(Err(rejection));
+            }
+        }
+        let mut qualified = match self.evaluate(latest, &sources, &proposed, deadline_ms) {
+            Ok(qualified) => qualified,
+            Err(code) => return Ok(Err(code.into())),
+        };
+        if self.bundled {
+            if let Err(rejection) = self.hold_private_baseline(&mut qualified.task, deadline_ms) {
+                return Ok(Err(rejection));
+            }
+        }
+        Ok(Ok(qualified))
+    }
+
+    /// Measures `rules` on the unchanged workspace, one value per rule.
+    fn measure_before_change(
+        &self,
+        rules: &[Rule],
+        deadline_ms: i64,
+    ) -> Result<Vec<collect::Measured>, Rejection> {
+        if rules.is_empty() {
+            return Ok(Vec::new());
+        }
+        let task = Task {
+            source_sequence: 0,
+            rules: rules.to_vec(),
+            evaluator_digest: String::new(),
+            probe_policy: self.probe_policy(rules)?,
+            private_rules: Vec::new(),
+        };
+        let collector = collect::TaskCollector {
+            workspace: &self.workspace,
+            readiness: Some(&self.readiness),
+            review: None,
+            stopping: &self.stopping,
+            deadline_ms,
+        };
+        collector.baseline(&task).map_err(|code| Rejection {
+            code,
+            detail: Some(BASELINE_UNAVAILABLE.into()),
+        })
+    }
+
+    /// Drops reviewer rules that disagree with their baseline, then requires a
+    /// rule that shows the change.
+    ///
+    /// The model cannot see or repair a private rule, so a mismatch there is the
+    /// reviewer's mistake and the rule goes rather than the proposal.
+    fn hold_private_baseline(&self, task: &mut Task, deadline_ms: i64) -> Result<(), Rejection> {
+        let private: Vec<Rule> = task
+            .private_rules
+            .iter()
+            .filter_map(|index| task.rules.get(*index).cloned())
+            .collect();
+        let measured = self.measure_before_change(&private, deadline_ms)?;
+        drop_private_mismatches(task, &measured);
+        shows_change(&task.rules)
     }
 
     fn evaluate(
@@ -348,6 +414,7 @@ fn rule_format_diagnostic(error: &serde_json::Error) -> &'static str {
         "missing field `directory`" => "task_rule_missing_directory",
         "missing field `exit_code`" => "task_rule_missing_exit_code",
         "missing field `stdout`" => "task_rule_missing_stdout",
+        "missing field `baseline`" => "task_rule_missing_baseline",
         _ => "invalid_task_rules",
     }
 }
@@ -393,7 +460,7 @@ impl Finalizer for Tasks {
             deadline_ms,
         )? {
             Ok(qualified) => qualified,
-            Err(code) => return Ok(Err(code.into())),
+            Err(rejection) => return Ok(Err(rejection)),
         };
         let conditions: Vec<_> = qualified
             .task
@@ -485,6 +552,79 @@ impl Finalizer for Tasks {
 struct Qualified {
     task: Task,
     contract_digest: String,
+}
+
+/// Reports whether a rule's result before the change matches its baseline.
+fn holds_baseline(rule: &Rule, now: &collect::Measured) -> bool {
+    rule.baseline.is_none_or(|baseline| {
+        let passes_now = rule.predicate.expected() == now.value;
+        passes_now == (baseline == Baseline::Passes)
+    })
+}
+
+/// Rejects proposed rules whose result before the change contradicts their
+/// baseline, showing the model what each one observed.
+fn proposed_baseline(rules: &[Rule], measured: &[collect::Measured]) -> Result<(), Rejection> {
+    let mismatches: Vec<_> = rules
+        .iter()
+        .zip(measured)
+        .filter(|(rule, now)| !holds_baseline(rule, now))
+        .filter_map(|(rule, now)| {
+            rule.baseline
+                .map(|baseline| report::baseline_mismatch(rule, baseline, now))
+        })
+        .collect();
+    if mismatches.is_empty() {
+        Ok(())
+    } else {
+        Err(Rejection {
+            code: "task_baseline_mismatch",
+            detail: Some(mismatches.join("\n")),
+        })
+    }
+}
+
+/// Requires a rule that fails before the change, so verification can show it.
+fn shows_change(rules: &[Rule]) -> Result<(), Rejection> {
+    if rules
+        .iter()
+        .any(|rule| rule.baseline == Some(Baseline::Fails))
+    {
+        Ok(())
+    } else {
+        Err("task_change_unchecked".into())
+    }
+}
+
+/// Removes private rules that disagree with their baseline and renumbers the
+/// remaining private positions. `measured` follows `task.private_rules` order.
+fn drop_private_mismatches(task: &mut Task, measured: &[collect::Measured]) {
+    let dropped: Vec<usize> = task
+        .private_rules
+        .iter()
+        .zip(measured)
+        .filter(|(index, now)| {
+            task.rules
+                .get(**index)
+                .is_some_and(|rule| !holds_baseline(rule, now))
+        })
+        .map(|(index, _)| *index)
+        .collect();
+    if dropped.is_empty() {
+        return;
+    }
+    let private = std::mem::take(&mut task.private_rules);
+    let mut rules = Vec::with_capacity(task.rules.len());
+    for (index, rule) in std::mem::take(&mut task.rules).into_iter().enumerate() {
+        if dropped.contains(&index) {
+            continue;
+        }
+        if private.contains(&index) {
+            task.private_rules.push(rules.len());
+        }
+        rules.push(rule);
+    }
+    task.rules = rules;
 }
 
 fn private_rules(proposed: &[Rule], accepted: &[Rule]) -> Vec<usize> {
@@ -651,13 +791,17 @@ fn validate_rules(
                 build,
                 exit_code,
                 stdout,
+                stderr,
+                stdin,
             } if sandbox
                 && valid_argv(argv)
                 && (build.is_empty() || valid_argv(build))
                 && (directory == "." || workspace::valid_path(directory))
                 && (0..=255).contains(exit_code)
                 && !matches!(exit_code, 125..=127)
-                && stdout.len() <= MAX_VALUE => {}
+                && stdout.len() <= MAX_VALUE
+                && stderr.as_ref().map_or(0, String::len) <= MAX_VALUE
+                && valid_input(stdin.as_deref()) => {}
             Predicate::FileContains { path, fragments }
                 if workspace::valid_path(path)
                     && !fragments.is_empty()
@@ -669,12 +813,14 @@ fn validate_rules(
                 directory,
                 build,
                 exit_code,
+                stdin,
             } if sandbox
                 && valid_argv(argv)
                 && (build.is_empty() || valid_argv(build))
                 && (directory == "." || workspace::valid_path(directory))
                 && (0..=255).contains(exit_code)
-                && !matches!(exit_code, 125..=127) => {}
+                && !matches!(exit_code, 125..=127)
+                && valid_input(stdin.as_deref()) => {}
             Predicate::Cli { .. } | Predicate::CliStatus { .. } if !sandbox => {
                 return Err("task_sandbox_unavailable")
             }
@@ -682,6 +828,11 @@ fn validate_rules(
         }
     }
     Ok(())
+}
+
+/// Probe input travels as a process argument, so it must fit and contain no NUL.
+fn valid_input(stdin: Option<&str>) -> bool {
+    stdin.is_none_or(|stdin| stdin.len() <= MAX_VALUE && !stdin.contains('\0'))
 }
 
 fn valid_argv(argv: &[String]) -> bool {
@@ -743,6 +894,7 @@ mod tests {
         let process = |stdout: &str| Value::Process {
             exit_code: 0,
             stdout: stdout.into(),
+            stderr: None,
         };
         let mut evaluation = Evaluation {
             accepted: true,
@@ -755,7 +907,10 @@ mod tests {
                     build: Vec::new(),
                     exit_code: 0,
                     stdout: "1200\n".into(),
+                    stderr: None,
+                    stdin: None,
                 },
+                baseline: None,
             }],
             passing: vec![process("1200\n")],
             counterexamples: vec![vec![process("1200\n")]],
@@ -773,6 +928,7 @@ mod tests {
             condition: "Meet the request".into(),
             source_sequence: 2,
             predicate,
+            baseline: None,
         }
     }
 
@@ -789,6 +945,7 @@ mod tests {
             directory: ".".into(),
             build: Vec::new(),
             exit_code,
+            stdin: None,
         }
     }
 
@@ -801,6 +958,7 @@ mod tests {
                 path: "src/cli.py".into(),
                 fragments: vec![fragment.into()],
             },
+            baseline: None,
         };
         let sources = json!({
             "2": "Add a --limit N option to the CLI.",
@@ -844,6 +1002,127 @@ mod tests {
             keep_sourced(vec![rule(2, "args.limit = 1")], &sources).err(),
             Some("task_fragment_unsourced")
         );
+    }
+
+    fn measured(value: Value, diagnostic: &str) -> collect::Measured {
+        collect::Measured {
+            value,
+            diagnostic: diagnostic.into(),
+        }
+    }
+
+    fn task(rules: Vec<Rule>, private_rules: Vec<usize>) -> Task {
+        Task {
+            source_sequence: 2,
+            rules,
+            evaluator_digest: String::new(),
+            probe_policy: None,
+            private_rules,
+        }
+    }
+
+    fn with_baseline(predicate: Predicate, baseline: Baseline) -> Rule {
+        Rule {
+            baseline: Some(baseline),
+            ..rule(predicate)
+        }
+    }
+
+    #[test]
+    fn a_proposed_rule_must_match_its_baseline_on_the_unchanged_workspace() {
+        let heading = || with_baseline(contains(&["## Command line"]), Baseline::Fails);
+        let suite = || with_baseline(status(0), Baseline::Passes);
+        let found = |found: bool| Value::Fragments { found: vec![found] };
+
+        // The change is missing and the suite passes.
+        assert_eq!(
+            proposed_baseline(
+                &[heading(), suite()],
+                &[
+                    measured(found(false), ""),
+                    measured(Value::Status { exit_code: 0 }, "")
+                ]
+            ),
+            Ok(())
+        );
+
+        // A heading that is already there cannot show the change.
+        let present = proposed_baseline(&[heading()], &[measured(found(true), "")]);
+        assert!(
+            matches!(&present, Err(Rejection { code: "task_baseline_mismatch", detail: Some(detail) })
+                if detail.contains("already passes")),
+            "{present:?}"
+        );
+
+        // A suite command that cannot start shows its output to the model.
+        let broken = proposed_baseline(
+            &[heading(), suite()],
+            &[
+                measured(found(false), ""),
+                measured(
+                    Value::Status { exit_code: 1 },
+                    "ModuleNotFoundError: No module named 'justhtml'",
+                ),
+            ],
+        );
+        assert!(
+            matches!(&broken, Err(Rejection { code: "task_baseline_mismatch", detail: Some(detail) })
+                if detail.contains("fails before the change") && detail.contains("ModuleNotFoundError")),
+            "{broken:?}"
+        );
+    }
+
+    #[test]
+    fn process_values_without_stderr_keep_their_earlier_encoding() -> serde_json::Result<()> {
+        // The checker hashes the encoded value, so earlier certificates must not change.
+        let value = Value::Process {
+            exit_code: 0,
+            stdout: "1200\n".into(),
+            stderr: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&value)?,
+            json!({"kind":"process","exit_code":0,"stdout":"1200\n"})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rule_input_must_be_bounded_text_without_nul() {
+        assert!(valid_input(None));
+        assert!(valid_input(Some("<p>a</p>\n")));
+        assert!(!valid_input(Some("a\0b")));
+        assert!(!valid_input(Some(&"x".repeat(MAX_VALUE + 1))));
+    }
+
+    #[test]
+    fn a_task_needs_a_rule_that_shows_the_change() {
+        let suite = with_baseline(status(0), Baseline::Passes);
+        assert_eq!(
+            shows_change(std::slice::from_ref(&suite)),
+            Err("task_change_unchecked".into())
+        );
+        let heading = with_baseline(contains(&["## Command line"]), Baseline::Fails);
+        assert_eq!(shows_change(&[suite, heading]), Ok(()));
+    }
+
+    #[test]
+    fn a_private_rule_that_misses_its_baseline_is_dropped() {
+        let visible = with_baseline(contains(&["--limit"]), Baseline::Fails);
+        let dropped = with_baseline(status(0), Baseline::Passes);
+        let kept = with_baseline(contains(&["--first"]), Baseline::Passes);
+        let mut checked = task(vec![visible, dropped, kept], vec![1, 2]);
+        // Measurements follow the private rule order: positions 1 and 2.
+        drop_private_mismatches(
+            &mut checked,
+            &[
+                measured(Value::Status { exit_code: 1 }, ""),
+                measured(Value::Fragments { found: vec![true] }, ""),
+            ],
+        );
+        assert_eq!(checked.rules.len(), 2);
+        assert_eq!(checked.private_rules, [1]);
+        assert_eq!(checked.rules[1].predicate, contains(&["--first"]));
     }
 
     #[test]
