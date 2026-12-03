@@ -146,7 +146,7 @@ impl Args {
                 .model_profile(self.model)
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
             let provider = profile
-                .connect(None)
+                .connect_conversation(None)
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
             (provider, triage, Some(profile))
         };

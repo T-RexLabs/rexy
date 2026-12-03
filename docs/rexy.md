@@ -62,12 +62,17 @@ return {
     model = "your-anthropic-model",
   },
   instructions = "Use this workspace's coding conventions.",
+  personal_instructions = "Lead with the result. Use direct technical language.",
 }
 ```
 
 Use `anthropic` with `ANTHROPIC_API_KEY`, or `openai` with `OPENAI_API_KEY`. Set `endpoint` to the full Messages or Chat Completions URL to use a compatible service. A custom endpoint requires a `credential_env` field with the name of the environment variable for that service. HTTP endpoints are supported on loopback. `--model` overrides the selected model name.
 
 Pass `--workspace-config` to discover repository skills and load `.rexy/config.lua` if it exists. A project can replace `conversation` or `instructions` from the user configuration. Rexy records the adapter, model, endpoint, and instruction identity with each request. Keep the previous settings available if a saved request must resume. The settings interpreter has no filesystem, network, or environment access.
+
+Set `personal_instructions` in the user configuration for preferences that apply across workspaces. Project configuration cannot replace this field. Rexy adds it to conversation model instructions after project or approved workspace guidance. It does not add it to the independent task-rule reviewer or training-case grader.
+
+For research questions, Rexy should inspect relevant sources and implementation, follow incomplete results, and distinguish observed facts from inferences and unknowns. The depth of inspection depends on the request, not the length of the reply. Rexy should not provide unrequested effort or time estimates. Research does not require a separate mode or a task verification contract. External research still requires configured and allowed tools, such as an MCP search and fetch service.
 
 Interactive sessions continue across model calls and tool calls. Individual operations have timeouts, and the worker keeps a renewable lease while it works. You can pause a turn with Ctrl+C and continue it with Ctrl+R. Rexy accepts the former `worker.tool_calls` and `worker.tokens` settings for compatibility and reports that it ignores them. Framework callers can still use a bounded worker for evaluations and other jobs.
 

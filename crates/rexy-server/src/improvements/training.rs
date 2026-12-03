@@ -403,7 +403,7 @@ impl Job {
         let provider = self
             .profile
             .with_instructions(bundle.guidance.instructions.clone())
-            .connect(Some(&self.model))?;
+            .connect_conversation(Some(&self.model))?;
         let limits = Limits {
             model_calls: 8,
             tokens: 24_576,

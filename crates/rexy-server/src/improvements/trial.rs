@@ -101,7 +101,7 @@ impl Driver {
         let profile = self
             .profile
             .with_instructions(bundle.guidance.instructions.clone());
-        let provider = profile.connect(Some(&self.model))?;
+        let provider = profile.connect_conversation(Some(&self.model))?;
         run_case(
             case,
             bundle,

@@ -17,6 +17,7 @@ pub(super) struct Settings {
     #[serde(skip)]
     manual_conversation: bool,
     instructions: Option<String>,
+    personal_instructions: Option<String>,
     triage: Option<TriageSettings>,
     memory: Option<MemoryPolicy>,
     extensions: Option<crate::extensions::Settings>,
@@ -110,6 +111,12 @@ impl Settings {
             None
         };
         if let Some(project) = project {
+            if project.personal_instructions.is_some() {
+                return Err(
+                    "Set personal_instructions in user configuration, not workspace configuration."
+                        .into(),
+                );
+            }
             if project.conversation.is_some() {
                 settings.conversation = project.conversation;
             }
@@ -212,6 +219,7 @@ impl Settings {
         Ok(ModelProfile {
             settings,
             instructions,
+            personal_instructions: self.personal_instructions.unwrap_or_default(),
         })
     }
 
@@ -224,13 +232,17 @@ impl Settings {
 pub(crate) struct ModelProfile {
     settings: ModelSettings,
     instructions: String,
+    personal_instructions: String,
 }
 
 impl ModelProfile {
     pub(crate) fn runtime_fingerprint(&self) -> Result<String, Failure> {
-        Ok(crate::improvements::digest(&serde_json::to_vec(
-            &self.settings,
-        )?))
+        let bytes = if self.personal_instructions.is_empty() {
+            serde_json::to_vec(&self.settings)?
+        } else {
+            serde_json::to_vec(&(&self.settings, &self.personal_instructions))?
+        };
+        Ok(crate::improvements::digest(&bytes))
     }
 
     pub(crate) fn instructions(&self) -> &str {
@@ -241,6 +253,7 @@ impl ModelProfile {
         Self {
             settings: self.settings.clone(),
             instructions,
+            personal_instructions: self.personal_instructions.clone(),
         }
     }
 
@@ -253,11 +266,37 @@ impl ModelProfile {
     }
 
     pub(crate) fn connect(&self, model: Option<&str>) -> Result<Box<dyn Provider + Send>, Failure> {
+        self.connect_with(model, &self.instructions)
+    }
+
+    pub(crate) fn connect_conversation(
+        &self,
+        model: Option<&str>,
+    ) -> Result<Box<dyn Provider + Send>, Failure> {
+        let instructions = self.conversation_instructions();
+        self.connect_with(model, &instructions)
+    }
+
+    fn conversation_instructions(&self) -> std::borrow::Cow<'_, str> {
+        if self.personal_instructions.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.instructions);
+        }
+        std::borrow::Cow::Owned(format!(
+            "{}\n\nPersonal communication and working preferences:\n{}",
+            self.instructions, self.personal_instructions
+        ))
+    }
+
+    fn connect_with(
+        &self,
+        model: Option<&str>,
+        instructions: &str,
+    ) -> Result<Box<dyn Provider + Send>, Failure> {
         let mut settings = self.settings.clone();
         if let Some(model) = model {
             model.clone_into(&mut settings.model);
         }
-        settings.connect(&self.instructions)
+        settings.connect(instructions)
     }
 
     pub(crate) fn provider_name(&self) -> &'static str {
@@ -547,6 +586,38 @@ pub(super) fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personal_preferences_survive_project_and_guidance_changes() -> Result<(), Failure> {
+        let directory = tempfile::tempdir()?;
+        let user = directory.path().join("user.lua");
+        std::fs::write(
+            &user,
+            "return { instructions = 'User default', personal_instructions = 'Prefer direct answers.' }",
+        )?;
+        let project = directory.path().join("project");
+        std::fs::create_dir_all(project.join(".rexy"))?;
+        let config = project.join(".rexy/config.lua");
+        std::fs::write(&config, "return { instructions = 'Project conventions' }")?;
+        let profile =
+            Settings::load(Some(&user), &project, true)?.model_profile(Some("fixture".into()))?;
+        assert_eq!(profile.instructions(), "Project conventions");
+        assert!(profile
+            .conversation_instructions()
+            .contains("Prefer direct answers."));
+        let promoted = profile.with_instructions("Promoted project guidance".into());
+        assert_eq!(promoted.instructions(), "Promoted project guidance");
+        assert!(promoted
+            .conversation_instructions()
+            .contains("Prefer direct answers."));
+        assert!(!promoted.instructions().contains("Prefer direct answers."));
+        std::fs::write(
+            &config,
+            "return { personal_instructions = 'Override preferences' }",
+        )?;
+        assert!(Settings::load(Some(&user), &project, true).is_err());
+        Ok(())
+    }
 
     fn file_settings(dotenv: &str) -> Result<(tempfile::TempDir, ModelSettings), Failure> {
         let directory = tempfile::tempdir()?;

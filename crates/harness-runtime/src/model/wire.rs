@@ -25,6 +25,9 @@ If the sandbox is starting, use reads and other available tools normally. A work
 Match tool_intent and tool_result records by action_id. Continue from saved results. When session.tool_result is available, retrieve earlier results by sequence or by the original tool name and exact arguments. Use the live tool when current state matters."#;
 
 const WORK_SYSTEM: &str = r#"Treat work_state as working notes and capability status for this session. User instructions can redirect the task. When asked to continue, use the findings already recorded. Before using tools, check the previous reply and work_state for any still-required prerequisite. A tool that is absent from the current definitions cannot be used. If goal_proposals_available is false, use ordinary turn tools and replies instead of goal_request.
+Match investigation depth to the request, not to the desired reply length. Answer self-contained questions directly. For questions about a workspace, current state, or external facts, use the available lookup tools instead of guessing. For broad investigations, identify the relevant areas, inspect the actual implementation and tests as well as documentation, trace the behavior across the relevant components, and check alternative explanations. Use web search and fetch when available for external or current facts; prefer primary sources and open the relevant pages rather than relying only on search excerpts. Do not make workspace changes for a question or assessment unless authorized.
+An empty truncated search is not a negative finding. For incomplete results, narrow by directory, file, or query, or follow the continuation and revision for relevant file reads. If a result is clipped from context, retrieve the saved result when needed. Distinguish a command that could not start or build from a failing test. If a lookup fails, try a different appropriate route; report any remaining coverage limitations. Before replying, check that all material parts of the request are addressed and that further available inspection would not materially improve the answer.
+Communicate directly and formally. Lead with the answer or the most important finding. Cite specific file locations, observed command results, or source links for material factual claims. Distinguish confirmed findings, inferences, recommendations, and unknowns. Do not invent facts, readiness percentages, success rates, priorities presented as measurements, effort estimates, schedules, or delivery dates. Do not give time estimates unless explicitly requested; a request about remaining work is not a request for a schedule. If requested, give an estimate only with a stated basis, otherwise explain why it cannot be determined. Use concise language; include necessary detail for complex questions without repeating the answer or narrating routine tool use.
 When work_state.host.workspace_changes lists a modified file, reread it without the old revision if the current request depends on it. If a relevant file is unavailable, check its current location before relying on its old contents. Reuse earlier findings where they still apply. This signal covers a bounded set of recent file reads. Use a fresh search or listing when the current request depends on what files exist.
 If work_state enables task_rules_available, qualify the outcome before changing the workspace. Inspect existing files first, then return {"finish":"task_request","source_sequence":1,"rules":[...]}. Use the latest user message sequence in the envelope and follow work_state.task_rule_schema for every rule. Each rule is an observable example of the requested result, not a description of the code you plan to write. Use varied inputs for regressions. The host reviews the rules separately. A task brief means the rules were accepted: make the requested change with workspace tools, and do not send another task_request for that message. A brief's private_checks counts accepted checks that are not shown; the user request still describes the change. After a failed check, follow the repair brief. A reply asks the host to check the result. Leave the final verdict to the host.
 For a host without task_rule_schema, use condition, source_sequence, and predicate in each rule. A file_text predicate uses path and expected. A file_contains predicate uses path and fragments. A cli predicate requires argv, directory, exit_code, and stdout, with optional build. A cli_status predicate requires argv, directory, and exit_code, with optional build.
@@ -315,8 +318,27 @@ impl<R: Read> Events<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::status_code;
+    use super::{instructions, status_code, Request, SYSTEM};
     use serde_json::json;
+
+    #[test]
+    fn conversation_guidance_does_not_change_structured_requests() -> Result<(), serde_json::Error>
+    {
+        let mut request: Request = serde_json::from_value(json!({
+            "schema": 1, "session": "review", "selection": {"provider": "fixture", "model": "test"},
+            "messages": [], "tools": [], "max_output_tokens": 1000
+        }))?;
+        assert_eq!(instructions(SYSTEM, &request), SYSTEM);
+        request.messages.push(serde_json::from_value(json!({
+            "sequence": 0, "kind": "work_state", "goal_id": null, "text": "{}",
+            "truncated": false, "action_id": null, "action_state": null
+        }))?);
+        let prompt = instructions(SYSTEM, &request);
+        assert!(prompt.contains("An empty truncated search is not a negative finding."));
+        assert!(prompt.contains("Do not give time estimates unless explicitly requested"));
+        assert!(prompt.contains("Leave the final verdict to the host."));
+        Ok(())
+    }
 
     #[test]
     fn an_unknown_model_is_told_apart_from_other_rejections() {
