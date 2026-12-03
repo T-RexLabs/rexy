@@ -28,6 +28,7 @@ use std::{
     fmt::Write as _,
     io,
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -45,7 +46,7 @@ pub(crate) struct App {
     pub(crate) session: Option<String>,
     pub(crate) transcript: Vec<Line>,
     tasks: BTreeMap<i64, crate::task_result::History>,
-    pub(crate) draft: Option<Draft>,
+    draft: Option<Rc<Draft>>,
     pub(crate) mode: ConnectionMode,
     pub(crate) composer: Composer,
     composer_width: u16,
@@ -57,6 +58,7 @@ pub(crate) struct App {
     pub(crate) scroll: usize,
     pub(crate) scroll_through: i64,
     pub(crate) scroll_height: Option<u16>,
+    scroll_draft: Option<Rc<Draft>>,
     pub(crate) viewport: Viewport,
     pub(crate) jump: Option<Jump>,
     pub(crate) search: Option<Search>,
@@ -259,6 +261,7 @@ impl App {
             error: None,
             scroll: 0,
             scroll_height: None,
+            scroll_draft: None,
             viewport: Viewport::default(),
             scroll_through: 0,
             jump: None,
@@ -955,8 +958,7 @@ impl App {
         };
         self.composer = Composer::default();
         self.pending_send = None;
-        self.scroll = 0;
-        self.jump = None;
+        self.follow_latest();
         if !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
             self.phase = Phase::Queued;
         }
@@ -1180,6 +1182,7 @@ impl App {
         self.cursor = 0;
         self.scroll_through = 0;
         self.scroll_height = None;
+        self.scroll_draft = None;
         self.viewport = Viewport::default();
         self.jump = None;
         self.search = None;
@@ -1579,9 +1582,19 @@ impl App {
         }
     }
 
-    fn update_draft(&mut self, text: Option<String>) {
+    pub(crate) fn update_draft(&mut self, text: Option<String>) {
         if self.draft.as_ref().map(|draft| &draft.text) != text.as_ref() {
-            self.draft = text.map(|text| Draft::new(text, self.ui.theme.markdown));
+            self.draft = text.map(|text| Rc::new(Draft::new(text, self.ui.theme.markdown)));
+        }
+    }
+
+    pub(crate) fn displayed_draft(&self) -> Option<&Draft> {
+        if self.jump.is_some() {
+            None
+        } else if self.scroll == 0 {
+            self.draft.as_deref()
+        } else {
+            self.scroll_draft.as_deref()
         }
     }
 
@@ -2185,6 +2198,7 @@ impl App {
         });
         self.scroll_through = self.cursor;
         self.scroll = 0;
+        self.scroll_draft = None;
         self.return_palette = None;
         self.status = None;
     }
@@ -2217,6 +2231,7 @@ impl App {
     fn follow_latest(&mut self) {
         self.jump = None;
         self.scroll = 0;
+        self.scroll_draft = None;
     }
 
     pub(crate) fn latest_hint(&self) -> Option<&'static str> {
@@ -2231,10 +2246,12 @@ impl App {
             .any(|line| line.kind == LineKind::Assistant);
         if new_reply {
             Some("New reply · Ctrl+End Latest")
+        } else if self.draft.is_some() {
+            Some("Reply streaming · Ctrl+End Latest")
         } else {
-            self.draft
+            self.scroll_draft
                 .as_ref()
-                .map(|_| "Reply streaming · Ctrl+End Latest")
+                .map(|_| "Earlier draft · Ctrl+End Latest")
         }
     }
 
@@ -2283,10 +2300,15 @@ impl App {
             jump.offset = jump.offset.saturating_add(if down { rows } else { -rows });
         } else if down {
             self.scroll = self.scroll.saturating_sub(rows);
+            if self.scroll == 0 {
+                self.follow_latest();
+            }
         } else {
             if self.scroll == 0 {
                 self.scroll_through = self.cursor;
                 self.scroll_height = self.viewport.height;
+                // Freeze the transient tail along with the saved event boundary.
+                self.scroll_draft.clone_from(&self.draft);
             }
             self.scroll = self.scroll.saturating_add(rows);
         }
@@ -3012,6 +3034,9 @@ impl App {
     pub(crate) fn update_viewport(&mut self, viewport: Viewport) {
         if let Some(scroll) = viewport.rendered_scroll {
             self.scroll = scroll;
+            if scroll == 0 {
+                self.follow_latest();
+            }
         }
         if let Some(scroll) = viewport.rendered_command_scroll {
             self.commands.scroll = scroll;
@@ -3977,6 +4002,99 @@ mod tests {
             &connection,
         )?;
         assert!(!draw(&mut app, &mut terminal)?.contains("Saved reply 01"));
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_reply_remains_scrollable_without_following_new_text() -> io::Result<()> {
+        use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Running;
+        app.session = Some("streaming".into());
+        app.info = Some(ServerInfo {
+            provider: None,
+            account: None,
+            version: VERSION,
+            workspace: "workspace".into(),
+            model: "fixture".into(),
+            commands_unavailable: None,
+            sandbox: rexy_protocol::SandboxInfo {
+                backend: "fixture".into(),
+                output_publication: false,
+                external_inputs: false,
+                https_grants: false,
+                unavailable: None,
+                startup: rexy_protocol::SandboxStartup::Finished,
+                development: None,
+            },
+        });
+        app.cursor = 2;
+        let mut draft = String::new();
+        for line in 1..=40 {
+            writeln!(draft, "Streaming line {line:02}\n").map_err(io::Error::other)?;
+        }
+        app.update_draft(Some(draft.clone()));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+        let draw = |app: &mut App, terminal: &mut Terminal<TestBackend>| -> io::Result<String> {
+            let mut viewport = Viewport::default();
+            let frame = terminal
+                .draw(|frame| viewport = crate::view::draw(frame, app))
+                .map_err(io::Error::other)?;
+            app.update_viewport(viewport);
+            Ok(frame.buffer.content().iter().map(Cell::symbol).collect())
+        };
+        let latest = draw(&mut app, &mut terminal)?;
+        assert!(latest.contains("Streaming line 40"));
+        app.scroll_wheel(false);
+        let earlier = draw(&mut app, &mut terminal)?;
+        assert!(earlier.contains("Streaming line 35"), "{earlier}");
+        assert!(!earlier.contains("Streaming line 40"), "{earlier}");
+        assert!(app.scroll > 0);
+
+        app.update_draft(Some(format!("{draft}New streamed text.")));
+        let updated = draw(&mut app, &mut terminal)?;
+        assert!(updated.contains("Streaming line 35"), "{updated}");
+        assert!(!updated.contains("New streamed text."));
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        let previous = draw(&mut app, &mut terminal)?;
+        assert!(!previous.contains("Streaming line 35"), "{previous}");
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert!(draw(&mut app, &mut terminal)?.contains("Streaming line 35"));
+        app.scroll_wheel(true);
+        assert!(draw(&mut app, &mut terminal)?.contains("New streamed text."));
+        app.scroll_wheel(false);
+        draw(&mut app, &mut terminal)?;
+
+        app.update_draft(None);
+        app.cursor = 3;
+        app.transcript.push(Line::message(
+            3,
+            3,
+            LineKind::Assistant,
+            format!("{draft}Final reply."),
+            MessageMetadata::default(),
+        ));
+        app.phase = Phase::Ready;
+        let finished = draw(&mut app, &mut terminal)?;
+        assert!(!finished.contains("Final reply."));
+        assert!(
+            finished.contains("New reply · Ctrl+End Latest"),
+            "{finished}"
+        );
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL)),
+            &connection,
+        )?;
+        assert!(draw(&mut app, &mut terminal)?.contains("Final reply."));
+        assert!(app.scroll_draft.is_none());
         Ok(())
     }
 

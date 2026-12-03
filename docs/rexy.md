@@ -174,7 +174,7 @@ The line above the composer shows what Rexy is doing, with the tool target when 
 
 The transcript shows recent calls and their results while Rexy works. In Summary mode the calls collapse into one row when Rexy saves the reply. Click a tool group or press Alt+T to expand or collapse the last visible group. The reply footer shows elapsed time and the number of dispatched calls, including failures and unknown outcomes. Provider output speed uses the measured provider call duration. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain outcomes stay visible. Review requests remain available with F2 or F3.
 
-If you scroll back while Rexy works, the transcript keeps your position and shows a hint when a reply arrives below. Press Ctrl+End to follow the latest reply.
+If you scroll back while Rexy works, the transcript keeps your position, including the part of a reply that has streamed so far. New output continues to arrive without moving the view. Scroll down to the bottom or press Ctrl+End to follow the latest reply. Rexy shows a hint when new output is available.
 
 Press Ctrl+T or run `/activity` to inspect turns in the current session. Select a turn and press Enter to expand or collapse its tool activity. Use Page Up or Page Down to select a call in the details, then press O to read its recorded output. Press Esc to return to Activity. The Activity view is available in Hidden mode. Use `/extra-activity` or **Toggle activity notices** to show or hide notices in the conversation. These notices distinguish saved memory, memory added to model context, and applied file changes.
 

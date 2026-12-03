@@ -1435,17 +1435,13 @@ fn transcript_blocks(
         };
         (sequence, block)
     });
-    let draft = app
-        .draft
-        .iter()
-        .filter(move |_| following)
-        .map(move |draft| {
-            let lines = draft.markdown.lines(width);
-            (
-                i64::MAX,
-                TranscriptBlock::new(lines, LineKind::Assistant, area, &app.ui),
-            )
-        });
+    let draft = app.displayed_draft().into_iter().map(move |draft| {
+        let lines = draft.markdown.lines(width);
+        (
+            i64::MAX,
+            TranscriptBlock::new(lines, LineKind::Assistant, area, &app.ui),
+        )
+    });
     let queued = app
         .conversation
         .iter()
@@ -2446,10 +2442,7 @@ mod tests {
             .legacy_tool(3, "workspace.list".into(), ToolOutcome::Unknown);
         app.activity
             .legacy_tool(4, "workspace.search".into(), ToolOutcome::Failed);
-        app.draft = Some(crate::app::Draft::new(
-            "# Draft heading".into(),
-            app.ui.theme.markdown,
-        ));
+        app.update_draft(Some("# Draft heading".into()));
 
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).map_err(io::Error::other)?;
         terminal
@@ -3646,10 +3639,7 @@ mod tests {
     fn renders_the_draft_and_pause_control_on_a_narrow_terminal() -> io::Result<()> {
         let mut app = App::new(None, crate::ui::Ui::default());
         app.phase = Phase::Running;
-        app.draft = Some(crate::app::Draft::new(
-            "Draft arrives now.".into(),
-            app.ui.theme.markdown,
-        ));
+        app.update_draft(Some("Draft arrives now.".into()));
         let display = screen(&app, 24, 8)?;
         assert!(display.contains("Draft arrives now."), "{display}");
         assert!(display.contains("Working"), "{display}");
