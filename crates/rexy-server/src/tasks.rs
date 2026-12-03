@@ -186,7 +186,7 @@ impl Tasks {
         }
         let mut qualified = match self.evaluate(latest, &sources, &proposed, deadline_ms) {
             Ok(qualified) => qualified,
-            Err(code) => return Ok(Err(code.into())),
+            Err(rejection) => return Ok(Err(rejection)),
         };
         if self.bundled {
             if let Err(rejection) = self.hold_private_baseline(&mut qualified.task, deadline_ms) {
@@ -247,7 +247,7 @@ impl Tasks {
         sources: &serde_json::Map<String, serde_json::Value>,
         proposed: &[Rule],
         deadline_ms: i64,
-    ) -> Result<Qualified, &'static str> {
+    ) -> Result<Qualified, Rejection> {
         let (pin, evaluator_digest) = self.contract()?;
         let mut input = json!({
             "schema": 1,
@@ -261,7 +261,7 @@ impl Tasks {
         let input = serde_json::to_vec(&input).map_err(|_| "invalid_task_rules")?;
         let response = self.review_rules(pin, input, deadline_ms)?;
         if !response.accepted {
-            return Err("task_requirements_need_review");
+            return Err("task_requirements_need_review".into());
         }
         validate_rules(
             &response.rules,
@@ -277,7 +277,7 @@ impl Tasks {
             .iter()
             .any(|rule| !sources.contains_key(&rule.source_sequence.to_string()))
         {
-            return Err("task_rule_source_unavailable");
+            return Err("task_rule_source_unavailable".into());
         }
         if self.bundled {
             fragments_sourced(&response.rules, sources)?;
@@ -320,7 +320,7 @@ impl Tasks {
         pin: ContractPin<'_>,
         input: Vec<u8>,
         deadline_ms: i64,
-    ) -> Result<Evaluation, &'static str> {
+    ) -> Result<Evaluation, Rejection> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(profile) = &self.profile {
             return bundled::evaluate(profile, input, remaining(deadline_ms, 60)?);
@@ -328,7 +328,7 @@ impl Tasks {
         let output = self
             .registry
             .evaluate(pin, EVALUATOR, input, remaining(deadline_ms, 20)?)?;
-        serde_json::from_slice(&output).map_err(|_| "invalid_task_evaluation")
+        Ok(serde_json::from_slice(&output).map_err(|_| "invalid_task_evaluation")?)
     }
 
     fn finish_tasks(

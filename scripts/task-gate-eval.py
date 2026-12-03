@@ -173,6 +173,26 @@ def worker_tokens(state):
     return totals
 
 
+def rejections(state, source):
+    """Lists the task proposal rejections recorded for one request."""
+    found = []
+    for database in sorted(Path(state).glob("workspace-*.sqlite3")):
+        if not database.name.removeprefix("workspace-").removesuffix(".sqlite3").isalnum():
+            continue
+        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        rows = connection.execute(
+            "SELECT CAST(p.bytes AS TEXT) FROM events e JOIN payloads p "
+            "ON p.digest = e.payload_digest WHERE e.kind = 'goal_proposal_rejected' "
+            "ORDER BY e.sequence"
+        )
+        for (payload,) in rows:
+            record = json.loads(payload)
+            if record.get("source_sequence") == source:
+                found.append({"code": record.get("code"), "detail": record.get("detail")})
+        connection.close()
+    return found
+
+
 def category(truth, state):
     if state is None:
         return "dropped"
@@ -205,6 +225,7 @@ def score(suite, server, session, workspace, state):
             "failures": failures,
             "conditions": [condition["condition"] for condition in final["conditions"]]
             if final else [],
+            "rejections": rejections(state, user["sequence"]) if user else [],
         })
     suite_failures = [failure for failure in (run_check(check, workspace, env)
                                               for check in suite.get("suite", [])) if failure]
@@ -236,6 +257,9 @@ def print_report(report):
               f"attempt={case['attempt']} correct={case['correct']}")
         for failure in case["failures"]:
             print(f"{'':15} host check: {failure}")
+        for rejection in case["rejections"]:
+            detail = f": {rejection['detail'][:160]}" if rejection["detail"] else ""
+            print(f"{'':15} rejected {rejection['code']}{detail}")
     print(f"agreement {report['agreement']} · project tests pass: "
           f"{report['project_tests_pass']} · worker usage: {report['worker_usage']}")
 
