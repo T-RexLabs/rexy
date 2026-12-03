@@ -20,6 +20,8 @@ mod references;
 mod selection;
 mod sessions;
 mod setup;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod supervised;
 mod task_result;
 mod theme;
 mod training;
@@ -39,6 +41,7 @@ use crossterm::{
 };
 use ratatui_core::terminal::Terminal;
 use ratatui_crossterm::CrosstermBackend;
+use rexy_protocol::RemoteError;
 use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
@@ -83,6 +86,9 @@ struct Args {
     /// Attach to a running server at this local socket or Windows named pipe.
     #[arg(long, conflicts_with_all = ["workspace", "state_dir", "model", "offline", "server", "config", "workspace_config"])]
     attach: Option<PathBuf>,
+    /// Run a private server for this terminal instead of the shared one.
+    #[arg(long, conflicts_with = "attach")]
+    standalone: bool,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
 }
@@ -145,6 +151,46 @@ impl Args {
             "workspace"
         };
         drafts::Store::new(self.state_dir.as_deref(), target, mode).ok()
+    }
+
+    /// Connects to the attach target, the shared workspace server, or a
+    /// private server. Returns the setup issue when the shared server cannot
+    /// start until setup changes.
+    fn connect(&self) -> io::Result<Result<Connection, RemoteError>> {
+        match &self.attach {
+            Some(path) => Connection::attach(path).map(Ok),
+            None => self.open(&self.workspace, self.workspace_config),
+        }
+    }
+
+    fn open(
+        &self,
+        workspace: &Path,
+        trust_project: bool,
+    ) -> io::Result<Result<Connection, RemoteError>> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !self.standalone && self.offline_delay_ms.is_none() {
+            return Connection::supervised(supervised::Launch {
+                server: self.server_path()?,
+                state_dir: self
+                    .state_dir
+                    .as_deref()
+                    .map(std::path::absolute)
+                    .transpose()?,
+                workspace: workspace.canonicalize()?,
+                offline: self.offline,
+                settings: rexy_protocol::supervisor::Settings {
+                    model: self.model.clone(),
+                    config: self
+                        .config
+                        .as_deref()
+                        .map(std::path::absolute)
+                        .transpose()?,
+                    workspace_config: trust_project,
+                },
+            });
+        }
+        Connection::start(self.command(workspace, trust_project)?).map(Ok)
     }
 
     fn command(&self, workspace: &Path, trust_project: bool) -> io::Result<Command> {
@@ -210,26 +256,15 @@ fn run(args: &Args) -> io::Result<()> {
 
 fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -> io::Result<()> {
     loop {
-        let mut connection = if let Some(path) = &args.attach {
-            Connection::attach(path)?
-        } else {
-            Connection::start(args.command(&args.workspace, args.workspace_config)?)?
+        let issue = match args.connect()? {
+            Ok(mut connection) => {
+                let Some(issue) = run_session(terminal, screen, &mut connection, &args)? else {
+                    return Ok(());
+                };
+                issue
+            }
+            Err(issue) => issue,
         };
-        let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
-        let mut app = App::new(args.session.clone(), ui);
-        app.draft_store = args.draft_store(
-            args.attach.as_deref().unwrap_or(&args.workspace),
-            args.attach.is_some(),
-        );
-        if args.attach.is_some() {
-            app.mode = ConnectionMode::Attached;
-        } else if args.offline {
-            app.mode = ConnectionMode::Offline;
-        }
-        App::initialize(&connection)?;
-        let outcome = interact(terminal, screen, &mut app, &mut connection, &args)?;
-        connection.close();
-        let Some(issue) = outcome else { return Ok(()) };
         match setup::run(
             terminal,
             screen,
@@ -247,6 +282,30 @@ fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -
             }
         }
     }
+}
+
+/// Runs one connection until the user quits or setup must change.
+fn run_session(
+    terminal: &mut AppTerminal,
+    screen: &mut Screen,
+    connection: &mut Connection,
+    args: &Args,
+) -> io::Result<Option<RemoteError>> {
+    let ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
+    let mut app = App::new(args.session.clone(), ui);
+    app.draft_store = args.draft_store(
+        args.attach.as_deref().unwrap_or(&args.workspace),
+        args.attach.is_some(),
+    );
+    if args.attach.is_some() {
+        app.mode = ConnectionMode::Attached;
+    } else if args.offline {
+        app.mode = ConnectionMode::Offline;
+    }
+    App::initialize(connection)?;
+    let outcome = interact(terminal, screen, &mut app, connection, args);
+    connection.close();
+    outcome
 }
 
 /// Leaves the alternate screen before the panic message prints, so it stays visible.
@@ -359,7 +418,7 @@ fn interact(
     app: &mut App,
     connection: &mut Connection,
     args: &Args,
-) -> io::Result<Option<rexy_protocol::RemoteError>> {
+) -> io::Result<Option<RemoteError>> {
     let mut pending = None;
     let mut selection = selection::Selection::default();
     let mut next_refresh = Instant::now();
@@ -585,7 +644,8 @@ impl PendingWorkspace {
                     return Ok(None);
                 }
                 (
-                    Connection::start(args.command(&path, false)?)?,
+                    args.open(&path, false)?
+                        .map_err(|issue| io::Error::other(issue.message))?,
                     if args.offline {
                         ConnectionMode::Offline
                     } else {

@@ -42,6 +42,8 @@ enum Owner {
     Socket {
         stream: UnixStream,
         path: PathBuf,
+        /// Reopens the workspace through the supervisor on reconnect.
+        launch: Option<Box<crate::supervised::Launch>>,
     },
     #[cfg(windows)]
     Pipe {
@@ -113,7 +115,11 @@ impl Connection {
             Self::attached(
                 stream.try_clone()?,
                 stream.try_clone()?,
-                Owner::Socket { stream, path },
+                Owner::Socket {
+                    stream,
+                    path,
+                    launch: None,
+                },
             )
         }
         #[cfg(windows)]
@@ -137,6 +143,23 @@ impl Connection {
                 "Attaching requires a supported local transport",
             ))
         }
+    }
+
+    /// Opens a workspace through the supervisor. Returns the setup issue
+    /// instead when the workspace server cannot start until setup changes.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn supervised(
+        launch: crate::supervised::Launch,
+    ) -> io::Result<Result<Self, RemoteError>> {
+        let endpoint = match launch.open(false)? {
+            crate::supervised::Opened::Ready(endpoint) => endpoint,
+            crate::supervised::Opened::Setup(issue) => return Ok(Err(issue)),
+        };
+        let mut connection = Self::attach(&endpoint)?;
+        if let Some(Owner::Socket { launch: slot, .. }) = &mut connection.owner {
+            *slot = Some(Box::new(launch));
+        }
+        Ok(Ok(connection))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -181,10 +204,18 @@ impl Connection {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn reconnect_attached(&mut self) -> io::Result<()> {
         #[cfg(unix)]
-        let Some(Owner::Socket { path, .. }) = &self.owner
+        let Some(Owner::Socket { path, launch, .. }) = &self.owner
         else {
             return Err(io::Error::other("Reconnect requires an attached session"));
         };
+        #[cfg(unix)]
+        if let Some(launch) = launch {
+            let replacement = Self::supervised(launch.as_ref().clone())?
+                .map_err(|issue| io::Error::other(issue.message))?;
+            self.close();
+            *self = replacement;
+            return Ok(());
+        }
         #[cfg(windows)]
         let Some(Owner::Pipe { path, .. }) = &self.owner
         else {
