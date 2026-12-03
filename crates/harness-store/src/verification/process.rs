@@ -39,13 +39,12 @@ mod unix {
         if report {
             command.env(super::super::CHECK_REPORT_ENV, "1");
         }
-        let child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .map_err(|_| "verifier_start")?;
+            .process_group(0);
+        let child = spawn(&mut command)?;
         let group = if let Ok(id) = i32::try_from(child.id()) {
             Pid::from_raw(id)
         } else {
@@ -82,6 +81,31 @@ mod unix {
             })
             .map_err(|_| "verifier_io")?;
         collect(&mut process, &receiver, timeout)
+    }
+
+    /// Attempts to start a verifier whose file is briefly held open by another fork.
+    const START_ATTEMPTS: u32 = 20;
+
+    /// Starts the verifier, retrying while its file is busy.
+    ///
+    /// A thread that forks while the verifier file is still open for writing
+    /// passes that descriptor to its child until the child execs. Exec of the
+    /// verifier then fails with ETXTBSY. The descriptor closes on the child's
+    /// exec, so a short retry starts the same verifier.
+    fn spawn(command: &mut Command) -> Result<Child, &'static str> {
+        let mut attempt = 1;
+        loop {
+            match command.spawn() {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && attempt < START_ATTEMPTS =>
+                {
+                    attempt += 1;
+                    thread::sleep(POLL);
+                }
+                result => return result.map_err(|_| "verifier_start"),
+            }
+        }
     }
 
     fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), &'static str> {
@@ -161,6 +185,32 @@ mod unix {
                     thread::sleep(remaining.min(POLL));
                 }
             }
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_verifier_starts_once_its_file_is_no_longer_open_for_writing(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("verifier");
+            let mut writer = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o700)
+                .open(&path)?;
+            writer.write_all(b"#!/bin/sh\nexit 0\n")?;
+            let release = thread::spawn(move || {
+                thread::sleep(POLL * 4);
+                drop(writer);
+            });
+            let mut child = spawn(&mut Command::new(&path))?;
+            release.join().map_err(|_| "writer thread panicked")?;
+            assert!(child.wait()?.success());
+            Ok(())
         }
     }
 }
