@@ -402,7 +402,7 @@ fn queue_editor(frame: &mut Frame, queue: &Queue, composer: &Composer, scene: Re
     } else {
         ("Enter", "Save")
     };
-    let actions = [primary, BACK, ("Alt+Enter", "New line")];
+    let actions = [primary, BACK, ("Ctrl+J", "New line")];
     let body = sheet(
         frame,
         scene,

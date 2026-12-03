@@ -114,6 +114,10 @@ impl Queue {
         let Some(editor) = &mut self.editor else {
             return Action::None;
         };
+        if crate::composer::is_line_break(key) {
+            self.insert("\n");
+            return Action::None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if matches!(key.code, KeyCode::Char('_' | '/'))
                 && (key.modifiers - KeyModifiers::SHIFT) == KeyModifiers::CONTROL
@@ -127,13 +131,6 @@ impl Queue {
                 self.editor = None;
                 self.failure = None;
                 self.stale = false;
-            }
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
-            {
-                self.insert("\n");
             }
             KeyCode::F(6) if self.stale && !editor.text.trim().is_empty() => {
                 return Action::UseDraft;
@@ -184,6 +181,21 @@ mod tests {
             editor: Some(Composer::from_draft("my edit".into(), 2)),
             ..Queue::default()
         }
+    }
+
+    #[test]
+    fn ctrl_j_inserts_a_line_break_without_saving_the_queued_prompt() {
+        let mut queue = editing();
+        let ctrl_j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
+        assert!(matches!(queue.key(ctrl_j, 80), Action::None));
+        assert_eq!(
+            queue.editor.as_ref().map(|editor| editor.text.as_str()),
+            Some("my\n edit")
+        );
+        assert!(matches!(
+            queue.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 80),
+            Action::Revise(QueueChange::Edit { text }) if text == "my\n edit"
+        ));
     }
 
     #[test]

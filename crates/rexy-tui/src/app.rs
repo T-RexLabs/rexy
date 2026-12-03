@@ -1784,7 +1784,7 @@ impl App {
             {
                 self.reference_key(key.code);
             }
-        } else if key.modifiers.contains(KeyModifiers::CONTROL) {
+        } else if key.modifiers.contains(KeyModifiers::CONTROL) && !composer::is_line_break(key) {
             self.control_key(key.code, connection)?;
         } else if let Some(command) = self.ui.key(key).map(str::to_owned) {
             self.run_local(&command, "", connection)?;
@@ -3270,9 +3270,10 @@ impl App {
     }
 
     fn editor_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
-        if !key
-            .modifiers
-            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+        if !composer::is_line_break(key)
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
             && !self.sending_prompt()
             && self.slash_key(key.code, connection)?
         {
@@ -3308,13 +3309,7 @@ impl App {
             KeyCode::Esc if self.jump.is_some() => self.follow_latest(),
             _ if self.phase == Phase::Connecting => {}
             _ if self.sending_prompt() => {}
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
-            {
-                self.insert("\n");
-            }
+            _ if composer::is_line_break(key) => self.insert("\n"),
             KeyCode::Enter => self.send(connection)?,
             KeyCode::Tab => self.complete(connection)?,
             KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::ALT) => {
@@ -3965,6 +3960,32 @@ mod tests {
         assert!(app.composer.text.is_empty());
         app.open_reply("saved".into(), &connection)?;
         assert_eq!(app.composer.text, "Unsent in saved session");
+        Ok(())
+    }
+
+    #[test]
+    fn line_break_shortcuts_edit_without_submitting_until_enter() -> io::Result<()> {
+        let (connection, requests) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.open_reply("saved-session".into(), &connection)?;
+        assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+        app.input(Input::Paste("First line".into()), &connection)?;
+        for key in [
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        ] {
+            app.input(Input::Key(key), &connection)?;
+            app.input(Input::Paste("Next line".into()), &connection)?;
+            assert!(requests.try_recv().is_err());
+        }
+        let expected = "First line\nNext line\nNext line\nNext line";
+        assert_eq!(app.composer.text, expected);
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert!(matches!(requests.try_recv(), Ok(Call::Send { text, .. }) if text == expected));
         Ok(())
     }
 

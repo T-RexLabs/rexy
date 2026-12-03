@@ -16,6 +16,17 @@ SPEC.loader.exec_module(TERMINAL)
 
 def offline_check(fixture):
     fixture.screen("Write a prompt")
+    first, second = "First typed line", "Second typed line"
+    fixture.paste(first)
+    fixture.key("C-j")
+    fixture.paste(second)
+    screen = fixture.screen(second)
+    assert not any(first in row and second in row for row in screen.splitlines()), screen
+    assert fixture.user_count(first) == 0
+    assert fixture.user_count(first + "\n" + second) == 0
+    fixture.key("Enter")
+    fixture.wait(lambda: fixture.user_count(first + "\n" + second) == 1, "multiline prompt saved")
+    fixture.screen(f"Received: {first}")
     prompt = "Recall this exact prompt"
     fixture.submit(prompt)
     fixture.wait(lambda: fixture.user_count(prompt) == 1, "saved prompt")
