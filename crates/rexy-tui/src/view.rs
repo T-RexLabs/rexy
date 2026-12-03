@@ -1837,7 +1837,15 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
             "provider_output_shape" => {
                 "The provider returned an invalid response. Press Ctrl+R to retry."
             }
-            "provider_http_status" | "provider_response_failed" | "provider_transport" => {
+            "provider_model_unavailable" => {
+                "The provider does not offer this model. Press Ctrl+L to choose another."
+            }
+            "provider_endpoint_not_found" => {
+                "The provider URL was not found. Check OPENAI_BASE_URL or ANTHROPIC_BASE_URL."
+            }
+            "provider_unavailable" => "The provider had a server error. Press Ctrl+R to retry.",
+            "provider_http_status" => "The provider rejected the request. Press Ctrl+R to retry.",
+            "provider_response_failed" | "provider_transport" => {
                 "Provider request failed. Press Ctrl+R to retry."
             }
             "tool_call_limit" => "Run reached its tool-call limit. Press Ctrl+R to continue.",
@@ -3007,6 +3015,12 @@ mod tests {
         app.status = Some("Activity notices off.".into());
         let display = screen(&app, 88, 24)?;
         assert!(display.contains("Provider request failed"), "{display}");
+        app.phase = Phase::Stopped("provider_model_unavailable".into());
+        let display = screen(&app, 88, 24)?;
+        assert!(
+            display.contains("The provider does not offer this model. Press Ctrl+L"),
+            "{display}"
+        );
         Ok(())
     }
 

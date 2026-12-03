@@ -111,30 +111,12 @@ pub(super) fn invalid_configuration() -> Error {
 pub(super) fn http_error(error: ureq::Error) -> Error {
     Error {
         code: match error {
-            ureq::Error::Status(401 | 403, _) => "provider_unauthorized",
-            ureq::Error::Status(429, _) => "provider_rate_limit",
-            ureq::Error::Status(400 | 413, response) => {
-                let mut body = Vec::new();
-                let read = response
-                    .into_reader()
-                    .take(16 * 1024)
-                    .read_to_end(&mut body);
-                let parsed = read
-                    .ok()
-                    .and_then(|_| serde_json::from_slice::<serde_json::Value>(&body).ok());
-                if parsed.as_ref().is_some_and(|value| {
-                    is_context_overflow(value["error"]["code"].as_str())
-                        || (value["error"]["type"] == "invalid_request_error"
-                            && value["error"]["message"]
-                                .as_str()
-                                .is_some_and(|message| message.starts_with("prompt is too long:")))
-                }) {
-                    "provider_context_overflow"
-                } else {
-                    "provider_http_status"
-                }
+            ureq::Error::Status(status, response) => {
+                let body = matches!(status, 400 | 404 | 413 | 422)
+                    .then(|| error_body(response))
+                    .flatten();
+                status_code(status, body.as_ref())
             }
-            ureq::Error::Status(_, _) => "provider_http_status",
             ureq::Error::Transport(transport) => {
                 let mut cause = transport.source();
                 while let Some(error) = cause {
@@ -152,6 +134,50 @@ pub(super) fn http_error(error: ureq::Error) -> Error {
             }
         },
     }
+}
+
+/// Reads a bounded JSON error body. The body is only classified, never kept.
+fn error_body(response: ureq::Response) -> Option<serde_json::Value> {
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take(16 * 1024)
+        .read_to_end(&mut body)
+        .ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+/// Maps a rejected request to a reason code from its status and JSON error body.
+fn status_code(status: u16, body: Option<&serde_json::Value>) -> &'static str {
+    let error = body.map(|body| &body["error"]);
+    let message = error.and_then(|error| error["message"].as_str());
+    match status {
+        401 | 403 => "provider_unauthorized",
+        429 => "provider_rate_limit",
+        400 | 413
+            if error.is_some_and(|error| is_context_overflow(error["code"].as_str()))
+                || (error.is_some_and(|error| error["type"] == "invalid_request_error")
+                    && message
+                        .is_some_and(|message| message.starts_with("prompt is too long:"))) =>
+        {
+            "provider_context_overflow"
+        }
+        400 | 404 | 422 if error.is_some_and(rejects_model) => "provider_model_unavailable",
+        404 => "provider_endpoint_not_found",
+        500..=599 => "provider_unavailable",
+        _ => "provider_http_status",
+    }
+}
+
+/// Recognizes the answers of `OpenAI`, Anthropic, and `LiteLLM` gateways for a model the
+/// endpoint does not serve.
+fn rejects_model(error: &serde_json::Value) -> bool {
+    let message = error["message"].as_str().unwrap_or_default();
+    error["code"] == "model_not_found"
+        || error["param"] == "model"
+        || (error["type"] == "not_found_error" && message.starts_with("model:"))
+        || message.contains("Invalid model name")
+        || (message.contains("model") && message.contains("does not exist"))
 }
 
 pub(super) fn is_context_overflow(code: Option<&str>) -> bool {
@@ -284,5 +310,43 @@ impl<R: Read> Events<R> {
                 self.data.push(b'\n');
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_code;
+    use serde_json::json;
+
+    #[test]
+    fn an_unknown_model_is_told_apart_from_other_rejections() {
+        let openai = json!({"error": {"message": "The model `gpt-6.2-sol` does not exist or you do not have access to it.", "type": "invalid_request_error", "param": null, "code": "model_not_found"}});
+        let anthropic = json!({"type": "error", "error": {"type": "not_found_error", "message": "model: claude-x"}});
+        let gateway = json!({"error": {"message": "/chat/completions: Invalid model name passed in model=gpt-6.2-sol.", "type": "invalid_request_error", "param": "model", "code": "400"}});
+        let other = json!({"error": {"message": "temperature is out of range", "type": "invalid_request_error", "param": "temperature"}});
+
+        assert_eq!(
+            status_code(404, Some(&openai)),
+            "provider_model_unavailable"
+        );
+        assert_eq!(
+            status_code(404, Some(&anthropic)),
+            "provider_model_unavailable"
+        );
+        assert_eq!(
+            status_code(400, Some(&gateway)),
+            "provider_model_unavailable"
+        );
+        assert_eq!(status_code(400, Some(&other)), "provider_http_status");
+        assert_eq!(status_code(404, None), "provider_endpoint_not_found");
+        assert_eq!(status_code(503, None), "provider_unavailable");
+        assert_eq!(status_code(401, None), "provider_unauthorized");
+        assert_eq!(
+            status_code(
+                400,
+                Some(&json!({"error": {"code": "context_length_exceeded"}}))
+            ),
+            "provider_context_overflow"
+        );
     }
 }

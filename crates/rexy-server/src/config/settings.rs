@@ -393,6 +393,9 @@ impl ModelSettings {
             ),
             "provider_rate_limit" => format!("{name} is rate limiting this key. Try again shortly."),
             "provider_configuration" => format!("Check {key} and any {base} in {source}."),
+            "provider_endpoint_not_found" => {
+                format!("{name} returned Not Found. Check any {base} in {source}.")
+            }
             _ => format!("{name} could not list models ({code})."),
         }
         .into()
