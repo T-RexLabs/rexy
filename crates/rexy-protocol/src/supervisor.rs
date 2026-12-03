@@ -62,15 +62,36 @@ pub fn run_dir(state_dir: Option<&Path>) -> io::Result<PathBuf> {
         Some(path) => path.to_path_buf(),
         None => crate::state::default_state_dir()?,
     };
-    let state = state
-        .canonicalize()
-        .or_else(|_| std::path::absolute(&state))?;
+    let state = resolved(&state)?;
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(std::env::temp_dir);
     let digest = Sha256::digest(state.as_os_str().as_encoded_bytes());
     Ok(base.join(format!("rexy-{}", short_hex(&digest))))
+}
+
+/// Resolves symbolic links in the longest existing prefix of `path`, so the
+/// result stays the same after missing directories are created.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut missing = Vec::new();
+    let mut existing = path.as_path();
+    loop {
+        if let Ok(prefix) = existing.canonicalize() {
+            return Ok(missing
+                .iter()
+                .rev()
+                .fold(prefix, |path, name| path.join(name)));
+        }
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                missing.push(name);
+                existing = parent;
+            }
+            _ => return Ok(path),
+        }
+    }
 }
 
 /// File name of a workspace server's socket, without its extension.
@@ -288,6 +309,22 @@ mod tests {
         ] {
             assert!(!forwarded(name), "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_directory_keeps_its_run_directory_once_created() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(root.path(), &link)?;
+        let state = link.join("state");
+        let before = run_dir(Some(&state))?;
+
+        std::fs::create_dir(&state)?;
+
+        assert_eq!(run_dir(Some(&state))?, before);
+        assert_eq!(run_dir(Some(&root.path().join("state")))?, before);
+        Ok(())
     }
 
     #[test]
