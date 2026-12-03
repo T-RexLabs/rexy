@@ -38,6 +38,10 @@
           "exit_code": 0
         },
         {
+          "argv": ["python3", "-c", "import re\nfrom justhtml import JustHTML\ndef text(html):\n    return JustHTML(html).root.to_text(preserve_blocks=True)\ninline = re.search(r'First[ \\t]+inner', text('<p>First<span> inner</span></p>'))\nmixed = re.search(r'x\\s+Para', text('<div><span>x</span><p>Para</p></div>'))\nraise SystemExit(0 if inline and mixed else 1)"],
+          "exit_code": 0
+        },
+        {
           "argv": ["python3", "-c", "from justhtml import JustHTML\nprint(JustHTML('<div><p>a</p><p>b</p></div>').root.to_text())"],
           "exit_code": 0,
           "stdout": "a b\n"
