@@ -209,6 +209,7 @@ impl Improvements {
         }
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(Duration::from_secs(2))?;
         Ok(epoch(&connection)? != 0)
     }
 
