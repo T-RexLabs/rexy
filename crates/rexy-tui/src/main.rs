@@ -18,6 +18,8 @@ mod models;
 mod queue;
 mod references;
 mod selection;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod server_command;
 mod sessions;
 mod setup;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -55,7 +57,7 @@ type AppTerminal = Terminal<CrosstermBackend<io::Stdout>>;
 #[command(name = "rexy", version, about = "Work with a local coding agent")]
 struct Args {
     #[command(subcommand)]
-    account: Option<AccountCommand>,
+    command: Option<ClientCommand>,
     /// Directory to open. Defaults to the current directory.
     #[arg(long, default_value = ".")]
     workspace: PathBuf,
@@ -91,6 +93,16 @@ struct Args {
     standalone: bool,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
+}
+
+#[derive(Clone, Subcommand)]
+enum ClientCommand {
+    #[command(flatten)]
+    Account(AccountCommand),
+    /// Manage the shared workspace servers.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[command(subcommand)]
+    Server(server_command::ServerCommand),
 }
 
 #[derive(Clone, Subcommand)]
@@ -170,25 +182,15 @@ impl Args {
     ) -> io::Result<Result<Connection, RemoteError>> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !self.standalone && self.offline_delay_ms.is_none() {
-            return Connection::supervised(supervised::Launch {
-                server: self.server_path()?,
-                state_dir: self
-                    .state_dir
-                    .as_deref()
-                    .map(std::path::absolute)
-                    .transpose()?,
-                workspace: workspace.canonicalize()?,
-                offline: self.offline,
-                settings: rexy_protocol::supervisor::Settings {
-                    model: self.model.clone(),
-                    config: self
-                        .config
-                        .as_deref()
-                        .map(std::path::absolute)
-                        .transpose()?,
-                    workspace_config: trust_project,
-                },
-            });
+            return Connection::supervised(supervised::Launch::new(
+                self.server_path()?,
+                self.state_dir.as_deref(),
+                workspace,
+                self.offline,
+                self.model.clone(),
+                self.config.as_deref(),
+                trust_project,
+            )?);
         }
         Connection::start(self.command(workspace, trust_project)?).map(Ok)
     }
@@ -238,9 +240,14 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> io::Result<()> {
-    if let Some(account) = &args.account {
-        let server = args.server.clone().map_or_else(server_executable, Ok)?;
-        return account.execute(&server);
+    match &args.command {
+        Some(ClientCommand::Account(account)) => {
+            let server = args.server.clone().map_or_else(server_executable, Ok)?;
+            return account.execute(&server);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some(ClientCommand::Server(command)) => return command.execute(),
+        None => {}
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("Run Rexy in an interactive terminal."));

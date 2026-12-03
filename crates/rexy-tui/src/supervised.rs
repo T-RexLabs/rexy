@@ -45,6 +45,30 @@ pub(crate) enum Opened {
 }
 
 impl Launch {
+    /// Describes a workspace to open. Relative paths resolve against the
+    /// current directory, since the supervisor runs elsewhere.
+    pub(crate) fn new(
+        server: PathBuf,
+        state_dir: Option<&Path>,
+        workspace: &Path,
+        offline: bool,
+        model: Option<String>,
+        config: Option<&Path>,
+        workspace_config: bool,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            server,
+            state_dir: state_dir.map(std::path::absolute).transpose()?,
+            workspace: workspace.canonicalize()?,
+            offline,
+            settings: Settings {
+                model,
+                config: config.map(std::path::absolute).transpose()?,
+                workspace_config,
+            },
+        })
+    }
+
     /// Returns the socket of this workspace's server, starting the supervisor
     /// and the server when needed. `restart` replaces a running server.
     pub(crate) fn open(&self, restart: bool) -> io::Result<Opened> {

@@ -110,7 +110,7 @@ Rexy renders Markdown in replies as they arrive. Headings, emphasis, links, list
 
 Prompt and reply timestamps use local 24-hour time. A prompt shows its send time even if it waited in the queue. Older messages include the date as `YYYY-MM-DD HH:MM`. When the provider reports an output count, Rexy labels it as `output tokens` and shows the average speed in `tok/s`. The rate covers the successful provider call, including its initial wait. Rexy shows `Speed unavailable` if the count is known but there is no usable timing.
 
-Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. You can write and send a prompt as soon as the session opens, while older messages are still loading. The TUI starts the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.
+Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. You can write and send a prompt as soon as the session opens, while older messages are still loading. On Linux and macOS, every terminal on a workspace shares one [workspace server](#shared-workspace-servers). The TUI uses the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.
 
 | Key | Action |
 |---|---|
@@ -140,7 +140,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | F2 | Open command requests and their results. |
 | F3 | Open proposed edits and review their diffs. |
 | Ctrl+C | Request a pause at the next safe boundary. A model call already in progress can return before the pause takes effect. |
-| Ctrl+R | Resume a paused or stopped session. If the connection closed, restart the local server or reconnect to the attached server. |
+| Ctrl+R | Resume a paused or stopped session. If the connection closed, reopen the workspace server or reconnect to the attached server. |
 | Ctrl+Q | Quit. |
 
 The server keeps a separate database for each canonical workspace path. The default state directory is `$XDG_STATE_HOME/rexy` when that variable names an absolute path on Unix. Otherwise, it is `~/Library/Application Support/Rexy` on macOS, `~/.local/state/rexy` on Linux, and `%LOCALAPPDATA%\Rexy` on Windows. Use `--state-dir PATH` to select a different location.
@@ -253,9 +253,24 @@ Commands appear in the palette and in slash completion. Bind a command that acce
 
 View state includes `workspace`, `session`, `model`, `phase`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to use the default transcript view. The client restores the default view and shows an error if a view callback fails.
 
+## Shared workspace servers
+
+On Linux and macOS, `rexy` asks a background supervisor for the workspace server and starts the supervisor if it is not running. The supervisor keeps one server for each workspace and provider mode. A second terminal on the workspace joins the same server and sessions. A server keeps working after its terminals close. It stops after ten minutes without clients or work. The supervisor stops one minute after its last server.
+
+The terminal that starts a server passes it the provider keys and base URLs, `PATH`, `XDG_CONFIG_HOME`, and the `REXY_` and `HARNESS_` variables. The supervisor keeps none of these, and `rexy server status` shows only their names. Restart the server to use new credentials or settings.
+
+| Command | Effect |
+| --- | --- |
+| `rexy server status` | List running servers with their mode, process ID, options, and forwarded variable names. |
+| `rexy server start` | Start the server for `--workspace`, which defaults to the current directory. Accepts `--offline`, `--model`, `--config`, and `--workspace-config`. |
+| `rexy server restart` | Replace that server. Durable work continues in the new server. Connected terminals reconnect with Ctrl+R. |
+| `rexy server stop` | Stop the servers for the current directory or `--workspace DIR`. Add `--all` to stop every server and the supervisor. |
+
+Each command accepts `--state-dir`, and each state directory has its own supervisor. If the running server uses different `--model`, `--config`, or `--workspace-config` options, Rexy reports them instead of joining. Run `rexy server restart` with the new options. After you install a new Rexy, the next `rexy` replaces the supervisor and its servers. Sockets and server logs are in a private `rexy-*` directory under `$XDG_RUNTIME_DIR` or the temporary directory. Pass `--standalone` to run a private server that stops with the terminal. On Windows, each terminal runs a private server.
+
 ## Keep the server running
 
-On Linux and macOS, start the server in a separate terminal. Use a socket directory owned by your account with access limited to that account.
+To run a server yourself, for example at a fixed endpoint, start it in a separate terminal. Use a socket directory owned by your account with access limited to that account.
 
 ```sh
 mkdir -p -m 700 "$HOME/.rexy-run"
