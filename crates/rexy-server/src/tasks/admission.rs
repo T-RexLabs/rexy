@@ -58,14 +58,37 @@ pub(super) fn caption(predicate: &Predicate) -> String {
         Predicate::CliStatus {
             argv, exit_code, ..
         } => format!("Check {} exits with status {exit_code}", argv.join(" ")),
+        Predicate::CliMatches {
+            argv,
+            exit_code,
+            stdout_patterns,
+            ..
+        } => {
+            let command = argv.join(" ");
+            let listed = stdout_patterns
+                .iter()
+                .map(|pattern| format!("/{pattern}/"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = format!("Check {command} exits {exit_code} with stdout matching {listed}");
+            if label.len() <= MAX_DESCRIPTION_BYTES {
+                label
+            } else {
+                format!(
+                    "Check {command} exits {exit_code} with stdout matching {} pattern(s)",
+                    stdout_patterns.len()
+                )
+            }
+        }
     };
     bounded(&label, MAX_DESCRIPTION_BYTES).into()
 }
 
 /// One example rule of each kind, in the order the schema lists them.
 ///
-/// The last example compares stderr and is shown only with the bundled policy.
-fn examples() -> [(Predicate, Baseline); 5] {
+/// The last two examples compare stderr and match output patterns; they are
+/// shown only with the bundled policy.
+fn examples() -> [(Predicate, Baseline); 6] {
     let python = |args: &[&str]| {
         ["env", "PYTHONPATH=src", "python3"]
             .iter()
@@ -124,6 +147,17 @@ fn examples() -> [(Predicate, Baseline); 5] {
             },
             Baseline::Fails,
         ),
+        (
+            Predicate::CliMatches {
+                argv: python(&["-m", "outline", "--blocks"]),
+                directory: ".".into(),
+                build: Vec::new(),
+                exit_code: 0,
+                stdout_patterns: vec![r"First\s*\n\s*Second".into()],
+                stdin: Some("<p>First</p><p>Second</p>".into()),
+            },
+            Baseline::Fails,
+        ),
     ]
 }
 
@@ -159,12 +193,13 @@ pub(super) fn schema(bundled: bool) -> Value {
         });
     }
     json!({
-        "version": 3,
+        "version": 4,
         "max_rules": super::MAX_RULES,
         "examples": examples,
         "instructions": [
             "Each rule is one observable example of the requested result: what a user would see after the change. Do not describe code, tests, or prose you plan to write.",
-            "Prefer cli: run the program as a user would, with an input from the request and a varied input of your own, and give the exact exit_code and stdout. Add stderr when the request specifies an error message. Give input through stdin or files that already exist in the workspace; a rule must not depend on a file you plan to create. Build is optional; keep build products in /tmp.",
+            "Prefer CLI rules: run the program as a user would, with an input from the request and a varied input of your own. Give input through stdin or files that already exist in the workspace; a rule must not depend on a file you plan to create. Build is optional; keep build products in /tmp.",
+            "Use cli with the exact stdout only when the request determines the whole output, and add stderr when the request specifies an error message. When the request states a property of the output but leaves its formatting open, for example that items appear on separate lines, use cli_matches with regular expressions that must each match somewhere in stdout. Match only what the request requires: allow spacing, blank lines, and wording it leaves open, for example with \\s*.",
             "Use cli_status with baseline passes to keep the project's existing test suite passing. Use the exact command that already exited 0 with workspace.command in this workspace, including any environment it needs, for example env PYTHONPATH=src.",
             "Use file_contains only for text the user asked to appear in a file, such as a heading; each fragment must appear verbatim in the rule's source. Use file_text only for a short file whose entire contents the request determines.",
             "Set baseline on every rule. Use fails when the rule checks the requested change, which is missing now. Use passes for existing behavior that must keep working. Rexy runs every rule on the current workspace before accepting it and rejects a rule whose result differs from its baseline. At least one rule must use fails.",

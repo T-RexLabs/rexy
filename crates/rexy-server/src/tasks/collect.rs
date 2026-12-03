@@ -4,7 +4,9 @@ use crate::{
 };
 use harness_store::verification::{Collector, CollectorId, Observation, Subject};
 use rexy_protocol::{CommandState, CommandSummary};
-use rexy_server::task_rules::{fragments_found, Measurements, Predicate, Task, Value, SCHEMA};
+use rexy_server::task_rules::{
+    fragments_found, patterns_matched, Measurements, Predicate, Task, Value, SCHEMA,
+};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -96,6 +98,27 @@ impl TaskCollector<'_> {
                     },
                     task.probe_policy.as_deref(),
                 ),
+                Predicate::CliMatches {
+                    argv,
+                    directory,
+                    build,
+                    stdout_patterns,
+                    stdin,
+                    ..
+                } => self
+                    .run_probe(
+                        &snapshot,
+                        directory,
+                        &Probe {
+                            argv,
+                            build,
+                            stdin: stdin.as_deref(),
+                            status_only: false,
+                            stderr: false,
+                        },
+                        task.probe_policy.as_deref(),
+                    )
+                    .map(|measured| measured.matching(stdout_patterns)),
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok((snapshot.stamp().into(), values))
@@ -234,6 +257,26 @@ impl Measured {
             diagnostic: String::new(),
         }
     }
+
+    /// Keeps only which patterns matched, and moves the stdout tail into the
+    /// diagnostic so a proposer can see why a pattern missed.
+    fn matching(self, patterns: &[String]) -> Self {
+        let Value::Process {
+            exit_code, stdout, ..
+        } = &self.value
+        else {
+            return self;
+        };
+        let mut diagnostic = format!("stdout: {}", tail(stdout, DIAGNOSTIC_TAIL));
+        if !self.diagnostic.is_empty() {
+            diagnostic.push_str("\nstderr: ");
+            diagnostic.push_str(&self.diagnostic);
+        }
+        Self {
+            value: patterns_matched(*exit_code, stdout, patterns),
+            diagnostic,
+        }
+    }
 }
 
 /// Probe output kept to explain a result to the proposing model.
@@ -357,6 +400,30 @@ mod tests {
 
     fn argv(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_pattern_measurement_keeps_the_output_only_as_a_diagnostic() {
+        let measured = Measured {
+            value: Value::Process {
+                exit_code: 0,
+                stdout: "Top\nxPara\n".into(),
+                stderr: None,
+            },
+            diagnostic: "warning: slow\n".into(),
+        }
+        .matching(&[r"x\s*\n\s*Para".into()]);
+        assert_eq!(
+            measured.value,
+            Value::Matches {
+                exit_code: 0,
+                matched: vec![false]
+            }
+        );
+        assert_eq!(
+            measured.diagnostic,
+            "stdout: Top\nxPara\n\nstderr: warning: slow\n"
+        );
     }
 
     #[test]

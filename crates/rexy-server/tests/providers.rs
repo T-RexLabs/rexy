@@ -3064,7 +3064,8 @@ fn task_provider_review(
     let source = &proposal["source_sequence"];
     assert_eq!(&request["source_sequence"], source);
     assert_eq!(&request["task_rule_schema"], schema);
-    assert_eq!(schema["version"], 3);
+    assert_eq!(schema["version"], 4);
+    assert_eq!(schema["examples"][5]["predicate"]["kind"], "cli_matches");
     assert_eq!(schema["examples"][2]["predicate"]["stdout"], "sample\n");
     assert_eq!(schema["examples"][1]["predicate"]["kind"], "file_contains");
     assert_eq!(schema["examples"][3]["predicate"]["kind"], "cli_status");

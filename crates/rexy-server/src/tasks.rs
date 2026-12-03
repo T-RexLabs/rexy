@@ -19,7 +19,7 @@ use harness_store::{
     ContractPin, GoalStatus, Lease, Retry, Store, Submission, Verdict,
 };
 use rexy_server::task_rules::{
-    Baseline, Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT, SCHEMA,
+    output_pattern, Baseline, Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT, SCHEMA,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -821,13 +821,40 @@ fn validate_rules(
                 && (0..=255).contains(exit_code)
                 && !matches!(exit_code, 125..=127)
                 && valid_input(stdin.as_deref()) => {}
-            Predicate::Cli { .. } | Predicate::CliStatus { .. } if !sandbox => {
+            Predicate::CliMatches {
+                argv,
+                directory,
+                build,
+                exit_code,
+                stdout_patterns,
+                stdin,
+            } if sandbox
+                && valid_argv(argv)
+                && (build.is_empty() || valid_argv(build))
+                && (directory == "." || workspace::valid_path(directory))
+                && (0..=255).contains(exit_code)
+                && !matches!(exit_code, 125..=127)
+                && valid_patterns(stdout_patterns)
+                && valid_input(stdin.as_deref()) => {}
+            Predicate::Cli { .. } | Predicate::CliStatus { .. } | Predicate::CliMatches { .. }
+                if !sandbox =>
+            {
                 return Err("task_sandbox_unavailable")
             }
             _ => return Err("invalid_task_predicate"),
         }
     }
     Ok(())
+}
+
+/// Output patterns must compile and stay within the fragment bounds.
+fn valid_patterns(patterns: &[String]) -> bool {
+    !patterns.is_empty()
+        && patterns.len() <= MAX_FRAGMENTS
+        && patterns.iter().map(String::len).sum::<usize>() <= MAX_VALUE
+        && patterns
+            .iter()
+            .all(|pattern| !pattern.is_empty() && output_pattern(pattern).is_some())
 }
 
 /// Probe input travels as a process argument, so it must fit and contain no NUL.
@@ -921,6 +948,112 @@ mod tests {
         );
         evaluation.counterexamples[0][0] = process("1450\n");
         assert_eq!(qualify_controls(&evaluation), Ok(()));
+    }
+
+    fn blocks_rule(patterns: &[&str]) -> Rule {
+        rule(Predicate::CliMatches {
+            argv: ["env", "PYTHONPATH=src", "python3", "-m", "outline"]
+                .map(String::from)
+                .to_vec(),
+            directory: ".".into(),
+            build: Vec::new(),
+            exit_code: 0,
+            stdout_patterns: patterns
+                .iter()
+                .map(|pattern| (*pattern).to_owned())
+                .collect(),
+            stdin: None,
+        })
+    }
+
+    /// Run 10's `preserve_blocks` request left the separator around inline
+    /// text open. Exact stdout failed a correct implementation three times; a
+    /// pattern for the stated property passes it and still fails fused blocks.
+    #[test]
+    fn an_output_pattern_accepts_open_formatting_and_rejects_fused_blocks() {
+        let required = [r"Hello\s*\n\s*World", r"Para\s*\n\s*One\s*\n\s*Two"];
+        let Predicate::CliMatches {
+            stdout_patterns, ..
+        } = blocks_rule(&required).predicate
+        else {
+            unreachable!()
+        };
+        let expected = Value::Matches {
+            exit_code: 0,
+            matched: vec![true, true],
+        };
+        let observe = |stdout| task_rules_matched(stdout, &stdout_patterns);
+        assert_eq!(
+            observe("Hello\nWorld\nAgain\n!\nTop\nx\nPara\nOne\nTwo\n"),
+            expected
+        );
+        assert_eq!(
+            observe("Hello\n\nWorld Again !\nTop x\n\nPara\nOne\nTwo\n"),
+            expected
+        );
+        assert_ne!(
+            observe("Hello\nWorld\nAgain\n!\nTop\nxPara One\nTwo\n"),
+            expected
+        );
+
+        let exact = Value::Process {
+            exit_code: 0,
+            stdout: "Hello\nWorld\nAgain !\n".into(),
+            stderr: None,
+        };
+        let correct = Value::Process {
+            exit_code: 0,
+            stdout: "Hello\nWorld\nAgain\n!\n".into(),
+            stderr: None,
+        };
+        assert_ne!(exact, correct);
+    }
+
+    fn task_rules_matched(stdout: &str, patterns: &[String]) -> Value {
+        rexy_server::task_rules::patterns_matched(0, stdout, patterns)
+    }
+
+    #[test]
+    fn output_patterns_must_compile_within_bounds() {
+        assert_eq!(
+            validate_rules(&[blocks_rule(&[r"a\s*\n\s*b"])], true, false),
+            Ok(())
+        );
+        for invalid in [&[][..], &["("][..], &[""][..], &[r"\w{1000}{1000}"][..]] {
+            assert_eq!(
+                validate_rules(&[blocks_rule(invalid)], true, false),
+                Err("invalid_task_predicate"),
+                "{invalid:?}"
+            );
+        }
+        assert_eq!(
+            validate_rules(&[blocks_rule(&["a"])], false, false),
+            Err("task_sandbox_unavailable")
+        );
+    }
+
+    #[test]
+    fn a_pattern_rule_compares_only_with_its_own_kind_or_a_failed_build() {
+        let matches = |matched: bool| Value::Matches {
+            exit_code: 0,
+            matched: vec![matched],
+        };
+        let compare = |observed| {
+            Measurements {
+                expected: vec![matches(true)],
+                observed: vec![observed],
+            }
+            .matches()
+        };
+        assert_eq!(compare(matches(true)), Some(true));
+        assert_eq!(compare(matches(false)), Some(false));
+        assert_eq!(
+            compare(Value::BuildFailed {
+                diagnostic: "error".into()
+            }),
+            Some(false)
+        );
+        assert_eq!(compare(Value::Status { exit_code: 0 }), None);
     }
 
     fn rule(predicate: Predicate) -> Rule {
