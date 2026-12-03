@@ -33,3 +33,16 @@ XDG_CONFIG_HOME=/path/to/scratch-config \
 
 The report counts agreement, false failures on correct work, false passes on wrong work, unverified requests, and dropped requests. It also reports whether the project's own tests pass and the worker's recorded token usage. `score` re-scores an earlier session at its original workspace path. Use the same suite for each candidate so that a change to rule guidance or to the reviewer policy can be judged by agreement rather than by the verified count alone.
 
+## Research and answer quality
+
+Run `make tui-research` on macOS or Linux with Python 3 and tmux. The test opens a fresh TUI session per case and uses the local HTTP provider fixture. The cases check a single configuration lookup, a documentation/code/test discrepancy, and a multi-component readiness assessment with truncated search and file results. The test checks the instructions sent to the provider, the actual tool results, the recorded reply and unchanged workspace. A scripted weak control stops after incomplete results; it must not pass the moderate or complex answer checks.
+
+The scripted provider establishes that the new guidance and research tool path reach the model; it cannot establish how well a real model follows the instructions. With separate operator approval of account usage, use the same cases against the baseline and candidate:
+
+```sh
+python3 scripts/check-tui-research.py PATH/TO/rexy PATH/TO/rexy-server \
+  --chatgpt --model MODEL --account ACCOUNT --output NEW_REPORT_DIRECTORY
+```
+
+The report records the final answer, missing expected fact patterns, unsolicited estimates, workspace integrity, model and tool calls, and reported token usage. Review the actual answer for correctness, source support, useful priorities, and appropriate depth; a pattern match alone is not a quality verdict. Retain failed trials and do not treat the result as task verification or a release certificate.
+

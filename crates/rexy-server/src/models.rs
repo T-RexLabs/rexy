@@ -170,7 +170,7 @@ impl Pool {
                 profile
             };
             let provider = profile
-                .connect(Some(&model))
+                .connect_conversation(Some(&model))
                 .map_err(|_| worker::Error::ProviderUnavailable)?;
             if guidance.is_none() && provider.selection().provider != self.state.default.provider {
                 return Err(worker::Error::ProviderUnavailable);

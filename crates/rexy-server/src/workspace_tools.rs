@@ -64,12 +64,12 @@ impl TurnTool for Adapter {
 
     fn description(&self) -> &'static str {
         match self.kind {
-            Kind::List => "List files and subdirectories. Set pattern to find paths recursively, for example **/*.rs.",
+            Kind::List => "List files and subdirectories. Set pattern to find paths recursively, for example **/*.rs. If truncated, list narrower directories or use a more specific pattern.",
             Kind::Read => {
                 "Read compact numbered lines from a UTF-8 workspace file. Use first and count to target the relevant code or documentation. Continue with next.first, next.offset, and revision. Offset is a UTF-8 byte position within the first line. Request format=items for individual line objects."
             }
             Kind::Search => {
-                "Find exact strings in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives. Narrow results with pattern, e.g. **/*.rs, or suffix, e.g. .rs. Request up to five lines of context on each side."
+                "Find exact strings in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives. Narrow results with pattern, e.g. **/*.rs, or suffix, e.g. .rs. Request up to five lines of context on each side. If truncated, the scan or output is incomplete even if items is empty. Retry with a narrower directory, pattern, or query; do not treat missing matches as absence."
             }
         }
     }
