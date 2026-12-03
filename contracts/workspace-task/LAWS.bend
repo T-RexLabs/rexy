@@ -1,17 +1,48 @@
 import Base
 import ./check.bend as Check
 
-law all_pairs_must_match:
-  {Check.run(["task-check", "file", "file", "cli", "cli"]) == "pass" : String}
+# One expected value and the value observed for it.
+type Observed is Data:
+  P{expected: String, observed: String}
 
-law later_mismatch_fails:
-  {Check.run(["task-check", "file", "file", "cli", "wrong"]) == "fail" : String}
+# The checker's arguments after the program name: each pair in order, then `tail`.
+def flat(pairs: List<Observed>, tail: List<String>) -> List<String>:
+  match pairs:
+    case Nil{}:
+      tail
+    case Con{pair, rest}:
+      match pair:
+        case P{expected, observed}:
+          Con{expected, Con{observed, flat(rest, tail)}}
 
-law later_match_cannot_clear_failure:
-  {Check.run(["task-check", "file", "wrong", "cli", "cli"]) == "fail" : String}
+# Whether every expected value equals its observed value.
+def all_equal(pairs: List<Observed>) -> Bool:
+  match pairs:
+    case Nil{}:
+      True{}
+    case Con{pair, rest}:
+      match pair:
+        case P{expected, observed}:
+          Bool.and(String.eq(expected, observed), all_equal(rest))
 
-law incomplete_observation_requires_review:
-  {Check.run(["task-check", "file", "wrong", "cli"]) == "needs_review" : String}
+# A complete observation passes exactly when every pair matches, and fails otherwise.
+law complete_observation_passes_exactly_when_every_pair_matches:
+  for program: String
+  for first: Observed
+  for rest: List<Observed>
+  {Check.run(Con{program, flat(Con{first, rest}, Nil{})}) == Check.verdict(all_equal(Con{first, rest})) : String}
+
+# A value without its partner needs review, whatever the pairs before it.
+law unpaired_value_requires_review:
+  for program: String
+  for pairs: List<Observed>
+  for extra: String
+  {Check.run(Con{program, flat(pairs, [extra])}) == "needs_review" : String}
+
+# An observation with no values needs review.
+law missing_observation_requires_review:
+  for program: String
+  {Check.run([program]) == "needs_review" : String}
 
 law empty_observation_requires_review:
-  {Check.run(["task-check"]) == "needs_review" : String}
+  {Check.run([]) == "needs_review" : String}

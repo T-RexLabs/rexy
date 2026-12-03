@@ -656,14 +656,23 @@ impl Run<'_, '_> {
                     return self.suspend(PINNED_TOOL_UNAVAILABLE);
                 };
                 let request = if self.continuous {
-                    let retry_input = if let Some(turn) = latest.as_ref().filter(|_| followup) {
-                        self.store
-                            .model_context_retry_pending(self.lease.session(), turn.input_sequence)?
-                            .then_some(turn.input_sequence)
-                    } else {
-                        None
+                    let retry = match latest.as_ref().filter(|_| followup) {
+                        Some(turn) => conversation::Retry {
+                            context: self
+                                .store
+                                .model_context_retry_pending(
+                                    self.lease.session(),
+                                    turn.input_sequence,
+                                )?
+                                .then_some(turn.input_sequence),
+                            output_limit: self.store.model_output_reached_limit(
+                                self.lease.session(),
+                                turn.input_sequence,
+                            )?,
+                        },
+                        None => conversation::Retry::default(),
                     };
-                    self.continuous_request(through, followup, retry_input, tools, turn_tools)?
+                    self.continuous_request(through, followup, retry, tools, turn_tools)?
                 } else {
                     Ok(self.build_request(through, followup, tools, turn_tools)?)
                 };
@@ -1294,6 +1303,16 @@ impl Run<'_, '_> {
                 rules,
             } => {
                 return self.handle_goal_proposal(turn, request, *source_sequence, Some(rules));
+            }
+            // A reply cut off at its output limit is retried once with more room.
+            Content::Limit
+                if self.continuous
+                    && !request
+                        .messages
+                        .iter()
+                        .any(|message| message.kind == conversation::OUTPUT_LIMIT_RETRY) =>
+            {
+                (true, Step::Continue)
             }
             Content::Limit => (false, Step::Stop("provider_output_limit")),
             Content::Blocked => (false, Step::Stop("provider_blocked")),

@@ -11,6 +11,18 @@ const DEFAULT_WINDOW: u32 = 32_768;
 const SUMMARY: &str = "context_summary";
 pub(super) const OVERFLOW_RETRY: &str = "context_overflow_retry";
 const DEADLINE_RETRY: &str = "model_deadline_retry";
+pub(super) const OUTPUT_LIMIT_RETRY: &str = "output_limit_retry";
+/// Output allowance for the retry after a reply reached its limit.
+const OUTPUT_LIMIT_RETRY_TOKENS: u32 = 16_384;
+
+/// Recovery the next request performs for the preceding model call.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Retry {
+    /// Input whose request exceeded the provider context.
+    pub(super) context: Option<i64>,
+    /// Whether the preceding reply stopped at its output limit.
+    pub(super) output_limit: bool,
+}
 
 #[derive(Deserialize, Serialize)]
 struct Checkpoint {
@@ -21,15 +33,34 @@ struct Checkpoint {
     messages: Vec<Message>,
 }
 
+impl Retry {
+    /// Tells the model why this request repeats the preceding one.
+    fn explain(self, request: &mut Request, delivered: i64) {
+        if self.context.is_some() {
+            request.messages.push(note(
+                delivered, OVERFLOW_RETRY,
+                "The preceding request exceeded the provider context. Continue with the reduced conversation.",
+            ));
+        }
+        if self.output_limit {
+            request.messages.push(note(
+                delivered, OUTPUT_LIMIT_RETRY,
+                "The preceding reply reached the output limit and was discarded, so none of it took effect. Take a smaller step, for example by splitting a large patch into several edits.",
+            ));
+        }
+    }
+}
+
 impl Run<'_, '_> {
     pub(super) fn continuous_request(
         &mut self,
         through: i64,
         followup: bool,
-        retry_input: Option<i64>,
+        retry: Retry,
         tools: Vec<ToolDefinition>,
         turn_tools: Vec<TurnToolDefinition>,
     ) -> Result<Result<Option<TurnRequest>, &'static str>, Error> {
+        let retry_input = retry.context;
         let session = self.lease.session();
         let selected = self.store.project_model_context(
             session,
@@ -68,6 +99,11 @@ impl Run<'_, '_> {
         let (cursor, messages) =
             checkpoint.map_or_else(|| (0, Vec::new()), |value| (value.through, value.messages));
         let window = self.context_window();
+        let output_limit = if retry.output_limit {
+            OUTPUT_LIMIT_RETRY_TOKENS
+        } else {
+            MAX_OUTPUT_TOKENS
+        };
         let mut request = Request {
             schema: SCHEMA,
             session: session.to_owned(),
@@ -76,7 +112,7 @@ impl Run<'_, '_> {
             tools,
             turn_tools,
             memory: Vec::new(),
-            max_output_tokens: MAX_OUTPUT_TOKENS.min((window / 4).max(1)),
+            max_output_tokens: output_limit.min((window / 4).max(1)),
         };
         request.messages.push(self.work_state(&request)?);
         let replaced = match self.extend_conversation(
@@ -117,12 +153,7 @@ impl Run<'_, '_> {
                 )?;
             }
         }
-        if retry_input.is_some() {
-            request.messages.push(note(
-                delivered, OVERFLOW_RETRY,
-                "The preceding request exceeded the provider context. Continue with the reduced conversation.",
-            ));
-        }
+        retry.explain(&mut request, delivered);
         Ok(Ok(Some(TurnRequest {
             through: delivered,
             request,

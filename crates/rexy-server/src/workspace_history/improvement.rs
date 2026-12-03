@@ -4,7 +4,7 @@ use harness_store::Store;
 use rexy_protocol::{HistoryFinding, HistoryQuery, HistoryRecord, HistorySource};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 impl History {
     pub(crate) fn dispatch_pending(
@@ -54,6 +54,8 @@ impl History {
             )),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
+        // The command store may be writing; wait for it as its own connection does.
+        ledger.busy_timeout(Duration::from_secs(2))?;
         let (observed, related) = self.improvement_context(&ledger, id)?;
         let failure = ledger.query_row(
             "SELECT c.argv, c.directory, json_extract(c.output, '$.exit_code'), s.signature

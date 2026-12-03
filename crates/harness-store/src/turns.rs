@@ -472,6 +472,21 @@ impl Store {
         )?)
     }
 
+    /// Checks whether the response to a model input stopped at its output limit.
+    /// # Errors
+    /// Returns an error if storage cannot read the response.
+    pub fn model_output_reached_limit(&self, session: &str, input: i64) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM model_turns t JOIN events e
+                 ON e.session_id = t.session_id AND e.sequence = t.output_sequence
+                 JOIN payloads p ON p.digest = e.payload_digest
+                 WHERE t.session_id = ?1 AND t.input_sequence = ?2 AND e.kind = 'model_output'
+                 AND json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'limit')",
+            params![session, input],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Checks whether the latest suspension since an unanswered input was a model deadline.
     /// # Errors
     /// Returns an error if storage cannot read the suspension.
