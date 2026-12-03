@@ -16,6 +16,7 @@ import time
 class Fixture:
     def __init__(self, root, client, server, attached):
         self.tmux = ["tmux", "-S", str(root / "tmux.sock"), "-f", "/dev/null"]
+        self.program = client
         self.project = root / "project"
         self.project.mkdir()
         self.state = root / "state"
@@ -80,6 +81,12 @@ class Fixture:
         if self.broker is not None and self.broker.poll() is None:
             self.broker.kill()
             self.broker.wait(timeout=10)
+        if not self.attached:
+            # A client may have started the shared supervisor for this state directory.
+            subprocess.run(
+                [str(self.program), "server", "stop", "--all", "--state-dir", str(self.state)],
+                env=self.env, check=False, stdout=subprocess.DEVNULL,
+            )
 
     def wait(self, predicate, label):
         deadline = time.monotonic() + 45
