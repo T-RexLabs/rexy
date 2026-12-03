@@ -11,7 +11,7 @@ const BEGIN: &str = "*** Begin Patch";
 const END: &str = "*** End Patch";
 const EOF: &str = "*** End of File";
 
-pub(super) const DESCRIPTION: &str = "Apply related changes in one workspace patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; parent directories must exist.";
+pub(super) const DESCRIPTION: &str = "Apply related changes in one workspace patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
 
 pub(super) fn schema() -> Value {
     json!({
@@ -65,7 +65,13 @@ impl Arguments {
                 break;
             }
             let (operation, path) = operation(header)?;
-            if files.len() == MAX_FILES || !seen.insert(path.to_uppercase()) {
+            let key = path.to_uppercase();
+            if files.len() == MAX_FILES
+                || seen
+                    .iter()
+                    .any(|prior: &String| ancestor(prior, &key) || ancestor(&key, prior))
+                || !seen.insert(key)
+            {
                 return Err(INVALID);
             }
             if !self.preview && !workspace::automatic_write_path(path) {
@@ -87,6 +93,12 @@ impl Arguments {
         }
         Ok(Plan::Group(files))
     }
+}
+
+fn ancestor(parent: &str, child: &str) -> bool {
+    child
+        .strip_prefix(parent)
+        .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 enum Operation {
@@ -118,7 +130,7 @@ impl Operation {
         revision: Option<&str>,
     ) -> Result<Patch, &'static str> {
         let before = workspace
-            .replacement_image(path)
+            .edit_preimage(path, workspace::MAX_REPLACEMENT_FILE_BYTES)
             .map_err(|_| "edit_file_unavailable")?;
         let current = before
             .as_ref()
@@ -306,6 +318,99 @@ mod tests {
     use crate::edits::Edits;
     use rexy_protocol::EditState;
     use std::{fs, sync::Arc};
+
+    #[test]
+    fn nested_creation_is_read_only_until_approval() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        fs::create_dir(&project)?;
+        let workspace = Arc::new(Workspace::open(&project)?);
+        let edits = Edits::open(&root.path().join("session.sqlite3"), workspace.clone())?;
+        let arguments = json!({
+            "patch": "*** Begin Patch\n*** Add File: src/module/mod.rs\n+first\n*** Add File: src/module/tests.rs\n+second\n*** End Patch",
+            "preview": true, "revisions": {}
+        });
+        let plan = Arguments::parse(&arguments)?.plan(&workspace)?;
+        assert!(!project.join("src").exists());
+        let id = edits
+            .ledger
+            .request_plan("nested", "session", &plan)?
+            .ok_or("Missing edit")?;
+        let pending = edits
+            .ledger
+            .get("session", id)?
+            .ok_or("Missing pending edit")?;
+        assert!(edits.decide("session", id, &pending.digest, true)?);
+        assert_eq!(
+            fs::read_to_string(project.join("src/module/mod.rs"))?,
+            "first\n"
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("src/module/tests.rs"))?,
+            "second\n"
+        );
+        assert_eq!(
+            edits
+                .ledger
+                .get("session", id)?
+                .ok_or("Missing edit")?
+                .state,
+            EditState::Applied
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_creation_refuses_an_ancestor_replaced_with_a_symlink() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        let outside = root.path().join("outside");
+        fs::create_dir(&project)?;
+        fs::create_dir(&outside)?;
+        let workspace = Arc::new(Workspace::open(&project)?);
+        let edits = Edits::open(&root.path().join("session.sqlite3"), workspace.clone())?;
+        let arguments = json!({
+            "patch": "*** Begin Patch\n*** Add File: src/module/mod.rs\n+first\n*** End Patch",
+            "preview": true, "revisions": {}
+        });
+        let plan = Arguments::parse(&arguments)?.plan(&workspace)?;
+        let id = edits
+            .ledger
+            .request_plan("nested", "session", &plan)?
+            .ok_or("Missing edit")?;
+        let pending = edits
+            .ledger
+            .get("session", id)?
+            .ok_or("Missing pending edit")?;
+        std::os::unix::fs::symlink(&outside, project.join("src"))?;
+        edits.decide("session", id, &pending.digest, true)?;
+        assert_ne!(
+            edits
+                .ledger
+                .get("session", id)?
+                .ok_or("Missing edit")?
+                .state,
+            EditState::Applied
+        );
+        assert!(!outside.join("module").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn patch_rejects_file_directory_conflict_before_writing() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let workspace = Workspace::open(root.path())?;
+        for patch in [
+            "*** Begin Patch\n*** Add File: src\n+file\n*** Add File: src/module.rs\n+child\n*** End Patch",
+            "*** Begin Patch\n*** Add File: src/module.rs\n+child\n*** Add File: SRC\n+file\n*** End Patch",
+        ] {
+            let arguments = json!({"patch":patch,"preview":false,"revisions":{}});
+            assert!(Arguments::parse(&arguments)?.plan(&workspace).is_err());
+            assert!(!root.path().join("src").exists());
+        }
+        Ok(())
+    }
 
     #[test]
     fn patch_review_checks_all_preimages_before_writing() -> Result<(), crate::Failure> {

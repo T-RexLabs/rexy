@@ -241,7 +241,11 @@ impl Edits {
         };
         // Check all preimages under the workspace edit lock before touching any file.
         for file in files {
-            if self.workspace.replacement_image(&file.path)? != file.before {
+            if self
+                .workspace
+                .edit_preimage(&file.path, workspace::MAX_REPLACEMENT_FILE_BYTES)?
+                != file.before
+            {
                 return Ok(Apply::Stale);
             }
         }
@@ -434,7 +438,7 @@ impl Propose {
         let before = self
             .edits
             .workspace
-            .image(&args.path)
+            .edit_preimage(&args.path, workspace::MAX_EDIT_BYTES)
             .map_err(|_| "edit_file_unavailable")?;
         let revision = before
             .as_ref()
@@ -492,7 +496,7 @@ impl TurnTool for Propose {
         if self.capability == REPLACE_PIN {
             return "Replace one exact passage in an existing UTF-8 workspace file. Read the relevant excerpt and pass its revision, exact expected text and replacement. Set preview to false to apply now, or true for a requested preview. Files may be up to 256 KiB, with 16 KiB combined expected and replacement text.";
         }
-        "Create, replace, or delete a UTF-8 workspace file up to 16 KiB. Pass full content or null to delete, and the revision from workspace.read for an existing file. Set preview to false to apply now, or true for a requested preview. Prefer workspace.replace for a local change."
+        "Create, replace, or delete a UTF-8 workspace file up to 16 KiB. Missing parent directories are created only when a creation is applied. Pass full content or null to delete, and the revision from workspace.read for an existing file. Set preview to false to apply now, or true for a requested preview. Prefer workspace.replace for a local change."
     }
 
     fn argument_schema(&self) -> Value {

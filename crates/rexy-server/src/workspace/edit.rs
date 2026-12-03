@@ -37,8 +37,22 @@ impl Workspace {
         image(&directory, name, MAX_REPLACEMENT_FILE_BYTES)
     }
 
+    /// A missing ancestor is an absent creation target, not an unreadable file.
+    /// Planning must not create directories, even for a reviewed proposal.
+    pub(crate) fn edit_preimage(&self, path: &str, limit: usize) -> io::Result<Option<Image>> {
+        let Some((directory, name)) = self.creation_target(path, false)? else {
+            return Ok(None);
+        };
+        image(&directory, name, limit)
+    }
+
     pub(crate) fn apply(&self, patch: &Patch, ticket: &str) -> io::Result<Apply> {
-        let (directory, name) = self.target(&patch.path)?;
+        let (directory, name) = if patch.before.is_none() && patch.after.is_some() {
+            self.creation_target(&patch.path, true)?
+                .ok_or_else(|| io::Error::other("Edit parent unavailable"))?
+        } else {
+            self.target(&patch.path)?
+        };
         match image(&directory, name, MAX_REPLACEMENT_FILE_BYTES) {
             Ok(current) if current == patch.before => {}
             Ok(_) => return Ok(Apply::Stale),
@@ -146,6 +160,39 @@ impl Workspace {
     fn target<'a>(&self, path: &'a str) -> io::Result<(Dir, &'a str)> {
         let (parent, name) = split_file(path).map_err(io_error)?;
         Ok((self.directory(parent, &|| false).map_err(io_error)?, name))
+    }
+
+    fn creation_target<'a>(
+        &self,
+        path: &'a str,
+        create: bool,
+    ) -> io::Result<Option<(Dir, &'a str)>> {
+        let (parent, name) = split_file(path).map_err(io_error)?;
+        let mut directory = self.root.try_clone()?;
+        if parent == "." {
+            return Ok(Some((directory, name)));
+        }
+        for component in parent.split('/') {
+            match directory.symlink_metadata(component) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if !create {
+                        return Ok(None);
+                    }
+                    match directory.create_dir(component) {
+                        Ok(()) => {}
+                        // Concurrent creation is acceptable only if the exact
+                        // name below opens as a plain directory.
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            require_visible_name(&directory, component, &|| false).map_err(io_error)?;
+            directory = open_directory(&directory, component).map_err(io_error)?;
+        }
+        Ok(Some((directory, name)))
     }
 }
 
