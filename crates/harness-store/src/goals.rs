@@ -90,6 +90,22 @@ impl Store {
         crate::admission::session_owner(&self.connection, session)
     }
 
+    /// Reports whether the session has received the brief that created a goal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database rejects the read.
+    pub fn goal_brief_delivered(&self, goal_id: i64) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM goals g JOIN requests r ON r.id = g.request_id
+                 JOIN inbox i ON i.session_id = r.session_id AND i.kind = 'request'
+                 AND i.message_id = CAST(r.id AS TEXT)
+             WHERE g.id = ?1 AND i.consumed_sequence IS NOT NULL)",
+            [goal_id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Reads the goal ID associated with an actor's submission key.
     ///
     /// # Errors

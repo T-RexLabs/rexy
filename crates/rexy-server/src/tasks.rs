@@ -12,7 +12,7 @@ pub(crate) use report::project;
 use crate::{app::ACTOR, now_ms, workspace, workspace::Workspace, Failure};
 use harness_runtime::{
     model::{Message, TurnProposal},
-    worker::{Error, Finalizer},
+    worker::{Error, Finalizer, Rejection, TASK_ALREADY_ACCEPTED},
 };
 use harness_store::{
     verification::{Coordinator, Registry},
@@ -331,7 +331,8 @@ impl Tasks {
                 if self.stopping.load(Ordering::Relaxed) {
                     return Ok(false);
                 }
-                if store.worker_pause_requested(session)? {
+                // A waiting user message replaces this task, so it gets the next turn.
+                if store.worker_pause_requested(session)? || store.user_message_pending(session)? {
                     continue;
                 }
                 repair(store, lease, id, goal.attempt, clock())?;
@@ -372,10 +373,16 @@ impl Finalizer for Tasks {
         proposal: &serde_json::Value,
         messages: &[Message],
         deadline_ms: i64,
-    ) -> Result<Result<(), &'static str>, Error> {
+    ) -> Result<Result<(), Rejection>, Error> {
         let key = task_key(lease.session(), source_sequence);
-        if store.goal_for_key(ACTOR, &key)?.is_some() {
-            return Ok(Ok(()));
+        if let Some(id) = store.goal_for_key(ACTOR, &key)? {
+            // A proposal replayed after a crash finds its brief still undelivered.
+            // Once the model has seen the brief, a proposal repeats an accepted task.
+            return Ok(if store.goal_brief_delivered(id)? {
+                Err(TASK_ALREADY_ACCEPTED.into())
+            } else {
+                Ok(())
+            });
         }
         let qualified = match self.qualify(
             store,
@@ -386,7 +393,7 @@ impl Finalizer for Tasks {
             deadline_ms,
         )? {
             Ok(qualified) => qualified,
-            Err(code) => return Ok(Err(code)),
+            Err(code) => return Ok(Err(code.into())),
         };
         let conditions: Vec<_> = qualified
             .task
@@ -396,11 +403,18 @@ impl Finalizer for Tasks {
             .filter(|(index, _)| !qualified.task.private_rules.contains(index))
             .map(|(_, rule)| &rule.condition)
             .collect();
-        let brief = serde_json::to_vec(&json!({
-            "task": "Implement the accepted conditions. Reply when ready for verification.",
+        let mut brief = json!({
+            "task": "Make the change the user requested now, with workspace tools. Reply when it is ready for verification.",
             "source_sequence": source_sequence,
             "conditions": conditions,
-        }))?;
+        });
+        // Evaluator-only rules stay hidden, but the model must know they exist so an
+        // empty list does not read as nothing to do.
+        let private_checks = qualified.task.private_rules.len();
+        if private_checks > 0 {
+            brief["private_checks"] = private_checks.into();
+        }
+        let brief = serde_json::to_vec(&brief)?;
         let payload = serde_json::to_vec(&qualified.task)?;
         let request = Submission {
             actor: ACTOR,
