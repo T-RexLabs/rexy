@@ -244,7 +244,7 @@ fn a_stopped_request_can_switch_models_and_retry_after_restart() -> Result<(), F
             "A turn is running. Pause it or wait for it to stop."
         );
         reject.send(())?;
-        wait_for_reply(&mut call, "provider_http_status")?;
+        wait_for_reply(&mut call, "provider_endpoint_not_found")?;
         assert_eq!(
             call("model.select", switch)?,
             json!({"model": "switched-model", "changed": true, "retry": true}),

@@ -24,6 +24,7 @@ use unicode_width::UnicodeWidthStr;
 
 const ACCENT: Style = Style::new().fg(Color::LightCyan);
 const MUTED: Style = Style::new().fg(Color::Gray);
+const WARNING: Style = Style::new().fg(Color::LightYellow);
 
 pub(crate) enum Choice {
     Quit,
@@ -670,8 +671,9 @@ impl Form {
                 }
             })
             .collect();
+        let listed = options.len();
         if let Some(text) = self.custom() {
-            options.push(format!("Use model ID “{text}”"));
+            options.push(format!("Use unlisted model ID “{text}”"));
         }
         let count = rows.saturating_sub(6).clamp(1, 8);
         let start = (self.selected + 1).saturating_sub(count);
@@ -687,6 +689,13 @@ impl Form {
             lines.push(Line::styled(
                 format!("  {} more", options.len() - start - count),
                 MUTED,
+            ));
+        }
+        if self.selected == listed && self.custom().is_some() {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "This endpoint does not list that model, so requests may fail.",
+                WARNING,
             ));
         }
         lines
@@ -949,12 +958,17 @@ mod tests {
         form.insert("mini");
         assert_eq!(form.matches().len(), 1);
         assert_eq!(form.model(), "gpt-5.4-mini");
+        let warning = "This endpoint does not list that model";
+        let shown = |form: &Form, text: &str| {
+            form.lines(18, 80)
+                .iter()
+                .any(|line| line.to_string().contains(text))
+        };
+        assert!(!shown(&form, warning));
         form.key(KeyCode::Down);
         assert_eq!(form.model(), "mini");
-        assert!(form
-            .lines(18, 60)
-            .iter()
-            .any(|line| line.to_string().contains("Use model ID “mini”")));
+        assert!(shown(&form, "Use unlisted model ID “mini”"));
+        assert!(shown(&form, warning));
 
         let mut exact = Form::new(Provider::OpenAi, false, listed());
         exact.insert("gpt-5.4");
