@@ -913,3 +913,53 @@ fn tool_budget_resumes_at_the_first_unhandled_proposal() -> TestResult {
     assert_eq!(count.get(), 2);
     Ok(())
 }
+
+/// Runs one continuous session whose model answers each call with `answers`.
+fn run_with_answers(
+    answers: &mut dyn FnMut(usize, &Request) -> Response,
+) -> Result<(Outcome, Vec<Request>), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    store.submit(&submission(), 1)?;
+    let mut seen = Vec::new();
+    let mut model = Probe(|request: &Request| {
+        seen.push(request.clone());
+        Ok(answers(seen.len(), request))
+    });
+    let outcome = Worker::new(Limits::default())?
+        .with_continuous_context()
+        .run_next(&mut store, &mut model, &mut Gateway::new(), &|| 2)?;
+    Ok((outcome, seen))
+}
+
+#[test]
+fn a_reply_cut_off_at_its_output_limit_is_retried_once_with_more_room() -> TestResult {
+    let (outcome, seen) = run_with_answers(&mut |call, _| {
+        if call == 1 {
+            response(Content::Limit, "cut-off")
+        } else {
+            reply("Finished in a smaller step.")
+        }
+    })?;
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].max_output_tokens > seen[0].max_output_tokens);
+    assert!(seen[1]
+        .messages
+        .iter()
+        .any(|message| message.kind == "output_limit_retry"));
+    assert!(!seen[0]
+        .messages
+        .iter()
+        .any(|message| message.kind == "output_limit_retry"));
+    Ok(())
+}
+
+#[test]
+fn a_retry_that_reaches_the_output_limit_again_suspends() -> TestResult {
+    let (outcome, seen) =
+        run_with_answers(&mut |call, _| response(Content::Limit, &format!("cut-off-{call}")))?;
+    assert_eq!(outcome, Outcome::Suspended("provider_output_limit"));
+    assert_eq!(seen.len(), 2);
+    Ok(())
+}
