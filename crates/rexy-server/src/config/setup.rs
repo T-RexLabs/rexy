@@ -18,6 +18,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Debug)]
@@ -175,8 +176,30 @@ pub(super) fn read_choice(path: &Path) -> Result<Option<ModelSettings>, Failure>
     Ok(Some(config.settings()))
 }
 
-pub(crate) fn setup_models() -> Result<(), Failure> {
-    let models = crate::auth::setup_models()?;
+/// Which models to list while setting up a provider.
+#[derive(Args)]
+pub(crate) struct ModelOptions {
+    /// An API-key provider; without it, lists the models of the signed-in account.
+    #[arg(long, value_enum)]
+    provider: Option<Backend>,
+    #[arg(long, requires = "provider")]
+    env_file: Option<PathBuf>,
+}
+
+/// How long setup waits for a provider's model list.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub(crate) fn setup_models(options: &ModelOptions) -> Result<(), Failure> {
+    let models = match options.provider {
+        None | Some(Backend::Chatgpt) if options.env_file.is_some() => {
+            return Err("ChatGPT uses browser sign-in.".into())
+        }
+        None | Some(Backend::Chatgpt) => crate::auth::setup_models()?,
+        Some(provider) => {
+            let source = options.env_file.as_deref().map(env_path).transpose()?;
+            ModelSettings::for_setup(provider, String::new(), source).models(LISTING_TIMEOUT)?
+        }
+    };
     serde_json::to_writer(io::stdout().lock(), &models)?;
     Ok(())
 }

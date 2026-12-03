@@ -51,7 +51,7 @@ fn main() -> ExitCode {
         match command {
             config::Command::Account(command) => auth::run(command),
             config::Command::Configure(options) => config::configure(&options),
-            config::Command::SetupModels => config::setup_models(),
+            config::Command::SetupModels(options) => config::setup_models(&options),
         }
     } else {
         run(args)
