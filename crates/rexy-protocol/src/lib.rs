@@ -334,6 +334,16 @@ pub enum Call {
         /// Saved edit ID.
         id: i64,
     },
+    /// Prepare a new reviewed edit that reverses an applied edit.
+    #[serde(rename = "edit.revert")]
+    EditRevert {
+        /// Session that owns the original edit.
+        session: String,
+        /// Original applied edit ID.
+        id: i64,
+        /// Unique request identifier for safe retries.
+        request: String,
+    },
     /// Accept or reject an exact edit.
     #[serde(rename = "edit.decide")]
     EditDecide {

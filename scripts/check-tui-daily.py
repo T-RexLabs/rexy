@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Check prompt recall, reviewed nested creation/reverse, and workspace trust in tmux."""
+
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+
+SPEC = importlib.util.spec_from_file_location(
+    "terminal_fixture", Path(__file__).with_name("check-tui-recovery.py")
+)
+TERMINAL = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(TERMINAL)
+
+
+def offline_check(fixture):
+    fixture.screen("Write a prompt")
+    prompt = "Recall this exact prompt"
+    fixture.submit(prompt)
+    fixture.wait(lambda: fixture.user_count(prompt) == 1, "saved prompt")
+    fixture.screen(f"Received: {prompt}")
+    fixture.screen("Write a follow-up")
+    fixture.tm("set-option", "-s", "set-clipboard", "on")
+    fixture.submit("/copy-reply")
+    def copied_reply():
+        names = fixture.tm("list-buffers", "-F", "#{buffer_name}").splitlines()
+        return any(f"Received: {prompt}" in fixture.tm("show-buffer", "-b", name) for name in names)
+    fixture.wait(copied_reply, "copied assistant reply in tmux")
+    fixture.submit("/recall-prompt")
+    fixture.wait(lambda: any(prompt in row for row in fixture.capture().splitlines()[-7:]), "recalled composer")
+    assert fixture.user_count(prompt) == 1
+    fixture.tm("send-keys", "-N", str(len(prompt)), "BSpace")
+    fixture.submit(":edit " + json.dumps({"path": "nested/module/note.txt", "content": "first\n"}))
+    pending = lambda: fixture.rows("*.sqlite3-edits", "SELECT id, state FROM edits WHERE state='pending'")
+    original = fixture.wait(pending, "pending nested edit")[0][0]
+    file = fixture.project / "nested/module/note.txt"
+    assert not file.exists()
+    fixture.key("F3")
+    fixture.screen("Edits ─")
+    fixture.key("Enter")
+    fixture.screen("A Apply")
+    fixture.key("a")
+    fixture.wait(file.is_file, "applied nested edit")
+    assert file.read_text() == "first\n"
+    fixture.key("F3")
+    fixture.submit(f"/revert-edit {original}")
+    inverse = fixture.wait(pending, "pending reverse edit")[0][0]
+    assert inverse != original and file.read_text() == "first\n"
+    fixture.wait(lambda: f"› #{inverse}" in fixture.capture(), "selected reverse edit")
+    fixture.key("Enter")
+    screen = fixture.screen("A Apply")
+    assert f"#{inverse}" in screen, screen
+    fixture.key("a")
+    fixture.wait(lambda: not file.exists(), "applied reverse edit")
+    assert fixture.rows("*.sqlite3-edits", "SELECT state FROM edits ORDER BY id") == [
+        ("applied",), ("applied",)
+    ]
+    print("Copied the reply to tmux, recalled a prompt without sending, and created and reversed a nested file through reviewed edits.")
+
+
+def trust_check(fixture, root):
+    other = root / "other"
+    other.mkdir()
+    config = root / "user.lua"
+    # No model call is needed for the setup/switch checks.
+    config.write_text('return { conversation = { provider = "openai", model = "trust-fixture", endpoint = "http://127.0.0.1:1/v1/chat/completions", credential_env = "REXY_TEST_PROVIDER_KEY" } }\n')
+    fixture.env.update(REXY_TEST_PROVIDER_KEY="local-fixture", REXY_TASK_VERIFICATION="off",
+                       REXY_IMPROVEMENT_AUTOMATION="off")
+    fixture.client = [str(fixture.program), "--server", str(fixture.server), "--standalone",
+                      "--workspace", str(fixture.project), "--state-dir", str(fixture.state),
+                      "--session", "trust", "--ui-config", str(root / "ui.lua"), "--config", str(config)]
+    fixture.client.append("--trust-workspace")
+    fixture.start()
+    fixture.screen("Write a prompt")
+    fixture.key("F1")
+    fixture.screen("Project settings  enabled")
+    fixture.key("F1")
+    fixture.submit(f"/switch {other}")
+    fixture.wait(lambda: "other" in fixture.capture() and "Write a prompt" in fixture.capture(), "untrusted workspace")
+    fixture.key("F1")
+    fixture.screen("Project settings  disabled")
+    fixture.key("F1")
+    fixture.submit(f"/switch {fixture.project}")
+    fixture.wait(lambda: "project" in fixture.capture() and "Write a prompt" in fixture.capture(), "trusted workspace")
+    fixture.key("F1")
+    fixture.screen("Project settings  enabled")
+    fixture.close()
+    fixture.client.pop()
+    fixture.start()
+    fixture.screen("Write a prompt")
+    fixture.key("F1")
+    fixture.screen("Project settings  enabled")
+    fixture.close()
+    fixture.client.append("--forget-workspace-trust")
+    fixture.start()
+    fixture.screen("Write a prompt")
+    fixture.key("F1")
+    fixture.screen("Project settings  disabled")
+    print("Explicit workspace trust survives switch and restart; an unrelated workspace stays untrusted; revocation disables it.")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("client", type=Path)
+    parser.add_argument("server", type=Path)
+    args = parser.parse_args()
+    for check in (offline_check, trust_check):
+        with tempfile.TemporaryDirectory(prefix="rexy-daily-") as directory:
+            root = Path(directory)
+            fixture = TERMINAL.Fixture(root, args.client.resolve(), args.server.resolve(), attached=False)
+            try:
+                if check is offline_check:
+                    fixture.client = [str(fixture.program), "--server", str(fixture.server), "--offline",
+                                      "--standalone", "--workspace", str(fixture.project), "--state-dir",
+                                      str(fixture.state), "--session", "daily", "--ui-config", str(root / "ui.lua")]
+                    fixture.start()
+                    check(fixture)
+                else:
+                    check(fixture, root)
+            except Exception:
+                print(fixture.capture())
+                raise
+            finally:
+                fixture.close()
+
+
+if __name__ == "__main__":
+    main()

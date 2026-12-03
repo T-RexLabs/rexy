@@ -62,6 +62,14 @@ impl Plan {
     }
 }
 
+pub(crate) enum Revert {
+    Prepared(i64),
+    Unavailable,
+    Changed(String),
+    Limit,
+    InvalidRequest,
+}
+
 pub(crate) struct Edits {
     ledger: Ledger,
     workspace: Arc<Workspace>,
@@ -131,6 +139,51 @@ impl Edits {
 
     pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {
         Ok(self.ledger.get(session, id)?.map(|edit| edit.plan.diff()))
+    }
+
+    /// Creates a new pending edit; never changes the original record or files.
+    pub(crate) fn revert(
+        &self,
+        session: &str,
+        id: i64,
+        request: &str,
+    ) -> Result<Revert, crate::Failure> {
+        if request.len() != 32 || !request.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(Revert::InvalidRequest);
+        }
+        let action = format!("user-revert-{session}-{id}-{request}");
+        if let Some(existing) = self.ledger.find_action(&action)? {
+            return Ok(Revert::Prepared(existing));
+        }
+        let Some(original) = self
+            .ledger
+            .get(session, id)?
+            .filter(|edit| edit.state == EditState::Applied)
+        else {
+            return Ok(Revert::Unavailable);
+        };
+        let mut inverse = Vec::new();
+        for patch in original.plan.files().iter().rev() {
+            if self
+                .workspace
+                .edit_preimage(&patch.path, workspace::MAX_REPLACEMENT_FILE_BYTES)
+                .ok()
+                .as_ref()
+                != Some(&patch.after)
+            {
+                return Ok(Revert::Changed(patch.path.clone()));
+            }
+            inverse.push(Patch {
+                path: patch.path.clone(),
+                before: patch.after.clone(),
+                after: patch.before.clone(),
+            });
+        }
+        let plan = Plan::Group(inverse);
+        Ok(self
+            .ledger
+            .request_plan(&action, session, &plan)?
+            .map_or(Revert::Limit, Revert::Prepared))
     }
 
     pub(crate) fn decide(
