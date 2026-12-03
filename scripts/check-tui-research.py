@@ -65,8 +65,8 @@ def read(path, **args):
     return {"name": "workspace.read", "arguments": {"path": path, **args}}
 
 
-def search(path, query):
-    return {"name": "workspace.search", "arguments": {"path": path, "query": query}}
+def search(path, query, **args):
+    return {"name": "workspace.search", "arguments": {"path": path, "query": query, **args}}
 
 
 def calls(*items):
@@ -140,12 +140,26 @@ class Provider(BaseHTTPRequestHandler):
             assert "range(22)" in pages["tests/test_pages.py"]["text"]
             return reply("src/pages.py:4 suppresses the cursor for 21 records. tests/test_pages.py:4 covers 22, not 21. The implementation contradicts README.md:1; fix the cursor condition and add the missing boundary test.")
         assert sources[0]["truncated"] is True and sources[0]["items"] == []
+        assert sources[0]["incomplete"] is True
         if "docs/release.md" not in pages:
             return calls(search("docs", "Queue service planning reference"),
                          search("docs/release.md", "Release observation"), read("docs/release.md"),
                          read("README.md"), read("src/submit.py"), read("src/delivery.py"),
                          read("src/recovery.py"), read("src/provider.py"), read("tests/test_submit.py"),
                          read("tests/test_delivery.py"), read("reports/latest.txt"))
+        planning_pages = [
+            result for result in sources
+            if "items" in result and any("Queue service planning reference" in item.get("text", "") for item in result["items"])
+        ]
+        if len(planning_pages) == 1:
+            first = planning_pages[0]
+            assert first["next"] is not None and first["truncated"]
+            return calls(search("docs", "Queue service planning reference", after=first["next"]))
+        assert len(planning_pages) == 2, "Expected two separately saved search pages"
+        first_hits, second_hits = [
+            {(item["path"], item["line"]) for item in page["items"]} for page in planning_pages
+        ]
+        assert first_hits and second_hits and first_hits.isdisjoint(second_hits)
         release = pages["docs/release.md"]
         if release["next"] is not None:
             return calls(read("docs/release.md", first=release["next"]["first"],

@@ -234,7 +234,7 @@ impl<F: Fn() -> bool> Staging<'_, F> {
     }
 }
 
-fn build_output(name: &str) -> bool {
+pub(super) fn build_output(name: &str) -> bool {
     matches!(name, "target" | "node_modules" | ".venv" | "__pycache__")
 }
 
