@@ -224,6 +224,13 @@ fn display(value: &Value) -> String {
             format!("{present} of {} fragments present", found.len())
         }
         Value::Status { exit_code } => format!("Exit {exit_code}"),
+        Value::Matches { exit_code, matched } => {
+            let present = matched.iter().filter(|matched| **matched).count();
+            format!(
+                "Exit {exit_code}, {present} of {} patterns matched",
+                matched.len()
+            )
+        }
         Value::BuildFailed { diagnostic } => format!("Build failed · {}", safe_text(diagnostic)),
     }
 }

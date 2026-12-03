@@ -109,6 +109,53 @@ pub enum Predicate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stdin: Option<String>,
     },
+    /// Require a CLI's standard output to match each pattern.
+    ///
+    /// Use this when the request states a property of the output, such as a
+    /// line break between blocks, rather than its exact text.
+    CliMatches {
+        /// Program and arguments.
+        argv: Vec<String>,
+        /// Project-relative working directory.
+        directory: String,
+        /// Optional build command. Put build products in private scratch.
+        #[serde(default, alias = "build_argv")]
+        build: Vec<String>,
+        /// Expected exit code.
+        exit_code: i32,
+        /// Regular expressions, each of which must match somewhere in stdout.
+        stdout_patterns: Vec<String>,
+        /// Text sent to the program's standard input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stdin: Option<String>,
+    },
+}
+
+/// Largest compiled form of one output pattern. The engine runs in linear
+/// time, so this bounds memory, not matching time.
+const PATTERN_SIZE_LIMIT: usize = 256 * 1024;
+
+/// Compiles an output pattern, or returns `None` when it is invalid or too large.
+#[must_use]
+pub fn output_pattern(pattern: &str) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(pattern)
+        .size_limit(PATTERN_SIZE_LIMIT)
+        .dfa_size_limit(PATTERN_SIZE_LIMIT)
+        .build()
+        .ok()
+}
+
+/// Reports the exit code and which patterns match `stdout`, in order.
+/// A pattern that does not compile counts as unmatched.
+#[must_use]
+pub fn patterns_matched(exit_code: i32, stdout: &str, patterns: &[String]) -> Value {
+    Value::Matches {
+        exit_code,
+        matched: patterns
+            .iter()
+            .map(|pattern| output_pattern(pattern).is_some_and(|regex| regex.is_match(stdout)))
+            .collect(),
+    }
 }
 
 /// A measured result or an independent control sample.
@@ -139,6 +186,13 @@ pub enum Value {
     Status {
         /// Exit code.
         exit_code: i32,
+    },
+    /// Exit status and which output patterns matched, in rule order.
+    Matches {
+        /// Exit code.
+        exit_code: i32,
+        /// One entry per pattern.
+        matched: Vec<bool>,
     },
     /// The approved build command failed before the probe could run.
     BuildFailed {
@@ -171,13 +225,24 @@ impl Predicate {
             Self::CliStatus { exit_code, .. } => Value::Status {
                 exit_code: *exit_code,
             },
+            Self::CliMatches {
+                exit_code,
+                stdout_patterns,
+                ..
+            } => Value::Matches {
+                exit_code: *exit_code,
+                matched: vec![true; stdout_patterns.len()],
+            },
         }
     }
 
     /// Returns true when the collector must run a sandboxed probe for this rule.
     #[must_use]
     pub fn needs_probe(&self) -> bool {
-        matches!(self, Self::Cli { .. } | Self::CliStatus { .. })
+        matches!(
+            self,
+            Self::Cli { .. } | Self::CliStatus { .. } | Self::CliMatches { .. }
+        )
     }
 
     /// Returns the workspace file this rule reads, if it reads one directly.
@@ -185,7 +250,7 @@ impl Predicate {
     pub fn file_path(&self) -> Option<&str> {
         match self {
             Self::FileText { path, .. } | Self::FileContains { path, .. } => Some(path),
-            Self::Cli { .. } | Self::CliStatus { .. } => None,
+            Self::Cli { .. } | Self::CliStatus { .. } | Self::CliMatches { .. } => None,
         }
     }
 }
@@ -231,6 +296,10 @@ impl Measurements {
                     | (
                         Value::Status { .. },
                         Value::Status { .. } | Value::BuildFailed { .. }
+                    )
+                    | (
+                        Value::Matches { .. },
+                        Value::Matches { .. } | Value::BuildFailed { .. }
                     )
             )
         }) {

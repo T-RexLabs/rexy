@@ -19,7 +19,7 @@ use harness_store::{
     ContractPin, GoalStatus, Lease, Retry, Store, Submission, Verdict,
 };
 use rexy_server::task_rules::{
-    Baseline, Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT, SCHEMA,
+    output_pattern, Baseline, Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT, SCHEMA,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -137,8 +137,10 @@ impl Tasks {
             return Ok(Err("task_request_superseded".into()));
         }
         let proposed = if self.bundled {
-            serde_json::from_value::<Vec<admission::RuleDraft>>(proposal.clone())
-                .map(|drafts| drafts.into_iter().map(Rule::from).collect())
+            serde_json::from_value::<Vec<admission::RuleDraft>>(admission::with_defaults(
+                proposal, sequence,
+            ))
+            .map(|drafts| drafts.into_iter().map(Rule::from).collect())
         } else {
             serde_json::from_value::<Vec<Rule>>(proposal.clone())
         };
@@ -627,6 +629,10 @@ fn drop_private_mismatches(task: &mut Task, measured: &[collect::Measured]) {
     task.rules = rules;
 }
 
+/// Positions of reviewer rules that probe something the worker did not
+/// propose. A reviewer's refinement of a proposed probe, such as patterns in
+/// place of exact stdout, reveals no new input, so it stays visible and the
+/// worker can repair against it.
 fn private_rules(proposed: &[Rule], accepted: &[Rule]) -> Vec<usize> {
     accepted
         .iter()
@@ -634,10 +640,56 @@ fn private_rules(proposed: &[Rule], accepted: &[Rule]) -> Vec<usize> {
         .filter_map(|(index, rule)| {
             (!proposed
                 .iter()
-                .any(|original| original.predicate == rule.predicate))
+                .any(|original| probe(&original.predicate) == probe(&rule.predicate)))
             .then_some(index)
         })
         .collect()
+}
+
+/// What a rule runs or reads, without what it expects.
+#[derive(PartialEq)]
+enum Probe<'a> {
+    File(&'a str),
+    Command {
+        argv: &'a [String],
+        directory: &'a str,
+        build: &'a [String],
+        stdin: Option<&'a str>,
+    },
+}
+
+fn probe(predicate: &Predicate) -> Probe<'_> {
+    match predicate {
+        Predicate::FileText { path, .. } | Predicate::FileContains { path, .. } => {
+            Probe::File(path)
+        }
+        Predicate::Cli {
+            argv,
+            directory,
+            build,
+            stdin,
+            ..
+        }
+        | Predicate::CliStatus {
+            argv,
+            directory,
+            build,
+            stdin,
+            ..
+        }
+        | Predicate::CliMatches {
+            argv,
+            directory,
+            build,
+            stdin,
+            ..
+        } => Probe::Command {
+            argv,
+            directory,
+            build,
+            stdin: stdin.as_deref(),
+        },
+    }
 }
 
 #[derive(Deserialize)]
@@ -652,36 +704,111 @@ struct Evaluation {
     counterexamples: Vec<Vec<Value>>,
 }
 
-fn qualify_controls(evaluation: &Evaluation) -> Result<(), &'static str> {
+/// Checks the reviewer's synthetic controls. A failure names the first rule
+/// and control at fault, but no values, since the reviewer's rules can be private.
+fn qualify_controls(evaluation: &Evaluation) -> Result<(), Rejection> {
+    let failed = |detail: String| Rejection {
+        code: "task_rule_controls_failed",
+        detail: Some(detail),
+    };
+    let kind = |index: usize| {
+        evaluation
+            .rules
+            .get(index)
+            .map_or("unknown", |rule| predicate_kind(&rule.predicate))
+    };
     let expected: Vec<_> = evaluation
         .rules
         .iter()
         .map(|rule| rule.predicate.expected())
         .collect();
-    let matches = |observed: &[Value]| {
+    let pair = |index: usize, observed: &Value| {
         Measurements {
-            expected: expected.clone(),
-            observed: observed.to_vec(),
+            expected: vec![expected[index].clone()],
+            observed: vec![observed.clone()],
         }
         .matches()
     };
-    if matches(&evaluation.passing) != Some(true)
-        || evaluation.counterexamples.is_empty()
-        || evaluation.counterexamples.len() > MAX_RULES
-        || evaluation
+    let complete = |sample: &[Value]| sample.len() == expected.len();
+    if !complete(&evaluation.passing) {
+        return Err(failed(format!(
+            "The passing array has {} values for {} rules.",
+            evaluation.passing.len(),
+            expected.len()
+        )));
+    }
+    for (index, observed) in evaluation.passing.iter().enumerate() {
+        match pair(index, observed) {
+            Some(true) => {}
+            Some(false) => {
+                return Err(failed(format!(
+                    "The passing value for rule {} ({}) does not satisfy it.",
+                    index + 1,
+                    kind(index)
+                )))
+            }
+            None => {
+                return Err(failed(format!(
+                    "The passing value for rule {} ({}) has the wrong kind.",
+                    index + 1,
+                    kind(index)
+                )))
+            }
+        }
+    }
+    if evaluation.counterexamples.is_empty() || evaluation.counterexamples.len() > MAX_RULES {
+        return Err(failed(format!(
+            "Give between 1 and {MAX_RULES} counterexamples."
+        )));
+    }
+    for (number, sample) in evaluation.counterexamples.iter().enumerate() {
+        if !complete(sample) {
+            return Err(failed(format!(
+                "Counterexample {} has {} values for {} rules.",
+                number + 1,
+                sample.len(),
+                expected.len()
+            )));
+        }
+        if let Some(index) = (0..sample.len()).find(|index| pair(*index, &sample[*index]).is_none())
+        {
+            return Err(failed(format!(
+                "Counterexample {} gives rule {} ({}) a value of the wrong kind.",
+                number + 1,
+                index + 1,
+                kind(index)
+            )));
+        }
+        if (0..sample.len()).all(|index| pair(index, &sample[index]) == Some(true)) {
+            return Err(failed(format!(
+                "Counterexample {} satisfies every rule.",
+                number + 1
+            )));
+        }
+    }
+    if let Some(index) = (0..expected.len()).find(|index| {
+        !evaluation
             .counterexamples
             .iter()
-            .any(|sample| matches(sample) != Some(false))
-        || expected.iter().enumerate().any(|(index, value)| {
-            !evaluation
-                .counterexamples
-                .iter()
-                .any(|sample| sample.get(index) != Some(value))
-        })
-    {
-        return Err("task_rule_controls_failed");
+            .any(|sample| pair(*index, &sample[*index]) == Some(false))
+    }) {
+        return Err(failed(format!(
+            "No counterexample fails rule {} ({}).",
+            index + 1,
+            kind(index)
+        )));
     }
     Ok(())
+}
+
+fn predicate_kind(predicate: &Predicate) -> &'static str {
+    match predicate {
+        Predicate::FileText { .. } => "file_text",
+        Predicate::Cli { .. } => "cli",
+        Predicate::FileContains { .. } => "file_contains",
+        Predicate::CliStatus { .. } => "cli_status",
+        Predicate::CliMatches { .. } => "cli_matches",
+    }
 }
 
 fn saved_source(
@@ -821,13 +948,40 @@ fn validate_rules(
                 && (0..=255).contains(exit_code)
                 && !matches!(exit_code, 125..=127)
                 && valid_input(stdin.as_deref()) => {}
-            Predicate::Cli { .. } | Predicate::CliStatus { .. } if !sandbox => {
+            Predicate::CliMatches {
+                argv,
+                directory,
+                build,
+                exit_code,
+                stdout_patterns,
+                stdin,
+            } if sandbox
+                && valid_argv(argv)
+                && (build.is_empty() || valid_argv(build))
+                && (directory == "." || workspace::valid_path(directory))
+                && (0..=255).contains(exit_code)
+                && !matches!(exit_code, 125..=127)
+                && valid_patterns(stdout_patterns)
+                && valid_input(stdin.as_deref()) => {}
+            Predicate::Cli { .. } | Predicate::CliStatus { .. } | Predicate::CliMatches { .. }
+                if !sandbox =>
+            {
                 return Err("task_sandbox_unavailable")
             }
             _ => return Err("invalid_task_predicate"),
         }
     }
     Ok(())
+}
+
+/// Output patterns must compile and stay within the fragment bounds.
+fn valid_patterns(patterns: &[String]) -> bool {
+    !patterns.is_empty()
+        && patterns.len() <= MAX_FRAGMENTS
+        && patterns.iter().map(String::len).sum::<usize>() <= MAX_VALUE
+        && patterns
+            .iter()
+            .all(|pattern| !pattern.is_empty() && output_pattern(pattern).is_some())
 }
 
 /// Probe input travels as a process argument, so it must fit and contain no NUL.
@@ -915,12 +1069,132 @@ mod tests {
             passing: vec![process("1200\n")],
             counterexamples: vec![vec![process("1200\n")]],
         };
-        assert_eq!(
+        assert!(matches!(
             qualify_controls(&evaluation),
-            Err("task_rule_controls_failed")
-        );
+            Err(Rejection { code: "task_rule_controls_failed", detail: Some(detail) })
+                if detail == "Counterexample 1 satisfies every rule."
+        ));
+        evaluation.passing[0] = process("1450\n");
+        assert!(matches!(
+            qualify_controls(&evaluation),
+            Err(Rejection { detail: Some(detail), .. })
+                if detail == "The passing value for rule 1 (cli) does not satisfy it."
+        ));
+        evaluation.passing[0] = process("1200\n");
+        evaluation.counterexamples[0][0] = Value::Status { exit_code: 1 };
+        assert!(matches!(
+            qualify_controls(&evaluation),
+            Err(Rejection { detail: Some(detail), .. })
+                if detail == "Counterexample 1 gives rule 1 (cli) a value of the wrong kind."
+        ));
         evaluation.counterexamples[0][0] = process("1450\n");
         assert_eq!(qualify_controls(&evaluation), Ok(()));
+    }
+
+    fn blocks_rule(patterns: &[&str]) -> Rule {
+        rule(Predicate::CliMatches {
+            argv: ["env", "PYTHONPATH=src", "python3", "-m", "outline"]
+                .map(String::from)
+                .to_vec(),
+            directory: ".".into(),
+            build: Vec::new(),
+            exit_code: 0,
+            stdout_patterns: patterns
+                .iter()
+                .map(|pattern| (*pattern).to_owned())
+                .collect(),
+            stdin: None,
+        })
+    }
+
+    /// Run 10's `preserve_blocks` request left the separator around inline
+    /// text open. Exact stdout failed a correct implementation three times; a
+    /// pattern for the stated property passes it and still fails fused blocks.
+    #[test]
+    fn an_output_pattern_accepts_open_formatting_and_rejects_fused_blocks() {
+        let required = [r"Hello\s*\n\s*World", r"Para\s*\n\s*One\s*\n\s*Two"];
+        let Predicate::CliMatches {
+            stdout_patterns, ..
+        } = blocks_rule(&required).predicate
+        else {
+            unreachable!()
+        };
+        let expected = Value::Matches {
+            exit_code: 0,
+            matched: vec![true, true],
+        };
+        let observe = |stdout| task_rules_matched(stdout, &stdout_patterns);
+        assert_eq!(
+            observe("Hello\nWorld\nAgain\n!\nTop\nx\nPara\nOne\nTwo\n"),
+            expected
+        );
+        assert_eq!(
+            observe("Hello\n\nWorld Again !\nTop x\n\nPara\nOne\nTwo\n"),
+            expected
+        );
+        assert_ne!(
+            observe("Hello\nWorld\nAgain\n!\nTop\nxPara One\nTwo\n"),
+            expected
+        );
+
+        let exact = Value::Process {
+            exit_code: 0,
+            stdout: "Hello\nWorld\nAgain !\n".into(),
+            stderr: None,
+        };
+        let correct = Value::Process {
+            exit_code: 0,
+            stdout: "Hello\nWorld\nAgain\n!\n".into(),
+            stderr: None,
+        };
+        assert_ne!(exact, correct);
+    }
+
+    fn task_rules_matched(stdout: &str, patterns: &[String]) -> Value {
+        rexy_server::task_rules::patterns_matched(0, stdout, patterns)
+    }
+
+    #[test]
+    fn output_patterns_must_compile_within_bounds() {
+        assert_eq!(
+            validate_rules(&[blocks_rule(&[r"a\s*\n\s*b"])], true, false),
+            Ok(())
+        );
+        for invalid in [&[][..], &["("][..], &[""][..], &[r"\w{1000}{1000}"][..]] {
+            assert_eq!(
+                validate_rules(&[blocks_rule(invalid)], true, false),
+                Err("invalid_task_predicate"),
+                "{invalid:?}"
+            );
+        }
+        assert_eq!(
+            validate_rules(&[blocks_rule(&["a"])], false, false),
+            Err("task_sandbox_unavailable")
+        );
+    }
+
+    #[test]
+    fn a_pattern_rule_compares_only_with_its_own_kind_or_a_failed_build() {
+        let matches = |matched: bool| Value::Matches {
+            exit_code: 0,
+            matched: vec![matched],
+        };
+        let compare = |observed| {
+            Measurements {
+                expected: vec![matches(true)],
+                observed: vec![observed],
+            }
+            .matches()
+        };
+        assert_eq!(compare(matches(true)), Some(true));
+        assert_eq!(compare(matches(false)), Some(false));
+        assert_eq!(
+            compare(Value::BuildFailed {
+                diagnostic: "error".into()
+            }),
+            Some(false)
+        );
+        assert_eq!(compare(Value::Status { exit_code: 0 }), None);
     }
 
     fn rule(predicate: Predicate) -> Rule {
@@ -1104,6 +1378,38 @@ mod tests {
         );
         let heading = with_baseline(contains(&["## Command line"]), Baseline::Fails);
         assert_eq!(shows_change(&[suite, heading]), Ok(()));
+    }
+
+    #[test]
+    fn a_reviewer_refinement_of_a_proposed_probe_stays_visible() {
+        let exact = rule(Predicate::Cli {
+            argv: vec!["./outline".into()],
+            directory: ".".into(),
+            build: Vec::new(),
+            exit_code: 0,
+            stdout: "First inner\nSecond\n".into(),
+            stderr: None,
+            stdin: Some("<p>First<span> inner</span></p>".into()),
+        });
+        let refined = rule(Predicate::CliMatches {
+            argv: vec!["./outline".into()],
+            directory: ".".into(),
+            build: Vec::new(),
+            exit_code: 0,
+            stdout_patterns: vec![r"First inner\s*\n\s*Second".into()],
+            stdin: Some("<p>First<span> inner</span></p>".into()),
+        });
+        let mut varied = refined.clone();
+        if let Predicate::CliMatches { stdin, .. } = &mut varied.predicate {
+            *stdin = Some("<li>Alpha</li><li>Beta</li>".into());
+        }
+        assert_eq!(
+            private_rules(
+                std::slice::from_ref(&exact),
+                &[exact.clone(), refined, varied]
+            ),
+            [2]
+        );
     }
 
     #[test]

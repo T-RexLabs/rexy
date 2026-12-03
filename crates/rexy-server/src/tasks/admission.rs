@@ -29,6 +29,30 @@ impl From<RuleDraft> for Rule {
     }
 }
 
+/// Fills fields a proposal may leave out: a rule's source is the request that
+/// authorized the task, and a CLI rule expects success. Neither default makes
+/// a rule weaker than the one written out in full; it still has to pass its
+/// baseline and the review.
+pub(super) fn with_defaults(proposal: &Value, request: i64) -> Value {
+    let mut proposal = proposal.clone();
+    for rule in proposal.as_array_mut().into_iter().flatten() {
+        let Some(rule) = rule.as_object_mut() else {
+            continue;
+        };
+        rule.entry("source_sequence").or_insert(json!(request));
+        let Some(predicate) = rule.get_mut("predicate").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if matches!(
+            predicate.get("kind").and_then(Value::as_str),
+            Some("cli" | "cli_status" | "cli_matches")
+        ) {
+            predicate.entry("exit_code").or_insert(json!(0));
+        }
+    }
+    proposal
+}
+
 /// Describes a rule for the model and the operator.
 ///
 /// Bundled fragments come from the rule's source, so listing them reveals
@@ -58,14 +82,37 @@ pub(super) fn caption(predicate: &Predicate) -> String {
         Predicate::CliStatus {
             argv, exit_code, ..
         } => format!("Check {} exits with status {exit_code}", argv.join(" ")),
+        Predicate::CliMatches {
+            argv,
+            exit_code,
+            stdout_patterns,
+            ..
+        } => {
+            let command = argv.join(" ");
+            let listed = stdout_patterns
+                .iter()
+                .map(|pattern| format!("/{pattern}/"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = format!("Check {command} exits {exit_code} with stdout matching {listed}");
+            if label.len() <= MAX_DESCRIPTION_BYTES {
+                label
+            } else {
+                format!(
+                    "Check {command} exits {exit_code} with stdout matching {} pattern(s)",
+                    stdout_patterns.len()
+                )
+            }
+        }
     };
     bounded(&label, MAX_DESCRIPTION_BYTES).into()
 }
 
 /// One example rule of each kind, in the order the schema lists them.
 ///
-/// The last example compares stderr and is shown only with the bundled policy.
-fn examples() -> [(Predicate, Baseline); 5] {
+/// The last two examples compare stderr and match output patterns; they are
+/// shown only with the bundled policy.
+fn examples() -> [(Predicate, Baseline); 6] {
     let python = |args: &[&str]| {
         ["env", "PYTHONPATH=src", "python3"]
             .iter()
@@ -124,6 +171,17 @@ fn examples() -> [(Predicate, Baseline); 5] {
             },
             Baseline::Fails,
         ),
+        (
+            Predicate::CliMatches {
+                argv: python(&["-m", "outline", "--blocks"]),
+                directory: ".".into(),
+                build: Vec::new(),
+                exit_code: 0,
+                stdout_patterns: vec![r"First\s*\n\s*Second".into()],
+                stdin: Some("<p>First</p><p>Second</p>".into()),
+            },
+            Baseline::Fails,
+        ),
     ]
 }
 
@@ -159,15 +217,16 @@ pub(super) fn schema(bundled: bool) -> Value {
         });
     }
     json!({
-        "version": 3,
+        "version": 4,
         "max_rules": super::MAX_RULES,
         "examples": examples,
         "instructions": [
             "Each rule is one observable example of the requested result: what a user would see after the change. Do not describe code, tests, or prose you plan to write.",
-            "Prefer cli: run the program as a user would, with an input from the request and a varied input of your own, and give the exact exit_code and stdout. Add stderr when the request specifies an error message. Give input through stdin or files that already exist in the workspace; a rule must not depend on a file you plan to create. Build is optional; keep build products in /tmp.",
+            "Prefer CLI rules: run the program as a user would, with an input from the request and a varied input of your own. Give input through stdin or files that already exist in the workspace; a rule must not depend on a file you plan to create. Build is optional; keep build products in /tmp.",
+            "Choose the CLI rule kind by asking whether the request determines every character of the output. Use cli with the exact stdout only when it does, for example a count, a value the request gives, or output the request quotes; add stderr when the request specifies an error message. Otherwise use cli_matches: the request states a property, such as items on separate lines, an order, or a value that must appear, and leaves spacing, punctuation, blank lines, or wording open. Give regular expressions that must each match somewhere in stdout and allow what the request leaves open, for example \\s* between items. Do not guess formatting the program has not printed yet.",
             "Use cli_status with baseline passes to keep the project's existing test suite passing. Use the exact command that already exited 0 with workspace.command in this workspace, including any environment it needs, for example env PYTHONPATH=src.",
             "Use file_contains only for text the user asked to appear in a file, such as a heading; each fragment must appear verbatim in the rule's source. Use file_text only for a short file whose entire contents the request determines.",
-            "Set baseline on every rule. Use fails when the rule checks the requested change, which is missing now. Use passes for existing behavior that must keep working. Rexy runs every rule on the current workspace before accepting it and rejects a rule whose result differs from its baseline. At least one rule must use fails.",
+            "Set baseline on every rule. Use fails when the rule checks the requested change, which is missing now. Use passes for behavior that already works and must keep working, including behavior the request says to keep unchanged, such as a default. Rexy runs every rule on the current workspace before accepting it and rejects a rule whose result differs from its baseline. At least one rule must use fails.",
             "CLI checks need a working sandbox. When work_state.host.command.available is false, use file rules. Run a CLI rule's program with workspace.command first so you know how it starts in this workspace; keep the user request as the rule's source_sequence.",
             "Use the latest user message, an earlier user message that explains the current request, or a successful workspace read from this turn as the source. Use the latest user request to decide which work is authorized."
         ]
@@ -211,4 +270,27 @@ fn bounded(text: &str, bytes: usize) -> &str {
 
 pub(super) fn valid_legacy_description(rule: &Rule) -> bool {
     !rule.condition.trim().is_empty() && rule.condition.len() <= MAX_DESCRIPTION_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proposal_without_a_rule_source_or_exit_code_gets_the_request_and_success() {
+        let proposal = json!([
+            {"baseline":"fails","predicate":{"kind":"cli_matches","argv":["./outline"],"directory":".","stdout_patterns":["a\\s*\\nb"]}},
+            {"baseline":"passes","source_sequence":7,"predicate":{"kind":"cli_status","argv":["./test"],"directory":".","exit_code":3}},
+            {"baseline":"fails","predicate":{"kind":"file_contains","path":"README.md","fragments":["x"]}}
+        ]);
+        let filled = with_defaults(&proposal, 2);
+        assert_eq!(filled[0]["source_sequence"], 2);
+        assert_eq!(filled[0]["predicate"]["exit_code"], 0);
+        assert_eq!(filled[1]["source_sequence"], 7);
+        assert_eq!(filled[1]["predicate"]["exit_code"], 3);
+        assert!(filled[2]["predicate"].get("exit_code").is_none());
+        let rules: Vec<RuleDraft> = serde_json::from_value(filled).unwrap_or_default();
+        assert_eq!(rules.len(), 3);
+        assert!(serde_json::from_value::<Vec<RuleDraft>>(proposal).is_err());
+    }
 }
