@@ -141,9 +141,20 @@ impl Server {
         after: i64,
         done: impl Fn(&EventPage, &[Event]) -> bool,
     ) -> Result<(i64, Vec<Event>)> {
+        self.until_within(session, after, Duration::from_secs(8), done)
+    }
+
+    /// Waits up to `limit`; native guest runs include a virtual machine boot.
+    fn until_within(
+        &mut self,
+        session: &str,
+        after: i64,
+        limit: Duration,
+        done: impl Fn(&EventPage, &[Event]) -> bool,
+    ) -> Result<(i64, Vec<Event>)> {
         let mut cursor = after;
         let mut events = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + limit;
         loop {
             let mut page = self.history(session, cursor)?;
             cursor = page.through;
@@ -154,7 +165,10 @@ impl Server {
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!("no expected event: {events:?}"),
+                    format!(
+                        "no expected event: {events:?}; commands: {:?}",
+                        page.commands
+                    ),
                 )
                 .into());
             }
@@ -1966,6 +1980,12 @@ fn outside_read_requires_one_decision_for_the_exact_session_and_file() -> Result
     Ok(())
 }
 
+/// A native command run includes booting the guest. When the Rust development
+/// guest is installed, Rexy selects it, and its larger image boots well past
+/// the 8 second default wait.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const GUEST_RUN: Duration = Duration::from_secs(180);
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_read_only(
@@ -1983,7 +2003,7 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
     server.send("automatic", "execute", &format!(":exec {}", json!({
         "argv": ["/bin/sh", "-c", "if touch no-write 2>/dev/null; then exit 3; fi; printf 'sandboxed result'"]
     })))?;
-    let (_, _) = server.until("automatic", 0, |page, _| {
+    let (_, _) = server.until_within("automatic", 0, GUEST_RUN, |page, _| {
         page.commands
             .iter()
             .any(|command| command.state == rexy_protocol::CommandState::Succeeded)
@@ -2014,7 +2034,7 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
         id: access.id,
         approve: true,
     })?;
-    server.until("automatic", cursor, |page, _| {
+    server.until_within("automatic", cursor, GUEST_RUN, |page, _| {
         page.commands.iter().any(|command| {
             command.id != 1 && command.state == rexy_protocol::CommandState::Succeeded
         })
@@ -2038,7 +2058,7 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
         &format!(":exec {}", json!({"argv": ["/bin/sh", "-c", "exit 7"]})),
     )?;
     let page = server
-        .until("automatic", cursor, |page, _| {
+        .until_within("automatic", cursor, GUEST_RUN, |page, _| {
             page.activity.as_ref().is_some_and(|activity| {
                 activity.records.iter().any(|record| {
                     matches!(&record.item,

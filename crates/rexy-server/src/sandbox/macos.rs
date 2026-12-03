@@ -81,6 +81,8 @@ impl Artifacts {
         Ok(artifacts)
     }
 
+    /// Checks the launcher before a run. A stop during these probes kills
+    /// them, so it returns `Interrupted` rather than blaming the host.
     fn verify(&self, stopping: &impl Fn() -> bool) -> io::Result<()> {
         let mut verify = Command::new("/usr/bin/codesign");
         verify
@@ -88,6 +90,9 @@ impl Artifacts {
             .args(["--verify", "--strict"])
             .arg(&self.launcher);
         let signed = capture(verify, Duration::from_secs(3), 8192, stopping)?.into_text();
+        if stopping() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         if !signed.is_success() {
             return Err(io::Error::other(
                 "The native virtual machine launcher has an invalid signature.",
@@ -96,6 +101,9 @@ impl Artifacts {
         let mut command = Command::new(&self.launcher);
         command.env_clear().arg("--available");
         let available = capture(command, Duration::from_secs(3), 8192, stopping)?.into_text();
+        if stopping() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         if !available.is_success() {
             return Err(io::Error::other(
                 "Apple Virtualization is unavailable on this host.",
@@ -289,7 +297,9 @@ pub(super) fn execute_development(
             "The development guest must be outside editable workspace paths.",
         ));
     }
-    profile.artifacts.verify(stopping)?;
+    if stopped_while_verifying(&profile.artifacts, stopping)? {
+        return Ok(RunOutput::empty(Termination::Cancelled));
+    }
     let scratch = tempfile::tempdir()?;
     let mut disk = if let Some(cache_root) = &profile.cache_root {
         cache::Disk::for_workspace(cache_root, snapshot, &profile.identity, scratch.path())?
@@ -350,11 +360,25 @@ pub(super) fn execute(
     stopping: &impl Fn() -> bool,
 ) -> io::Result<RunOutput> {
     let artifacts = Artifacts::locate()?;
-    artifacts.verify(stopping)?;
+    if stopped_while_verifying(&artifacts, stopping)? {
+        return Ok(RunOutput::empty(Termination::Cancelled));
+    }
     invoke(
         &artifacts, snapshot, directory, argv, timeout, false, stopping,
     )
     .map(|(output, _)| output)
+}
+
+/// A command stopped before its guest starts is cancelled, not failed.
+fn stopped_while_verifying(
+    artifacts: &Artifacts,
+    stopping: &impl Fn() -> bool,
+) -> io::Result<bool> {
+    match artifacts.verify(stopping) {
+        Ok(()) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 fn invoke(
