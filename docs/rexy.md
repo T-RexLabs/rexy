@@ -457,7 +457,7 @@ Rexy reads the file within the workspace and compares its SHA-256 digest with th
 
 ## Verify work automatically
 
-On macOS and Linux, Rexy enables task verification by default for sessions with a configured model provider. A separate model request reviews the proposed rules with the bundled review instructions. The task checker uses a Bend executable built from pinned compiler output. It checks observed file contents or CLI results against the qualified rules. Keep the state directory outside the workspace.
+On macOS and Linux, Rexy enables task verification by default for sessions with a configured model provider. A separate model request reviews the proposed rules with the bundled review instructions. The task checker uses a Bend executable built from pinned compiler output. It checks observed file contents or CLI results against the qualified rules. Its laws in `contracts/workspace-task/LAWS.bend` hold for every observation: a complete observation passes exactly when each expected value equals its observed value, and an observation with a missing or unpaired value needs review. `PROOF.bend` proves them by induction. Keep the state directory outside the workspace.
 
 The bundled reviewer receives the same versioned check format as the work model and recent user messages that can clarify the request. Rexy supplies the check descriptions from the validated rules. The latest request still authorizes the work. The TUI shows when Rexy reviews the checks and verifies the changes.
 
