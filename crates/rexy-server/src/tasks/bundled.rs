@@ -1,6 +1,9 @@
 use super::admission::RuleDraft;
 use crate::{config::ModelProfile, workspace::Workspace, Failure};
-use harness_runtime::model::{self, Content};
+use harness_runtime::{
+    model::{self, Content},
+    worker::Rejection,
+};
 use harness_store::{
     verification::{
         Approval, Artifact, CollectorId, Contract, Registry, SCHEMA as MANIFEST_SCHEMA,
@@ -199,14 +202,14 @@ pub(super) fn evaluate(
     profile: &ModelProfile,
     input: Vec<u8>,
     timeout: Duration,
-) -> Result<super::Evaluation, &'static str> {
+) -> Result<super::Evaluation, Rejection> {
     let profile = profile.with_instructions(POLICY.into());
     let mut provider = profile
         .connect(None)
         .map_err(|_| "task_evaluator_unavailable")?;
     let text = String::from_utf8(input).map_err(|_| "invalid_task_rules")?;
     if text.len() > 65_536 {
-        return Err("invalid_task_rules");
+        return Err("invalid_task_rules".into());
     }
     let request = model::Request {
         schema: model::SCHEMA,
@@ -229,13 +232,22 @@ pub(super) fn evaluate(
     let response = provider
         .complete(&request, timeout)
         .map_err(|_| "task_evaluator_unavailable")?;
-    let Content::Reply { text } = response.content else {
-        return Err("invalid_task_evaluation");
+    let text = match response.content {
+        Content::Reply { text } => text,
+        Content::Limit => {
+            return Err(review_failure(
+                "The reviewer's reply reached its output limit.",
+            ))
+        }
+        _ => return Err(review_failure("The reviewer answered without a reply.")),
     };
     if text.len() > 65_536 || response.usage.output_tokens > request.max_output_tokens {
-        return Err("invalid_task_evaluation");
+        return Err(review_failure(
+            "The reviewer's reply exceeded the size limit.",
+        ));
     }
-    let result: Evaluation = serde_json::from_str(&text).map_err(|_| "invalid_task_evaluation")?;
+    let result: Evaluation =
+        serde_json::from_str(&text).map_err(|error| review_failure(&reply_shape(&text, &error)))?;
     let rules: Vec<Rule> = result.rules.into_iter().map(Into::into).collect();
     Ok(super::Evaluation {
         accepted: result.accepted,
@@ -249,9 +261,84 @@ pub(super) fn evaluate(
     })
 }
 
+fn review_failure(detail: &str) -> Rejection {
+    Rejection {
+        code: "invalid_task_evaluation",
+        detail: Some(detail.to_owned()),
+    }
+}
+
+/// Describes why a reviewer reply did not parse, without repeating its contents.
+///
+/// The reply can hold private rules, and this description reaches the worker, so
+/// it names at most a schema field and never a value from the reply.
+fn reply_shape(text: &str, error: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    if text.trim_start().starts_with("```") {
+        return "The reviewer wrapped its reply in a code fence.".into();
+    }
+    if matches!(error.classify(), Category::Syntax | Category::Eof) {
+        return "The reviewer's reply was not complete JSON.".into();
+    }
+    let message = error.to_string();
+    for (prefix, problem) in [
+        ("missing field `", "is missing"),
+        ("unknown field `", "has an unknown"),
+    ] {
+        let field = message
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.split_once('`'))
+            .map(|(field, _)| field)
+            .filter(|field| {
+                !field.is_empty()
+                    && field
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            });
+        if let Some(field) = field {
+            return format!("The reviewer's reply {problem} field {field}.");
+        }
+    }
+    "The reviewer's reply did not match the evaluation schema.".into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shape(text: &str) -> String {
+        match serde_json::from_str::<Evaluation>(text) {
+            Ok(_) => "parsed".into(),
+            Err(error) => reply_shape(text, &error),
+        }
+    }
+
+    #[test]
+    fn a_reviewer_parse_failure_names_its_cause_without_its_contents() {
+        let rule = r#"{"source_sequence":1,"predicate":{"kind":"cli_status","argv":["secret-probe"],"directory":".","build":[],"exit_code":0}}"#;
+        assert_eq!(
+            shape(&format!(r#"{{"accepted":true,"rules":[{rule}]}}"#)),
+            "The reviewer's reply is missing field baseline."
+        );
+        assert_eq!(
+            shape("```json\n{\"accepted\":true}\n```"),
+            "The reviewer wrapped its reply in a code fence."
+        );
+        assert_eq!(
+            shape(r#"{"accepted":true,"rules":["#),
+            "The reviewer's reply was not complete JSON."
+        );
+        assert_eq!(
+            shape(r#"{"accepted":true,"notes":"secret-probe"}"#),
+            "The reviewer's reply has an unknown field notes."
+        );
+        let mistyped = shape(r#"{"accepted":"secret-probe"}"#);
+        assert_eq!(
+            mistyped,
+            "The reviewer's reply did not match the evaluation schema."
+        );
+        assert!(!mistyped.contains("secret-probe"));
+    }
 
     fn rule(predicate: Predicate) -> Rule {
         Rule {
