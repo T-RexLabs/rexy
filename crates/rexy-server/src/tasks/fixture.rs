@@ -47,6 +47,7 @@ pub(crate) fn verify(
                 path: path.clone(),
                 expected: expected.clone(),
             },
+            baseline: None,
         })
         .collect();
     let payload = serde_json::to_vec(&Task {

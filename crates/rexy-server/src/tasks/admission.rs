@@ -1,5 +1,5 @@
 use harness_runtime::model::Message;
-use rexy_server::task_rules::{Predicate, Rule};
+use rexy_server::task_rules::{Baseline, Predicate, Rule};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -12,6 +12,7 @@ const MAX_PRIOR_BYTES: usize = 1600;
 pub(super) struct RuleDraft {
     source_sequence: i64,
     predicate: Predicate,
+    baseline: Baseline,
     // Older model outputs include a caption. It has no role in admitting a check.
     #[serde(default, rename = "condition", skip_serializing)]
     _caption: Option<serde::de::IgnoredAny>,
@@ -23,6 +24,7 @@ impl From<RuleDraft> for Rule {
             condition: caption(&draft.predicate),
             source_sequence: draft.source_sequence,
             predicate: draft.predicate,
+            baseline: Some(draft.baseline),
         }
     }
 }
@@ -60,61 +62,114 @@ pub(super) fn caption(predicate: &Predicate) -> String {
     bounded(&label, MAX_DESCRIPTION_BYTES).into()
 }
 
+/// One example rule of each kind, in the order the schema lists them.
+///
+/// The last example compares stderr and is shown only with the bundled policy.
+fn examples() -> [(Predicate, Baseline); 5] {
+    let python = |args: &[&str]| {
+        ["env", "PYTHONPATH=src", "python3"]
+            .iter()
+            .chain(args)
+            .map(|arg| (*arg).to_owned())
+            .collect::<Vec<_>>()
+    };
+    [
+        (
+            Predicate::FileText {
+                path: "note.txt".into(),
+                expected: "Approved\n".into(),
+            },
+            Baseline::Fails,
+        ),
+        (
+            Predicate::FileContains {
+                path: "README.md".into(),
+                fragments: vec!["## Command line".into()],
+            },
+            Baseline::Fails,
+        ),
+        (
+            Predicate::Cli {
+                argv: vec!["/tmp/check".into(), "--echo".into()],
+                directory: ".".into(),
+                build: ["cc", "check.c", "-o", "/tmp/check"]
+                    .map(String::from)
+                    .to_vec(),
+                exit_code: 0,
+                stdout: "sample\n".into(),
+                stderr: None,
+                stdin: Some("sample\n".into()),
+            },
+            Baseline::Fails,
+        ),
+        (
+            Predicate::CliStatus {
+                argv: python(&["-m", "unittest"]),
+                directory: ".".into(),
+                build: Vec::new(),
+                exit_code: 0,
+                stdin: None,
+            },
+            Baseline::Passes,
+        ),
+        (
+            Predicate::Cli {
+                argv: python(&["-m", "greet", "missing.txt"]),
+                directory: ".".into(),
+                build: Vec::new(),
+                exit_code: 2,
+                stdout: String::new(),
+                stderr: Some("greet: cannot read missing.txt\n".into()),
+                stdin: None,
+            },
+            Baseline::Fails,
+        ),
+    ]
+}
+
 pub(super) fn schema(bundled: bool) -> Value {
-    let rule = |predicate| {
+    let rule = |(predicate, baseline)| {
         let draft = RuleDraft {
             source_sequence: 1,
             predicate,
+            baseline,
             _caption: None,
         };
         if bundled {
             json!(draft)
         } else {
-            json!(Rule::from(draft))
+            let mut rule = Rule::from(draft);
+            rule.baseline = None;
+            json!(rule)
         }
     };
-    let file = rule(Predicate::FileText {
-        path: "note.txt".into(),
-        expected: "Approved\n".into(),
-    });
-    let cli = rule(Predicate::Cli {
-        argv: vec!["/tmp/check".into(), "sample".into()],
-        directory: ".".into(),
-        build: vec![
-            "cc".into(),
-            "check.c".into(),
-            "-o".into(),
-            "/tmp/check".into(),
-        ],
-        exit_code: 0,
-        stdout: "sample\n".into(),
-    });
-    let contains = rule(Predicate::FileContains {
-        path: "src/paging.rs".into(),
-        fragments: vec!["total.div_ceil(per_page)".into()],
-    });
-    let status = rule(Predicate::CliStatus {
-        argv: vec!["python3".into(), "-m".into(), "unittest".into()],
-        directory: ".".into(),
-        build: Vec::new(),
-        exit_code: 0,
-    });
-    let rule_source = if bundled {
-        "Use the latest user message, an earlier user message that explains the current request, or a successful workspace read from this turn as the source. Use the latest user request to decide which work is authorized."
-    } else {
-        "Give each rule a short condition description. Use the latest user message or a successful workspace read from this turn as the source."
-    };
+    let examples: Vec<Value> = examples().into_iter().map(rule).collect();
+    if !bundled {
+        return json!({
+            "version": 2,
+            "max_rules": super::MAX_RULES,
+            "examples": &examples[..4],
+            "instructions": [
+                "Use the fields in the relevant example for each rule. Only CLI build is optional.",
+                "Use file_text only for a short file whose entire final contents you can state exactly. For a change inside a larger file, use file_contains with up to eight short exact fragments that must appear after the change.",
+                "Use cli when the exact stdout is the requested behavior; it requires the exact stdout, including newlines. Use cli_status to require an exit status, for example that a test suite passes.",
+                "CLI checks need a working sandbox. When work_state.host.command.available is false, use file rules.",
+                "Give each rule a short condition description. Use the latest user message or a successful workspace read from this turn as the source."
+            ]
+        });
+    }
     json!({
-        "version": 2,
+        "version": 3,
         "max_rules": super::MAX_RULES,
-        "examples": [file, contains, cli, status],
+        "examples": examples,
         "instructions": [
-            "Use the fields in the relevant example for each rule. Only CLI build is optional.",
-            "Use file_text only for a short file whose entire final contents you can state exactly. For a change inside a larger file, use file_contains with up to eight short exact fragments that must appear after the change.",
-            "Each fragment must appear verbatim in the rule's source, such as an option name, a signature, or wording from the user's message. Do not predict code, test names, or prose you have not written; check new behavior by running the project's tests with cli_status.",
-            "Use cli when the exact stdout is the requested behavior; it requires the exact stdout, including newlines. Use cli_status to require an exit status, for example that a test suite passes. Its output is not compared, so it suits checks with variable output.",
-            "CLI checks need a working sandbox. When work_state.host.command.available is false, use file rules. A CLI rule must use a command that already started in this workspace's sandbox; run it with workspace.command first if you have not. That run only confirms the command exists: keep the user request as the rule's source_sequence.",
-            rule_source
+            "Each rule is one observable example of the requested result: what a user would see after the change. Do not describe code, tests, or prose you plan to write.",
+            "Prefer cli: run the program as a user would, with an input from the request and a varied input of your own, and give the exact exit_code and stdout. Add stderr when the request specifies an error message. Give input through stdin or files that already exist in the workspace; a rule must not depend on a file you plan to create. Build is optional; keep build products in /tmp.",
+            "Use cli_status with baseline passes to keep the project's existing test suite passing. Use the exact command that already exited 0 with workspace.command in this workspace, including any environment it needs, for example env PYTHONPATH=src.",
+            "Use file_contains only for text the user asked to appear in a file, such as a heading; each fragment must appear verbatim in the rule's source. Use file_text only for a short file whose entire contents the request determines.",
+            "Set baseline on every rule. Use fails when the rule checks the requested change, which is missing now. Use passes for existing behavior that must keep working. Rexy runs every rule on the current workspace before accepting it and rejects a rule whose result differs from its baseline. At least one rule must use fails.",
+            "CLI checks need a working sandbox. When work_state.host.command.available is false, use file rules. Run a CLI rule's program with workspace.command first so you know how it starts in this workspace; keep the user request as the rule's source_sequence.",
+            "Use the latest user message, an earlier user message that explains the current request, or a successful workspace read from this turn as the source. Use the latest user request to decide which work is authorized."
         ]
     })
 }

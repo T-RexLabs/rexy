@@ -27,7 +27,7 @@ pub struct Task {
 }
 
 /// One required condition with a durable reference to its source.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     /// Short statement of the intended result.
@@ -36,10 +36,26 @@ pub struct Rule {
     pub source_sequence: i64,
     /// Executable condition over a collected result.
     pub predicate: Predicate,
+    /// How the rule must evaluate on the workspace before the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Baseline>,
+}
+
+/// The result a rule must give on the unchanged workspace.
+///
+/// A rule for new behavior that already passes cannot show the change, and an
+/// existing check that already fails cannot guard it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Baseline {
+    /// The requested change is still missing, so the rule fails now.
+    Fails,
+    /// Existing behavior that must keep passing, such as the current test suite.
+    Passes,
 }
 
 /// Collection target and expected result for one condition.
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Predicate {
     /// Compare exact UTF-8 bytes in a workspace file.
@@ -62,6 +78,12 @@ pub enum Predicate {
         exit_code: i32,
         /// Expected standard output.
         stdout: String,
+        /// Expected standard error, compared only when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stderr: Option<String>,
+        /// Text sent to the program's standard input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stdin: Option<String>,
     },
     /// Require each exact fragment to occur in a workspace text file of any supported size.
     FileContains {
@@ -83,6 +105,9 @@ pub enum Predicate {
         build: Vec<String>,
         /// Expected exit code.
         exit_code: i32,
+        /// Text sent to the program's standard input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stdin: Option<String>,
     },
 }
 
@@ -101,6 +126,9 @@ pub enum Value {
         exit_code: i32,
         /// Standard output.
         stdout: String,
+        /// Standard error, present only for a rule that compares it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stderr: Option<String>,
     },
     /// Whether each required fragment occurs in a file, in rule order.
     Fragments {
@@ -128,10 +156,14 @@ impl Predicate {
                 digest: format!("{:x}", Sha256::digest(expected.as_bytes())),
             },
             Self::Cli {
-                exit_code, stdout, ..
+                exit_code,
+                stdout,
+                stderr,
+                ..
             } => Value::Process {
                 exit_code: *exit_code,
                 stdout: stdout.clone(),
+                stderr: stderr.clone(),
             },
             Self::FileContains { fragments, .. } => Value::Fragments {
                 found: vec![true; fragments.len()],

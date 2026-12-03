@@ -28,8 +28,22 @@ impl TaskCollector<'_> {
     }
 
     fn measure(&self, task: &Task) -> Result<(String, Vec<Value>), &'static str> {
+        let (revision, measured) = self.measure_rules(task)?;
+        Ok((
+            revision,
+            measured.into_iter().map(|rule| rule.value).collect(),
+        ))
+    }
+
+    /// Measures every rule on the current workspace, before the requested change.
+    pub(super) fn baseline(&self, task: &Task) -> Result<Vec<Measured>, &'static str> {
+        self.measure_rules(task).map(|(_, measured)| measured)
+    }
+
+    fn measure_rules(&self, task: &Task) -> Result<(String, Vec<Measured>), &'static str> {
         if !task.rules.iter().any(|rule| rule.predicate.needs_probe()) {
-            return self.read_files(task);
+            let (revision, values) = self.read_files(task)?;
+            return Ok((revision, values.into_iter().map(Measured::file).collect()));
         }
 
         self.readiness
@@ -42,12 +56,15 @@ impl TaskCollector<'_> {
             .iter()
             .map(|rule| match &rule.predicate {
                 Predicate::FileText { .. } | Predicate::FileContains { .. } => {
-                    read_rule(&staged, &rule.predicate).map(|observed| observed.value)
+                    read_rule(&staged, &rule.predicate)
+                        .map(|observed| Measured::file(observed.value))
                 }
                 Predicate::Cli {
                     argv,
                     directory,
                     build,
+                    stderr,
+                    stdin,
                     ..
                 } => self.run_probe(
                     &snapshot,
@@ -55,7 +72,9 @@ impl TaskCollector<'_> {
                     &Probe {
                         argv,
                         build,
+                        stdin: stdin.as_deref(),
                         status_only: false,
+                        stderr: stderr.is_some(),
                     },
                     task.probe_policy.as_deref(),
                 ),
@@ -63,6 +82,7 @@ impl TaskCollector<'_> {
                     argv,
                     directory,
                     build,
+                    stdin,
                     ..
                 } => self.run_probe(
                     &snapshot,
@@ -70,7 +90,9 @@ impl TaskCollector<'_> {
                     &Probe {
                         argv,
                         build,
+                        stdin: stdin.as_deref(),
                         status_only: true,
+                        stderr: false,
                     },
                     task.probe_policy.as_deref(),
                 ),
@@ -99,7 +121,7 @@ impl TaskCollector<'_> {
         directory: &str,
         probe: &Probe<'_>,
         policy: Option<&str>,
-    ) -> Result<Value, &'static str> {
+    ) -> Result<Measured, &'static str> {
         if self.stopped() {
             return Err("task_time_limit");
         }
@@ -118,26 +140,38 @@ impl TaskCollector<'_> {
             return Err("task_probe_inconclusive");
         }
         let exit_code = output.exit_code.ok_or("task_probe_inconclusive")?;
+        let diagnostic = tail(&output.stderr, DIAGNOSTIC_TAIL).to_owned();
+        let measured = |value| Measured {
+            value,
+            diagnostic: diagnostic.clone(),
+        };
         if exit_code == 125 && !probe.build.is_empty() {
             let diagnostic: String = output.stderr.chars().take(512).collect();
-            return Ok(Value::BuildFailed { diagnostic });
+            return Ok(measured(Value::BuildFailed { diagnostic }));
         }
         if matches!(exit_code, 125..=127) {
             return Err("task_probe_inconclusive");
         }
         if probe.status_only {
-            return Ok(Value::Status { exit_code });
+            return Ok(measured(Value::Status { exit_code }));
         }
+        let stderr = probe.stderr.then_some(output.stderr);
         if output.stdout.len() > super::MAX_VALUE
-            || output.stdout.len() > super::MAX_VALUE
+            || stderr
+                .as_ref()
+                .is_some_and(|stderr| stderr.len() > super::MAX_VALUE)
             || output.stdout.contains('\u{fffd}')
+            || stderr
+                .as_ref()
+                .is_some_and(|stderr| stderr.contains('\u{fffd}'))
         {
             return Err("task_probe_inconclusive");
         }
-        Ok(Value::Process {
+        Ok(measured(Value::Process {
             exit_code,
             stdout: output.stdout,
-        })
+            stderr,
+        }))
     }
 }
 
@@ -185,6 +219,34 @@ impl Collector for TaskCollector<'_> {
     }
 }
 
+/// A rule's measured value and the probe output that explains it.
+pub(super) struct Measured {
+    /// The value the rule compares.
+    pub value: Value,
+    /// Bounded tail of the probe's standard error; empty for file rules.
+    pub diagnostic: String,
+}
+
+impl Measured {
+    fn file(value: Value) -> Self {
+        Self {
+            value,
+            diagnostic: String::new(),
+        }
+    }
+}
+
+/// Probe output kept to explain a result to the proposing model.
+const DIAGNOSTIC_TAIL: usize = 600;
+
+fn tail(text: &str, bytes: usize) -> &str {
+    let mut start = text.len().saturating_sub(bytes);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
 /// A file rule's measurement and the file revision it was taken from.
 struct FileObservation {
     /// Digest of the whole file, which binds the source revision.
@@ -220,32 +282,55 @@ fn decode(subject: &Subject<'_>) -> Result<Task, &'static str> {
 struct Probe<'a> {
     argv: &'a [String],
     build: &'a [String],
+    /// Text piped to the program's standard input.
+    stdin: Option<&'a str>,
     /// Compare only the exit status.
     status_only: bool,
+    /// Compare standard error, so build output must stay out of it.
+    stderr: bool,
 }
 
 /// Tail of captured output kept on standard error for a status-only probe.
 const STATUS_OUTPUT_TAIL: usize = 2048;
 
 fn probe_command(probe: &Probe<'_>) -> Vec<String> {
-    if probe.build.is_empty() && !probe.status_only {
+    if probe.build.is_empty() && !probe.status_only && probe.stdin.is_none() {
         return probe.argv.to_vec();
     }
 
-    // Quote each build argument as a shell literal. Probe arguments stay in argv.
+    // Quote each build argument as a shell literal. Probe arguments stay in argv,
+    // and the input travels as the first argument, so neither needs quoting.
     let build = probe
         .build
         .iter()
         .map(|argument| format!("'{}'", argument.replace('\'', "'\"'\"'")))
         .collect::<Vec<_>>()
         .join(" ");
-    let script = if probe.status_only {
-        status_script(&build)
+    let (take_input, run) = if probe.stdin.is_some() {
+        ("input=$1; shift; ", "printf '%s' \"$input\" | \"$@\"")
     } else {
-        format!("{build} >&2 || exit 125; exec \"$@\"")
+        ("", "exec \"$@\"")
+    };
+    let script = if probe.status_only {
+        status_script(&build, run.trim_start_matches("exec "))
+    } else if build.is_empty() {
+        run.into()
+    } else if probe.stderr {
+        // The probe's stderr is compared, so the build reports only on failure.
+        format!(
+            "log=$(mktemp) || exit 125; if ! {build} >\"$log\" 2>&1; then tail -c {STATUS_OUTPUT_TAIL} \"$log\" >&2; exit 125; fi; {run}"
+        )
+    } else {
+        format!("{build} >&2 || exit 125; {run}")
     };
 
-    let mut command = vec!["/bin/sh".into(), "-c".into(), script, "rexy-task".into()];
+    let mut command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!("{take_input}{script}"),
+        "rexy-task".into(),
+    ];
+    command.extend(probe.stdin.map(str::to_owned));
     command.extend_from_slice(probe.argv);
     command
 }
@@ -254,7 +339,7 @@ fn probe_command(probe: &Probe<'_>) -> Vec<String> {
 ///
 /// Output goes to a private scratch file and only its tail reaches standard error,
 /// so a verbose test run cannot hit the sandbox output limit. A failed build exits 125.
-fn status_script(build: &str) -> String {
+fn status_script(build: &str, run: &str) -> String {
     let tail = format!("tail -c {STATUS_OUTPUT_TAIL} \"$log\" >&2");
     let build = if build.is_empty() {
         String::new()
@@ -262,7 +347,7 @@ fn status_script(build: &str) -> String {
         format!("if ! {build} >\"$log\" 2>&1; then {tail}; exit 125; fi; ")
     };
     format!(
-        "log=$(mktemp) || exit 125; {build}\"$@\" >\"$log\" 2>&1; status=$?; {tail}; exit $status"
+        "log=$(mktemp) || exit 125; {build}{run} >\"$log\" 2>&1; status=$?; {tail}; exit $status"
     )
 }
 
@@ -280,7 +365,9 @@ mod tests {
         let probe = Probe {
             argv: &command,
             build: &[],
+            stdin: None,
             status_only: false,
+            stderr: false,
         };
         assert_eq!(probe_command(&probe), command);
     }
@@ -293,7 +380,9 @@ mod tests {
         let probe = Probe {
             argv: &noisy,
             build: &[],
+            stdin: None,
             status_only: true,
+            stderr: false,
         };
         let command = probe_command(&probe);
         let output = std::process::Command::new(&command[0])
@@ -307,6 +396,57 @@ mod tests {
     }
 
     #[test]
+    fn a_stderr_probe_keeps_build_output_out_of_the_compared_stderr(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = tempfile::tempdir()?;
+        let check = argv(&["/bin/sh", "-c", "echo 'greet: cannot read x' >&2; exit 2"]);
+        let build = argv(&["/bin/sh", "-c", "echo compiling >&2; echo done"]);
+        let probe = Probe {
+            argv: &check,
+            build: &build,
+            stdin: None,
+            status_only: false,
+            stderr: true,
+        };
+        let command = probe_command(&probe);
+        let output = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .env("TMPDIR", scratch.path())
+            .output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, b"greet: cannot read x\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_probe_gives_its_input_on_stdin_exactly() -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = tempfile::tempdir()?;
+        let echo = argv(&["/bin/cat"]);
+        let build = argv(&["/bin/sh", "-c", "echo compiling"]);
+        let input = "-n 'quoted' $HOME\nline two\n";
+        for (build, status_only) in [(&[][..], false), (&build[..], false), (&[][..], true)] {
+            let probe = Probe {
+                argv: &echo,
+                build,
+                stdin: Some(input),
+                status_only,
+                stderr: false,
+            };
+            let command = probe_command(&probe);
+            let output = std::process::Command::new(&command[0])
+                .args(&command[1..])
+                .env("TMPDIR", scratch.path())
+                .output()?;
+            assert_eq!(output.status.code(), Some(0));
+            if !status_only {
+                assert_eq!(String::from_utf8(output.stdout)?, input);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn status_probe_reports_a_failed_build_as_125() -> Result<(), Box<dyn std::error::Error>> {
         let scratch = tempfile::tempdir()?;
         let check = argv(&["/bin/true"]);
@@ -314,7 +454,9 @@ mod tests {
         let probe = Probe {
             argv: &check,
             build: &build,
+            stdin: None,
             status_only: true,
+            stderr: false,
         };
         let command = probe_command(&probe);
         let output = std::process::Command::new(&command[0])
