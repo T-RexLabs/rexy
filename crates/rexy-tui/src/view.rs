@@ -1515,6 +1515,11 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
         ),
         Line::raw(format!("Model  {}", clean(model.unwrap_or(&info.model)))),
     ];
+    lines.push(Line::raw(match info.project_config {
+        Some(true) => "Project settings  enabled",
+        Some(false) => "Project settings  disabled (use --workspace-config or --trust-workspace)",
+        None => "Project settings  not reported by server",
+    }));
     if let Some(id) = &app.session {
         lines.push(Line::styled(format!("Session  {}", clean(id)), muted()));
     }
@@ -3781,6 +3786,7 @@ mod tests {
             app.phase = Phase::Stopped("provider_unauthorized".into());
             app.info = Some(rexy_protocol::ServerInfo {
                 version: rexy_protocol::VERSION,
+                project_config: None,
                 workspace: "/local/project".into(),
                 model: "gpt".into(),
                 account: None,
@@ -3810,6 +3816,7 @@ mod tests {
         app.phase = Phase::Ready;
         app.info = Some(rexy_protocol::ServerInfo {
             version: rexy_protocol::VERSION,
+            project_config: None,
             workspace: "/local/project".into(),
             model: "Offline".into(),
             account: None,

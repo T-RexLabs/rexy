@@ -27,6 +27,7 @@ mod supervised;
 mod task_result;
 mod theme;
 mod training;
+mod trust;
 mod ui;
 mod view;
 
@@ -76,9 +77,8 @@ struct Args {
     /// Load client settings, colors, commands, and panels from a Lua file.
     #[arg(long)]
     ui_config: Option<PathBuf>,
-    /// Load project configuration and discover repository skills.
-    #[arg(long)]
-    workspace_config: bool,
+    #[command(flatten)]
+    workspace_trust: ProjectOptions,
     /// Use a deterministic local provider.
     #[arg(long)]
     offline: bool,
@@ -93,6 +93,19 @@ struct Args {
     standalone: bool,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
+}
+
+#[derive(Clone, clap::Args)]
+struct ProjectOptions {
+    /// Load project configuration and discover repository skills.
+    #[arg(long)]
+    workspace_config: bool,
+    /// Remember explicit permission to load project settings on later launches.
+    #[arg(long, conflicts_with_all = ["workspace_config", "offline", "attach", "forget_workspace_trust"])]
+    trust_workspace: bool,
+    /// Remove remembered permission to load project settings.
+    #[arg(long, conflicts_with_all = ["workspace_config", "offline", "attach"])]
+    forget_workspace_trust: bool,
 }
 
 #[derive(Clone, Subcommand)]
@@ -171,8 +184,15 @@ impl Args {
     fn connect(&self) -> io::Result<Result<Connection, RemoteError>> {
         match &self.attach {
             Some(path) => Connection::attach(path).map(Ok),
-            None => self.open(&self.workspace, self.workspace_config),
+            None => self.open(&self.workspace, self.workspace_trust.workspace_config),
         }
+    }
+
+    fn trust_project(&self, workspace: &Path, once: bool) -> io::Result<bool> {
+        if once || self.offline {
+            return Ok(once);
+        }
+        trust::Entry::new(self.state_dir.as_deref(), workspace)?.trusted()
     }
 
     fn open(
@@ -180,6 +200,7 @@ impl Args {
         workspace: &Path,
         trust_project: bool,
     ) -> io::Result<Result<Connection, RemoteError>> {
+        let trust_project = self.trust_project(workspace, trust_project)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !self.standalone && self.offline_delay_ms.is_none() {
             return Connection::supervised(supervised::Launch::new(
@@ -252,6 +273,14 @@ fn run(args: &Args) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("Run Rexy in an interactive terminal."));
     }
+    if args.workspace_trust.trust_workspace || args.workspace_trust.forget_workspace_trust {
+        let entry = trust::Entry::new(args.state_dir.as_deref(), &args.workspace)?;
+        if args.workspace_trust.trust_workspace {
+            entry.remember()?;
+        } else {
+            entry.forget()?;
+        }
+    }
     restore_terminal_on_panic();
     let mut screen = Screen::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
@@ -284,7 +313,7 @@ fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -
             setup::Choice::Offline => {
                 args.offline = true;
                 args.config = None;
-                args.workspace_config = false;
+                args.workspace_trust.workspace_config = false;
                 args.model = None;
             }
         }

@@ -187,6 +187,7 @@ impl Args {
                     .map(str::to_owned),
                 version: VERSION,
                 workspace: workspace.to_string_lossy().into_owned(),
+                project_config: Some(self.workspace_config),
                 model,
                 commands_unavailable: sandbox.unavailable.clone(),
                 sandbox,

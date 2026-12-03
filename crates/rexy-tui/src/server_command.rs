@@ -102,7 +102,10 @@ fn open(target: &Target, restart: bool) -> io::Result<()> {
         target.offline,
         target.model.clone(),
         target.config.as_deref(),
-        target.workspace_config,
+        target.workspace_config
+            || (!target.offline
+                && crate::trust::Entry::new(target.state.state_dir.as_deref(), &target.workspace)?
+                    .trusted()?),
     )?;
     match launch.open(restart)? {
         Opened::Ready(endpoint) => {
