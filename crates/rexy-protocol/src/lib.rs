@@ -334,6 +334,16 @@ pub enum Call {
         /// Saved edit ID.
         id: i64,
     },
+    /// Prepare a new reviewed edit that reverses an applied edit.
+    #[serde(rename = "edit.revert")]
+    EditRevert {
+        /// Session that owns the original edit.
+        session: String,
+        /// Original applied edit ID.
+        id: i64,
+        /// Unique request identifier for safe retries.
+        request: String,
+    },
     /// Accept or reject an exact edit.
     #[serde(rename = "edit.decide")]
     EditDecide {
@@ -523,6 +533,9 @@ pub struct ServerInfo {
     pub version: u32,
     /// Canonical workspace display path.
     pub workspace: String,
+    /// Whether project configuration was enabled for this server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_config: Option<bool>,
     /// Selected model.
     pub model: String,
     /// Reason command execution is unavailable, if any.

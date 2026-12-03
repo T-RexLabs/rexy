@@ -7,7 +7,7 @@ use cap_std::{
     ambient_authority,
     fs::{Dir, Metadata, OpenOptions},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read},
     path::Path,
@@ -107,6 +107,24 @@ pub(crate) struct SearchOptions {
     pub(crate) suffix: Option<String>,
     pub(crate) context: usize,
     pub(crate) pattern: Option<PathPattern>,
+    pub(crate) include_ignored: bool,
+    pub(crate) after: Option<SearchCursor>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SearchCursor {
+    pub(crate) path: String,
+    pub(crate) line: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SearchPage {
+    pub(crate) items: Vec<SearchMatch>,
+    pub(crate) truncated: bool,
+    pub(crate) next: Option<SearchCursor>,
+    /// True if a scan or excerpt limit prevented complete coverage.
+    pub(crate) incomplete: bool,
 }
 
 #[derive(Serialize)]
@@ -117,6 +135,15 @@ pub(crate) struct SearchMatch {
     context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
+}
+
+impl SearchMatch {
+    pub(crate) fn cursor(&self) -> SearchCursor {
+        SearchCursor {
+            path: self.hit.path.clone(),
+            line: self.hit.line,
+        }
+    }
 }
 
 pub(crate) type ExternalIdentity = [(u64, u64); 2];
@@ -208,6 +235,7 @@ impl Workspace {
             path,
             &mut remaining,
             stop,
+            false,
             &|directory| pattern.may_descend(path, directory),
             &mut |_, _, entry| {
                 if pattern.matches(path, &entry.path) {
@@ -358,27 +386,47 @@ impl Workspace {
         path: &str,
         options: &SearchOptions,
         stop: &impl Fn() -> bool,
-    ) -> Result<Page<SearchMatch>, Error> {
+    ) -> Result<SearchPage, Error> {
         let mut search = Search {
             options,
             items: Vec::new(),
             bytes: 0,
             truncated: false,
+            incomplete: false,
             stop,
         };
         match self.directory(path, stop) {
             Ok(directory) => {
+                let ignored = (!options.include_ignored)
+                    .then(|| crate::workspace_git::ignored_untracked_paths(self.path(), stop))
+                    .flatten();
+                let skipped =
+                    |entry: &str| ignored.as_ref().is_some_and(|paths| paths.contains(entry));
                 let mut remaining = MAX_SCAN_ENTRIES;
                 let complete = walk_entries(
                     &directory,
                     path,
                     &mut remaining,
                     stop,
+                    true,
                     &|directory| {
-                        options
-                            .pattern
-                            .as_ref()
-                            .is_none_or(|pattern| pattern.may_descend(path, directory))
+                        !skipped(directory)
+                            && (options.include_ignored
+                                || !directory
+                                    .rsplit('/')
+                                    .next()
+                                    .is_some_and(stage::build_output))
+                            && options
+                                .pattern
+                                .as_ref()
+                                .is_none_or(|pattern| pattern.may_descend(path, directory))
+                            && options.after.as_ref().is_none_or(|after| {
+                                path_order(directory, &after.path).is_ge()
+                                    || after
+                                        .path
+                                        .strip_prefix(directory)
+                                        .is_some_and(|suffix| suffix.starts_with('/'))
+                            })
                     },
                     &mut |directory, name, entry| {
                         if search.bytes >= MAX_SEARCH_BYTES || search.items.len() == MAX_SEARCH_HITS
@@ -386,6 +434,11 @@ impl Workspace {
                             return Ok(false);
                         }
                         if !entry.directory
+                            && !skipped(&entry.path)
+                            && options
+                                .after
+                                .as_ref()
+                                .is_none_or(|after| path_order(&entry.path, &after.path).is_ge())
                             && options
                                 .pattern
                                 .as_ref()
@@ -397,6 +450,7 @@ impl Workspace {
                     },
                 )?;
                 search.truncated |= !complete;
+                search.incomplete |= !complete && search.items.len() < MAX_SEARCH_HITS;
             }
             Err(error) if path == "." || error == Error::Interrupted => return Err(error),
             Err(_) => {
@@ -413,9 +467,16 @@ impl Workspace {
                 }
             }
         }
-        Ok(Page {
+        let next = if search.truncated && search.items.len() == MAX_SEARCH_HITS {
+            search.items.last().map(SearchMatch::cursor)
+        } else {
+            None
+        };
+        Ok(SearchPage {
             items: search.items,
             truncated: search.truncated,
+            next,
+            incomplete: search.incomplete,
         })
     }
 
@@ -440,6 +501,7 @@ struct Search<'a, F> {
     items: Vec<SearchMatch>,
     bytes: usize,
     truncated: bool,
+    incomplete: bool,
     stop: &'a F,
 }
 
@@ -448,10 +510,30 @@ fn walk_entries(
     path: &str,
     remaining: &mut usize,
     stop: &impl Fn() -> bool,
+    ordered: bool,
     descend: &impl Fn(&str) -> bool,
     visit: &mut impl FnMut(&Dir, &str, &Entry) -> Result<bool, Error>,
 ) -> Result<bool, Error> {
-    for entry in directory.entries().map_err(|_| Error::Unavailable)? {
+    let iterator = directory.entries().map_err(|_| Error::Unavailable)?;
+    let entries: Box<dyn Iterator<Item = _>> = if ordered {
+        // Bound the sort; report incomplete coverage instead of inventing
+        // a continuation order for a directory we could not enumerate.
+        let mut entries = Vec::new();
+        for (index, entry) in iterator.enumerate() {
+            if stop() {
+                return Err(Error::Interrupted);
+            }
+            if index == MAX_SCAN_ENTRIES {
+                return Ok(false);
+            }
+            entries.push(entry.map_err(|_| Error::Unavailable)?);
+        }
+        entries.sort_unstable_by_key(|entry| entry.file_name().to_string_lossy().into_owned());
+        Box::new(entries.into_iter().map(Ok))
+    } else {
+        Box::new(iterator)
+    };
+    for entry in entries {
         if stop() {
             return Err(Error::Interrupted);
         }
@@ -470,13 +552,25 @@ fn walk_entries(
         }
         if visible.directory && descend(&visible.path) {
             if let Ok(child) = open_directory(directory, name) {
-                if !walk_entries(&child, &visible.path, remaining, stop, descend, visit)? {
+                if !walk_entries(
+                    &child,
+                    &visible.path,
+                    remaining,
+                    stop,
+                    ordered,
+                    descend,
+                    visit,
+                )? {
                     return Ok(false);
                 }
             }
         }
     }
     Ok(true)
+}
+
+fn path_order(left: &str, right: &str) -> std::cmp::Ordering {
+    left.split('/').cmp(right.split('/'))
 }
 
 impl<F: Fn() -> bool> Search<'_, F> {
@@ -494,6 +588,7 @@ impl<F: Fn() -> bool> Search<'_, F> {
             Err(Error::Interrupted) => return Err(Error::Interrupted),
             Err(Error::FileTooLarge) => {
                 self.truncated = true;
+                self.incomplete = true;
                 return Ok(());
             }
             Err(_) => return Ok(()),
@@ -504,6 +599,14 @@ impl<F: Fn() -> bool> Search<'_, F> {
         for (number, line) in lines.iter().enumerate() {
             if (self.stop)() {
                 return Err(Error::Interrupted);
+            }
+            if self
+                .options
+                .after
+                .as_ref()
+                .is_some_and(|after| after.path == path && number < after.line)
+            {
+                continue;
             }
             if let Some(at) = self
                 .options
@@ -518,6 +621,7 @@ impl<F: Fn() -> bool> Search<'_, F> {
                 }
                 let (text, clipped) = excerpt(line, at);
                 self.truncated |= clipped;
+                self.incomplete |= clipped;
                 self.items.push(SearchMatch {
                     context: revision
                         .as_ref()
@@ -865,6 +969,8 @@ mod tests {
                     suffix: None,
                     context: 0,
                     pattern: Some(PathPattern::parse("**/*").map_err(io::Error::other)?),
+                    include_ignored: false,
+                    after: None,
                 },
                 &|| false
             )

@@ -2897,7 +2897,8 @@ fn task_provider(
         return continue_unverified(listener, path, before, after);
     }
 
-    let (connection, _, body) = read_provider_request(listener)?;
+    // Qualification may run the private probes before the next model turn.
+    let (connection, _, body) = after_probes()?;
     let projection = model_projection(&body)?.to_string();
     assert!(projection.contains("ready for verification"));
     assert!(
@@ -3050,7 +3051,12 @@ fn task_provider_review(
     before: &str,
     after: &str,
 ) -> Result<(), Failure> {
-    let (connection, _, body) = read_provider_request(listener)?;
+    // The host establishes the proposed baseline in the native guest before
+    // requesting this review. The fixture must stay available during that probe.
+    let (connection, _, body) = read_provider_request_within(
+        listener,
+        Duration::from_secs(if case.rust() { 90 } else { 10 }),
+    )?;
     let review = model_projection(&body)?;
     assert_eq!(review["session"], "task-rule-review");
     assert!(body["messages"][0]["content"]

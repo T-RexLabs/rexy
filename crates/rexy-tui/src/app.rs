@@ -621,6 +621,7 @@ impl App {
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
             | Call::EditDecide { .. }
+            | Call::EditRevert { .. }
             | Call::EditDiff { .. }) => self.review_reply(call, result, connection)?,
             call @ (Call::SessionShare { .. } | Call::SharedCatalog | Call::SharedRead { .. }) => {
                 self.share_reply(&call, result)?;
@@ -1085,6 +1086,19 @@ impl App {
                 self.edits.deciding = false;
                 self.error = None;
                 self.refresh(connection)?;
+            }
+            Call::EditRevert { session, .. } => {
+                if self.session.as_deref() == Some(&session) {
+                    self.error = None;
+                    self.status = Some(format!(
+                        "Reverse edit #{} prepared. Review it before applying.",
+                        result["id"]
+                    ));
+                    if let Some(id) = result["id"].as_i64() {
+                        self.edits.open_prepared(id);
+                    }
+                    self.refresh(connection)?;
+                }
             }
             Call::EditDiff { session, id } => {
                 if self.session.as_deref() == Some(&session) {
@@ -2718,6 +2732,9 @@ impl App {
             Action::NewSession => self.new_session(connection)?,
             Action::RenameSession => return self.rename_active(arguments, connection),
             Action::CopySessionInfo => return Ok(self.copy_session_info()),
+            Action::CopyReply => return Ok(self.copy_reply()),
+            Action::RecallPrompt => return Ok(self.recall_prompt()),
+            Action::RevertEdit => return self.revert_edit(arguments, connection),
             Action::Improvements | Action::DraftImprovement => {
                 return self.improvements("", connection)
             }
@@ -2966,6 +2983,70 @@ impl App {
             Switch::Workspace(path)
         });
         true
+    }
+
+    fn copy_reply(&mut self) -> bool {
+        let Some(reply) = self
+            .transcript
+            .iter()
+            .rev()
+            .find(|line| line.kind == LineKind::Assistant)
+        else {
+            self.error = Some("No saved assistant reply to copy.".into());
+            return false;
+        };
+        match crate::selection::copy(&reply.text) {
+            Ok(()) => {
+                self.status = Some("Sent the latest saved reply to the terminal clipboard.".into());
+                true
+            }
+            Err(error) => {
+                self.error = Some(format!("Could not copy reply: {error}"));
+                false
+            }
+        }
+    }
+
+    fn recall_prompt(&mut self) -> bool {
+        // Do not replace a pending send or an existing draft.
+        if self.sending_prompt()
+            || self
+                .command_draft
+                .as_ref()
+                .is_some_and(|draft| !draft.text.is_empty())
+            || (!self.composer.text.is_empty() && self.composer.text.trim() != "/recall-prompt")
+        {
+            self.error = Some("Clear or send the current draft before recalling a prompt.".into());
+            return false;
+        }
+        if let Some(prompt) = self
+            .transcript
+            .iter()
+            .rev()
+            .find(|line| line.kind == LineKind::User)
+        {
+            self.composer = Composer::at_end(prompt.text.clone());
+            self.slash = None;
+            self.command_draft = None;
+            self.persist_draft();
+        } else {
+            self.error = Some("No sent prompt to recall.".into());
+        }
+        // The caller must preserve the composer instead of clearing it.
+        false
+    }
+
+    fn revert_edit(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
+        let (Some(session), Ok(id)) = (self.session.clone(), arguments.parse::<i64>()) else {
+            self.error = Some("Use /revert-edit ID with an applied edit in this session.".into());
+            return Ok(false);
+        };
+        connection.send(Call::EditRevert {
+            session,
+            id,
+            request: identifier(16)?,
+        })?;
+        Ok(true)
     }
 
     fn copy_session_info(&mut self) -> bool {
@@ -3405,6 +3486,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recall_prompt_keeps_drafts_and_does_not_send() -> io::Result<()> {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("session".into());
+        app.transcript.push(Line::message(
+            1,
+            1,
+            LineKind::User,
+            "Review café".into(),
+            MessageMetadata::default(),
+        ));
+        app.transcript.push(Line::message(
+            2,
+            2,
+            LineKind::Assistant,
+            "Reply".into(),
+            MessageMetadata::default(),
+        ));
+        app.composer = Composer::at_end("unsent draft".into());
+        assert!(!app.run_builtin("recall-prompt", "", &connection)?);
+        assert_eq!(app.composer.text, "unsent draft");
+        app.composer = Composer::at_end("/recall-prompt".into());
+        assert!(!app.run_builtin("recall-prompt", "", &connection)?);
+        assert_eq!(app.composer.text, "Review café");
+        assert_eq!(app.composer.cursor, app.composer.text.len());
+        assert!(calls.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn reconnect_keeps_the_session_and_draft_if_the_first_open_is_interrupted() -> io::Result<()> {
         let (connection, calls) = Connection::test_requests();
         let mut app = App::new(None, Ui::default());
@@ -3420,6 +3532,7 @@ mod tests {
                 provider: None,
                 account: None,
                 version: VERSION,
+                project_config: None,
                 workspace: "workspace".into(),
                 model: "Offline".into(),
                 commands_unavailable: None,
@@ -4017,6 +4130,7 @@ mod tests {
             provider: None,
             account: None,
             version: VERSION,
+            project_config: None,
             workspace: "workspace".into(),
             model: "fixture".into(),
             commands_unavailable: None,

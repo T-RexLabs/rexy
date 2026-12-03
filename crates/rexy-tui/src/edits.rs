@@ -14,6 +14,7 @@ pub(crate) struct Edits {
     pub(crate) visible: bool,
     items: Vec<EditSummary>,
     selected: usize,
+    pending_selection: Option<i64>,
     reviewing: Option<Review>,
     diff: Patch,
     scroll: u16,
@@ -55,11 +56,21 @@ impl Edits {
     pub(crate) fn open(&mut self) {
         self.visible = true;
         self.reviewing = None;
+        self.pending_selection = None;
         self.selected = self
             .items
             .iter()
             .position(|edit| edit.state == EditState::Pending)
             .unwrap_or_default();
+    }
+
+    pub(crate) fn open_prepared(&mut self, id: i64) {
+        self.open();
+        if let Some(index) = self.items.iter().position(|edit| edit.id == id) {
+            self.selected = index;
+        } else {
+            self.pending_selection = Some(id);
+        }
     }
 
     pub(crate) fn open_applied(&mut self, id: i64, path: Option<String>) -> Action {
@@ -90,7 +101,14 @@ impl Edits {
     pub(crate) fn update(&mut self, items: Vec<EditSummary>) {
         let selected = self.items.get(self.selected).map(|row| row.id);
         self.items = items;
-        if let Some(index) = self.items.iter().position(|row| Some(row.id) == selected) {
+        if let Some(index) = self
+            .items
+            .iter()
+            .position(|row| Some(row.id) == self.pending_selection)
+        {
+            self.selected = index;
+            self.pending_selection = None;
+        } else if let Some(index) = self.items.iter().position(|row| Some(row.id) == selected) {
             self.selected = index;
         } else {
             self.selected = self.selected.min(self.items.len().saturating_sub(1));
@@ -123,10 +141,17 @@ impl Edits {
     pub(crate) fn key(&mut self, key: KeyCode) -> Action {
         if key == KeyCode::F(3) || key == KeyCode::Esc && self.reviewing.is_none() {
             self.visible = false;
+            self.pending_selection = None;
             return Action::None;
         }
         if self.reviewing.is_some() {
             return self.review_key(key);
+        }
+        if key == KeyCode::Enter && self.pending_selection.is_some() {
+            return Action::None;
+        }
+        if matches!(key, KeyCode::Up | KeyCode::Down) {
+            self.pending_selection = None;
         }
         match key {
             KeyCode::Up => self.selected = self.selected.saturating_sub(1),
@@ -322,5 +347,32 @@ fn color(state: EditState) -> Color {
         EditState::Applied => Color::LightGreen,
         EditState::Rejected => Color::Gray,
         EditState::Interrupted => Color::LightRed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(id: i64, state: EditState) -> EditSummary {
+        EditSummary {
+            id,
+            state,
+            path: "file.txt".into(),
+            digest: "0".repeat(64),
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn prepared_edit_waits_for_its_own_row_before_review() {
+        let mut panel = Edits::default();
+        let original = summary(1, EditState::Applied);
+        panel.update(vec![original.clone()]);
+        panel.open_prepared(2);
+        panel.update(vec![original.clone()]);
+        assert!(matches!(panel.key(KeyCode::Enter), Action::None));
+        panel.update(vec![original, summary(2, EditState::Pending)]);
+        assert!(matches!(panel.key(KeyCode::Enter), Action::Fetch(2)));
     }
 }

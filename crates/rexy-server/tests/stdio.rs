@@ -1657,6 +1657,77 @@ fn edit_review_survives_restart_and_never_replaces_a_changed_file() -> Result<()
     Ok(())
 }
 
+#[test]
+fn reverse_edit_requires_review_and_preserves_concurrent_changes() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("edits")?;
+    let file = root.path().join("project/source/nested/file.txt");
+    let original = propose_edit(
+        &mut server,
+        "nested",
+        r#":edit {"path":"source/nested/file.txt","content":"first"}"#,
+    )?;
+    assert!(!file.exists());
+    apply_edit(&mut server, &original, true)?;
+    assert_eq!(std::fs::read_to_string(&file)?, "first");
+    let request = |nonce: &str| Call::EditRevert {
+        session: "edits".into(),
+        id: original.id,
+        request: nonce.repeat(32),
+    };
+    server.call(&Call::SessionMode {
+        session: "edits".into(),
+        mode: WorkspaceMode::Plan,
+    })?;
+    assert!(server.call(&request("1")).is_err());
+    server.call(&Call::SessionMode {
+        session: "edits".into(),
+        mode: WorkspaceMode::Work,
+    })?;
+    std::fs::write(&file, "human")?;
+    assert!(server.call(&request("1")).is_err());
+    std::fs::write(&file, "first")?;
+    let reply = server.call(&request("2"))?;
+    assert_eq!(server.call(&request("2"))?, reply);
+    let inverse_id = reply["id"].as_i64().ok_or("missing reverse edit")?;
+    assert_ne!(inverse_id, original.id);
+    assert_eq!(std::fs::read_to_string(&file)?, "first");
+    drop(server);
+    let mut server = Server::start(root.path(), 0)?;
+    let inverse = server
+        .history("edits", 0)?
+        .edits
+        .into_iter()
+        .find(|edit| edit.id == inverse_id)
+        .ok_or("missing inverse")?;
+    let diff = server.call(&Call::EditDiff {
+        session: "edits".into(),
+        id: inverse_id,
+    })?;
+    assert!(diff.as_str().is_some_and(|diff| diff.contains("-first")));
+    std::fs::write(&file, "human")?;
+    apply_edit(&mut server, &inverse, true)?;
+    assert_eq!(edit_state(&mut server, inverse_id)?, EditState::Stale);
+    assert_eq!(std::fs::read_to_string(&file)?, "human");
+    std::fs::write(&file, "first")?;
+    let id = server.call(&request("3"))?["id"]
+        .as_i64()
+        .ok_or("missing new reverse edit")?;
+    let inverse = server
+        .history("edits", 0)?
+        .edits
+        .into_iter()
+        .find(|edit| edit.id == id)
+        .ok_or("missing inverse")?;
+    apply_edit(&mut server, &inverse, true)?;
+    assert!(!file.exists());
+    assert_eq!(edit_state(&mut server, original.id)?, EditState::Applied);
+    assert_eq!(edit_state(&mut server, id)?, EditState::Applied);
+    Ok(())
+}
+
 fn propose_edit(
     server: &mut Server,
     message: &str,

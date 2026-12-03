@@ -277,6 +277,7 @@ impl Server {
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
             | Call::EditDiff { .. }
+            | Call::EditRevert { .. }
             | Call::EditDecide { .. }) => self.review(call),
             Call::SessionShare {
                 session,
@@ -380,6 +381,41 @@ impl Server {
                         .diff(&session, id)
                         .map_err(|error| edit_error(&error))?,
                 )
+            }
+            Call::EditRevert {
+                session,
+                id,
+                request,
+            } => {
+                self.require_owner(&session)?;
+                if !crate::mode::writable(&self.store, &session) {
+                    return Err(rpc_error(
+                        -32006,
+                        "Switch to Work mode to prepare a reverse edit.",
+                    ));
+                }
+                match self
+                    .edits
+                    .revert(&session, id, &request)
+                    .map_err(|error| edit_error(&*error))?
+                {
+                    crate::edits::Revert::Prepared(id) => Ok(json!({"id": id})),
+                    crate::edits::Revert::Unavailable => Err(rpc_error(
+                        -32005,
+                        "Only an applied edit in this session can be reversed.",
+                    )),
+                    crate::edits::Revert::Changed(path) => Err(rpc_error(
+                        -32005,
+                        &format!("Cannot reverse edit: {path} has changed or is unavailable."),
+                    )),
+                    crate::edits::Revert::Limit => Err(rpc_error(
+                        -32005,
+                        "Resolve pending edits before preparing another.",
+                    )),
+                    crate::edits::Revert::InvalidRequest => {
+                        Err(rpc_error(-32602, "Invalid reverse edit request."))
+                    }
+                }
             }
             Call::EditDecide {
                 session,

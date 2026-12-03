@@ -62,6 +62,14 @@ impl Plan {
     }
 }
 
+pub(crate) enum Revert {
+    Prepared(i64),
+    Unavailable,
+    Changed(String),
+    Limit,
+    InvalidRequest,
+}
+
 pub(crate) struct Edits {
     ledger: Ledger,
     workspace: Arc<Workspace>,
@@ -131,6 +139,51 @@ impl Edits {
 
     pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {
         Ok(self.ledger.get(session, id)?.map(|edit| edit.plan.diff()))
+    }
+
+    /// Creates a new pending edit; never changes the original record or files.
+    pub(crate) fn revert(
+        &self,
+        session: &str,
+        id: i64,
+        request: &str,
+    ) -> Result<Revert, crate::Failure> {
+        if request.len() != 32 || !request.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(Revert::InvalidRequest);
+        }
+        let action = format!("user-revert-{session}-{id}-{request}");
+        if let Some(existing) = self.ledger.find_action(&action)? {
+            return Ok(Revert::Prepared(existing));
+        }
+        let Some(original) = self
+            .ledger
+            .get(session, id)?
+            .filter(|edit| edit.state == EditState::Applied)
+        else {
+            return Ok(Revert::Unavailable);
+        };
+        let mut inverse = Vec::new();
+        for patch in original.plan.files().iter().rev() {
+            if self
+                .workspace
+                .edit_preimage(&patch.path, workspace::MAX_REPLACEMENT_FILE_BYTES)
+                .ok()
+                .as_ref()
+                != Some(&patch.after)
+            {
+                return Ok(Revert::Changed(patch.path.clone()));
+            }
+            inverse.push(Patch {
+                path: patch.path.clone(),
+                before: patch.after.clone(),
+                after: patch.before.clone(),
+            });
+        }
+        let plan = Plan::Group(inverse);
+        Ok(self
+            .ledger
+            .request_plan(&action, session, &plan)?
+            .map_or(Revert::Limit, Revert::Prepared))
     }
 
     pub(crate) fn decide(
@@ -241,7 +294,11 @@ impl Edits {
         };
         // Check all preimages under the workspace edit lock before touching any file.
         for file in files {
-            if self.workspace.replacement_image(&file.path)? != file.before {
+            if self
+                .workspace
+                .edit_preimage(&file.path, workspace::MAX_REPLACEMENT_FILE_BYTES)?
+                != file.before
+            {
                 return Ok(Apply::Stale);
             }
         }
@@ -434,7 +491,7 @@ impl Propose {
         let before = self
             .edits
             .workspace
-            .image(&args.path)
+            .edit_preimage(&args.path, workspace::MAX_EDIT_BYTES)
             .map_err(|_| "edit_file_unavailable")?;
         let revision = before
             .as_ref()
@@ -492,7 +549,7 @@ impl TurnTool for Propose {
         if self.capability == REPLACE_PIN {
             return "Replace one exact passage in an existing UTF-8 workspace file. Read the relevant excerpt and pass its revision, exact expected text and replacement. Set preview to false to apply now, or true for a requested preview. Files may be up to 256 KiB, with 16 KiB combined expected and replacement text.";
         }
-        "Create, replace, or delete a UTF-8 workspace file up to 16 KiB. Pass full content or null to delete, and the revision from workspace.read for an existing file. Set preview to false to apply now, or true for a requested preview. Prefer workspace.replace for a local change."
+        "Create, replace, or delete a UTF-8 workspace file up to 16 KiB. Missing parent directories are created only when a creation is applied. Pass full content or null to delete, and the revision from workspace.read for an existing file. Set preview to false to apply now, or true for a requested preview. Prefer workspace.replace for a local change."
     }
 
     fn argument_schema(&self) -> Value {

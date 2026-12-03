@@ -1,5 +1,6 @@
 use crate::workspace::{
-    self, Page, PathPattern, ReadPage, ReadPosition, ReadRange, SearchOptions, Workspace,
+    self, Page, PathPattern, ReadPage, ReadPosition, ReadRange, SearchCursor, SearchOptions,
+    SearchPage, Workspace,
 };
 use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
 use serde::{Deserialize, Serialize};
@@ -69,7 +70,7 @@ impl TurnTool for Adapter {
                 "Read compact numbered lines from a UTF-8 workspace file. Use first and count to target the relevant code or documentation. Continue with next.first, next.offset, and revision. Offset is a UTF-8 byte position within the first line. Request format=items for individual line objects."
             }
             Kind::Search => {
-                "Find exact strings in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives. Narrow results with pattern, e.g. **/*.rs, or suffix, e.g. .rs. Request up to five lines of context on each side. If truncated, the scan or output is incomplete even if items is empty. Retry with a narrower directory, pattern, or query; do not treat missing matches as absence."
+                "Find exact strings in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives. Narrow results with pattern, e.g. **/*.rs, or suffix, e.g. .rs. Request up to five lines of context on each side. Recursive searches skip generated directories and Git-ignored untracked paths unless include_ignored=true. Continue with next as after using the same query and scope. Pages describe live files, not a pinned snapshot. incomplete=true means some text or scope was not covered, even if next is present. If truncated with no next, narrow the search or read the relevant file; do not treat missing matches as absence."
             }
         }
     }
@@ -101,7 +102,9 @@ impl TurnTool for Adapter {
                     "queries":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":256}},
                     "suffix":{"type":"string","minLength":1,"maxLength":128},
                     "pattern":pattern,
-                    "context":{"type":"integer","minimum":0,"maximum":5}
+                    "context":{"type":"integer","minimum":0,"maximum":5},
+                    "include_ignored":{"type":"boolean","default":false},
+                    "after":{"type":"object","required":["path","line"],"additionalProperties":false,"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1}}}
                 },
                 "required":["path"],"additionalProperties":false,
             }),
@@ -142,9 +145,10 @@ impl TurnTool for Adapter {
                 .workspace
                 .read(&path, &range, &stop)
                 .and_then(|page| fit_read(page, &path, range.start.offset, format)),
-            Arguments::Search { path, options } => {
-                self.workspace.search(&path, &options, &stop).and_then(fit)
-            }
+            Arguments::Search { path, options } => self
+                .workspace
+                .search(&path, &options, &stop)
+                .and_then(fit_search),
         };
         match result {
             Ok(value) => Outcome::Succeeded(value),
@@ -222,6 +226,18 @@ impl Kind {
                 {
                     return Err(INVALID);
                 }
+                if input.after.as_ref().is_some_and(|after| {
+                    after.line == 0
+                        || !workspace::valid_path(&after.path)
+                        || !(input.path == "."
+                            || after.path == input.path
+                            || after
+                                .path
+                                .strip_prefix(&input.path)
+                                .is_some_and(|suffix| suffix.starts_with('/')))
+                }) {
+                    return Err(INVALID);
+                }
                 Ok(Arguments::Search {
                     path: input.path,
                     options: SearchOptions {
@@ -233,6 +249,8 @@ impl Kind {
                             .as_deref()
                             .map(PathPattern::parse)
                             .transpose()?,
+                        include_ignored: input.include_ignored,
+                        after: input.after,
                     },
                 })
             }
@@ -287,6 +305,9 @@ struct Search {
     pattern: Option<String>,
     #[serde(default)]
     context: usize,
+    #[serde(default)]
+    include_ignored: bool,
+    after: Option<SearchCursor>,
 }
 
 fn first_line() -> usize {
@@ -418,9 +439,127 @@ fn fit<T: Serialize>(mut page: Page<T>) -> Result<Value, workspace::Error> {
     }
 }
 
+fn fit_search(mut page: SearchPage) -> Result<Value, workspace::Error> {
+    loop {
+        let bytes = serde_json::to_vec(&page).map_err(|_| workspace::Error::Unavailable)?;
+        if bytes.len() <= OUTPUT_BYTES {
+            return serde_json::from_slice(&bytes).map_err(|_| workspace::Error::Unavailable);
+        }
+        page.items.pop();
+        page.truncated = true;
+        page.next = page.items.last().map(workspace::SearchMatch::cursor);
+        page.incomplete |= page.items.is_empty();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn search_page(
+        workspace: &Workspace,
+        args: &Value,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let Arguments::Search { path, options } = Kind::Search.parse(args)? else {
+            return Err("expected search arguments".into());
+        };
+        Ok(fit_search(
+            workspace
+                .search(&path, &options, &|| false)
+                .map_err(workspace::Error::code)?,
+        )
+        .map_err(workspace::Error::code)?)
+    }
+
+    #[test]
+    fn search_continuation_preserves_every_match_across_output_and_hit_limits(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("a"))?;
+        let contents = format!("needle {}\n", "x".repeat(240)).repeat(23);
+        std::fs::write(root.path().join("a/source.rs"), &contents)?;
+        std::fs::write(root.path().join("a.rs"), &contents)?;
+        let workspace = Workspace::open(root.path())?;
+        let mut args = json!({"path":".","query":"needle","context":1});
+        let mut observed = Vec::new();
+        for _ in 0..46 {
+            let page = search_page(&workspace, &args)?;
+            assert_eq!(page["incomplete"], false);
+            for item in page["items"].as_array().ok_or("missing items")? {
+                observed.push((
+                    item["path"].as_str().ok_or("path")?.to_owned(),
+                    item["line"].as_u64().ok_or("line")?,
+                ));
+            }
+            if page["next"].is_null() {
+                assert_eq!(page["truncated"], false);
+                break;
+            }
+            args["after"] = page["next"].clone();
+        }
+        let expected: Vec<_> = ["a/source.rs", "a.rs"]
+            .into_iter()
+            .flat_map(|path| (1..=23).map(move |line| (path.to_owned(), line)))
+            .collect();
+        assert_eq!(observed, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn search_respects_git_ignore_without_suppressing_tracked_sources(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let git = |argv: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
+            if !std::process::Command::new("git")
+                .args(argv)
+                .current_dir(root.path())
+                .output()?
+                .status
+                .success()
+            {
+                return Err("git fixture failed".into());
+            }
+            Ok(())
+        };
+        git(&["init", "--quiet"])?;
+        std::fs::write(root.path().join("tracked.txt"), "needle")?;
+        git(&["add", "tracked.txt"])?;
+        std::fs::write(root.path().join(".gitignore"), "*.txt\n")?;
+        std::fs::write(root.path().join("ignored.txt"), "needle")?;
+        let workspace = Workspace::open(root.path())?;
+        let page = search_page(&workspace, &json!({"path":".","query":"needle"}))?;
+        assert_eq!(page["items"].as_array().ok_or("items")?.len(), 1);
+        assert_eq!(page["items"][0]["path"], "tracked.txt");
+        let page = search_page(
+            &workspace,
+            &json!({"path":".","query":"needle","include_ignored":true}),
+        )?;
+        assert_eq!(page["items"].as_array().ok_or("items")?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn broad_search_skips_generated_trees_and_explicit_scope_can_read_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("target"))?;
+        for i in 0..4100 {
+            std::fs::write(root.path().join(format!("target/{i}.txt")), "needle")?;
+        }
+        std::fs::write(root.path().join("z.txt"), "needle")?;
+        let workspace = Workspace::open(root.path())?;
+        let page = search_page(&workspace, &json!({"path":".","query":"needle"}))?;
+        assert_eq!(page["items"][0]["path"], "z.txt");
+        assert_eq!(page["truncated"], false);
+        let page = search_page(&workspace, &json!({"path":"target","query":"needle"}))?;
+        assert_eq!(page["incomplete"], true);
+        let page = search_page(&workspace, &json!({"path":"target/0.txt","query":"needle"}))?;
+        assert_eq!(page["items"][0]["path"], "target/0.txt");
+        assert!(Kind::Search
+            .parse(&json!({"path":"target","query":"needle","after":{"path":"other.txt","line":1}}))
+            .is_err());
+        Ok(())
+    }
 
     #[test]
     fn compact_read_returns_more_numbered_lines_with_the_same_byte_limit(
