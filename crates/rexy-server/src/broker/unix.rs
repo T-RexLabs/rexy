@@ -14,7 +14,7 @@ use std::{
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_PEERS: usize = 16;
@@ -27,7 +27,7 @@ pub(crate) struct Socket {
 }
 
 impl Socket {
-    pub(super) fn bind(path: &Path) -> io::Result<Self> {
+    pub(crate) fn bind(path: &Path) -> io::Result<Self> {
         let path = rexy_protocol::local::socket_path(path)?;
         let mut lock_path = path.clone().into_os_string();
         lock_path.push(".lock");
@@ -60,27 +60,48 @@ impl Socket {
         &self,
         server: &Arc<Mutex<Server>>,
         stop: &Arc<AtomicBool>,
+        watch: &super::Watch,
     ) -> io::Result<()> {
         let _signals = Signals::register(stop)?;
         let mut peers = Peers::default();
+        let mut quiet_since = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             peers.reap();
-            match self.listener.accept() {
-                Ok((stream, _))
-                    if peers.0.len() < MAX_PEERS
-                        && rexy_protocol::local::require_same_user(&stream).is_ok() =>
-                {
-                    peers.add(stream, Arc::clone(server))?;
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(25));
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
+            if !peers.0.is_empty() {
+                quiet_since = Instant::now();
+            } else if watch.expired(quiet_since.elapsed()) {
+                break;
+            }
+            if watch.orphaned() {
+                break;
+            }
+            match self.accept(peers.0.len() < MAX_PEERS)? {
+                Some(stream) => peers.add(stream, Arc::clone(server))?,
+                None => thread::sleep(Duration::from_millis(25)),
             }
         }
         Ok(())
+    }
+
+    /// Accepts one same-user client when `room` allows it. Returns `None`
+    /// when no client is waiting.
+    pub(crate) fn accept(&self, room: bool) -> io::Result<Option<UnixStream>> {
+        match self.listener.accept() {
+            Ok((stream, _)) if room && rexy_protocol::local::require_same_user(&stream).is_ok() => {
+                stream.set_nonblocking(false)?;
+                Ok(Some(stream))
+            }
+            Ok(_) => Ok(None),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -100,10 +121,11 @@ fn occupied() -> io::Error {
     io::Error::new(io::ErrorKind::AddrInUse, "The Rexy socket path is in use")
 }
 
-struct Signals(Vec<SigId>);
+/// Sets a stop flag on SIGINT and SIGTERM until dropped.
+pub(crate) struct Signals(Vec<SigId>);
 
 impl Signals {
-    fn register(stop: &Arc<AtomicBool>) -> io::Result<Self> {
+    pub(crate) fn register(stop: &Arc<AtomicBool>) -> io::Result<Self> {
         let mut signals = Self(Vec::new());
         for signal in [signal::SIGINT, signal::SIGTERM] {
             signals.0.push(flag::register(signal, Arc::clone(stop))?);
@@ -125,7 +147,6 @@ struct Peers(Vec<(UnixStream, JoinHandle<()>)>);
 
 impl Peers {
     fn add(&mut self, stream: UnixStream, server: Arc<Mutex<Server>>) -> io::Result<()> {
-        stream.set_nonblocking(false)?;
         let output = stream.try_clone()?;
         let control = stream.try_clone()?;
         let peer = thread::Builder::new()

@@ -7,6 +7,7 @@ mod improvement;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod local;
 pub mod state;
+pub mod supervisor;
 #[cfg(windows)]
 pub mod windows_local;
 

@@ -16,6 +16,8 @@ mod models;
 mod sandbox;
 mod session_title;
 mod shares;
+mod startup;
+mod supervise;
 mod tasks;
 mod workspace;
 mod workspace_changes;
@@ -52,6 +54,7 @@ fn main() -> ExitCode {
             config::Command::Account(command) => auth::run(command),
             config::Command::Configure(options) => config::configure(&options),
             config::Command::SetupModels(options) => config::setup_models(&options),
+            config::Command::Supervise(options) => supervise::run(&options),
         }
     } else {
         run(args)
@@ -92,8 +95,10 @@ fn run(args: config::Args) -> Result<(), Failure> {
 
 fn resolve_startup(args: config::Args) -> Result<Option<config::Config>, Failure> {
     let setup_client = args.setup_client();
+    let report = args.startup_report();
     match args.resolve() {
         Ok(config) => Ok(Some(config)),
+        Err(error) if report => config::report_failure(error).map(|()| None),
         Err(error) => config::startup_failure(error, setup_client).map(|()| None),
     }
 }
@@ -107,6 +112,7 @@ fn serve_workspace(
     transport: broker::Transport,
 ) -> Result<(), Failure> {
     let (store, extensions, improvements) = open_workspace_features(&mut config)?;
+    let local_operator = config.local_operator();
     let routes = improvements
         .as_ref()
         .ok()
@@ -159,6 +165,9 @@ fn serve_workspace(
     let command_worker = commands.worker(workspace.clone(), stop.clone(), history.clone())?;
     let worker_stop = stop.clone();
     let worker_readiness = readiness.clone();
+    let watch = broker::Watch::new(&config.supervision);
+    let report_ready = config.supervision.startup_report;
+    let worker_activity = watch.activity();
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
         .spawn(move || {
@@ -187,7 +196,8 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
-                match worker.run_next_configured_gateway(
+                let running = worker_activity.start();
+                let outcome = worker.run_next_configured_gateway(
                     &mut worker_store,
                     |store, session| {
                         route_provider(&mut providers, store, session, routes.borrow().as_ref())
@@ -215,7 +225,12 @@ fn serve_workspace(
                     |session, gateway| {
                         configure_tools(routes.borrow_mut().as_mut(), session, gateway)
                     },
-                ) {
+                );
+                if !matches!(outcome, Ok(Outcome::Idle)) {
+                    worker_activity.worked();
+                }
+                drop(running);
+                match outcome {
                     Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
                     Ok(_) => {}
                     Err(error) => {
@@ -245,13 +260,14 @@ fn serve_workspace(
             models,
             goals,
             improvements,
-            local_improvement_review: config.listen.is_none(),
+            local_improvement_review: local_operator,
         },
     )));
-    let automation =
-        start_improvement_worker(!config.offline && config.listen.is_none(), &server, &stop);
+    let automation = start_improvement_worker(!config.offline && local_operator, &server, &stop);
     let result = match &automation {
-        Ok(_) => transport.serve(&server, &stop),
+        Ok(_) if report_ready => startup::report(&startup::Report::Ready)
+            .and_then(|()| transport.serve(&server, &stop, &watch)),
+        Ok(_) => transport.serve(&server, &stop, &watch),
         Err(_) => Ok(()),
     };
     let stopped = stop_workers(&stop, command_worker, handle);
@@ -337,7 +353,8 @@ fn open_workspace_features(config: &mut config::Config) -> Result<WorkspaceFeatu
         .exists();
     let mut settings = std::mem::take(&mut config.extension_settings);
     if has_guidance
-        && (config.listen.is_some() || improvements::Improvements::has_decisions(&config.database)?)
+        && (!config.local_operator()
+            || improvements::Improvements::has_decisions(&config.database)?)
     {
         settings.skip_workspace_skills();
     }
@@ -349,7 +366,7 @@ fn open_workspace_features(config: &mut config::Config) -> Result<WorkspaceFeatu
         &config.database,
         config.model_profile.as_ref(),
         &extensions,
-        config.listen.is_none(),
+        config.local_operator(),
         || store.owned_sessions(app::ACTOR),
     );
     if has_guidance && improvement_state.is_err() {
