@@ -53,6 +53,18 @@ impl fmt::Display for Issue {
 
 impl std::error::Error for Issue {}
 
+/// Reports a setup issue to the supervisor that started this server.
+pub(crate) fn report_failure(error: Failure) -> Result<(), Failure> {
+    let Some(issue) = error.downcast_ref::<Issue>() else {
+        return Err(error);
+    };
+    crate::startup::report(&crate::startup::Report::Issue(RemoteError {
+        code: issue.code,
+        message: issue.message.clone(),
+    }))?;
+    Ok(())
+}
+
 pub(crate) fn startup_failure(error: Failure, setup_client: bool) -> Result<(), Failure> {
     let Some(issue) = error.downcast_ref::<Issue>().filter(|_| setup_client) else {
         return Err(error);

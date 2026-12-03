@@ -7,7 +7,7 @@ use harness_runtime::model::{self, triage::Classifier, Provider};
 use rexy_protocol::{ServerInfo, VERSION};
 pub(crate) use settings::{MemoryPolicy, ModelProfile, WorkerSettings};
 use setup::Issue;
-pub(crate) use setup::{configure, setup_models, startup_failure};
+pub(crate) use setup::{configure, report_failure, setup_models, startup_failure};
 use sha2::{Digest, Sha256};
 use std::{env, fs, io, path::PathBuf, sync::Arc, time::Duration};
 
@@ -46,6 +46,22 @@ pub(crate) struct Args {
     /// Shorten the offline run budget for crash recovery checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_run_budget_ms: Option<u32>,
+    #[command(flatten)]
+    supervision: Supervision,
+}
+
+/// How a server started by the supervisor reports startup and stops itself.
+#[derive(clap::Args)]
+pub(crate) struct Supervision {
+    /// Print one JSON line once the socket accepts clients or setup blocks startup.
+    #[arg(long, requires = "listen", hide = true)]
+    pub(crate) startup_report: bool,
+    /// Stop after this many seconds with no clients and no work.
+    #[arg(long, requires = "listen", hide = true)]
+    pub(crate) idle_exit_secs: Option<u64>,
+    /// Stop when the process that started this server exits.
+    #[arg(long, requires = "listen", hide = true)]
+    pub(crate) supervised: bool,
 }
 
 #[derive(Subcommand)]
@@ -56,6 +72,8 @@ pub(crate) enum Command {
     Configure(setup::Options),
     #[command(hide = true)]
     SetupModels(setup::ModelOptions),
+    #[command(hide = true)]
+    Supervise(crate::supervise::Options),
 }
 
 pub(crate) struct Config {
@@ -77,9 +95,14 @@ pub(crate) struct Config {
     pub(crate) workspace_path: PathBuf,
     pub(crate) offline: bool,
     pub(crate) listen: Option<PathBuf>,
+    pub(crate) supervision: Supervision,
 }
 
 impl Args {
+    pub(crate) fn startup_report(&self) -> bool {
+        self.supervision.startup_report
+    }
+
     pub(crate) fn setup_client(&self) -> bool {
         !self.offline
             && self.listen.is_none()
@@ -87,10 +110,7 @@ impl Args {
     }
 
     pub(crate) fn resolve(self) -> Result<Config, super::Failure> {
-        let workspace = self.workspace.canonicalize()?;
-        if !workspace.is_dir() {
-            return Err("workspace must be a directory".into());
-        }
+        let workspace = workspace_directory(&self.workspace)?;
         let mut settings = if self.offline && self.config.is_none() && !self.workspace_config {
             settings::Settings::default()
         } else {
@@ -186,8 +206,17 @@ impl Args {
             workspace_path: workspace,
             offline: self.offline,
             listen: self.listen,
+            supervision: self.supervision,
         })
     }
+}
+
+fn workspace_directory(path: &std::path::Path) -> Result<PathBuf, super::Failure> {
+    let workspace = path.canonicalize()?;
+    if !workspace.is_dir() {
+        return Err("workspace must be a directory".into());
+    }
+    Ok(workspace)
 }
 
 pub(crate) fn workspace_identity(path: &std::path::Path) -> String {

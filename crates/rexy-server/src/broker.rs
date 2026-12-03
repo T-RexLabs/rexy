@@ -8,8 +8,15 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, BufReader, BufWriter},
     path::Path,
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+    },
+    time::{Duration, Instant},
 };
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use unix::{Signals, Socket};
 
 pub(crate) enum Transport {
     Stdio,
@@ -44,9 +51,12 @@ impl Transport {
         self,
         server: &Arc<Mutex<Server>>,
         stop: &Arc<AtomicBool>,
+        watch: &Watch,
     ) -> io::Result<()> {
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = stop;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = watch;
         match self {
             Self::Stdio => Server::serve(
                 server,
@@ -54,10 +64,112 @@ impl Transport {
                 &mut BufWriter::new(io::stdout().lock()),
             ),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Socket(socket) => socket.serve(server, stop),
+            Self::Socket(socket) => socket.serve(server, stop, watch),
             #[cfg(windows)]
             Self::Pipe(pipe) => windows::serve(&pipe, server, stop),
         }
+    }
+}
+
+/// Decides when a listening server stops without being asked.
+pub(crate) struct Watch {
+    idle: Option<Duration>,
+    parent: Option<u32>,
+    activity: Arc<Activity>,
+}
+
+impl Watch {
+    /// Stops after the configured idle time with no clients and no work, and
+    /// for a supervised server, once the process that started it exits.
+    pub(crate) fn new(supervision: &crate::config::Supervision) -> Self {
+        let idle = supervision.idle_exit_secs.map(Duration::from_secs);
+        let supervised = supervision.supervised;
+        #[cfg(unix)]
+        let parent = supervised.then(std::os::unix::process::parent_id);
+        #[cfg(not(unix))]
+        let parent = {
+            let _ = supervised;
+            None
+        };
+        Self {
+            idle,
+            parent,
+            activity: Arc::new(Activity::new()),
+        }
+    }
+
+    pub(crate) fn activity(&self) -> Arc<Activity> {
+        Arc::clone(&self.activity)
+    }
+
+    /// Returns true when the server has had no clients for `quiet` and the
+    /// worker has been idle at least as long as the configured limit.
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        allow(dead_code, reason = "Only the Unix socket stops on its own")
+    )]
+    pub(crate) fn expired(&self, quiet: Duration) -> bool {
+        self.idle
+            .is_some_and(|limit| quiet >= limit && self.activity.idle_for(limit))
+    }
+
+    /// Returns true when the process that started this server has exited.
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        allow(dead_code, reason = "Only the Unix socket stops on its own")
+    )]
+    pub(crate) fn orphaned(&self) -> bool {
+        #[cfg(unix)]
+        return self
+            .parent
+            .is_some_and(|parent| parent != std::os::unix::process::parent_id());
+        #[cfg(not(unix))]
+        return self.parent.is_some();
+    }
+}
+
+/// Whether the worker is running and when it last did work.
+pub(crate) struct Activity {
+    running: AtomicBool,
+    last_work: Mutex<Instant>,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            last_work: Mutex::new(Instant::now()),
+        }
+    }
+
+    /// Marks the worker as running until the returned guard drops.
+    pub(crate) fn start(&self) -> Running<'_> {
+        self.running.store(true, Ordering::Relaxed);
+        Running(self)
+    }
+
+    /// Records that the worker just finished some work.
+    pub(crate) fn worked(&self) {
+        *self.last_work.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    fn idle_for(&self, limit: Duration) -> bool {
+        !self.running.load(Ordering::Relaxed)
+            && self
+                .last_work
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .elapsed()
+                >= limit
+    }
+}
+
+/// Clears the running mark when the worker returns.
+pub(crate) struct Running<'a>(&'a Activity);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::Relaxed);
     }
 }
 
