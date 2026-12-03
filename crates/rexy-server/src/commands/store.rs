@@ -19,6 +19,9 @@ impl Ledger {
     pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(2))?;
+        // Write-ahead logging lets history readers attach this ledger while a command
+        // is recorded; the rollback journal makes a reader fail once its wait ends.
+        connection.pragma_update(None, "journal_mode", "WAL")?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(include_str!("schema.sql"))?;
         let has_signature: bool = transaction.query_row(
@@ -180,6 +183,7 @@ impl Ledger {
         let path = self.database.with_extension("improvements.sqlite3");
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .and_then(|db| {
+                db.busy_timeout(Duration::from_secs(2))?;
                 db.query_row(
                     "SELECT digest FROM session_revisions WHERE session = ?1",
                     [session],

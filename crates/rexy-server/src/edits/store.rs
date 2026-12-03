@@ -30,6 +30,9 @@ impl Ledger {
     pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
         let connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(2))?;
+        // Write-ahead logging lets history readers attach this ledger while an edit
+        // is recorded; the rollback journal makes a reader fail once its wait ends.
+        connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.execute_batch(include_str!("schema.sql"))?;
         let identity =
             connection.query_row("SELECT token FROM edit_identity WHERE id = 1", [], |row| {
