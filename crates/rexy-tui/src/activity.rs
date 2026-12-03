@@ -546,6 +546,8 @@ fn tool_label(name: &str) -> &str {
         "workspace.read" => "Read workspace file",
         "workspace.list" => "Listed workspace files",
         "workspace.search" => "Searched workspace files",
+        "web.search" => "Searched the web",
+        "web.fetch" => "Read web page",
         "workspace.git" => "Inspected Git repository",
         "workspace.command" => "Workspace command",
         "workspace.edit" => "Proposed workspace edit",
@@ -559,6 +561,8 @@ fn active_tool_label(name: &str) -> String {
     match name {
         "workspace.list" | "workspace.read" => "Reading workspace".into(),
         "workspace.search" => "Searching workspace".into(),
+        "web.search" => "Searching the web".into(),
+        "web.fetch" => "Reading web page".into(),
         "workspace.git" => "Inspecting Git repository".into(),
         "workspace.edit" | "workspace.replace" => "Working on edit".into(),
         "workspace.command" => "Running command".into(),

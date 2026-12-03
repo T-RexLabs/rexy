@@ -19,6 +19,8 @@ use std::{
 mod coding_checks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod support;
+#[path = "providers/web_research.rs"]
+mod web_research;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Call = Box<dyn FnMut(&str, Value) -> Result<Value, Failure>>;
