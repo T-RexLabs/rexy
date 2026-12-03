@@ -31,7 +31,7 @@ pub(crate) enum Choice {
     Offline,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Provider {
     OpenAi,
     Anthropic,
@@ -59,6 +59,14 @@ impl Provider {
         match self {
             Self::OpenAi => "OPENAI_API_KEY",
             Self::Anthropic => "ANTHROPIC_API_KEY",
+            Self::ChatGpt => "",
+        }
+    }
+
+    fn base_url_name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OPENAI_BASE_URL",
+            Self::Anthropic => "ANTHROPIC_BASE_URL",
             Self::ChatGpt => "",
         }
     }
@@ -92,10 +100,17 @@ struct Task {
     job: Job,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Activity {
     Login,
-    Models { sign_in_if_needed: bool },
+    Models {
+        sign_in_if_needed: bool,
+    },
+    /// Proves an API key works by listing the models it can use.
+    Check {
+        provider: Provider,
+        env_file: bool,
+    },
     Save,
 }
 
@@ -216,16 +231,20 @@ impl Setup {
                     Action::None
                 }
             },
-            Page::Credential { provider, selected } => {
-                match key.code {
-                    KeyCode::Esc => self.welcome(),
-                    KeyCode::Enter => {
-                        self.page = Page::Model(Form::new(*provider, *selected == 1, Vec::new()));
-                    }
-                    code => move_selection(selected, if env_file { 2 } else { 1 }, code),
+            Page::Credential { provider, selected } => match key.code {
+                KeyCode::Esc => {
+                    self.welcome();
+                    Action::None
                 }
-                Action::None
-            }
+                KeyCode::Enter => Action::Begin(Activity::Check {
+                    provider: *provider,
+                    env_file: *selected == 1,
+                }),
+                code => {
+                    move_selection(selected, if env_file { 2 } else { 1 }, code);
+                    Action::None
+                }
+            },
             Page::CatalogUnavailable(selected) => match key.code {
                 KeyCode::Esc => {
                     self.welcome();
@@ -245,25 +264,30 @@ impl Setup {
                     Action::None
                 }
             },
-            Page::Model(form) => {
-                match key.code {
-                    KeyCode::Esc if matches!(form.provider, Provider::ChatGpt) => self.welcome(),
-                    KeyCode::Esc => {
-                        self.page = Page::Credential {
-                            provider: form.provider,
-                            selected: usize::from(form.env_file),
-                        };
-                        self.error = None;
-                    }
-                    KeyCode::Enter if form.model().is_empty() => {
-                        self.error = Some("Enter a model ID.".into());
-                    }
-                    KeyCode::Enter => return Action::Begin(Activity::Save),
-                    _ => form.key(key.code),
-                }
-                Action::None
-            }
+            Page::Model(_) => self.model_key(key.code),
         }
+    }
+
+    fn model_key(&mut self, code: KeyCode) -> Action {
+        let Page::Model(form) = &mut self.page else {
+            return Action::None;
+        };
+        match code {
+            KeyCode::Esc if matches!(form.provider, Provider::ChatGpt) => self.welcome(),
+            KeyCode::Esc => {
+                self.page = Page::Credential {
+                    provider: form.provider,
+                    selected: usize::from(form.env_file),
+                };
+                self.error = None;
+            }
+            KeyCode::Enter if form.model().is_empty() => {
+                self.error = Some("Enter a model ID.".into());
+            }
+            KeyCode::Enter => return Action::Begin(Activity::Save),
+            _ => form.key(code),
+        }
+        Action::None
     }
 
     fn retry(&self) -> Action {
@@ -293,6 +317,14 @@ impl Setup {
             }
             Activity::Models { .. } => {
                 command.arg("setup-models");
+            }
+            Activity::Check { provider, env_file } => {
+                command.args(["setup-models", "--provider", provider.argument()]);
+                if env_file {
+                    if let Some(path) = &self.env_file {
+                        command.arg("--env-file").arg(path);
+                    }
+                }
             }
             Activity::Save => {
                 let Page::Model(form) = &self.page else {
@@ -342,6 +374,9 @@ impl Setup {
             Activity::Models { sign_in_if_needed } => {
                 self.accept_catalog(server, &outcome, sign_in_if_needed);
             }
+            Activity::Check { provider, env_file } => {
+                self.accept_check(provider, env_file, &outcome);
+            }
             Activity::Save if outcome.status.success() => return Some(Choice::Retry),
             _ => self.error = Some(outcome.error()),
         }
@@ -363,6 +398,23 @@ impl Setup {
                 .catalog_unavailable("Your ChatGPT account returned no selectable models.".into()),
             Err(_) => self
                 .catalog_unavailable("Rexy could not read the model list from its server.".into()),
+        }
+    }
+
+    /// Opens the model picker once the provider accepted the key. A rejected
+    /// key keeps the credential page so the user can fix it and retry.
+    fn accept_check(&mut self, provider: Provider, env_file: bool, outcome: &JobResult) {
+        if !outcome.status.success() {
+            self.error = Some(outcome.error());
+            return;
+        }
+        match serde_json::from_slice::<Option<Vec<ChatGptModel>>>(&outcome.stdout) {
+            Ok(catalog) => {
+                self.page = Page::Model(Form::new(provider, env_file, catalog.unwrap_or_default()));
+            }
+            Err(_) => {
+                self.error = Some("Rexy could not read the model list from its server.".into());
+            }
         }
     }
 
@@ -404,7 +456,10 @@ impl Setup {
         let keys = match (&self.task, &self.page) {
             (Some(_), _) => "Esc Cancel   Ctrl+Q Quit",
             (None, Page::Welcome(_)) => "↑↓ Move   Enter Select   Ctrl+Q Quit",
-            (None, Page::Model(_)) => "Enter Save   Esc Back   Ctrl+Q Quit",
+            (None, Page::Model(form)) if form.catalog.is_empty() => {
+                "Enter Save   Esc Back   Ctrl+Q Quit"
+            }
+            (None, Page::Model(_)) => "↑↓ Move   Enter Save   Esc Back",
             (None, Page::CatalogUnavailable(_) | Page::Credential { .. }) => {
                 "↑↓ Move   Enter Select   Esc Back"
             }
@@ -422,6 +477,14 @@ impl Setup {
                 Activity::Models { .. } => {
                     vec![Line::raw("Loading models for your ChatGPT account.")]
                 }
+                Activity::Check { provider, .. } => vec![
+                    Line::raw(format!(
+                        "Checking {} with {}.",
+                        provider.key_name(),
+                        provider.name()
+                    )),
+                    Line::styled("Rexy lists the models this key can use.", MUTED),
+                ],
                 Activity::Save => vec![Line::raw("Checking and saving provider settings.")],
             };
         }
@@ -471,6 +534,13 @@ impl Setup {
                     lines.push(Line::raw(""));
                     lines.push(Line::styled("Export the key before starting Rexy.", MUTED));
                 }
+                lines.push(Line::styled(
+                    format!(
+                        "For a gateway, set {} next to the key.",
+                        provider.base_url_name()
+                    ),
+                    MUTED,
+                ));
                 lines
             }
             Page::CatalogUnavailable(selected) => {
@@ -499,13 +569,32 @@ impl Form {
         }
     }
 
+    /// Catalog entries whose ID or label contains the typed text, exact ID first.
+    fn matches(&self) -> Vec<&ChatGptModel> {
+        let query = self.input.text.trim().to_lowercase();
+        let mut matches: Vec<_> = self
+            .catalog
+            .iter()
+            .filter(|model| {
+                model.id.to_lowercase().contains(&query)
+                    || model.label.to_lowercase().contains(&query)
+            })
+            .collect();
+        matches.sort_by_key(|model| model.id != self.input.text.trim());
+        matches
+    }
+
+    /// Typed text offered as a model ID when no listed model has that ID.
+    fn custom(&self) -> Option<&str> {
+        let text = self.input.text.trim();
+        (!text.is_empty() && !self.catalog.iter().any(|model| model.id == text)).then_some(text)
+    }
+
     fn model(&self) -> &str {
-        if self.input.text.is_empty() {
-            self.catalog
-                .get(self.selected)
-                .map_or("", |model| model.id.as_str())
-        } else {
-            self.input.text.trim()
+        let matches = self.matches();
+        match matches.get(self.selected) {
+            Some(model) => model.id.as_str(),
+            None => self.custom().unwrap_or_default(),
         }
     }
 
@@ -514,22 +603,28 @@ impl Form {
             && !text.chars().any(|ch| ch.is_control() || ch.is_whitespace())
         {
             let _ = self.input.insert(text);
+            self.selected = 0;
         }
     }
 
     fn key(&mut self, code: KeyCode) {
         match code {
-            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab
-                if self.input.text.is_empty() =>
-            {
-                move_selection(&mut self.selected, self.catalog.len(), code);
+            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab => {
+                let count = self.matches().len() + usize::from(self.custom().is_some());
+                move_selection(&mut self.selected, count, code);
             }
-            KeyCode::Backspace => self.input.backspace(),
+            KeyCode::Backspace => {
+                self.input.backspace();
+                self.selected = 0;
+            }
             KeyCode::Left => self.input.left(),
             KeyCode::Right => self.input.right(),
             KeyCode::Home => self.input.home(),
             KeyCode::End => self.input.end(),
-            KeyCode::Delete => self.input.delete(),
+            KeyCode::Delete => {
+                self.input.delete();
+                self.selected = 0;
+            }
             KeyCode::Char(ch) => self.insert(ch.encode_utf8(&mut [0; 4])),
             _ => {}
         }
@@ -553,26 +648,46 @@ impl Form {
             format!("{} model", self.provider.name()),
             ACCENT,
         )];
-        let has_catalog = !self.catalog.is_empty();
-        let hint = if has_catalog {
-            "Select a model or type a model ID."
-        } else {
-            "Enter a model ID from your provider."
+        let hint = match (self.catalog.is_empty(), self.provider) {
+            (false, _) => "Type to filter, or enter any model ID.",
+            (true, Provider::ChatGpt) => "Enter a model ID from your provider.",
+            (true, _) => "Your key works. This endpoint lists no models, so enter a model ID.",
         };
         lines.push(Line::styled(hint, MUTED));
         lines.push(Line::raw(""));
         lines.push(Line::raw(self.visible_input(columns).0));
-        if has_catalog && self.input.text.is_empty() {
-            let count = rows.saturating_sub(6).clamp(1, 6);
-            let start = (self.selected + 1).saturating_sub(count);
-            lines.extend(
-                self.catalog
-                    .iter()
-                    .enumerate()
-                    .skip(start)
-                    .take(count)
-                    .map(|(i, model)| option(&model.label, i == self.selected)),
-            );
+        if self.catalog.is_empty() {
+            return lines;
+        }
+        let mut options: Vec<String> = self
+            .matches()
+            .iter()
+            .map(|model| {
+                if model.label == model.id {
+                    model.id.clone()
+                } else {
+                    format!("{} · {}", model.label, model.id)
+                }
+            })
+            .collect();
+        if let Some(text) = self.custom() {
+            options.push(format!("Use model ID “{text}”"));
+        }
+        let count = rows.saturating_sub(6).clamp(1, 8);
+        let start = (self.selected + 1).saturating_sub(count);
+        lines.extend(
+            options
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(count)
+                .map(|(i, label)| option(label, i == self.selected)),
+        );
+        if options.len() > start + count {
+            lines.push(Line::styled(
+                format!("  {} more", options.len() - start - count),
+                MUTED,
+            ));
         }
         lines
     }
@@ -737,6 +852,114 @@ mod tests {
             .lines(18, 48)
             .iter()
             .any(|line| line.to_string().contains("Fixture Model")));
+    }
+
+    fn setup(page: Page) -> Setup {
+        Setup {
+            page,
+            env_file: Some(PathBuf::from("/workspace/.env")),
+            initial: RemoteError {
+                code: SETUP_REQUIRED,
+                message: String::new(),
+            },
+            error: None,
+            task: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn finished(code: i32, stdout: &str, stderr: &str) -> JobResult {
+        use std::os::unix::process::ExitStatusExt;
+        JobResult {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+    }
+
+    fn listed() -> Vec<ChatGptModel> {
+        ["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex"]
+            .map(|id| ChatGptModel {
+                id: id.into(),
+                label: id.into(),
+            })
+            .into()
+    }
+
+    #[test]
+    fn choosing_a_credential_source_checks_the_key_first() {
+        let mut setup = setup(Page::Credential {
+            provider: Provider::Anthropic,
+            selected: 1,
+        });
+        let action = setup.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            action,
+            Action::Begin(Activity::Check {
+                provider: Provider::Anthropic,
+                env_file: true
+            })
+        ));
+        assert!(matches!(setup.page, Page::Credential { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rejected_key_stays_on_the_credential_page() {
+        let mut setup = setup(Page::Credential {
+            provider: Provider::OpenAi,
+            selected: 1,
+        });
+        setup.accept_check(
+            Provider::OpenAi,
+            true,
+            &finished(
+                1,
+                "",
+                "Rexy server: OpenAI rejected the API key. Check OPENAI_API_KEY in the workspace .env file.\n",
+            ),
+        );
+        assert!(matches!(setup.page, Page::Credential { selected: 1, .. }));
+        assert_eq!(
+            setup.error.as_deref(),
+            Some("OpenAI rejected the API key. Check OPENAI_API_KEY in the workspace .env file.")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_accepted_key_opens_the_listed_models() {
+        let mut setup = setup(Page::Credential {
+            provider: Provider::OpenAi,
+            selected: 1,
+        });
+        let stdout = serde_json::to_string(&listed()).unwrap_or_default();
+        setup.accept_check(Provider::OpenAi, true, &finished(0, &stdout, ""));
+        assert!(
+            matches!(&setup.page, Page::Model(form) if form.env_file && form.model() == "gpt-5.4")
+        );
+
+        setup.accept_check(Provider::OpenAi, false, &finished(0, "null", ""));
+        assert!(matches!(&setup.page, Page::Model(form) if form.catalog.is_empty()));
+    }
+
+    #[test]
+    fn typing_filters_the_models_and_offers_any_other_id() {
+        let mut form = Form::new(Provider::OpenAi, false, listed());
+        form.insert("mini");
+        assert_eq!(form.matches().len(), 1);
+        assert_eq!(form.model(), "gpt-5.4-mini");
+        form.key(KeyCode::Down);
+        assert_eq!(form.model(), "mini");
+        assert!(form
+            .lines(18, 60)
+            .iter()
+            .any(|line| line.to_string().contains("Use model ID “mini”")));
+
+        let mut exact = Form::new(Provider::OpenAi, false, listed());
+        exact.insert("gpt-5.4");
+        assert_eq!(exact.custom(), None);
+        assert_eq!(exact.model(), "gpt-5.4");
     }
 
     #[test]
