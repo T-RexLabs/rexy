@@ -146,6 +146,13 @@ fn stop_reason(diagnostic: Option<&str>) -> &'static str {
         Some("task_rule_missing_stdout") => {
             "The proposed command check was missing its expected output."
         }
+        Some("task_rule_missing_baseline") => {
+            "A proposed check did not say whether it should pass before the change."
+        }
+        Some("task_baseline_mismatch") => {
+            "A proposed check gave the wrong result on the workspace before the change."
+        }
+        Some("task_change_unchecked") => "No proposed check would show the requested change.",
         Some("task_condition_invalid") => "A task check description was blank or too long.",
         Some("invalid_task_evaluation" | "task_review_invalid_rules") => {
             "The task reviewer returned an invalid check plan."

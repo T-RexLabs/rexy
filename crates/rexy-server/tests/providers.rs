@@ -2251,6 +2251,239 @@ fn autonomous_task_exhausts_its_repair_budget() -> Result<(), Failure> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_repeated_task_request_is_reminded_to_edit_instead_of_verified() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let (_server, mut call, listener, workspace) = bundled_note_server(root.path())?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let proposal = accept_note_task(&listener)?;
+        // The brief turn repeats the accepted proposal instead of editing.
+        let (connection, _, _) = read_provider_request(&listener)?;
+        write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        let rejection = latest_rejection(&projection)?;
+        assert_eq!(rejection["code"], "task_already_accepted");
+        assert_eq!(rejection["retrying"], true);
+        assert!(!projection
+            .to_string()
+            .contains("Repair the failed conditions"));
+        write_openai_stream(connection, "openai-fixture", &note_edit().to_string())?;
+        let (connection, _, _) = read_provider_request(&listener)?;
+        write_openai_stream(
+            connection,
+            "openai-fixture",
+            &json!({"finish":"reply","text":"Ready for verification."}).to_string(),
+        )
+    });
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"task","text":TASK_NOTE_REQUEST}),
+    )?;
+    let states = task_updates(&mut call, TaskCase::BundledContains);
+    // A provider assertion explains a stalled task better than the timeout does.
+    fixture.join().map_err(|_| "Task provider stopped")??;
+    let states = states?;
+    assert!(states.iter().all(|update| update["state"] != "failed"));
+    assert_eq!(states.last().ok_or("Missing verdict")?["attempt"], 1);
+    assert_eq!(
+        fs::read_to_string(workspace.join("note.txt"))?,
+        "Approved\n"
+    );
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_request_sent_during_a_task_turn_gets_a_turn_without_the_repair() -> Result<(), Failure> {
+    const FOLLOWUP: &str = "Also, what does note.txt say now?";
+    let root = tempfile::tempdir()?;
+    let (_server, mut call, listener, _workspace) = bundled_note_server(root.path())?;
+    let (briefed, brief) = mpsc::channel();
+    let (sent, followup) = mpsc::channel::<()>();
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        accept_note_task(&listener)?;
+        // Claim completion without editing, after the user has sent a new request.
+        let (connection, _, _) = read_provider_request(&listener)?;
+        briefed.send(())?;
+        followup.recv_timeout(Duration::from_secs(30))?;
+        write_openai_stream(
+            connection,
+            "openai-fixture",
+            &json!({"finish":"reply","text":"Done."}).to_string(),
+        )?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        let text = projection.to_string();
+        assert!(text.contains(FOLLOWUP));
+        assert!(!text.contains("Repair the failed conditions"), "{text}");
+        assert_eq!(work_state(&projection)?["task_rules_available"], true);
+        write_openai_stream(
+            connection,
+            "openai-fixture",
+            &json!({"finish":"reply","text":"It says Pending."}).to_string(),
+        )
+    });
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"task","text":TASK_NOTE_REQUEST}),
+    )?;
+    brief.recv_timeout(Duration::from_secs(60))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"followup","text":FOLLOWUP}),
+    )?;
+    sent.send(())?;
+    wait_for_reply(&mut call, "It says Pending.")?;
+    fixture.join().map_err(|_| "Task provider stopped")??;
+    let attempts: Vec<_> = collect_task_updates(&mut call)?
+        .iter()
+        .filter_map(|update| update["attempt"].as_i64())
+        .collect();
+    assert!(attempts.iter().all(|attempt| *attempt == 1), "{attempts:?}");
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_rule_that_contradicts_the_unchanged_workspace_returns_what_was_observed() -> Result<(), Failure>
+{
+    let root = tempfile::tempdir()?;
+    let (_server, mut call, listener, workspace) = bundled_note_server(root.path())?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        // Claim that the requested content is already there.
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        let source = projection["messages"]
+            .as_array()
+            .and_then(|messages| messages.iter().rfind(|item| item["kind"] == "message"))
+            .ok_or("Missing user request")?["sequence"]
+            .clone();
+        let wrong = json!({"finish":"task_request","source_sequence":source,"rules":[
+            {"source_sequence":source,"predicate":{"kind":"file_text","path":"note.txt","expected":"Approved\n"},"baseline":"passes"}
+        ]});
+        write_openai_stream(connection, "openai-fixture", &wrong.to_string())?;
+
+        // The next request goes to the worker, not the reviewer.
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        assert_eq!(projection["session"], "shared");
+        let rejection = latest_rejection(&projection)?;
+        assert_eq!(rejection["code"], "task_baseline_mismatch");
+        assert_eq!(rejection["retrying"], true);
+        let detail = rejection["detail"].as_str().ok_or("Missing detail")?;
+        assert!(detail.contains("fails before the change"), "{detail}");
+        let mut proposal = wrong;
+        proposal["rules"][0]["baseline"] = json!("fails");
+        write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+        task_provider_review(
+            &listener,
+            TaskCase::BundledContains,
+            &proposal,
+            &work_state(&projection)?["task_rule_schema"],
+            "Pending\n",
+            "Approved\n",
+        )?;
+        let (connection, _, _) = read_provider_request(&listener)?;
+        write_openai_stream(connection, "openai-fixture", &note_edit().to_string())?;
+        let (connection, _, _) = read_provider_request(&listener)?;
+        write_openai_stream(
+            connection,
+            "openai-fixture",
+            &json!({"finish":"reply","text":"Ready for verification."}).to_string(),
+        )
+    });
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"task","text":TASK_NOTE_REQUEST}),
+    )?;
+    let states = task_updates(&mut call, TaskCase::BundledContains);
+    fixture.join().map_err(|_| "Task provider stopped")??;
+    let states = states?;
+    assert_eq!(states[0]["diagnostic"], "task_baseline_mismatch");
+    assert_eq!(states.last().ok_or("Missing verdict")?["attempt"], 1);
+    assert_eq!(
+        fs::read_to_string(workspace.join("note.txt"))?,
+        "Approved\n"
+    );
+    Ok(())
+}
+
+/// Starts a server with the bundled task gate and a `note.txt` that reads `Pending`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn bundled_note_server(
+    root: &Path,
+) -> Result<(Server, Call, TcpListener, std::path::PathBuf), Failure> {
+    let workspace = root.join("project");
+    fs::create_dir(&workspace)?;
+    fs::write(workspace.join("note.txt"), "Pending\n")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (server, mut call) = connect_configured(root, &workspace, &config, false, |command| {
+        command
+            .env_remove("REXY_TASK_VERIFICATION")
+            .env_remove("REXY_TASK_REGISTRY")
+            .env_remove("REXY_TASK_GATE");
+    })?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    Ok((server, call, listener, workspace))
+}
+
+/// Proposes the `note.txt` rule, serves the review that accepts it, and returns the proposal.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn accept_note_task(listener: &TcpListener) -> Result<Value, Failure> {
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let source = projection["messages"]
+        .as_array()
+        .and_then(|messages| messages.iter().rfind(|item| item["kind"] == "message"))
+        .ok_or("Missing user request")?["sequence"]
+        .clone();
+    let proposal = json!({"finish":"task_request","source_sequence":source,"rules":[
+        {"source_sequence":source,"predicate":{"kind":"file_text","path":"note.txt","expected":"Approved\n"},"baseline":"fails"}
+    ]});
+    write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+    task_provider_review(
+        listener,
+        TaskCase::BundledContains,
+        &proposal,
+        &work_state(&projection)?["task_rule_schema"],
+        "Pending\n",
+        "Approved\n",
+    )?;
+    Ok(proposal)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn note_edit() -> Value {
+    use sha2::{Digest, Sha256};
+    json!({"finish":"turn_tools","calls":[
+        {"name":"workspace.edit","arguments":{"path":"note.txt","content":"Approved\n","preview":false,
+            "revision":format!("{:x}", Sha256::digest(b"Pending\n"))}}
+    ]})
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn latest_rejection(projection: &Value) -> Result<Value, Failure> {
+    let text = projection["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .rfind(|message| message["kind"] == "goal_proposal_rejected")
+        })
+        .and_then(|message| message["text"].as_str())
+        .ok_or("Missing task rejection")?;
+    Ok(serde_json::from_str(text)?)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy, PartialEq)]
 enum TaskCase {
     FileRepair,
@@ -2666,7 +2899,7 @@ fn task_provider(
 
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?.to_string();
-    assert!(projection.contains("accepted conditions"));
+    assert!(projection.contains("ready for verification"));
     assert!(
         !projection.contains("1737"),
         "Evaluator probe was disclosed to the model"
@@ -2752,7 +2985,10 @@ fn fixture_task_proposal(
         json!({"kind":"file_text","path":path,"expected":after})
     };
     let mut rule = json!({"source_sequence":rule_source,"predicate":predicate});
-    if !case.bundled() {
+    if case.bundled() {
+        // The Rust fixture already prints the first price; its private rule shows the change.
+        rule["baseline"] = json!(if case.rust() { "passes" } else { "fails" });
+    } else {
         rule["condition"] = json!("Meet the requested result");
     }
     Ok(json!({"finish":"task_request","source_sequence":source,"rules":[rule]}))
@@ -2828,7 +3064,7 @@ fn task_provider_review(
     let source = &proposal["source_sequence"];
     assert_eq!(&request["source_sequence"], source);
     assert_eq!(&request["task_rule_schema"], schema);
-    assert_eq!(schema["version"], 2);
+    assert_eq!(schema["version"], 3);
     assert_eq!(schema["examples"][2]["predicate"]["stdout"], "sample\n");
     assert_eq!(schema["examples"][1]["predicate"]["kind"], "file_contains");
     assert_eq!(schema["examples"][3]["predicate"]["kind"], "cli_status");
@@ -2849,8 +3085,8 @@ fn task_provider_review(
         let observation =
             |value| json!({"kind":"process","exit_code":0,"stdout":format!("{value}\n")});
         json!({"accepted":true,"rules":[
-            {"condition":"Preserve the first price","source_sequence":source,"predicate":task_rust_predicate("1200")},
-            {"condition":"Return 1737 for the private input","source_sequence":source,"predicate":task_rust_predicate("1737")}
+            {"condition":"Preserve the first price","source_sequence":source,"predicate":task_rust_predicate("1200"),"baseline":"passes"},
+            {"condition":"Return 1737 for the private input","source_sequence":source,"predicate":task_rust_predicate("1737"),"baseline":"fails"}
         ],"passing":[observation("1200"),observation("1737")],
         "counterexamples":[[observation("1200"),observation("1200")],[observation("0"),observation("0")]]})
     } else {

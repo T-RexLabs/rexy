@@ -213,15 +213,61 @@ impl Store {
 
     /// Counts saved task proposal rejections since the current request.
     ///
+    /// A proposal for a request whose task was already accepted is not a failed
+    /// qualification, so it does not count.
+    ///
     /// # Errors
     ///
     /// Returns an error if the session history cannot be read.
     pub fn task_rejections(&self, session: &str, after: i64) -> Result<i64, Error> {
+        self.rejections(session, after, "code IS NOT 'task_already_accepted'")
+    }
+
+    /// Counts proposals for an already accepted task since its latest brief or repair.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session history cannot be read.
+    pub fn repeated_task_proposals(&self, session: &str, after: i64) -> Result<i64, Error> {
+        let delivered: i64 = self.connection.query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM events
+             WHERE session_id = ?1 AND kind IN ('request', 'goal_retry')",
+            [session],
+            |row| row.get(0),
+        )?;
+        self.rejections(
+            session,
+            after.max(delivered),
+            "code IS 'task_already_accepted'",
+        )
+    }
+
+    fn rejections(&self, session: &str, after: i64, code: &str) -> Result<i64, Error> {
         Ok(self.connection.query_row(
-            "SELECT count(*) FROM events e JOIN payloads p ON p.digest = e.payload_digest
-             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'goal_proposal_rejected'
-             AND json_extract(CAST(p.bytes AS TEXT), '$.task_rules') = 1",
+            &format!(
+                "SELECT count(*) FROM (
+                     SELECT json_extract(CAST(p.bytes AS TEXT), '$.code') AS code
+                     FROM events e JOIN payloads p ON p.digest = e.payload_digest
+                     WHERE e.session_id = ?1 AND e.sequence > ?2
+                     AND e.kind = 'goal_proposal_rejected'
+                     AND json_extract(CAST(p.bytes AS TEXT), '$.task_rules') = 1
+                 ) WHERE {code}"
+            ),
             params![session, after],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Reports whether a user message is waiting for delivery.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the inbox cannot be read.
+    pub fn user_message_pending(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM deliverable_inbox
+             WHERE session_id = ?1 AND consumed_sequence IS NULL AND kind = 'message')",
+            [session],
             |row| row.get(0),
         )?)
     }
