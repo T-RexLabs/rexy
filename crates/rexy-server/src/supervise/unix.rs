@@ -3,8 +3,7 @@ use crate::{broker, startup::Report, Failure};
 use rexy_protocol::{
     read_frame,
     supervisor::{
-        self, Build, Open, Reply, Request, Settings, Status, SUPERVISOR_SOCKET,
-        SUPERVISOR_VERSION,
+        self, Build, Open, Reply, Request, Settings, Status, SUPERVISOR_SOCKET, SUPERVISOR_VERSION,
     },
     write_frame, RemoteError,
 };
@@ -305,20 +304,15 @@ impl Supervisor {
     /// Stops every server, or only those for one workspace, and returns how
     /// many were running.
     fn stop_matching(&self, workspace: Option<&Path>) -> usize {
-        let workspace = workspace.map(|path| {
-            path.canonicalize()
-                .unwrap_or_else(|_| path.to_path_buf())
-        });
+        let workspace =
+            workspace.map(|path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
         let mut servers = self.servers();
         let keys: Vec<Key> = servers
             .keys()
             .filter(|(path, _)| workspace.as_ref().is_none_or(|workspace| path == workspace))
             .cloned()
             .collect();
-        let stopping: Vec<Server> = keys
-            .iter()
-            .filter_map(|key| servers.remove(key))
-            .collect();
+        let stopping: Vec<Server> = keys.iter().filter_map(|key| servers.remove(key)).collect();
         drop(servers);
         terminate(stopping)
     }

@@ -87,9 +87,7 @@ impl Socket {
     /// when no client is waiting.
     pub(crate) fn accept(&self, room: bool) -> io::Result<Option<UnixStream>> {
         match self.listener.accept() {
-            Ok((stream, _))
-                if room && rexy_protocol::local::require_same_user(&stream).is_ok() =>
-            {
+            Ok((stream, _)) if room && rexy_protocol::local::require_same_user(&stream).is_ok() => {
                 stream.set_nonblocking(false)?;
                 Ok(Some(stream))
             }

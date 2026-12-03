@@ -125,7 +125,10 @@ fn fixture_env(root: &Path) -> BTreeMap<String, String> {
             root.join("config").to_string_lossy().into_owned(),
         ),
         ("REXY_SUPERVISOR_FIXTURE".into(), "1".into()),
-        ("HOME".into(), root.join("elsewhere").to_string_lossy().into_owned()),
+        (
+            "HOME".into(),
+            root.join("elsewhere").to_string_lossy().into_owned(),
+        ),
     ])
 }
 
@@ -174,7 +177,10 @@ fn clients_share_one_server_per_workspace_until_it_is_stopped() -> Result<()> {
     ));
     let endpoint = ready(supervisor.open(root, Settings::default(), false)?)?;
     assert!(matches!(initialize(&endpoint)?, ReplyBody::Success { .. }));
-    assert_eq!(ready(supervisor.open(root, Settings::default(), false)?)?, endpoint);
+    assert_eq!(
+        ready(supervisor.open(root, Settings::default(), false)?)?,
+        endpoint
+    );
 
     let servers = supervisor.servers()?;
     assert_eq!(servers.len(), 1);

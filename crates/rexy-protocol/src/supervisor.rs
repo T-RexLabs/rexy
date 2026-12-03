@@ -249,7 +249,12 @@ mod tests {
         ] {
             assert!(forwarded(name), "{name}");
         }
-        for name in ["REXY_EMBEDDED_SETUP", "HOME", "XDG_STATE_HOME", "SSH_AUTH_SOCK"] {
+        for name in [
+            "REXY_EMBEDDED_SETUP",
+            "HOME",
+            "XDG_STATE_HOME",
+            "SSH_AUTH_SOCK",
+        ] {
             assert!(!forwarded(name), "{name}");
         }
     }
@@ -257,11 +262,17 @@ mod tests {
     #[test]
     fn requests_and_replies_keep_their_wire_names() -> Result<(), serde_json::Error> {
         let request = serde_json::to_value(Request::Stop { workspace: None })?;
-        assert_eq!(request, serde_json::json!({"method": "supervisor.stop", "params": {}}));
+        assert_eq!(
+            request,
+            serde_json::json!({"method": "supervisor.stop", "params": {}})
+        );
         let reply = serde_json::to_value(Reply::Ready {
             endpoint: "/run/ws.sock".into(),
         })?;
-        assert_eq!(reply, serde_json::json!({"ready": {"endpoint": "/run/ws.sock"}}));
+        assert_eq!(
+            reply,
+            serde_json::json!({"ready": {"endpoint": "/run/ws.sock"}})
+        );
         Ok(())
     }
 }

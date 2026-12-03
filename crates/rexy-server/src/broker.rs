@@ -150,7 +150,10 @@ impl Activity {
 
     /// Records that the worker just finished some work.
     pub(crate) fn worked(&self) {
-        *self.last_work.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        *self
+            .last_work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
     }
 
     fn idle_for(&self, limit: Duration) -> bool {
