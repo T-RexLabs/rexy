@@ -42,7 +42,7 @@ pub use attempts::{Attempt, Retry, RetryReceipt};
 pub use children::ParentLink;
 pub use goals::{PinnedTool, StoredGoal};
 pub use harness_core::{AttemptStatus, GoalStatus, Verdict};
-pub use history::{Event, EventKind, ModelEventKind};
+pub use history::{ConversationUsage, Event, EventKind, ModelEventKind};
 pub use memory::{MemoryItem, MemoryScope, MemoryStore};
 pub use notifications::GoalNotification;
 pub use scheduler::{Lease, RunOutcome, RunTiming};

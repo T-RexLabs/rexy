@@ -32,6 +32,10 @@ def offline_check(fixture):
     fixture.wait(lambda: fixture.user_count(prompt) == 1, "saved prompt")
     fixture.screen(f"Received: {prompt}")
     fixture.screen("Write a follow-up")
+    fixture.submit("/usage")
+    fixture.screen("Saved conversation responses:")
+    fixture.key("Escape")
+    fixture.wait_closed("Session usage")
     fixture.tm("set-option", "-s", "set-clipboard", "on")
     fixture.submit("/copy-reply")
     def copied_reply():
@@ -68,6 +72,29 @@ def offline_check(fixture):
         ("applied",), ("applied",)
     ]
     print("Copied the reply to tmux, recalled a prompt without sending, and created and reversed a nested file through reviewed edits.")
+
+
+def steering_check(fixture):
+    fixture.screen("Write a prompt")
+    first = "Current work"
+    later = "Independent follow-up"
+    steer = "Correction to current work"
+    fixture.submit(first)
+    fixture.screen("Waiting for")
+    fixture.submit("/queue-next " + later)
+    fixture.screen("1 queued")
+    fixture.key("C-g")
+    fixture.screen("After current: " + later)
+    fixture.key("Escape")
+    fixture.wait_closed("Queued prompts")
+    assert fixture.user_count(later) == 0
+    fixture.submit("/steer " + steer)
+    fixture.screen("Received: " + steer)
+    fixture.screen("Received: " + later)
+    rows = fixture.rows("offline-*.sqlite3", "SELECT e.run_id,CAST(p.bytes AS TEXT) FROM events e JOIN payloads p ON p.digest=e.payload_digest WHERE e.kind='message' ORDER BY e.sequence")
+    assert [row[1] for row in rows] == [first, steer, later], rows
+    assert rows[0][0] == rows[1][0] and rows[1][0] != rows[2][0], rows
+    print("Steering reached the current run; the held follow-up entered a later run.")
 
 
 def trust_check(fixture, root):
@@ -116,15 +143,17 @@ def main():
     parser.add_argument("client", type=Path)
     parser.add_argument("server", type=Path)
     args = parser.parse_args()
-    for check in (offline_check, trust_check):
+    for check in (offline_check, steering_check, trust_check):
         with tempfile.TemporaryDirectory(prefix="rexy-daily-") as directory:
             root = Path(directory)
             fixture = TERMINAL.Fixture(root, args.client.resolve(), args.server.resolve(), attached=False)
             try:
-                if check is offline_check:
+                if check is not trust_check:
                     fixture.client = [str(fixture.program), "--server", str(fixture.server), "--offline",
                                       "--standalone", "--workspace", str(fixture.project), "--state-dir",
                                       str(fixture.state), "--session", "daily", "--ui-config", str(root / "ui.lua")]
+                    if check is steering_check:
+                        fixture.client += ["--offline-delay-ms", "8500"]
                     fixture.start()
                     check(fixture)
                 else:

@@ -258,15 +258,16 @@ impl Store {
         )?)
     }
 
-    /// Reports whether a user message is waiting for delivery.
+    /// Reports whether a user message is ready for delivery at the next boundary.
     ///
     /// # Errors
     ///
     /// Returns an error if the inbox cannot be read.
     pub fn user_message_pending(&self, session: &str) -> Result<bool, Error> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM deliverable_inbox
-             WHERE session_id = ?1 AND consumed_sequence IS NULL AND kind = 'message')",
+            "SELECT EXISTS (SELECT 1 FROM deliverable_inbox i
+             WHERE i.session_id = ?1 AND i.consumed_sequence IS NULL AND i.kind = 'message'
+             AND NOT EXISTS (SELECT 1 FROM deferred_messages d WHERE d.inbox_ordinal = i.ordinal AND d.released = 0))",
             [session],
             |row| row.get(0),
         )?)
@@ -408,7 +409,8 @@ impl Store {
              LEFT JOIN related_findings f ON f.inbox_ordinal = inbox.ordinal
              LEFT JOIN child_results c ON c.inbox_ordinal = inbox.ordinal
              LEFT JOIN child_sessions link ON link.child_goal = c.child_goal
-             WHERE inbox.session_id = ?1 AND inbox.consumed_sequence IS NULL",
+             WHERE inbox.session_id = ?1 AND inbox.consumed_sequence IS NULL
+               AND NOT EXISTS (SELECT 1 FROM deferred_messages d WHERE d.inbox_ordinal = inbox.ordinal AND d.released = 0)",
             params![lease.session(), lease.run_id(), now_ms],
         )?;
         transaction.execute(
@@ -416,7 +418,9 @@ impl Store {
              SET consumed_sequence = (SELECT sequence FROM events WHERE inbox_ordinal = inbox.ordinal)
              WHERE session_id = ?1 AND consumed_sequence IS NULL
                AND ordinal IN (SELECT ordinal FROM deliverable_inbox
-                               WHERE session_id = ?1 AND consumed_sequence IS NULL)",
+                               WHERE session_id = ?1 AND consumed_sequence IS NULL
+                               AND NOT EXISTS (SELECT 1 FROM deferred_messages d
+                                   WHERE d.inbox_ordinal = deliverable_inbox.ordinal AND d.released = 0))",
             [lease.session()],
         )?;
         transaction.commit()?;
@@ -559,4 +563,59 @@ pub(crate) fn save_payload(transaction: &Transaction<'_>, payload: &[u8]) -> Res
 
 pub(crate) fn payload_digest(payload: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(payload))
+}
+
+/// Measured usage for model responses stored in a session (not its inherited history).
+#[derive(Debug, Eq, PartialEq)]
+pub struct ConversationUsage {
+    /// Number of saved model responses, including tool proposals and suppressed replies.
+    pub responses: u64,
+    /// Total positive input-token measurements.
+    pub input_tokens: u64,
+    /// Responses with a positive input-token measurement.
+    pub input_measurements: u64,
+    /// Total positive output-token measurements.
+    pub output_tokens: u64,
+    /// Responses with a positive output-token measurement.
+    pub output_measurements: u64,
+}
+
+impl Store {
+    /// Reads aggregate reported usage without loading response bodies.
+    /// Zero or absent usage is not a measurement. Inherited replies and
+    /// calls that did not save a model response are excluded.
+    /// # Errors
+    /// Returns an error if storage cannot read the response records.
+    pub fn conversation_usage(&self, session: &str) -> Result<ConversationUsage, Error> {
+        Ok(self.connection.query_row(
+            "WITH usage AS (
+                 SELECT
+                   CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN json_extract(CAST(p.bytes AS TEXT), '$.usage.input_tokens') END AS input,
+                   CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN json_extract(CAST(p.bytes AS TEXT), '$.usage.output_tokens') END AS output
+                 FROM events e JOIN payloads p ON p.digest = e.payload_digest
+                 WHERE e.session_id = ?1 AND e.kind = 'model_output'
+             ), measured AS (
+                 SELECT
+                   CASE WHEN typeof(input) = 'integer' AND input BETWEEN 1 AND 4294967295 THEN input END AS input,
+                   CASE WHEN typeof(output) = 'integer' AND output BETWEEN 1 AND 4294967295 THEN output END AS output
+                 FROM usage
+             )
+             SELECT count(*), coalesce(sum(input), 0), count(input), coalesce(sum(output), 0), count(output)
+             FROM measured",
+            [session],
+            |row| {
+                let measured = |index| {
+                    let value: i64 = row.get(index)?;
+                    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+                };
+                Ok(ConversationUsage {
+                    responses: measured(0)?,
+                    input_tokens: measured(1)?,
+                    input_measurements: measured(2)?,
+                    output_tokens: measured(3)?,
+                    output_measurements: measured(4)?,
+                })
+            },
+        )?)
+    }
 }

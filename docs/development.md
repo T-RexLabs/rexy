@@ -25,7 +25,7 @@ If you use mise to activate your development tools, run `mise exec -- make check
 
 On macOS or Linux with a ready native sandbox, Python 3, and tmux, run `mise exec -- make tui-recovery`. The test uses an offline session in a temporary workspace. It restarts the server while a queue edit is open and checks the composer cursor, the queued follow-up, and the saved command output.
 
-On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-daily`. It uses temporary state and an offline provider for prompt recall and reviewed nested file creation and reversal. A separate configured client checks explicit project trust across a switch, a restart, and revocation without requesting a model response.
+On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-daily`. It uses temporary state and an offline provider for prompt recall and reviewed nested file creation and reversal, line breaks, and deferred follow-ups versus steering. A separate configured client checks explicit project trust across a switch, a restart, and revocation without requesting a model response.
 
 On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-stream-scroll`. A loopback HTTP provider sends a long reply in three parts. The test uses mouse-wheel input and page keys while the reply is streaming, checks that new output and completion do not move the viewport, and uses Ctrl+End to follow the final reply.
 

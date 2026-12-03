@@ -386,7 +386,12 @@ fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect) {
         .map(|index| {
             let item = &queue.rows[index];
             choice(list.width, index == queue.position, "", "", |width| {
-                vec![Span::raw(trim_menu_text(&first_line(&item.text), width))]
+                let label = if item.deferred {
+                    format!("After current: {}", first_line(&item.text))
+                } else {
+                    first_line(&item.text)
+                };
+                vec![Span::raw(trim_menu_text(&label, width))]
             })
         })
         .collect::<Vec<_>>();

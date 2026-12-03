@@ -172,6 +172,7 @@ mod tests {
             ordinal,
             revision,
             text: text.into(),
+            deferred: false,
         }
     }
 

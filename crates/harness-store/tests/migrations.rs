@@ -62,7 +62,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 30);
+    assert_eq!(version, 31);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -84,6 +84,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
         "DROP TABLE verification_executions;
          DROP VIEW context_deliveries;
          DROP VIEW wakeable_inbox;
+         DROP TABLE deferred_messages;
          DROP TABLE related_findings;
          DELETE FROM event_kinds WHERE name = 'related_finding';
          DROP INDEX session_context_checkpoints;
@@ -106,7 +107,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 30);
+    assert_eq!(upgraded.schema_version()?, 31);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -375,5 +376,40 @@ fn schema_eight_outcomes_are_recovered_without_inventing_run_boundaries(
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].kind, harness_store::EventKind::ToolResult);
     assert_eq!(events[1].kind, harness_store::EventKind::GoalCancelled);
+    Ok(())
+}
+
+#[test]
+fn schema_thirty_pending_prompts_remain_immediately_deliverable(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("previous.db");
+    let mut store = Store::open(&path)?;
+    store.open_session("session", "owner")?;
+    store.enqueue_owned(
+        &harness_store::Message {
+            session: "session",
+            actor: "owner",
+            id: "old",
+            payload: b"Existing prompt",
+        },
+        1,
+    )?;
+    drop(store);
+    let previous = Connection::open(&path)?;
+    previous.execute_batch("DROP VIEW wakeable_inbox;
+        DROP TABLE deferred_messages;
+        CREATE VIEW wakeable_inbox AS
+        SELECT i.* FROM deliverable_inbox i
+        WHERE NOT EXISTS (SELECT 1 FROM related_findings f WHERE f.inbox_ordinal=i.ordinal AND f.wakes=0);
+        PRAGMA user_version=30;")?;
+    drop(previous);
+    let mut store = Store::open(&path)?;
+    assert_eq!(store.schema_version()?, 31);
+    assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
+    assert!(store.user_message_pending("session")?);
+    store.activate("session", 2)?;
+    let lease = store.claim_next(2, 1_000)?.ok_or("Missing activation")?;
+    assert_eq!(store.import_inbox(&lease, 3)?, 1);
     Ok(())
 }

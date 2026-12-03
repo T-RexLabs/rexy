@@ -325,7 +325,7 @@ impl Store {
     /// Returns an error for invalid identifiers, an unknown session, conflicting
     /// content under an existing ID or a database failure.
     pub fn enqueue(&mut self, message: &Message<'_>, now_ms: i64) -> Result<bool, Error> {
-        self.enqueue_message(message, now_ms, false)
+        self.enqueue_message(message, now_ms, false, false)
     }
 
     /// Saves a message only when the actor owns the session.
@@ -334,7 +334,19 @@ impl Store {
     ///
     /// Returns an error for an unauthorized actor, invalid message, or database failure.
     pub fn enqueue_owned(&mut self, message: &Message<'_>, now_ms: i64) -> Result<bool, Error> {
-        self.enqueue_message(message, now_ms, true)
+        self.enqueue_message(message, now_ms, true, false)
+    }
+
+    /// Admits a prompt without interrupting the current work. If no work is
+    /// active, the prompt can be delivered immediately.
+    /// # Errors
+    /// Returns an error for invalid input, ownership, conflicts or storage failure.
+    pub fn enqueue_owned_after_current(
+        &mut self,
+        message: &Message<'_>,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        self.enqueue_message(message, now_ms, true, true)
     }
 
     fn enqueue_message(
@@ -342,6 +354,7 @@ impl Store {
         message: &Message<'_>,
         now_ms: i64,
         require_owner: bool,
+        after_current: bool,
     ) -> Result<bool, Error> {
         require_value(message.session, "session ID")?;
         require_value(message.actor, "actor ID")?;
@@ -353,6 +366,18 @@ impl Store {
         {
             return Err(Error::GoalUnavailable);
         }
+        let hold = after_current && transaction.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM runs WHERE session_id = ?1 AND status = 'leased'
+             ) OR EXISTS (
+                 SELECT 1 FROM runs WHERE id = (SELECT MAX(id) FROM runs WHERE session_id = ?1)
+                     AND status = 'suspended'
+             ) OR EXISTS (
+                 SELECT 1 FROM requests r JOIN goals g ON g.request_id = r.id
+                 WHERE r.session_id = ?1 AND g.status IN ('queued','running','awaiting_verification','cancelling')
+             )",
+            [message.session], |row| row.get::<_, bool>(0),
+        )?;
         let digest = save_payload(&transaction, message.payload)?;
         let added = transaction.execute(
             "INSERT INTO inbox (session_id, kind, message_id, actor, payload_digest, arrived_at_ms)
@@ -360,11 +385,19 @@ impl Store {
              ON CONFLICT (session_id, kind, message_id) DO NOTHING",
             params![message.session, message.id, message.actor, digest, now_ms],
         )?;
+        if added == 1 && after_current {
+            transaction.execute(
+                "INSERT INTO deferred_messages (inbox_ordinal, released)
+                 SELECT ordinal, ?3 FROM inbox WHERE session_id = ?1 AND kind = 'message' AND message_id = ?2",
+                params![message.session, message.id, !hold],
+            )?;
+        }
         if added == 0 {
             let matches = transaction.query_row(
-                "SELECT actor = ?3 AND payload_digest = ?4 FROM inbox
+                "SELECT actor = ?3 AND payload_digest = ?4
+                 AND EXISTS (SELECT 1 FROM deferred_messages d WHERE d.inbox_ordinal = inbox.ordinal) = ?5 FROM inbox
                  WHERE session_id = ?1 AND kind = 'message' AND message_id = ?2",
-                params![message.session, message.id, message.actor, digest],
+                params![message.session, message.id, message.actor, digest, after_current],
                 |row| row.get::<_, bool>(0),
             )?;
             if !matches {

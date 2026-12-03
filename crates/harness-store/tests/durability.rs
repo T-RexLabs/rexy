@@ -582,3 +582,26 @@ fn an_open_reader_does_not_block_a_writer() -> TestResult {
     snapshot.commit()?;
     Ok(())
 }
+
+#[test]
+fn a_successful_run_does_not_release_followups_while_a_goal_remains_active() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path().join("goal.sqlite3"))?;
+    let admitted = store.submit(&submission(b"Task with independent checks"), 1)?;
+    store.activate("fixture-session", 1)?;
+    let lease = store.claim_next(2, 1_000)?.ok_or("No run")?;
+    store.import_inbox(&lease, 3)?;
+    let followup = Message {
+        session: "fixture-session",
+        actor: "reviewer",
+        id: "later",
+        payload: b"Independent task",
+    };
+    store.enqueue_owned_after_current(&followup, 4)?;
+    assert!(!store.user_message_pending("fixture-session")?);
+    store.finish_run(&lease, RunOutcome::Succeeded, 5)?;
+    assert!(store.goal(admitted.goal_id)?.is_some());
+    assert!(store.queued_messages("fixture-session", "reviewer", 32)?[0].deferred);
+    assert!(!store.activate("fixture-session", 6)?);
+    Ok(())
+}

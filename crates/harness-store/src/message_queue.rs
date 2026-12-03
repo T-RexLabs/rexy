@@ -9,6 +9,8 @@ pub struct QueuedMessage {
     pub revision: i64,
     /// Current message bytes.
     pub payload: Vec<u8>,
+    /// Whether this prompt is held until current work ends.
+    pub deferred: bool,
 }
 
 impl Store {
@@ -26,7 +28,7 @@ impl Store {
             return Err(Error::GoalUnavailable);
         }
         let mut statement = self.connection.prepare(
-            "SELECT i.ordinal, i.revision, p.bytes
+            "SELECT i.ordinal, i.revision, p.bytes, EXISTS (SELECT 1 FROM deferred_messages d WHERE d.inbox_ordinal = i.ordinal AND d.released = 0)
              FROM deliverable_inbox i JOIN payloads p ON p.digest = i.payload_digest
              WHERE i.session_id = ?1 AND i.actor = ?2 AND i.kind = 'message'
                AND i.consumed_sequence IS NULL ORDER BY i.ordinal LIMIT ?3",
@@ -36,6 +38,7 @@ impl Store {
                 ordinal: row.get(0)?,
                 revision: row.get(1)?,
                 payload: row.get(2)?,
+                deferred: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
