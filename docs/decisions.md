@@ -163,3 +163,24 @@ Where the platform provides a sandbox launcher, the host also starts the runner 
 `Gateway::set_turn_policy` lets a host refuse a turn action after the gateway records its dispatch and before the adapter runs. The refusal is saved as the action's failed outcome, so it appears in history like any other tool failure. The policy receives the tool name and arguments and can only return a refusal code; it cannot grant a capability, alter arguments, or skip the record. Recovery of interrupted actions does not consult it, because recovery only observes an earlier dispatch.
 
 Rexy uses it for `hooks.tool_call` in its configuration files. The hook runs in the Lua runner with no capabilities. Any error, timeout, or unrecognized result refuses the call, so a broken hook fails closed. `"review"` refuses a command that requested automatic execution and leaves reviewed commands to the existing approval flow. Configuration without hooks installs no policy, and earlier sessions keep their recorded outcomes.
+
+## Host commands and command permissions
+
+Approved by the owner on 2026-12-04 to make Rexy usable for daily programming. Commands in the native sandbox see a read-only copy of the project with no network, so the agent cannot run formatters, code generators, dependency installs, or the project's own toolchain on macOS. Rexy adds a host execution mode: a command runs on the operator's machine in the real workspace with the host toolchain.
+
+A host command runs only after a permission check decides `allow`, or after the operator approves it. The check, in order:
+
+1. Rexy splits the command into simple commands. An argument vector is one simple command. A `sh -c`, `bash -c`, or `zsh -c` script is parsed into its pipelines and lists. A script with command substitution, subshells, groups, control flow, here-documents, or process substitution cannot be analyzed and asks.
+2. Wrappers such as `timeout`, `nice`, `nohup`, `time`, `command`, and leading variable assignments are removed before matching.
+3. Operator rules from `init.lua` and `.rexy/config.lua`, plus approvals saved with "always allow", apply in the order deny, ask, allow, regardless of specificity. Any simple command that matches deny or ask decides the whole command. Allow requires every simple command to match. Deny and ask also match the program's file name, so `/usr/bin/curl` meets a `curl *` rule; allow matches only the written program, so `./cargo` does not meet `cargo *`.
+4. Fixed high-risk patterns always ask, even when an allow rule matches: privilege escalation, recursive deletion, Git commands that discard work or reach a remote, piping a download into a shell, raw disk and permission tools, redirects outside the workspace, arguments naming credential files, and interpreters or wrappers that hide the command they run (`python -c`, `eval`, `xargs`, `find -exec`).
+5. A small read-only set (`ls`, `cat`, `grep`, `rg`, read-only `git`, and similar, without write flags) is allowed without a rule.
+6. Anything else asks. An optional model reviewer, added later and off by default, may decide some of these; it can only refuse or allow what reaches it, and it fails closed.
+7. `hooks.tool_call` still runs and can refuse any call.
+
+An approved or allowed host command runs inside an operating system profile: Seatbelt on macOS and Bubblewrap on Linux. Writes are limited to the workspace and private temporary directories, `.git` stays read-only, and secret-named environment variables (`*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`) are removed. Network access follows `permissions.network`, on by default and enforced off by the same profile when the operator disables it. An approval covers one exact command in one exact environment; a failed run is never retried elsewhere without a new decision. A command that needs to write outside the workspace needs a separate approval to run without confinement. Every decision is recorded with the rule, risk pattern, or approval that produced it.
+
+Hosts without Seatbelt or Bubblewrap keep the existing sandboxed commands and do not offer host execution. The native sandbox remains available for commands the operator wants isolated. Local Git commits and branches get dedicated reviewed tools; push stays with the operator.
+
+This changes the authority of generated code from "isolated" to "isolated unless the permission check or the operator allows it, and then confined to the workspace". Existing sessions keep their recorded command policies, and sandboxed commands keep their current meaning.
+
