@@ -5,6 +5,7 @@ use serde::Deserialize;
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Theme {
     pub(crate) metadata: Color,
+    pub(crate) surface: SurfaceColors,
     pub(crate) markdown: MarkdownColors,
     pub(crate) activity: ActivityColors,
 }
@@ -13,8 +14,53 @@ impl Default for Theme {
     fn default() -> Self {
         Self {
             metadata: Color::Rgb(151, 164, 182),
+            surface: SurfaceColors::default(),
             markdown: MarkdownColors::default(),
             activity: ActivityColors::default(),
+        }
+    }
+}
+
+/// Colors of the client's own chrome: menus, dialogs, the composer, sent
+/// messages, and shortcut hints.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct SurfaceColors {
+    /// Keys, markers, focused frames, and titles.
+    pub(crate) accent: Color,
+    /// Hints and secondary labels.
+    pub(crate) muted: Color,
+    /// Text on menus, dialogs, and the composer.
+    pub(crate) text: Color,
+    /// Secondary text on menus, dialogs, and the composer.
+    pub(crate) text_muted: Color,
+    pub(crate) menu_background: Color,
+    pub(crate) menu_border: Color,
+    /// Search and input fields.
+    pub(crate) field_background: Color,
+    /// The selected row in lists.
+    pub(crate) selection_background: Color,
+    pub(crate) composer_background: Color,
+    /// Background of sent messages.
+    pub(crate) message_background: Color,
+    /// Rail beside sent messages.
+    pub(crate) message_border: Color,
+}
+
+impl Default for SurfaceColors {
+    fn default() -> Self {
+        Self {
+            accent: Color::LightCyan,
+            muted: Color::Gray,
+            text: Color::Rgb(227, 232, 240),
+            text_muted: Color::Rgb(168, 177, 190),
+            menu_background: Color::Rgb(24, 30, 38),
+            menu_border: Color::Rgb(64, 81, 94),
+            field_background: Color::Rgb(36, 45, 56),
+            selection_background: Color::Rgb(60, 73, 88),
+            composer_background: Color::Rgb(28, 37, 44),
+            message_background: Color::Rgb(32, 40, 49),
+            message_border: Color::Rgb(102, 141, 150),
         }
     }
 }

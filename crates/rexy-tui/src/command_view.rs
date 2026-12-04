@@ -1,4 +1,8 @@
-use crate::{app::clean, commands::CommandPanel};
+use crate::{
+    app::clean,
+    commands::CommandPanel,
+    theme::{ActivityColors, Theme},
+};
 use ratatui_core::{
     layout::Rect,
     style::{Color, Modifier, Style},
@@ -8,25 +12,31 @@ use ratatui_core::{
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use rexy_protocol::{CommandState, CommandSummary};
 
-pub(crate) fn draw(frame: &mut Frame, panel: &CommandPanel, area: Rect) -> Option<u16> {
+pub(crate) fn draw(
+    frame: &mut Frame,
+    panel: &CommandPanel,
+    area: Rect,
+    theme: &Theme,
+) -> Option<u16> {
+    let surface = &theme.surface;
     if let Some(command) = panel.selected().filter(|_| panel.reviewing()) {
         let detail = if let Some([left, _, right]) = crate::view::review_areas(area) {
-            let rows = crate::view::section(frame, left, "Commands");
-            list(frame, panel, rows);
+            let rows = crate::view::section(frame, left, "Commands", surface);
+            list(frame, panel, rows, &theme.activity);
             right
         } else {
             area
         };
-        let inner = crate::view::section(frame, detail, "Review command");
-        Some(review(frame, panel, command, inner))
+        let inner = crate::view::section(frame, detail, "Review command", surface);
+        Some(review(frame, panel, command, inner, theme))
     } else {
-        let inner = crate::view::section(frame, area, "Commands");
-        list(frame, panel, inner);
+        let inner = crate::view::section(frame, area, "Commands", surface);
+        list(frame, panel, inner, &theme.activity);
         None
     }
 }
 
-fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect) {
+fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect, activity: &ActivityColors) {
     if panel.items.is_empty() {
         frame.render_widget(Paragraph::new("No command requests in this session."), area);
         return;
@@ -49,7 +59,7 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect) {
                 .argv
                 .first()
                 .map_or_else(String::new, |program| clean(program));
-            let color = status_color(entry.state);
+            let color = status_color(entry.state, activity);
             let style = Style::new().fg(color);
             let style = if focused {
                 style.add_modifier(Modifier::REVERSED)
@@ -69,12 +79,18 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect) {
     frame.render_widget(Paragraph::new(rows), area);
 }
 
-fn review(frame: &mut Frame, panel: &CommandPanel, command: &CommandSummary, area: Rect) -> u16 {
+fn review(
+    frame: &mut Frame,
+    panel: &CommandPanel,
+    command: &CommandSummary,
+    area: Rect,
+    theme: &Theme,
+) -> u16 {
     let mut lines = vec![
         Line::styled(
             format!("#{}  {}", command.id, command.state.label()),
             Style::new()
-                .fg(status_color(command.state))
+                .fg(status_color(command.state, &theme.activity))
                 .add_modifier(Modifier::BOLD),
         ),
         Line::raw(format!("Directory  {}", clean(&command.directory))),
@@ -95,11 +111,11 @@ fn review(frame: &mut Frame, panel: &CommandPanel, command: &CommandSummary, are
     lines.push(Line::raw(""));
     lines.push(Line::styled(
         "Snapshot SHA-256",
-        Style::new().fg(Color::Gray),
+        Style::new().fg(theme.surface.muted),
     ));
     lines.push(Line::styled(
         clean(&command.snapshot),
-        Style::new().fg(Color::Gray),
+        Style::new().fg(theme.surface.muted),
     ));
     if let Some(output) = &panel.output {
         lines.push(Line::raw(""));
@@ -132,12 +148,12 @@ fn append_output(lines: &mut Vec<Line<'static>>, heading: &'static str, text: &s
     }
 }
 
-fn status_color(state: CommandState) -> Color {
+fn status_color(state: CommandState, activity: &ActivityColors) -> Color {
     match state {
-        CommandState::Pending | CommandState::Stale => Color::Yellow,
-        CommandState::Running | CommandState::Approved => Color::LightCyan,
-        CommandState::Succeeded => Color::LightGreen,
-        CommandState::Failed | CommandState::Interrupted => Color::LightRed,
-        CommandState::Rejected | CommandState::Cancelled => Color::Gray,
+        CommandState::Pending | CommandState::Stale => activity.warning,
+        CommandState::Running | CommandState::Approved => activity.working,
+        CommandState::Succeeded => activity.success,
+        CommandState::Failed | CommandState::Interrupted => activity.error,
+        CommandState::Rejected | CommandState::Cancelled => activity.notice,
     }
 }

@@ -13,7 +13,7 @@ Run `rexy ui check` to load the file outside the terminal. It runs the view call
 | `transcript.tools` | `"summary"`, `"expanded"`, or `"hidden"` | Startup tool view. |
 | `transcript.activity_notices` | boolean | Startup notice visibility. |
 | `composer.model_alignment` | `"left"` or `"right"` | Side for the model label. |
-| `theme` | table | Colors. See the terminal guide. |
+| `theme` | table | Colors: `metadata`, `markdown`, `activity`, and `surface`. See the terminal guide. |
 | `commands` | table of `{ description, takes_arguments, run }` | Palette and slash commands. Up to 32. |
 | `keymaps` | table of key → command name or `false` | Key maps. Up to 64. |
 | `on` | table of event → function | Event handlers. |
@@ -76,7 +76,7 @@ A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit
 | Version | Adds |
 | --- | --- |
 | 1 | The functions above except those listed for later versions. |
-| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`. |
+| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`, and `theme.surface`. |
 
 ## Limits
 

@@ -6,7 +6,7 @@ use crate::{
     diff::{Preview, PREVIEW_LIMIT},
     models::Picker as ModelPicker,
     sessions::{self, Picker},
-    theme::ActivityColors,
+    theme::{ActivityColors, SurfaceColors, Theme},
     ui::{ModelAlignment, Panel, Placement, Ui, UserAlignment},
 };
 use jiff::{civil::Date, tz::TimeZone, Timestamp, Zoned};
@@ -32,16 +32,6 @@ mod session_popup;
 
 pub(crate) use session_popup::queue_editor_width;
 
-const ACCENT: Color = Color::LightCyan;
-const MUTED: Color = Color::Gray;
-const MENU_BG: Color = Color::Rgb(24, 30, 38);
-const MENU_EDGE: Color = Color::Rgb(64, 81, 94);
-const SEARCH_BG: Color = Color::Rgb(36, 45, 56);
-const SELECTION_BG: Color = Color::Rgb(60, 73, 88);
-const PROMPT_BG: Color = Color::Rgb(28, 37, 44);
-const USER_BG: Color = Color::Rgb(32, 40, 49);
-const SURFACE_TEXT: Color = Color::Rgb(227, 232, 240);
-const SURFACE_MUTED: Color = Color::Rgb(168, 177, 190);
 const INLINE_INSET: u16 = 2;
 const COLUMN_WIDTH: u16 = 176;
 const REPLY_WIDTH: u16 = 132;
@@ -98,6 +88,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) -> Viewport {
 }
 
 fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
+    let surface = &app.ui.theme.surface;
     let mut viewport = Viewport::default();
     let outer = frame.area();
     if outer.width < 12 || outer.height < 6 {
@@ -157,9 +148,10 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
     let review = Rect::new(body.x, body.y, body.width, body.height + composer.height);
     if app.edits.visible {
         app.edits
-            .draw(frame, &app.commands.items, review, app.ui.theme.markdown);
+            .draw(frame, &app.commands.items, review, &app.ui.theme);
     } else if app.commands.visible {
-        viewport.rendered_command_scroll = crate::command_view::draw(frame, &app.commands, review);
+        viewport.rendered_command_scroll =
+            crate::command_view::draw(frame, &app.commands, review, &app.ui.theme);
     } else if app.show_workspace {
         if let Some(info) = &app.info {
             workspace_view(frame, info, app, body);
@@ -174,6 +166,7 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
             phase_style(&app.phase, &app.ui.theme.activity),
             activity_area,
             activity_padding,
+            surface,
         );
         let focused = dialog_rows == 0
             && app.access_review.is_none()
@@ -181,7 +174,7 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
             && !matches!(app.phase, Phase::Connecting | Phase::Disconnected);
         editor.draw(frame, app, composer, editor_rows, focused);
         if let Some(suggestions) = suggestions {
-            suggestions.draw(frame, inline);
+            suggestions.draw(frame, inline, surface);
         }
     }
     if dialog_rows > 0 || app.access_review.is_some() || app.references.is_some() {
@@ -192,6 +185,7 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
 }
 
 fn draw_overlays(frame: &mut Frame, app: &App, status: Rect, scene: Rect, dialog_rows: usize) {
+    let surface = &app.ui.theme.surface;
     if app.references.is_none() {
         footer(frame, app, inset_row(status));
     }
@@ -199,7 +193,7 @@ fn draw_overlays(frame: &mut Frame, app: &App, status: Rect, scene: Rect, dialog
         draw_dialog(frame, app, scene, dialog_rows);
     }
     if let Some((request, (_, scroll))) = app.access.as_ref().zip(app.access_review.as_ref()) {
-        draw_access_review(frame, scene, request, *scroll);
+        draw_access_review(frame, scene, request, *scroll, surface);
     }
 }
 
@@ -208,6 +202,7 @@ fn draw_access_review(
     scene: Rect,
     request: &rexy_protocol::AccessRequest,
     scroll: u16,
+    surface: &SurfaceColors,
 ) {
     let height = scene.height.saturating_sub(2).min(20);
     let area = Rect {
@@ -216,7 +211,10 @@ fn draw_access_review(
         ..centered(scene, 98)
     };
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::default().style(Style::new().bg(MENU_BG)), area);
+    frame.render_widget(
+        Block::default().style(Style::new().bg(surface.menu_background)),
+        area,
+    );
     let [title, content, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
@@ -227,7 +225,7 @@ fn draw_access_review(
         vertical: 1,
     }));
     frame.render_widget(
-        Paragraph::new("Allow outside access once?").style(Style::new().fg(ACCENT)),
+        Paragraph::new("Allow outside access once?").style(Style::new().fg(surface.accent)),
         title,
     );
     let mut text = format!("{}\n{}\n", request.operation, request.path);
@@ -246,7 +244,7 @@ fn draw_access_review(
         content,
     );
     frame.render_widget(
-        Paragraph::new("A Allow once   D Deny   Esc Back").style(muted()),
+        Paragraph::new("A Allow once   D Deny   Esc Back").style(muted(surface)),
         keys,
     );
 }
@@ -257,6 +255,7 @@ fn render_activity(
     style: Style,
     area: Rect,
     padding: u16,
+    surface: &SurfaceColors,
 ) {
     let area = inset_row(area);
     if status.label.is_empty() || area.is_empty() {
@@ -290,12 +289,12 @@ fn render_activity(
     let mut row = Line::from(vec![
         Span::styled(marker, style),
         Span::styled(label, style),
-        Span::styled(details, muted()),
+        Span::styled(details, muted(surface)),
     ]);
     if show_action {
         row.spans
             .push(Span::raw(" ".repeat(width - row.width() - action.width())));
-        row.spans.push(Span::styled(action, muted()));
+        row.spans.push(Span::styled(action, muted(surface)));
     }
     frame.render_widget(
         Paragraph::new(row),
@@ -410,20 +409,21 @@ pub(crate) fn review_areas(area: Rect) -> Option<[Rect; 3]> {
     })
 }
 
-pub(crate) fn section(frame: &mut Frame, area: Rect, title: &str) -> Rect {
+pub(crate) fn section(frame: &mut Frame, area: Rect, title: &str, surface: &SurfaceColors) -> Rect {
     let title = Block::new()
         .title(Line::styled(
             format!(" {title} "),
-            accent().add_modifier(Modifier::BOLD),
+            accent(surface).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::TOP)
-        .border_style(Style::new().fg(MENU_EDGE));
+        .border_style(Style::new().fg(surface.menu_border));
     let inner = inset_row(title.inner(area));
     frame.render_widget(title, area);
     inner
 }
 
 fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, menu: Menu) {
+    let surface = &app.ui.theme.surface;
     let entries = app.command_entries(palette.priority);
     let matches = palette.matches(&entries);
     let show_description = menu.rows() > menu.search_rows() + 1;
@@ -441,14 +441,18 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, menu: Menu) {
         palette.position,
         rows,
         menu.width(),
+        surface,
     );
     let selected = matches.get(palette.position).copied();
     if let Some(entry) = selected {
         if show_description {
-            lines.push(Line::styled(single_line(&entry.description), muted()));
+            lines.push(Line::styled(
+                single_line(&entry.description),
+                muted(surface),
+            ));
         }
     } else {
-        lines.push(Line::styled("No matching commands", muted()));
+        lines.push(Line::styled("No matching commands", muted(surface)));
     }
     let hint = list_hint(matches.len(), palette.position, rows, action_hint(selected));
     search_menu(
@@ -458,6 +462,7 @@ fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, menu: Menu) {
         &dialog::Input::new(&palette.query, "Search commands"),
         lines,
         &hint,
+        surface,
     );
 }
 
@@ -506,7 +511,7 @@ impl Suggestions {
         rows + INLINE_MENU_CHROME + u16::from(self.title.is_some())
     }
 
-    fn draw(self, frame: &mut Frame, area: Rect) {
+    fn draw(self, frame: &mut Frame, area: Rect, surface: &SurfaceColors) {
         let area = Rect {
             width: area.width.min(INLINE_MENU_WIDTH),
             ..area
@@ -523,19 +528,20 @@ impl Suggestions {
         let mut lines: Vec<_> = self
             .title
             .into_iter()
-            .map(|title| Line::styled(title, accent()))
+            .map(|title| Line::styled(title, accent(surface)))
             .collect();
         lines.extend(menu_entries(
             self.rows.into_iter(),
             self.position,
             rows,
             menu.width(),
+            surface,
         ));
         if lines.is_empty() && rows > 0 {
-            lines.push(Line::styled("No matching commands", muted()));
+            lines.push(Line::styled("No matching commands", muted(surface)));
         }
         let hint = list_hint(total, self.position, rows, self.action);
-        menu.paint(frame, lines, &hint);
+        menu.paint(frame, lines, &hint, surface);
     }
 }
 
@@ -563,6 +569,7 @@ fn list_hint(total: usize, position: usize, rows: usize, action: &str) -> String
 }
 
 fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
+    let surface = &app.ui.theme.surface;
     let matches = picker.matches();
     let provider = app
         .info
@@ -574,21 +581,24 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
         || format!("{provider} · This session"),
         |name| format!("{provider} · {name} · This session"),
     );
-    let mut detail = vec![Line::styled(clean(&scope), muted())];
+    let mut detail = vec![Line::styled(clean(&scope), muted(surface))];
     if picker.saving {
-        detail.push(Line::styled("Switching model…", muted()));
+        detail.push(Line::styled("Switching model…", muted(surface)));
     } else if let Some(error) = &picker.failure {
-        detail.push(Line::styled(clean(error), Style::new().fg(Color::LightRed)));
+        detail.push(Line::styled(
+            clean(error),
+            Style::new().fg(app.ui.theme.activity.error),
+        ));
     } else if let Some(notice) = picker
         .choices
         .as_ref()
         .and_then(|choices| choices.notice.as_deref())
     {
-        detail.push(Line::styled(clean(notice), muted()));
+        detail.push(Line::styled(clean(notice), muted(surface)));
     } else if picker.choices.is_none() {
-        detail.push(Line::styled("Loading models…", muted()));
+        detail.push(Line::styled("Loading models…", muted(surface)));
     } else if matches.is_empty() && picker.manual.is_none() {
-        detail.push(Line::styled("No matching models", muted()));
+        detail.push(Line::styled("No matching models", muted(surface)));
     }
     if let Some(input) = &picker.manual {
         search_menu(
@@ -598,6 +608,7 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
             &dialog::Input::new(input, "Exact provider model ID"),
             detail,
             "Enter Switch  Esc Back",
+            surface,
         );
         return;
     }
@@ -622,6 +633,7 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
         picker.position,
         rows,
         menu.width(),
+        surface,
     ));
     let hint = model_hint(app, picker, matches.len(), rows);
     search_menu(
@@ -631,6 +643,7 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
         &dialog::Input::new(&picker.query, "Search models"),
         detail,
         &hint,
+        surface,
     );
 }
 
@@ -662,6 +675,7 @@ fn menu_entries(
     position: usize,
     height: usize,
     width: usize,
+    surface: &SurfaceColors,
 ) -> Vec<Line<'static>> {
     let offset = if position == usize::MAX {
         0
@@ -681,14 +695,18 @@ fn menu_entries(
             let focused = index == position;
             let marker = if focused { "› " } else { "  " };
             let mut row = Line::from(vec![
-                Span::styled(marker, accent()),
+                Span::styled(marker, accent(surface)),
                 Span::raw(name),
                 Span::raw(" ".repeat(space)),
-                Span::styled(description, muted()),
+                Span::styled(description, muted(surface)),
                 Span::raw(" "),
             ]);
             if focused {
-                row = row.style(Style::new().bg(SELECTION_BG).add_modifier(Modifier::BOLD));
+                row = row.style(
+                    Style::new()
+                        .bg(surface.selection_background)
+                        .add_modifier(Modifier::BOLD),
+                );
             }
             row
         })
@@ -725,14 +743,15 @@ fn search_menu(
     input: &dialog::Input<'_>,
     entries: Vec<Line<'static>>,
     hint: &str,
+    surface: &SurfaceColors,
 ) {
     let mut lines = vec![Line::styled(
         title.to_owned(),
-        accent().add_modifier(Modifier::BOLD),
+        accent(surface).add_modifier(Modifier::BOLD),
     )];
     lines.resize(menu.search_rows(), Line::default());
     lines.extend(entries);
-    menu.paint(frame, lines, hint);
+    menu.paint(frame, lines, hint, surface);
     let body = menu.body();
     let height = menu.input_rows.min(body.height.saturating_sub(1));
     input.paint(
@@ -742,6 +761,7 @@ fn search_menu(
             height,
             ..body
         },
+        surface,
     );
 }
 
@@ -784,7 +804,7 @@ impl Menu {
         )
     }
 
-    fn paint(self, frame: &mut Frame, lines: Vec<Line<'_>>, hint: &str) {
+    fn paint(self, frame: &mut Frame, lines: Vec<Line<'_>>, hint: &str, surface: &SurfaceColors) {
         let area = self.area;
         if area.is_empty() {
             return;
@@ -800,19 +820,20 @@ impl Menu {
             Block::new()
                 .borders(borders)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::new().fg(MENU_EDGE))
-                .style(Style::new().bg(MENU_BG)),
+                .border_style(Style::new().fg(surface.menu_border))
+                .style(Style::new().bg(surface.menu_background)),
             area,
         );
         if !body.is_empty() {
             frame.render_widget(
-                Paragraph::new(lines).style(Style::new().fg(SURFACE_TEXT).bg(MENU_BG)),
+                Paragraph::new(lines)
+                    .style(Style::new().fg(surface.text).bg(surface.menu_background)),
                 body,
             );
         }
         if area.height > 1 {
             frame.render_widget(
-                Paragraph::new(hint).style(muted().bg(MENU_BG)),
+                Paragraph::new(hint).style(muted(surface).bg(surface.menu_background)),
                 Rect::new(body.x, body.bottom(), body.width, 1),
             );
         }
@@ -820,6 +841,7 @@ impl Menu {
 }
 
 fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
+    let surface = &app.ui.theme.surface;
     let turns = app.activity.turns(i64::MAX);
     let expanded = turns
         .get(position)
@@ -834,20 +856,21 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
             .max(1),
     );
     let mut lines = vec![
-        Line::styled("Activity", accent()),
+        Line::styled("Activity", accent(surface)),
         Line::styled(
             format!("Transcript tools  {}", app.activity.tools.label()),
-            muted(),
+            muted(surface),
         ),
     ];
     if turns.is_empty() {
-        lines.push(Line::styled("No activity yet", muted()));
+        lines.push(Line::styled("No activity yet", muted(surface)));
     } else {
         lines.extend(menu_entries(
             turns.iter().map(|turn| (turn.title(), String::new())),
             position,
             rows,
             width,
+            surface,
         ));
         let detail_rows = available.saturating_sub(rows);
         let remaining = details.len().saturating_sub(app.activity.detail_offset);
@@ -880,7 +903,7 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
                 app.activity.detail_offset + shown,
                 details.len(),
             );
-            lines.push(Line::styled(hint, muted()));
+            lines.push(Line::styled(hint, muted(surface)));
         }
     }
     let action = if turns.is_empty() {
@@ -896,7 +919,7 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
         "Enter Expand"
     };
     let hint = list_hint(turns.len(), position, rows, action);
-    menu.paint(frame, lines, &hint);
+    menu.paint(frame, lines, &hint, surface);
 }
 
 /// Draws script panels around the transcript, in the order the script lists them.
@@ -960,13 +983,14 @@ fn split_panel(panel: &Panel, area: Rect) -> Option<(Rect, Option<Rect>)> {
 }
 
 fn draw_panel(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
+    let surface = &app.ui.theme.surface;
     let title = single_line(&panel.title);
     let lines: Vec<_> = panel
         .lines
         .iter()
         .map(|line| line.render(&app.ui.theme))
         .collect();
-    let block = Block::bordered().title(title).border_style(muted());
+    let block = Block::bordered().title(title).border_style(muted(surface));
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -980,6 +1004,7 @@ fn single_line(text: &str) -> String {
 }
 
 fn header_view(frame: &mut Frame, app: &App, area: Rect) {
+    let surface = &app.ui.theme.surface;
     let project = app.info.as_ref().and_then(|info| {
         info.workspace
             .rsplit(['/', '\\'])
@@ -1007,13 +1032,14 @@ fn header_view(frame: &mut Frame, app: &App, area: Rect) {
     );
     if project_width != 0 {
         frame.render_widget(
-            Paragraph::new(project).style(muted()),
+            Paragraph::new(project).style(muted(surface)),
             Rect::new(row.right() - project_width, row.y, project_width, 1),
         );
     }
 }
 
 fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
+    let surface = &app.ui.theme.surface;
     let mut viewport = Viewport {
         height: Some(area.height),
         ..Viewport::default()
@@ -1096,7 +1122,7 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
                     TranscriptLink::Task(source) => viewport.tasks.push((link, source)),
                 }
             }
-            block.draw(frame, visible, skip, selected);
+            block.draw(frame, visible, skip, selected, surface);
         }
         let used = shown.saturating_add(1).min(remaining.height);
         remaining.y += used;
@@ -1110,6 +1136,7 @@ fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
 }
 
 fn empty_transcript(frame: &mut Frame, app: &App, area: Rect) {
+    let surface = &app.ui.theme.surface;
     let text = match app.phase {
         Phase::Connecting => "Opening workspace…",
         Phase::Disconnected => "Server connection closed.",
@@ -1120,7 +1147,7 @@ fn empty_transcript(frame: &mut Frame, app: &App, area: Rect) {
     };
     frame.render_widget(
         Paragraph::new(text)
-            .style(muted())
+            .style(muted(surface))
             .wrap(Wrap { trim: true }),
         inset_row(area),
     );
@@ -1152,12 +1179,13 @@ enum TranscriptLink {
 
 impl TranscriptBlock {
     fn new(lines: Vec<Line<'static>>, kind: LineKind, area: Rect, ui: &Ui) -> Self {
+        let surface = &ui.theme.surface;
         let user = matches!(kind, LineKind::User).then_some(ui.user_alignment);
         let padding = usize::from(user.is_some() && area.height >= 12);
         let style = match kind {
-            LineKind::User => Style::new().fg(SURFACE_TEXT),
+            LineKind::User => Style::new().fg(surface.text),
             LineKind::Assistant | LineKind::AppliedEdit => Style::new(),
-            LineKind::Tool => muted(),
+            LineKind::Tool => muted(surface),
         };
         let text_alignment = if user == Some(UserAlignment::Right) {
             Alignment::Right
@@ -1215,9 +1243,10 @@ impl TranscriptBlock {
     }
 
     fn task(update: &rexy_protocol::TaskUpdate, area: Rect, ui: &Ui) -> Self {
+        let surface = &ui.theme.surface;
         let mut lines = text_rows(&crate::task_result::transcript_text(update));
         let link = crate::task_result::DETAILS_LINK;
-        lines.push(Line::styled(link, Style::new().fg(ACCENT)));
+        lines.push(Line::styled(link, Style::new().fg(surface.accent)));
         let mut block = Self::new(lines, LineKind::Assistant, area, ui);
         let link_width = u16::try_from(link.width()).unwrap_or_default();
         block.link = Some((TranscriptLink::Task(update.source_sequence), link_width));
@@ -1225,6 +1254,7 @@ impl TranscriptBlock {
     }
 
     fn applied_edit(preview: &Preview, area: Rect, ui: &Ui) -> Self {
+        let surface = &ui.theme.surface;
         let width = usize::from(transcript_width(LineKind::AppliedEdit, area, ui.max_width));
         let colors = ui.theme.markdown;
         let title = match preview.patch.path() {
@@ -1239,7 +1269,7 @@ impl TranscriptBlock {
         let partial = preview.partial || patch.len() > PREVIEW_LIMIT;
         patch.truncate(PREVIEW_LIMIT);
         if patch.is_empty() && !partial {
-            patch.push(Line::styled("No textual changes", muted()));
+            patch.push(Line::styled("No textual changes", muted(surface)));
         }
         lines.extend(patch);
 
@@ -1258,7 +1288,10 @@ impl TranscriptBlock {
             Some((id, u16::try_from(label.width()).unwrap_or_default()))
         } else {
             if partial {
-                lines.push(Line::styled("Partial diff · F3 for full diff", muted()));
+                lines.push(Line::styled(
+                    "Partial diff · F3 for full diff",
+                    muted(surface),
+                ));
             }
             None
         };
@@ -1283,14 +1316,33 @@ impl TranscriptBlock {
         Some((kind, link))
     }
 
-    fn draw(self, frame: &mut Frame, area: Rect, skip: usize, selected: bool) {
+    fn draw(
+        self,
+        frame: &mut Frame,
+        area: Rect,
+        skip: usize,
+        selected: bool,
+        surface: &SurfaceColors,
+    ) {
         let right = self.user == Some(UserAlignment::Right);
         let shows_content =
             skip < self.padding + self.rows && skip + usize::from(area.height) > self.padding;
         if selected && shows_content {
-            paint_surface(frame, area, PROMPT_BG, ACCENT, right);
+            paint_surface(
+                frame,
+                area,
+                surface.composer_background,
+                surface.accent,
+                right,
+            );
         } else if self.user.is_some() && shows_content {
-            paint_surface(frame, area, USER_BG, Color::Rgb(102, 141, 150), right);
+            paint_surface(
+                frame,
+                area,
+                surface.message_background,
+                surface.message_border,
+                right,
+            );
         }
         let blank = u16::try_from(self.padding.saturating_sub(skip))
             .unwrap_or_default()
@@ -1513,7 +1565,8 @@ fn paint_surface(frame: &mut Frame, area: Rect, background: Color, rail: Color, 
 }
 
 fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App, area: Rect) {
-    let body = section(frame, area, "Workspace details");
+    let surface = &app.ui.theme.surface;
+    let body = section(frame, area, "Workspace details", surface);
     let model = app.current_model.as_deref();
     let backend = clean(&info.sandbox.backend);
     let starting = info.sandbox.startup == rexy_protocol::SandboxStartup::Starting;
@@ -1537,18 +1590,21 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
         None => "Project settings  not reported by server",
     }));
     if let Some(id) = &app.session {
-        lines.push(Line::styled(format!("Session  {}", clean(id)), muted()));
+        lines.push(Line::styled(
+            format!("Session  {}", clean(id)),
+            muted(surface),
+        ));
     }
     if let Some(account) = &info.account {
         lines.push(Line::styled(
             format!("Account  {}", clean(account)),
-            muted(),
+            muted(surface),
         ));
     }
     if model.is_some_and(|model| model != info.model) {
         lines.push(Line::styled(
             format!("Provider default  {}", clean(&info.model)),
-            muted(),
+            muted(surface),
         ));
     }
     if let Phase::Stopped(reason) = &app.phase {
@@ -1565,7 +1621,7 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
         Line::raw(format!("Sandbox  {backend} {sandbox_status}")),
     ]);
     if let Some(reason) = info.sandbox.unavailable.as_ref().filter(|_| !starting) {
-        lines.push(Line::styled(clean(reason), muted()));
+        lines.push(Line::styled(clean(reason), muted(surface)));
     }
     if let Some(guest) = &info.sandbox.development {
         let status = if guest.starting {
@@ -1577,7 +1633,7 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
         };
         lines.push(Line::raw(format!("Rust development guest  {status}")));
         if let Some(reason) = &guest.unavailable {
-            lines.push(Line::styled(clean(reason), muted()));
+            lines.push(Line::styled(clean(reason), muted(surface)));
         }
     }
     if info.sandbox.unavailable != info.commands_unavailable {
@@ -1634,17 +1690,19 @@ fn workspace_label(path: &str) -> Cow<'_, str> {
 }
 
 fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
+    let surface = &app.ui.theme.surface;
     let matches = picker.matches();
     let width = menu.width();
     let rows = menu.rows().saturating_sub(menu.search_rows() + 1) / 2;
     let offset = (picker.position + 1).saturating_sub(rows);
-    let mut lines = vec![Line::styled("F5  New session", accent())];
+    let mut lines = vec![Line::styled("F5  New session", accent(surface))];
     for (index, item) in matches.iter().enumerate().skip(offset).take(rows) {
         lines.extend(session_row(
             item,
             app.session.as_deref(),
             width,
             index == picker.position,
+            surface,
         ));
     }
     if matches.is_empty() {
@@ -1653,7 +1711,7 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
         } else {
             "No matching sessions"
         };
-        lines.push(Line::styled(message, muted()));
+        lines.push(Line::styled(message, muted(surface)));
     }
     let action = if matches.is_empty() {
         ""
@@ -1670,17 +1728,19 @@ fn picker_view(frame: &mut Frame, picker: &Picker, app: &App, menu: Menu) {
         &dialog::Input::new(&picker.query, "Search or use tag:NAME"),
         lines,
         &hint,
+        surface,
     );
 }
 
 fn session_editor_view(frame: &mut Frame, editor: &sessions::Editor, app: &App, menu: Menu) {
+    let surface = &app.ui.theme.surface;
     let mut lines: Vec<_> = app
         .error
         .as_ref()
         .map(|error| {
             Line::styled(
                 trim_menu_text(&single_line(error), menu.width()),
-                Style::new().fg(Color::LightRed),
+                Style::new().fg(app.ui.theme.activity.error),
             )
         })
         .into_iter()
@@ -1697,7 +1757,7 @@ fn session_editor_view(frame: &mut Frame, editor: &sessions::Editor, app: &App, 
         };
         lines.push(Line::styled(
             trim_menu_text(&assigned, menu.width()),
-            muted(),
+            muted(surface),
         ));
         let rows = menu.rows().saturating_sub(menu.search_rows() + lines.len());
         lines.extend(menu_entries(
@@ -1712,6 +1772,7 @@ fn session_editor_view(frame: &mut Frame, editor: &sessions::Editor, app: &App, 
             tags.position,
             rows,
             menu.width(),
+            surface,
         ));
         (
             "Edit session tags",
@@ -1723,7 +1784,7 @@ fn session_editor_view(frame: &mut Frame, editor: &sessions::Editor, app: &App, 
     };
     let mut input = dialog::Input::new(&editor.input.text, placeholder);
     input.cursor = editor.input.cursor;
-    search_menu(frame, menu, title, &input, lines, hint);
+    search_menu(frame, menu, title, &input, lines, hint, surface);
 }
 
 fn session_row(
@@ -1731,6 +1792,7 @@ fn session_row(
     current: Option<&str>,
     width: usize,
     focused: bool,
+    surface: &SurfaceColors,
 ) -> [Line<'static>; 2] {
     let title = sessions::display_title(item);
     let active = current == Some(&item.session);
@@ -1757,19 +1819,19 @@ fn session_row(
     let row = |marker, text: String, style| {
         let padding = " ".repeat(width.saturating_sub(text.width() + 2));
         let line = Line::from(vec![
-            Span::styled(marker, accent()),
+            Span::styled(marker, accent(surface)),
             Span::styled(text, style),
             Span::raw(padding),
         ]);
         if focused {
-            line.style(Style::new().bg(SELECTION_BG))
+            line.style(Style::new().bg(surface.selection_background))
         } else {
             line
         }
     };
     [
         row(marker, title, Style::new().add_modifier(Modifier::BOLD)),
-        row("  ", detail, muted()),
+        row("  ", detail, muted(surface)),
     ]
 }
 
@@ -1789,7 +1851,8 @@ fn relative_activity(at_ms: i64) -> String {
 }
 
 fn result_view(frame: &mut Frame, app: &App, result: &crate::app::ResultView, area: Rect) {
-    let body = section(frame, area, result.title);
+    let surface = &app.ui.theme.surface;
+    let body = section(frame, area, result.title, surface);
     if result.title == crate::app::HISTORY_RESULTS_TITLE && !app.history_findings.is_empty() {
         let lines = menu_entries(
             app.history_findings
@@ -1807,6 +1870,7 @@ fn result_view(frame: &mut Frame, app: &App, result: &crate::app::ResultView, ar
             usize::from(result.scroll),
             usize::from(body.height),
             usize::from(body.width),
+            surface,
         );
         frame.render_widget(Paragraph::new(lines), body);
         return;
@@ -1822,6 +1886,7 @@ fn result_view(frame: &mut Frame, app: &App, result: &crate::app::ResultView, ar
             usize::from(result.scroll),
             usize::from(body.height),
             usize::from(body.width),
+            surface,
         );
         frame.render_widget(Paragraph::new(lines), body);
         return;
@@ -1840,6 +1905,7 @@ fn result_view(frame: &mut Frame, app: &App, result: &crate::app::ResultView, ar
 }
 
 fn feedback(app: &App) -> Option<(&str, Style)> {
+    let surface = &app.ui.theme.surface;
     let error = app.error.as_deref().or(app.ui.error.as_deref());
     if let Some(error) = error {
         return Some((error, activity_style(Tone::Error, &app.ui.theme.activity)));
@@ -1918,10 +1984,11 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
         .as_deref()
         .or(sandbox_status)
         .or(edit_notice)
-        .map(|status| (status, muted()))
+        .map(|status| (status, muted(surface)))
 }
 
 fn footer(frame: &mut Frame, app: &App, area: Rect) {
+    let surface = &app.ui.theme.surface;
     let [hints, message] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let improvement_shortcuts;
@@ -2006,7 +2073,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         Cow::Borrowed(shortcuts)
     };
-    frame.render_widget(Paragraph::new(hints_text).style(muted()), hints);
+    frame.render_widget(Paragraph::new(hints_text).style(muted(surface)), hints);
     if let Some(status) = status {
         frame.render_widget(
             Paragraph::new(status.render(&app.ui.theme)).alignment(Alignment::Right),
@@ -2062,14 +2129,19 @@ impl Editor {
     }
 
     fn draw(&self, frame: &mut Frame, app: &App, area: Rect, height: u16, focused: bool) {
+        let surface = &app.ui.theme.surface;
         if area.is_empty() {
             return;
         }
         paint_surface(
             frame,
             area,
-            PROMPT_BG,
-            if focused { ACCENT } else { SURFACE_MUTED },
+            surface.composer_background,
+            if focused {
+                surface.accent
+            } else {
+                surface.text_muted
+            },
             false,
         );
         let padding = u16::from(area.height > height + 1);
@@ -2089,7 +2161,7 @@ impl Editor {
             };
             vec![Line::styled(
                 format!(" {placeholder}"),
-                Style::new().fg(SURFACE_MUTED),
+                Style::new().fg(surface.text_muted),
             )]
         } else {
             self.rows
@@ -2100,7 +2172,7 @@ impl Editor {
                 .collect()
         };
         frame.render_widget(
-            Paragraph::new(lines).style(Style::new().fg(SURFACE_TEXT)),
+            Paragraph::new(lines).style(Style::new().fg(surface.text)),
             input,
         );
         if !context.is_empty() {
@@ -2117,6 +2189,7 @@ impl Editor {
 }
 
 fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let surface = &app.ui.theme.surface;
     let width = usize::from(area.width);
     let model = app.current_model.as_deref().or_else(|| {
         app.info.as_ref().map(|info| {
@@ -2148,15 +2221,15 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
         + mode.width()
         + 2 * usize::from(!mode.is_empty());
     let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
-    let identity = model_label(model, provider, width.saturating_sub(reserved));
-    let mut context = Line::styled(mode, Style::new().fg(ACCENT));
+    let identity = model_label(model, provider, width.saturating_sub(reserved), surface);
+    let mut context = Line::styled(mode, Style::new().fg(surface.accent));
     if !action.is_empty() {
         if !mode.is_empty() {
             context.spans.push(Span::raw("  "));
         }
         context
             .spans
-            .push(Span::styled(action, Style::new().fg(SURFACE_MUTED)));
+            .push(Span::styled(action, Style::new().fg(surface.text_muted)));
     }
 
     let (mut left, right) = match app.ui.model_alignment {
@@ -2296,7 +2369,12 @@ fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static str) {
     }
 }
 
-fn model_label(model: Option<&str>, provider: Option<&str>, width: usize) -> Line<'static> {
+fn model_label(
+    model: Option<&str>,
+    provider: Option<&str>,
+    width: usize,
+    surface: &SurfaceColors,
+) -> Line<'static> {
     let Some(model) = model.filter(|model| !model.is_empty() && width >= 5) else {
         return Line::default();
     };
@@ -2306,23 +2384,23 @@ fn model_label(model: Option<&str>, provider: Option<&str>, width: usize) -> Lin
     });
     let mut label = Line::styled(
         model,
-        Style::new().fg(SURFACE_TEXT).add_modifier(Modifier::BOLD),
+        Style::new().fg(surface.text).add_modifier(Modifier::BOLD),
     );
     if let Some(provider) = provider {
         label.spans.push(Span::styled(
             format!("  {provider}"),
-            Style::new().fg(SURFACE_MUTED),
+            Style::new().fg(surface.text_muted),
         ));
     }
     label
 }
 
-fn accent() -> Style {
-    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+fn accent(surface: &SurfaceColors) -> Style {
+    Style::new().fg(surface.accent).add_modifier(Modifier::BOLD)
 }
 
-fn muted() -> Style {
-    Style::new().fg(MUTED)
+fn muted(surface: &SurfaceColors) -> Style {
+    Style::new().fg(surface.muted)
 }
 
 fn phase_style(phase: &Phase, colors: &ActivityColors) -> Style {
@@ -2512,6 +2590,60 @@ mod tests {
     }
 
     #[test]
+    fn surface_and_status_colors_follow_the_theme() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { theme = {
+                surface = { accent = '#0d0e0f', composer_background = '#0a0b0c' },
+                activity = { warning = '#123456' },
+            } }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        app.workspace_mode = Some(rexy_protocol::WorkspaceMode::Work);
+        app.update_ui(100, 30);
+        let render = |app: &App| -> io::Result<ratatui_core::buffer::Buffer> {
+            let mut terminal =
+                Terminal::new(TestBackend::new(100, 30)).map_err(io::Error::other)?;
+            terminal
+                .draw(|frame| {
+                    draw(frame, app);
+                })
+                .map_err(io::Error::other)?;
+            Ok(terminal.backend().buffer().clone())
+        };
+        let find = |buffer: &ratatui_core::buffer::Buffer, label: &str| {
+            buffer
+                .content
+                .windows(label.len())
+                .position(|cells| {
+                    cells
+                        .iter()
+                        .flat_map(|cell| cell.symbol().chars())
+                        .eq(label.chars())
+                })
+                .ok_or_else(|| io::Error::other(format!("Missing text: {label}")))
+        };
+        let buffer = render(&app)?;
+        let work = find(&buffer, "Work")?;
+        assert_eq!(buffer.content[work].fg, Color::Rgb(13, 14, 15));
+        assert_eq!(buffer.content[work].bg, Color::Rgb(10, 11, 12));
+
+        app.edits.update(vec![rexy_protocol::EditSummary {
+            id: 3,
+            path: "notes.md".into(),
+            digest: "d".into(),
+            state: rexy_protocol::EditState::Pending,
+            detail: None,
+        }]);
+        app.edits.visible = true;
+        let buffer = render(&app)?;
+        let pending = find(&buffer, "Needs approval")?;
+        assert_eq!(buffer.content[pending].fg, Color::Rgb(18, 52, 86));
+        Ok(())
+    }
+
+    #[test]
     fn script_panels_stack_and_the_status_line_uses_theme_roles() -> io::Result<()> {
         let ui = Ui::from_source(
             "return {
@@ -2641,9 +2773,18 @@ mod tests {
             .position(|row| row.contains("Search messages"))
             .ok_or_else(|| io::Error::other("missing history search field"))?;
         let field = &buffer.content[212 * input_row..212 * (input_row + 1)];
-        assert!(field.iter().filter(|cell| cell.bg == SEARCH_BG).count() > 130);
+        assert!(
+            field
+                .iter()
+                .filter(|cell| cell.bg == SurfaceColors::default().field_background)
+                .count()
+                > 130
+        );
         for row in input_row - 1..=input_row + 1 {
-            assert_eq!(buffer.content[212 * row + 106].bg, SEARCH_BG);
+            assert_eq!(
+                buffer.content[212 * row + 106].bg,
+                SurfaceColors::default().field_background
+            );
         }
         Ok(())
     }
@@ -2689,7 +2830,10 @@ mod tests {
                     .content
                     .chunks(usize::from(width))
                     .enumerate()
-                    .filter_map(|(y, row)| (row[usize::from(width / 2)].bg == MENU_BG).then_some(y))
+                    .filter_map(|(y, row)| {
+                        (row[usize::from(width / 2)].bg == SurfaceColors::default().menu_background)
+                            .then_some(y)
+                    })
                     .collect();
                 let layout = (bounds.first().copied(), bounds.last().copied(), cursor.y);
                 assert!(layout.0.is_some(), "missing dialog at {width}x{height}");
@@ -2994,7 +3138,7 @@ mod tests {
         );
         let skip = block.height() - 1;
         terminal
-            .draw(|frame| block.draw(frame, frame.area(), skip, false))
+            .draw(|frame| block.draw(frame, frame.area(), skip, false, &SurfaceColors::default()))
             .map_err(io::Error::other)?;
         assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), " ");
         Ok(())

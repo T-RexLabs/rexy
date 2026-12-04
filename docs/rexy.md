@@ -239,7 +239,7 @@ Put shared Lua code in a `lua` directory next to `ui.lua` and load it with `requ
 
 The model and provider appear on the right side of the composer. Set `composer.model_alignment` to `"left"` to move them to the left.
 
-Set `theme` in `ui.lua` to change the colors of reply details, Markdown, and tool activity. Omitted colors use their defaults. Use a hex color such as `"#9aa8bc"`, a terminal color name such as `"light cyan"`, a palette index as a string such as `"214"`, or `"reset"` for the terminal default.
+Set `theme` in `ui.lua` to change the colors of reply details, Markdown, tool activity, and the client's menus, dialogs, and composer. Omitted colors use their defaults. Use a hex color such as `"#9aa8bc"`, a terminal color name such as `"light cyan"`, a palette index as a string such as `"214"`, or `"reset"` for the terminal default.
 
 ```lua
 return {
@@ -256,11 +256,18 @@ return {
       warning = "214",
       error = "#f99da0",
     },
+    surface = {
+      accent = "light cyan",
+      menu_background = "#181e26",
+      selection_background = "#3c4958",
+    },
   },
 }
 ```
 
-Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_language`, `quote`, `marker` (list and quote markers), `table_header`, and `muted` (separators and link destinations). Activity also accepts `working`, `summary`, and `notice`. Rexy uses the activity colors in the transcript, Activity details, and work status. If the file has an invalid color or an unknown theme key, Rexy shows a configuration error and starts with the default UI settings.
+Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_language`, `quote`, `marker` (list and quote markers), `table_header`, and `muted` (separators and link destinations). Activity also accepts `working`, `summary`, and `notice`. Rexy uses the activity colors in the transcript, Activity details, work status, and the states of reviewed edits and commands. If the file has an invalid color or an unknown theme key, Rexy shows a configuration error and starts with the default UI settings.
+
+`theme.surface` colors the client itself. `accent` colors keys, markers, titles, and the focused composer frame, and `muted` colors hints. `text` and `text_muted` color text on menus, dialogs, and the composer. The backgrounds are `menu_background`, `field_background` (search and input fields), `selection_background`, `composer_background`, and `message_background` (sent messages). `menu_border` and `message_border` color the menu edge and the rail beside sent messages. The first-run setup screen keeps the default colors.
 
 Set `theme.markdown.diff` to customize `added`, `removed`, `added_background`, and `removed_background` in both the transcript and edit review.
 

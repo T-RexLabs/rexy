@@ -1,4 +1,4 @@
-use super::{centered, muted, trim_menu_text, ACCENT, SEARCH_BG, SURFACE_TEXT};
+use super::{centered, muted, trim_menu_text, SurfaceColors};
 use ratatui_core::{
     layout::Rect,
     style::Style,
@@ -52,11 +52,14 @@ impl<'a> Input<'a> {
         }
     }
 
-    pub(super) fn paint(&self, frame: &mut Frame, area: Rect) {
+    pub(super) fn paint(&self, frame: &mut Frame, area: Rect, surface: &SurfaceColors) {
         if area.is_empty() {
             return;
         }
-        frame.render_widget(Block::new().style(Style::new().bg(SEARCH_BG)), area);
+        frame.render_widget(
+            Block::new().style(Style::new().bg(surface.field_background)),
+            area,
+        );
         let inset = u16::from(area.width >= 12);
         let line = Rect::new(
             area.x + inset,
@@ -67,7 +70,7 @@ impl<'a> Input<'a> {
         let room = usize::from(line.width.saturating_sub(3));
         let before = tail(&self.value[..self.cursor], room);
         let input = if self.value.is_empty() {
-            Span::styled(trim_menu_text(self.placeholder, room), muted())
+            Span::styled(trim_menu_text(self.placeholder, room), muted(surface))
         } else {
             let remaining = room.saturating_sub(before.width());
             let after = self.value[self.cursor..]
@@ -77,9 +80,12 @@ impl<'a> Input<'a> {
                     Some(part)
                 })
                 .collect::<String>();
-            Span::styled(format!("{before}{after}"), Style::new().fg(SURFACE_TEXT))
+            Span::styled(format!("{before}{after}"), Style::new().fg(surface.text))
         };
-        let text = Line::from(vec![Span::styled("› ", Style::new().fg(ACCENT)), input]);
+        let text = Line::from(vec![
+            Span::styled("› ", Style::new().fg(surface.accent)),
+            input,
+        ]);
         frame.render_widget(Paragraph::new(text), line);
         if room > 0 {
             let column = u16::try_from(before.width()).unwrap_or_default();
