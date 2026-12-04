@@ -1,10 +1,12 @@
 mod api;
 mod events;
+mod keymap;
 mod modules;
 mod style;
 
 pub(crate) use api::{Effect, Level};
 pub(crate) use events::Submit;
+pub(crate) use keymap::KeyOutcome;
 pub(crate) use style::StyledLine;
 
 use crate::activity::LiveEvent;
@@ -16,7 +18,7 @@ use crate::{
     activity::ToolVisibility,
     theme::Theme,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyEvent;
 use rexy_lua::{
     mlua::{self, Function, LuaSerdeExt, Table},
     Engine,
@@ -119,7 +121,7 @@ struct Script {
     theme: Theme,
     engine: Engine,
     commands: BTreeMap<String, Command>,
-    mappings: BTreeMap<String, String>,
+    keymap: keymap::Keymap,
     on_change: Option<Function>,
     /// Panel callbacks in drawing order; `panel` comes before named `panels`.
     panels: Vec<Option<Function>>,
@@ -293,19 +295,17 @@ impl Ui {
     pub(crate) fn entries(&self) -> Vec<Entry> {
         let mut entries: Vec<_> = actions::BUILTINS.iter().map(Entry::from).collect();
         if let Some(script) = &self.script {
-            entries.extend(script.commands.iter().map(|(name, command)| {
-                Entry {
-                    name: name.clone(),
-                    description: command.description.clone(),
-                    title: command.description.clone(),
-                    group: "Lua",
-                    shortcut: script
-                        .mappings
-                        .iter()
-                        .find_map(|(key, mapped)| (mapped == name).then(|| key.clone())),
-                    takes_arguments: command.takes_arguments,
-                }
+            entries.extend(script.commands.iter().map(|(name, command)| Entry {
+                name: name.clone(),
+                description: command.description.clone(),
+                title: command.description.clone(),
+                group: "Lua",
+                shortcut: script.keymap.shortcut(name),
+                takes_arguments: command.takes_arguments,
             }));
+            for entry in &mut entries {
+                Self::show_mapped_shortcut(&script.keymap, entry);
+            }
         }
         entries.sort_by_key(|entry| {
             ["Session", "Review", "Workspace", "Memory", "Sharing", "Lua"]
@@ -315,13 +315,25 @@ impl Ui {
         entries
     }
 
-    pub(crate) fn key(&self, event: KeyEvent) -> Option<&str> {
-        let token = key_token(event)?;
-        self.script
-            .as_ref()?
-            .mappings
-            .get(&token)
-            .map(String::as_str)
+    /// Replaces a built-in shortcut that the script remapped or turned off.
+    fn show_mapped_shortcut(keymap: &keymap::Keymap, entry: &mut Entry) {
+        if entry.group == "Lua" && entry.shortcut.is_some() {
+            return;
+        }
+        if let Some(keys) = keymap.shortcut(&entry.name) {
+            entry.shortcut = Some(keys);
+        } else if entry
+            .shortcut
+            .as_deref()
+            .is_some_and(|keys| keymap.binds(&key_spelling(keys)))
+        {
+            entry.shortcut = None;
+        }
+    }
+
+    /// Matches a key against the script's key maps.
+    pub(crate) fn key(&mut self, event: KeyEvent) -> Option<KeyOutcome> {
+        self.script.as_mut()?.keymap.key(event)
     }
 
     /// Runs a script command. `None` means no script command has that name.
@@ -537,22 +549,12 @@ impl Script {
                 );
             }
         }
-        let mut mappings = BTreeMap::new();
-        if let Some(keymaps) = config.get::<Option<Table>>("keymaps")? {
-            for item in keymaps.pairs::<String, String>() {
-                let (key, label) = item?;
-                let valid = actions::find(&label).is_some_and(|item| item.arguments.is_none())
-                    || commands
-                        .get(&label)
-                        .is_some_and(|command| !command.takes_arguments);
-                if mappings.len() >= 32 || !valid || !valid_mapping(&key) {
-                    return Err(mlua::Error::runtime(
-                        "Invalid key mapping or command requires arguments",
-                    ));
-                }
-                mappings.insert(key, label);
-            }
-        }
+        let keymap = keymap::Keymap::parse(config.get("keymaps")?, |label| {
+            actions::find(label).is_some_and(|item| item.arguments.is_none())
+                || commands
+                    .get(label)
+                    .is_some_and(|command| !command.takes_arguments)
+        })?;
         Ok(Self {
             max_width,
             transcript: transcript.unwrap_or_default(),
@@ -560,7 +562,7 @@ impl Script {
             theme: theme.unwrap_or_default(),
             engine,
             commands,
-            mappings,
+            keymap,
             on_change: config.get("on_change")?,
             panels: panel_callbacks(&config)?,
             status: config.get("status")?,
@@ -653,24 +655,13 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn valid_mapping(key: &str) -> bool {
-    key.strip_prefix("Alt+")
-        .is_some_and(|letter| letter.len() == 1 && letter.as_bytes()[0].is_ascii_lowercase())
-        || key
-            .strip_prefix('F')
-            .and_then(|number| number.parse::<u8>().ok())
-            .is_some_and(|number| (4..=12).contains(&number))
-}
-
-fn key_token(key: KeyEvent) -> Option<String> {
-    match (key.code, key.modifiers) {
-        (KeyCode::Char(letter), KeyModifiers::ALT) if letter.is_ascii_lowercase() => {
-            Some(format!("Alt+{letter}"))
+/// Converts a palette shortcut such as `Ctrl+L` to key map spelling.
+fn key_spelling(shortcut: &str) -> String {
+    match shortcut.rsplit_once('+') {
+        Some((modifiers, key)) if key.len() == 1 => {
+            format!("{modifiers}+{}", key.to_ascii_lowercase())
         }
-        (KeyCode::F(number), KeyModifiers::NONE) if (4..=12).contains(&number) => {
-            Some(format!("F{number}"))
-        }
-        _ => None,
+        _ => shortcut.to_owned(),
     }
 }
 
@@ -880,7 +871,7 @@ mod tests {
             }
         ", Path::new("fixture.lua"))?;
         let state = ready_state();
-        assert_eq!(script.mappings["F4"], "notes");
+        assert_eq!(script.keymap.shortcut("notes").as_deref(), Some("F4"));
         assert_eq!(
             script
                 .run(&script.commands["notes"], "build", Some(&state))?

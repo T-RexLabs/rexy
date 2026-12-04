@@ -264,7 +264,7 @@ Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_langu
 
 Set `theme.markdown.diff` to customize `added`, `removed`, `added_background`, and `removed_background` in both the transcript and edit review.
 
-Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback can return `{ action = NAME, arguments = TEXT }` to run a built-in action, or return `nil` and act through the `rexy` module. Review decisions still require the keys on the review screen.
+Commands appear in the palette and in slash completion. A command callback can return `{ action = NAME, arguments = TEXT }` to run a built-in action, or return `nil` and act through the `rexy` module. Review decisions still require the keys on the review screen.
 
 The `rexy` module requests client changes. Rexy applies them in order after the callback returns. A callback can request up to 16 changes, and text is limited to 4 KiB. If a callback fails, Rexy discards its changes.
 
@@ -289,6 +289,18 @@ commands = {
 ```
 
 Run `/lua-messages` to see logged lines and script errors from the current session.
+
+Use `keymaps` to bind a key to a built-in action or script command that takes no arguments. A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit, or a function key such as `F4`. Separate up to three keys with spaces to make a sequence, such as `"Ctrl+x s"`. The first key of a sequence needs a modifier or is a function key, so later keys can be plain letters. While a sequence is in progress, Rexy shows it in the status line. Press Esc or another key to cancel.
+
+Key maps take precedence over built-in keys in the conversation view. Map a key to `false` to turn off its built-in action. The command palette shows the mapped shortcuts. Ctrl+C, Ctrl+Q, Ctrl+Z, Ctrl+R, F1–F3, F6, and F7 keep their built-in meaning. Ctrl+H, Ctrl+I, Ctrl+J, Ctrl+M, and Ctrl+W also stay reserved because terminals use them for Backspace, Tab, line breaks, Enter, and word deletion.
+
+```lua
+keymaps = {
+  ["Ctrl+k"] = "history",
+  ["Ctrl+x s"] = "sessions",
+  ["Ctrl+l"] = false,
+},
+```
 
 View state includes `workspace`, `session`, `model`, `mode` (`"work"` or `"plan"`), `phase`, `working`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to hide it.
 
