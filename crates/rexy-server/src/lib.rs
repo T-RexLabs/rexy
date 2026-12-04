@@ -1,4 +1,6 @@
-//! Task rule format shared by the Rexy host and its task checker.
+//! Formats shared by the Rexy host and its helper processes.
 
+/// Restricted process that runs operator-installed Lua.
+pub mod lua_runner;
 /// Task rules and the observations they evaluate.
 pub mod task_rules;

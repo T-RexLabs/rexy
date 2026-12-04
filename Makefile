@@ -11,8 +11,8 @@ export REXY_INSTALL_BIN_DIR = $(DESTDIR)$(BINDIR)
 help:
 	@printf '%s\n' 'Harness commands' \
 		'  make build   Build Rexy and the harness CLI.' \
-		'  make install   Install Rexy, its server, and its checker to ~/.local/bin.' \
-		'  make uninstall Remove Rexy, its server, and its checker from the install directory.' \
+		'  make install   Install Rexy, its server, and its helpers to ~/.local/bin.' \
+		'  make uninstall Remove Rexy, its server, and its helpers from the install directory.' \
 		'  make tui     Open Rexy or set up a provider.' \
 		'  make tui-smoke  Try Rexy in a temporary offline workspace.' \
 		'  make tui-recovery  Check draft and queue recovery in tmux.' \
@@ -37,7 +37,8 @@ install: build
 	install -d -- "$$REXY_INSTALL_BIN_DIR"
 	install -m 755 -- "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" \
 		"$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)" \
-		"$$REXY_BUILD_BIN_DIR/rexy-task-checker$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR"
+		"$$REXY_BUILD_BIN_DIR/rexy-task-checker$(exe_suffix)" \
+		"$$REXY_BUILD_BIN_DIR/rexy-lua-runner$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR"
 	@if [ "$$(uname -s)" = Darwin ]; then \
 		sh scripts/install-macos-sandboxes.sh "$$REXY_BUILD_BIN_DIR" "$$REXY_INSTALL_BIN_DIR"; \
 	fi
@@ -45,7 +46,8 @@ install: build
 uninstall:
 	@test -n "$$REXY_INSTALL_BIN_DIR" || { printf '%s\n' 'Set BINDIR to the install directory.' >&2; exit 1; }
 	rm -f -- "$$REXY_INSTALL_BIN_DIR/rexy$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR/rexy-server$(exe_suffix)" \
-		"$$REXY_INSTALL_BIN_DIR/rexy-task-checker$(exe_suffix)"
+		"$$REXY_INSTALL_BIN_DIR/rexy-task-checker$(exe_suffix)" \
+		"$$REXY_INSTALL_BIN_DIR/rexy-lua-runner$(exe_suffix)"
 	@if [ "$$(uname -s)" = Darwin ]; then \
 		sh scripts/install-macos-sandboxes.sh --uninstall "$$REXY_INSTALL_BIN_DIR"; \
 	fi
@@ -110,7 +112,8 @@ tui-training:
 	$(MAKE) uninstall DESTDIR="$$fixture" BINDIR=/bin; \
 	test ! -e "$$fixture/bin/rexy$(exe_suffix)"; \
 	test ! -e "$$fixture/bin/rexy-server$(exe_suffix)"; \
-	test ! -e "$$fixture/bin/rexy-task-checker$(exe_suffix)"
+	test ! -e "$$fixture/bin/rexy-task-checker$(exe_suffix)"; \
+	test ! -e "$$fixture/bin/rexy-lua-runner$(exe_suffix)"
 
 export PLATFORM_OFFLINE ?= 0
 export REMOTE_DRAFTS ?= 0
