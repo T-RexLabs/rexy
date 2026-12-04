@@ -62,7 +62,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 31);
+    assert_eq!(version, 32);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -100,6 +100,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
          DROP INDEX memory_capture_once;
          DELETE FROM event_kinds WHERE name = 'memory_captured';
          DROP TABLE session_titles;
+         DROP TABLE session_connections;
          DROP TABLE session_models;
          DELETE FROM event_kinds WHERE name = 'model_replaced';
          PRAGMA user_version = 16;",
@@ -107,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 31);
+    assert_eq!(upgraded.schema_version()?, 32);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -399,17 +400,57 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     let previous = Connection::open(&path)?;
     previous.execute_batch("DROP VIEW wakeable_inbox;
         DROP TABLE deferred_messages;
+        DROP TABLE session_connections;
         CREATE VIEW wakeable_inbox AS
         SELECT i.* FROM deliverable_inbox i
         WHERE NOT EXISTS (SELECT 1 FROM related_findings f WHERE f.inbox_ordinal=i.ordinal AND f.wakes=0);
         PRAGMA user_version=30;")?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 31);
+    assert_eq!(store.schema_version()?, 32);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
     let lease = store.claim_next(2, 1_000)?.ok_or("Missing activation")?;
     assert_eq!(store.import_inbox(&lease, 3)?, 1);
+    Ok(())
+}
+
+#[test]
+fn schema_thirty_one_preserves_existing_provider_model_choices(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("previous.db");
+    let mut store = Store::open(&path)?;
+    store.open_session("session", "owner")?;
+    store.select_session_model("session", "owner", "original-provider", "chosen-model")?;
+    drop(store);
+
+    let previous = Connection::open(&path)?;
+    previous.execute_batch("DROP TABLE session_connections; PRAGMA user_version=31;")?;
+    drop(previous);
+
+    let mut upgraded = Store::open(&path)?;
+    assert_eq!(
+        upgraded
+            .session_model("session", "original-provider")?
+            .as_deref(),
+        Some("chosen-model")
+    );
+    assert_eq!(upgraded.session_connection("session")?, None);
+    upgraded.select_session_model("session", "owner", "new-provider", "new-model")?;
+    drop(upgraded);
+
+    let reopened = Store::open(&path)?;
+    assert_eq!(
+        reopened.session_connection("session")?.as_deref(),
+        Some("new-provider")
+    );
+    assert_eq!(
+        reopened
+            .session_model("session", "original-provider")?
+            .as_deref(),
+        Some("chosen-model")
+    );
     Ok(())
 }

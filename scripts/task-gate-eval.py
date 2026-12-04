@@ -35,7 +35,7 @@ import sys
 import time
 from pathlib import Path
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 7
 CHECK_TIMEOUT_S = 120
 QUIET_AFTER_RUN_S = 20
 QUIET_AFTER_LAST_S = 45

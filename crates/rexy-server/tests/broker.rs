@@ -220,7 +220,8 @@ fn clients_share_a_broker_and_recover_after_it_restarts() -> Result<()> {
     first.initialize()?;
     assert_eq!(
         first.result(Call::Open {
-            session: "shared".into()
+            session: "shared".into(),
+            inherit_from: None,
         })?["created"],
         true
     );

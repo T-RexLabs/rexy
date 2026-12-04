@@ -150,7 +150,11 @@ fn serve_workspace(
     let worker_scope = memory_scope.clone();
     let worker = worker_for(config.run_budget_ms, config.worker)?;
     let task_profile = config.model_profile.clone();
-    let models = models::State::new(config.provider.selection(), config.model_profile);
+    let models = models::State::new(
+        config.provider.selection(),
+        config.model_profile,
+        &config.workspace_path,
+    );
     let mut providers = models::Pool::new(models.clone(), config.provider);
     let mut triage = config.triage;
     let workspace = Arc::new(config.workspace);

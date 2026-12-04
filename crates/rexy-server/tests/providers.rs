@@ -168,11 +168,348 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
     assert_eq!(call("model.catalog", session)?["current"], "switched-model");
     let history = call("session.events", json!({"session": "shared", "after": 0}))?;
     assert_eq!(assistant_event(&history)?, &saved_reply);
+    let inherited = call(
+        "session.open",
+        json!({"session":"new", "inherit_from":"shared"}),
+    )?;
+    assert_eq!(inherited["created"], true);
+    assert_eq!(inherited["model"], "switched-model");
+    assert_eq!(
+        call("model.catalog", json!({"session":"new"}))?["current"],
+        "switched-model"
+    );
+
     call("session.open", json!({"session": "separate"}))?;
     assert_eq!(
         call("model.catalog", json!({"session": "separate"}))?["current"],
         "openai-fixture"
     );
+    let reopened = call(
+        "session.open",
+        json!({"session":"separate", "inherit_from":"shared"}),
+    )?;
+    assert_eq!(reopened["created"], false);
+    assert_eq!(
+        call("model.catalog", json!({"session":"separate"}))?["current"],
+        "openai-fixture"
+    );
+    assert!(call(
+        "session.open",
+        json!({"session":"not-created","inherit_from":"missing"})
+    )
+    .is_err());
+    let sessions = call("session.list", Value::Null)?;
+    assert!(sessions
+        .as_array()
+        .is_some_and(|items| !items.contains(&json!("not-created"))));
+    Ok(())
+}
+
+#[test]
+fn exported_api_connection_uses_its_own_base_url_and_key() -> Result<(), Failure> {
+    discovered_api_connection(false)
+}
+
+#[test]
+fn workspace_dotenv_takes_precedence_over_exported_api_key() -> Result<(), Failure> {
+    discovered_api_connection(true)
+}
+
+fn discovered_api_connection(dotenv: bool) -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        r#"return {
+        conversation = { provider = "anthropic", model = "default-model",
+            endpoint = "http://127.0.0.1:1/no-catalog", credential_env = "REXY_TEST_PROVIDER_KEY" },
+        permissions = { host = false }
+    }"#,
+    )?;
+    let expected_key = if dotenv {
+        "workspace-key"
+    } else {
+        "exported-key"
+    };
+    if dotenv {
+        fs::write(
+            root.path().join(".env"),
+            format!("OPENAI_API_KEY={expected_key}\nOPENAI_BASE_URL=http://127.0.0.1:{port}/v1\n"),
+        )?;
+    }
+    let fixture = thread::spawn(move || {
+        let (connection, headers, body) = read_provider_request_with_catalog(
+            &listener,
+            Duration::from_secs(10),
+            Some(expected_key),
+        )?;
+        assert!(headers.starts_with("post /v1/chat/completions "));
+        assert!(headers.contains(&format!("authorization: bearer {expected_key}")));
+        assert_eq!(body["model"], "shared-model");
+        write_openai_stream(
+            connection,
+            "shared-model",
+            r#"{"finish":"reply","text":"exported API"}"#,
+        )
+    });
+    let (_server, mut call) =
+        connect_configured(root.path(), root.path(), &config, false, |command| {
+            command.env("OPENAI_API_KEY", "exported-key");
+            if dotenv {
+                // The running server in the reported incident had only the
+                // exported key. A conflicting URL must also not take precedence.
+                command.env("OPENAI_BASE_URL", "http://127.0.0.1:1/v1");
+            } else {
+                command.env("OPENAI_BASE_URL", format!("http://127.0.0.1:{port}/v1"));
+            }
+        })?;
+    let session = json!({"session":"shared"});
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", session.clone())?;
+    let catalog = call("model.catalog", session)?;
+    let rows = catalog["models"].as_array().ok_or("Missing catalog")?;
+    let api_models: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            row["provider"]
+                .as_str()
+                .is_some_and(|label| label.starts_with("OpenAI API"))
+                && row["id"] != ""
+        })
+        .collect();
+    assert_eq!(api_models.len(), 1, "The gateway exposes only one model");
+    let row = api_models[0];
+    assert_eq!(row["id"], "shared-model");
+    assert!(row["provider"]
+        .as_str()
+        .is_some_and(|label| label.starts_with("OpenAI API")));
+    assert_ne!(row["connection"], catalog["current_connection"]);
+    assert_eq!(
+        call(
+            "model.select",
+            json!({"session":"shared","model":row["id"],"connection":row["connection"]})
+        )?["changed"],
+        true
+    );
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"hello"}),
+    )?;
+    wait_for_reply(&mut call, "exported API")?;
+    fixture
+        .join()
+        .map_err(|_| "Exported API fixture failed")??;
+    Ok(())
+}
+
+#[test]
+fn incomplete_workspace_dotenv_does_not_use_exported_connection() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        r#"return {
+        conversation = { provider = "anthropic", model = "base",
+            endpoint = "http://127.0.0.1:1/no-catalog", credential_env = "REXY_TEST_PROVIDER_KEY" },
+        permissions = { host = false }
+    }"#,
+    )?;
+    fs::write(
+        root.path().join(".env"),
+        "OPENAI_BASE_URL=http://127.0.0.1:2/v1\n",
+    )?;
+    let (_server, mut call) =
+        connect_configured(root.path(), root.path(), &config, false, |command| {
+            command
+                .env("OPENAI_API_KEY", "exported-key")
+                .env("OPENAI_BASE_URL", "http://127.0.0.1:1/v1");
+        })?;
+    call("initialize", json!({"version": VERSION}))?;
+    let session = json!({"session":"shared"});
+    call("session.open", session.clone())?;
+    let catalog = call("model.catalog", session)?;
+    assert!(catalog["notice"]
+        .as_str()
+        .is_some_and(|notice| notice.contains("OpenAI connection unavailable")));
+    let rows = catalog["models"].as_array().ok_or("Missing catalog")?;
+    assert!(rows.iter().all(|row| !row["provider"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("OpenAI API")));
+    Ok(())
+}
+
+#[test]
+fn picker_distinguishes_equal_model_ids_and_routes_each_connection() -> Result<(), Failure> {
+    connection_switch(false)
+}
+
+#[test]
+fn an_explicit_connection_switch_retries_the_saved_request() -> Result<(), Failure> {
+    connection_switch(true)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the session switch and reopen scenario in chronological order"
+)]
+fn connection_switch(retry: bool) -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let first = TcpListener::bind(("127.0.0.1", 0))?;
+    let second = TcpListener::bind(("127.0.0.1", 0))?;
+    first.set_nonblocking(true)?;
+    second.set_nonblocking(true)?;
+    let first_port = first.local_addr()?.port();
+    let second_port = second.local_addr()?.port();
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        format!(
+            r#"return {{
+        conversation = {{ provider = "openai", model = "shared-model",
+            endpoint = "http://127.0.0.1:{first_port}/v1/chat/completions",
+            credential_env = "REXY_TEST_PROVIDER_KEY" }},
+        connections = {{ {{ provider = "openai", model = "shared-model",
+            endpoint = "http://127.0.0.1:{second_port}/v1/chat/completions",
+            credential_env = "REXY_SECOND_PROVIDER_KEY" }} }},
+        permissions = {{ host = false }}
+    }}"#
+        ),
+    )?;
+    let default = thread::spawn(move || {
+        let (mut connection, headers, request) = read_provider_request(&first)?;
+        assert!(headers.contains("authorization: bearer fixture-key"));
+        assert_eq!(request["model"], "shared-model");
+        if retry {
+            write!(
+                connection,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            return Ok(());
+        }
+        write_openai_stream(
+            connection,
+            "shared-model",
+            r#"{"finish":"reply","text":"first connection"}"#,
+        )
+    });
+    let alternate = thread::spawn(move || {
+        for response in [
+            r#"{"finish":"reply","text":"second connection"}"#,
+            r#"{"finish":"reply","text":"inherited connection"}"#,
+        ] {
+            let (connection, headers, request) = read_provider_request(&second)?;
+            assert!(headers.contains("authorization: bearer second-key"));
+            assert_eq!(request["model"], "shared-model");
+            write_openai_stream(connection, "shared-model", response)?;
+        }
+        Ok::<(), Failure>(())
+    });
+    let session = json!({"session":"shared"});
+    let connect = || {
+        connect_configured(root.path(), root.path(), &config, false, |command| {
+            command.env("REXY_SECOND_PROVIDER_KEY", "second-key");
+        })
+    };
+    let identity;
+    {
+        let (_server, mut call) = connect()?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", session.clone())?;
+        let catalog = call("model.catalog", session.clone())?;
+        let rows = catalog["models"].as_array().ok_or("Missing catalog")?;
+        let same_models: Vec<_> = rows
+            .iter()
+            .filter(|row| row["id"] == "shared-model")
+            .collect();
+        assert_eq!(same_models.len(), 2);
+        assert_ne!(same_models[0]["connection"], same_models[1]["connection"]);
+        identity = same_models[1]["connection"].clone();
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"one","text":"hello"}),
+        )?;
+        wait_for_reply(
+            &mut call,
+            if retry {
+                "provider_endpoint_not_found"
+            } else {
+                "first connection"
+            },
+        )?;
+        let unknown = call(
+            "model.select",
+            json!({"session":"shared","model":"shared-model","connection":"unknown"}),
+        )?;
+        assert_eq!(unknown["code"], -32002);
+        let switched = call(
+            "model.select",
+            json!({"session":"shared","model":"shared-model","connection":identity}),
+        )?;
+        assert_eq!(switched["changed"], true);
+        assert_eq!(switched["retry"], retry);
+        let opened = call(
+            "session.open",
+            json!({"session":"other","inherit_from":"shared"}),
+        )?;
+        assert_eq!(opened["model"], "shared-model");
+        assert!(opened["model_provider"]
+            .as_str()
+            .is_some_and(|label| label.contains(&second_port.to_string())));
+        let other = call("model.catalog", json!({"session":"other"}))?;
+        assert_eq!(other["current_connection"], identity);
+    }
+    default
+        .join()
+        .map_err(|_| "Default provider fixture failed")??;
+    let (_server, mut call) = connect()?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", session.clone())?;
+    let reopened = call("model.catalog", session.clone())?;
+    assert_eq!(reopened["current_connection"], identity);
+    if retry {
+        call("session.resume", session)?;
+    } else {
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"two","text":"hello again"}),
+        )?;
+    }
+    let page = wait_for_reply(&mut call, "second connection")?;
+    if retry {
+        let events = page["events"].as_array().ok_or("Missing events")?;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["message_id"] == "one")
+                .count(),
+            1
+        );
+    }
+    assert_eq!(page["model"], "shared-model");
+    assert!(page["model_provider"]
+        .as_str()
+        .is_some_and(|label| label.contains(&second_port.to_string())));
+    call("session.open", json!({"session":"other"}))?;
+    assert_eq!(
+        call("model.catalog", json!({"session":"other"}))?["current_connection"],
+        identity
+    );
+    call(
+        "session.send",
+        json!({"session":"other","message_id":"new","text":"new session"}),
+    )?;
+    let inherited = wait_for_session_message(&mut call, "other", "inherited connection")?;
+    assert_eq!(inherited["model"], "shared-model");
+    assert!(inherited["model_provider"]
+        .as_str()
+        .is_some_and(|label| label.contains(&second_port.to_string())));
+    alternate
+        .join()
+        .map_err(|_| "Alternate provider fixture failed")??;
     Ok(())
 }
 
@@ -344,6 +681,9 @@ fn connect_configured(
         .env("REXY_IMPROVEMENT_AUTOMATION", "off")
         .env("REXY_MACOS_SANDBOX_DIR", root.join("absent"))
         .env("REXY_WINDOWS_SANDBOX_DIR", root.join("absent"))
+        .env("XDG_STATE_HOME", root.join("account-state"))
+        .env("LOCALAPPDATA", root.join("account-state"))
+        .env_remove("HARNESS_OPENAI_API_KEY")
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .stdin(Stdio::piped())
@@ -440,6 +780,14 @@ fn read_provider_request_within(
     listener: &TcpListener,
     timeout: Duration,
 ) -> Result<(TcpStream, String, Value), Failure> {
+    read_provider_request_with_catalog(listener, timeout, None)
+}
+
+fn read_provider_request_with_catalog(
+    listener: &TcpListener,
+    timeout: Duration,
+    catalog_key: Option<&str>,
+) -> Result<(TcpStream, String, Value), Failure> {
     let deadline = Instant::now() + timeout;
     let connection = loop {
         match listener.accept() {
@@ -468,6 +816,21 @@ fn read_provider_request_within(
             break;
         }
         headers.push_str(&line.to_ascii_lowercase());
+    }
+    if headers.starts_with("get /v1/models") {
+        let response = if let Some(key) = catalog_key {
+            assert!(headers.contains(&format!("authorization: bearer {key}")));
+            r#"{"data":[{"id":"shared-model"}]}"#
+        } else {
+            r#"{"data":[{"id":"openai-fixture"},{"id":"shared-model"}]}"#
+        };
+        let mut connection = connection;
+        write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
+        return read_provider_request_with_catalog(
+            listener,
+            deadline.saturating_duration_since(Instant::now()),
+            catalog_key,
+        );
     }
     let length: usize = headers
         .lines()

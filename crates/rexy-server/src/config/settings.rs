@@ -15,6 +15,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
     conversation: Option<ModelSettings>,
+    #[serde(default)]
+    connections: Vec<ModelSettings>,
     #[serde(skip)]
     manual_conversation: bool,
     instructions: Option<String>,
@@ -131,7 +133,7 @@ pub(super) struct ModelSettings {
     endpoint: Option<String>,
     credential_env: Option<String>,
     account: Option<String>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing)]
     env_file: Option<PathBuf>,
 }
 
@@ -153,7 +155,7 @@ enum TriageMode {
     Structured,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Backend {
     Openai,
@@ -184,6 +186,11 @@ impl Settings {
             None
         };
         if let Some(project) = project {
+            if !project.connections.is_empty() {
+                return Err(
+                    "Set connections in user configuration, not workspace configuration.".into(),
+                );
+            }
             if project.personal_instructions.is_some() {
                 return Err(
                     "Set personal_instructions in user configuration, not workspace configuration."
@@ -316,6 +323,7 @@ impl Settings {
             settings,
             instructions,
             personal_instructions: self.personal_instructions.unwrap_or_default(),
+            connections: self.connections,
         })
     }
 
@@ -329,6 +337,7 @@ pub(crate) struct ModelProfile {
     settings: ModelSettings,
     instructions: String,
     personal_instructions: String,
+    connections: Vec<ModelSettings>,
 }
 
 impl ModelProfile {
@@ -350,6 +359,7 @@ impl ModelProfile {
             settings: self.settings.clone(),
             instructions,
             personal_instructions: self.personal_instructions.clone(),
+            connections: self.connections.clone(),
         }
     }
 
@@ -393,6 +403,100 @@ impl ModelProfile {
             model.clone_into(&mut settings.model);
         }
         settings.connect(instructions)
+    }
+
+    /// Additional connections already authorized by the local operator.
+    pub(crate) fn alternatives(&self, workspace: &Path) -> Vec<Self> {
+        let mut settings = self.connections.clone();
+        for backend in [Backend::Openai, Backend::Anthropic] {
+            if backend != self.settings.provider
+                && !settings
+                    .iter()
+                    .any(|candidate| candidate.provider == backend)
+            {
+                let path = workspace.join(".env");
+                let key = match backend {
+                    Backend::Openai => "OPENAI_API_KEY",
+                    Backend::Anthropic => "ANTHROPIC_API_KEY",
+                    Backend::Chatgpt => continue,
+                };
+                let Some(base) = base_url_name(backend) else {
+                    continue;
+                };
+                // Never combine a workspace key with a shell URL, or a shell key
+                // with a workspace URL. An invalid workspace source must not
+                // expose a different provider's catalog as a fallback.
+                if super::setup::file_mentions_provider(&path, key, base).unwrap_or(true) {
+                    settings.push(ModelSettings::for_setup(
+                        backend,
+                        "default".into(),
+                        Some(path),
+                    ));
+                } else {
+                    let candidate = ModelSettings::for_setup(backend, "default".into(), None);
+                    if candidate.access().is_ok() {
+                        settings.push(candidate);
+                    }
+                }
+            }
+        }
+        for account in crate::auth::signed_in_accounts().unwrap_or_default() {
+            if self.chatgpt_account() != Some(account.as_str())
+                && !settings.iter().any(|candidate| {
+                    candidate.provider == Backend::Chatgpt
+                        && candidate.account.as_deref().unwrap_or("default") == account
+                })
+            {
+                let mut candidate =
+                    ModelSettings::for_setup(Backend::Chatgpt, "default".into(), None);
+                candidate.account = Some(account);
+                settings.push(candidate);
+            }
+        }
+        settings
+            .into_iter()
+            .map(|settings| Self {
+                settings,
+                instructions: self.instructions.clone(),
+                personal_instructions: self.personal_instructions.clone(),
+                connections: Vec::new(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn connection_label(&self) -> String {
+        if let Some(account) = self.chatgpt_account() {
+            return format!("ChatGPT · {account}");
+        }
+        let name = format!("{} API", self.provider_name());
+        self.settings
+            .access()
+            .ok()
+            .and_then(|access| access.endpoint)
+            .and_then(|endpoint| url::Url::parse(&endpoint).ok())
+            .and_then(|url| {
+                let host = url.host_str()?;
+                let host = url
+                    .port()
+                    .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+                let path = url
+                    .path()
+                    .trim_end_matches("/chat/completions")
+                    .trim_end_matches("/messages");
+                Some(format!("{host}{path}"))
+            })
+            .map_or_else(|| name.clone(), |host| format!("{name} · {host}"))
+    }
+
+    pub(crate) fn catalog(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
+        if let Some(account) = self.chatgpt_account() {
+            crate::auth::account_models(account, timeout)
+        } else {
+            self.settings.models(timeout)
+        }
     }
 
     pub(crate) fn provider_name(&self) -> &'static str {
@@ -632,7 +736,8 @@ fn provider_endpoint(provider: Backend, base_url: &str) -> Result<String, Failur
         Backend::Anthropic => ("ANTHROPIC_BASE_URL", &["v1", "messages"]),
         Backend::Chatgpt => return Err("ChatGPT uses the official Responses endpoint.".into()),
     };
-    let invalid = || format!("Set {name} to an absolute HTTPS URL.");
+    let invalid =
+        || format!("Set {name} to an absolute HTTPS URL or a private-network HTTP IP address.");
     let mut url = url::Url::parse(base_url).map_err(|_| invalid())?;
     url.path_segments_mut()
         .map_err(|()| invalid())?

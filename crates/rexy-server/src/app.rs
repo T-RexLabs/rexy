@@ -236,7 +236,10 @@ impl Server {
                     .map_err(|error| command_error(&error))?;
                 Ok(json!({ "changed": changed }))
             }
-            Call::Open { session } => self.open(&session),
+            Call::Open {
+                session,
+                inherit_from,
+            } => self.open(&session, inherit_from.as_deref()),
             Call::SessionFork {
                 session,
                 through,
@@ -350,12 +353,18 @@ impl Server {
                 })?;
                 encode(mode)
             }
-            Call::ModelSelect { session, model } => {
+            Call::ModelSelect {
+                session,
+                model,
+                connection,
+            } => {
                 self.require_owner(&session)?;
-                let (changed, retry) =
-                    self.workspace
-                        .models
-                        .select(&mut self.store, &session, &model)?;
+                let (changed, retry) = self.workspace.models.select(
+                    &mut self.store,
+                    &session,
+                    &model,
+                    connection.as_deref(),
+                )?;
                 Ok(json!({ "model": model, "changed": changed, "retry": retry }))
             }
             _ => Err(rpc_error(-32600, "Invalid session policy method")),
@@ -579,14 +588,39 @@ impl Server {
         )
     }
 
-    fn open(&mut self, session: &str) -> Result<Value, RemoteError> {
+    fn open(&mut self, session: &str, inherit_from: Option<&str>) -> Result<Value, RemoteError> {
         require_id(session)?;
+        let inherited = if let Some(source) = inherit_from {
+            self.require_owner(source)?;
+            self.workspace
+                .models
+                .inherited_selection(&self.store, source)
+                .map_err(|error| store_error(&error))?
+        } else {
+            None
+        };
+        let selection = inherited
+            .as_ref()
+            .map(|choice| (choice.provider.as_str(), choice.model.as_str()));
         let created = self
             .store
-            .open_session(session, ACTOR)
+            .open_session_with_model(session, ACTOR, selection)
             .map_err(|error| store_error(&error))?;
         self.pin_session(session)?;
-        Ok(json!({ "session": session, "created": created }))
+
+        let model = self
+            .workspace
+            .models
+            .selected(&self.store, session)
+            .map_err(|error| store_error(&error))?;
+        let provider = self
+            .workspace
+            .models
+            .label(&self.store, session)
+            .map_err(|error| store_error(&error))?;
+        Ok(
+            json!({ "session": session, "created": created, "model": model, "model_provider": provider }),
+        )
     }
 
     fn fork(&mut self, source: &str, through: i64, target: &str) -> Result<Value, RemoteError> {
@@ -924,7 +958,7 @@ impl Server {
         let model = self
             .workspace
             .models
-            .current(&self.store, session)
+            .default_model(&self.store, session)
             .map_err(|error| store_error(&error))?;
         let improvements = self
             .workspace
@@ -1215,6 +1249,11 @@ impl Server {
                 .workspace
                 .models
                 .selected(&self.store, session)
+                .map_err(|error| store_error(&error))?,
+            model_provider: self
+                .workspace
+                .models
+                .label(&self.store, session)
                 .map_err(|error| store_error(&error))?,
             through,
             more,

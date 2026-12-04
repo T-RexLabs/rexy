@@ -427,6 +427,20 @@ impl Store {
     ///
     /// Returns an error if the owner is different or storage rejects the operation.
     pub fn open_session(&mut self, id: &str, actor: &str) -> Result<bool, Error> {
+        self.open_session_with_model(id, actor, None)
+    }
+
+    /// Opens a conversation, recording the supplied model and connection only
+    /// when it is new. An existing session keeps its own selection.
+    ///
+    /// # Errors
+    /// Returns an error if ownership differs or storage rejects the operation.
+    pub fn open_session_with_model(
+        &mut self,
+        id: &str,
+        actor: &str,
+        selection: Option<(&str, &str)>,
+    ) -> Result<bool, Error> {
         require_value(id, "session ID")?;
         require_value(actor, "actor ID")?;
         let transaction = self.write()?;
@@ -436,6 +450,20 @@ impl Store {
         )? == 1;
         if session_owner(&transaction, id)?.as_deref() != Some(actor) {
             return Err(Error::GoalUnavailable);
+        }
+        if created {
+            if let Some((provider, model)) = selection {
+                require_value(provider, "provider")?;
+                require_value(model, "model")?;
+                transaction.execute(
+                    "INSERT INTO session_connections (session_id, provider) VALUES (?1, ?2)",
+                    params![id, provider],
+                )?;
+                transaction.execute(
+                    "INSERT INTO session_models (session_id, provider, model) VALUES (?1, ?2, ?3)",
+                    params![id, provider, model],
+                )?;
+            }
         }
         transaction.commit()?;
         Ok(created)
