@@ -100,5 +100,12 @@ jobs:
           rustup toolchain install 1.89.0 --profile minimal
           command -v tmux || brew install tmux
 
+      - name: Check host commands inside Seatbelt
+        env:
+          REXY_TEST_HOST_CONFINEMENT: "1"
+        run: |
+          cargo test --locked -p rexy-server --bin rexy-server sandbox::host
+          cargo test --locked -p rexy-server --test stdio host_commands
+
       - name: Test the installed TUI and bundled checker
         run: make tui-training

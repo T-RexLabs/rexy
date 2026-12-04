@@ -157,7 +157,11 @@ fn serve_workspace(
     let workspace_files = workspace.clone();
     let goals = goals::open(&config.workspace_path, &config.database, &workspace_files);
     let readiness = config.readiness.clone();
-    let commands = commands::Commands::open(&config.database, readiness.clone())?;
+    let commands = commands::Commands::open(
+        &config.database,
+        readiness.clone(),
+        config.commands.host.clone(),
+    )?;
     let edits = edits::Edits::open(&config.database, workspace.clone())?;
     let stop = Arc::new(AtomicBool::new(false));
     let mut tasks = tasks::Tasks::open(
@@ -192,7 +196,7 @@ fn serve_workspace(
                 &worker_extensions,
                 &worker_access,
                 worker_history.clone(),
-                config.checks,
+                config.commands,
             )
             .map_err(|error| error.to_string())?;
             gateway.set_session_host_status_source(move |store, session| {
@@ -407,7 +411,7 @@ fn worker_gateway(
     extensions: &extensions::Registry,
     access: &Arc<access::Access>,
     history: workspace_history::History,
-    checks: commands::ProjectChecks,
+    commands: commands::Settings,
 ) -> Result<Gateway<'static>, Failure> {
     let mut gateway = Gateway::new();
     commands::register_worker(
@@ -417,7 +421,7 @@ fn worker_gateway(
         readiness,
         access,
         history,
-        checks,
+        commands,
     )?;
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;

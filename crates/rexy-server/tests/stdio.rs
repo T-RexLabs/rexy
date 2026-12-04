@@ -31,6 +31,17 @@ impl Server {
         Self::with_options(root, delay, &[])
     }
 
+    /// Starts a server whose commands use the isolated sandbox, not the host.
+    fn sandboxed(root: &Path, delay: u64) -> Result<Self> {
+        let config = root.join("sandboxed.lua");
+        std::fs::write(&config, "return { permissions = { host = false } }")?;
+        let config = config
+            .to_str()
+            .ok_or("config path is not UTF-8")?
+            .to_owned();
+        Self::with_options(root, delay, &["--config", &config])
+    }
+
     fn with_options(root: &Path, delay: u64, options: &[&str]) -> Result<Self> {
         Self::in_workspace(root, "project", delay, options)
     }
@@ -1403,7 +1414,7 @@ fn workspace_tools_produce_real_references_without_creating_a_goal() -> Result<(
 #[test]
 fn an_unavailable_sandbox_does_not_offer_command_execution() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut server = Server::start(root.path(), 0)?;
+    let mut server = Server::sandboxed(root.path(), 0)?;
     let info = server.sandbox_info()?;
     if info["commands_unavailable"].is_null() {
         return Ok(());
@@ -1468,7 +1479,7 @@ fn windows_approval_runs_a_staged_executable() -> Result<()> {
 
     const SESSION: &str = "windows-sandbox";
     let root = tempfile::tempdir()?;
-    let mut server = Server::start(root.path(), 0)?;
+    let mut server = Server::sandboxed(root.path(), 0)?;
     let info = server.sandbox_info()?;
     if !info["commands_unavailable"].is_null() {
         if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
@@ -1529,7 +1540,7 @@ mod native_commands {
     #[test]
     fn approvals_reject_stale_requests_and_run_the_exact_command() -> Result<()> {
         let project = tempfile::tempdir()?;
-        let mut server = Server::start(project.path(), 0)?;
+        let mut server = Server::sandboxed(project.path(), 0)?;
         let info = server.sandbox_info()?;
         if !info["commands_unavailable"].is_null() {
             if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
@@ -1545,7 +1556,7 @@ mod native_commands {
         )?;
         drop(server);
 
-        let mut server = Server::start(project.path(), 0)?;
+        let mut server = Server::sandboxed(project.path(), 0)?;
         assert_eq!(get(&mut server, rejected.id)?.state, CommandState::Pending);
         decide(&mut server, &rejected, CommandDecision::Reject)?;
         assert_eq!(get(&mut server, rejected.id)?.state, CommandState::Rejected);
@@ -1727,6 +1738,77 @@ mod native_commands {
             .into_iter()
             .find(|row| row.state == CommandState::Pending)
             .ok_or_else(|| "approval was not saved".into())
+    }
+
+    /// Sends one `:exec` request and returns the session's commands once the turn ends.
+    fn exec(server: &mut Server, message: &str, argv: &[&str]) -> Result<Vec<CommandSummary>> {
+        let cursor = server.history(SESSION, 0)?.through;
+        server.send(
+            SESSION,
+            message,
+            &format!(":exec {}", json!({ "argv": argv })),
+        )?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        Ok(server.history(SESSION, 0)?.commands)
+    }
+
+    #[test]
+    fn host_commands_follow_the_operators_permissions() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("host.lua");
+        std::fs::write(
+            &config,
+            r#"return { permissions = { network = false, commands = {
+                allow = { "touch allowed.txt" }, deny = { "rm *" } } } }"#,
+        )?;
+        let config = config
+            .to_str()
+            .ok_or("config path is not UTF-8")?
+            .to_owned();
+        let mut server = Server::with_options(root.path(), 0, &["--config", &config])?;
+        let project = root.path().join("project");
+        std::fs::write(project.join("notes.txt"), "kept\n")?;
+        server.open(SESSION)?;
+
+        // Read-only commands run on the host right away.
+        let commands = exec(&mut server, "list", &["ls"])?;
+        let listed = commands.last().ok_or("ls was not recorded")?;
+        if !listed.policy.starts_with("Host v1") {
+            if std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some() {
+                return Err(format!("host commands unavailable: {}", listed.policy).into());
+            }
+            return Ok(());
+        }
+        assert_eq!(listed.state, CommandState::Succeeded, "{listed:?}");
+        let listing = output(&mut server, listed.id)?.ok_or("missing ls output")?;
+        assert!(listing.stdout.contains("notes.txt"), "{listing:?}");
+
+        // An allow rule lets a writing command run without asking.
+        let commands = exec(&mut server, "allowed", &["touch", "allowed.txt"])?;
+        assert_eq!(
+            commands.last().map(|row| row.state),
+            Some(CommandState::Succeeded)
+        );
+        assert!(project.join("allowed.txt").exists());
+
+        // Without a rule the command waits, then runs in the live workspace once approved.
+        let asked = propose(
+            &mut server,
+            "asked",
+            r#":exec {"argv":["touch","asked.txt"]}"#,
+        )?;
+        assert_eq!(asked.policy, "Host v1 · workspace write · network off");
+        assert!(!project.join("asked.txt").exists());
+        decide(&mut server, &asked, CommandDecision::Approve)?;
+        wait_state(&mut server, asked.id, CommandState::Succeeded)?;
+        assert!(project.join("asked.txt").exists());
+
+        // A deny rule refuses the command without recording it.
+        let before = server.history(SESSION, 0)?.commands.len();
+        let commands = exec(&mut server, "denied", &["rm", "notes.txt"])?;
+        assert_eq!(commands.len(), before);
+        assert!(project.join("notes.txt").exists());
+        Ok(())
     }
 
     fn decide(server: &mut Server, row: &CommandSummary, decision: CommandDecision) -> Result<()> {
@@ -2237,7 +2319,7 @@ const GUEST_RUN: Duration = Duration::from_secs(180);
 fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_read_only(
 ) -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut server = Server::start(root.path(), 0)?;
+    let mut server = Server::sandboxed(root.path(), 0)?;
     let info = server.sandbox_info()?;
     if !info["commands_unavailable"].is_null() {
         if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {
@@ -2400,7 +2482,7 @@ fn outside_edit_refuses_a_replaced_file_after_approval() -> Result<()> {
 #[test]
 fn linux_publishes_only_declared_outputs_on_success() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut server = Server::start(root.path(), 0)?;
+    let mut server = Server::sandboxed(root.path(), 0)?;
     let info = server.call(&Call::Initialize { version: VERSION })?;
     if info["sandbox"]["output_publication"] != true {
         if std::env::var_os("REXY_REQUIRE_SANDBOX").is_some() {

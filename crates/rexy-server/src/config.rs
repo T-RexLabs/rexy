@@ -92,7 +92,8 @@ pub(crate) struct Config {
     pub(crate) readiness: Arc<crate::sandbox::Readiness>,
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) worker: WorkerSettings,
-    pub(crate) checks: crate::commands::ProjectChecks,
+    /// Project checks and host command permissions.
+    pub(crate) commands: crate::commands::Settings,
     /// Operator hooks that can refuse tool calls.
     pub(crate) hooks: crate::policy::Hooks,
     pub(crate) provider: Box<dyn Provider + Send>,
@@ -140,7 +141,7 @@ impl Args {
             extension_settings.discover_workspace_skills();
         }
         let worker = settings.worker();
-        let checks = settings.checks();
+        let commands = settings.commands()?;
         let hooks = settings.hooks();
         let (provider, triage, model_profile): (Box<dyn Provider + Send>, _, _) = if self.offline {
             (
@@ -211,7 +212,7 @@ impl Args {
             readiness,
             run_budget_ms: self.offline_run_budget_ms,
             worker,
-            checks,
+            commands,
             hooks,
             provider,
             model_profile,

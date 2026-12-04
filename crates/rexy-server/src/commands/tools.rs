@@ -1,6 +1,7 @@
-use super::{automatic, output, Arguments, Ledger, ProjectChecks, PINS};
+use super::{automatic, output, Arguments, Host, Ledger, Settings, PINS};
 use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
+use rexy_server::permissions::{self, risk::Place, Decision, Verdict};
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
@@ -14,7 +15,7 @@ pub(super) struct Propose {
     readiness: Arc<crate::sandbox::Readiness>,
     edits: crate::edits::Edits,
     access: Arc<crate::access::Access>,
-    checks: ProjectChecks,
+    settings: Settings,
 }
 
 impl Propose {
@@ -24,7 +25,7 @@ impl Propose {
         readiness: Arc<crate::sandbox::Readiness>,
         edits: crate::edits::Edits,
         access: Arc<crate::access::Access>,
-        checks: ProjectChecks,
+        settings: Settings,
     ) -> Self {
         Self {
             ledger,
@@ -32,7 +33,7 @@ impl Propose {
             readiness,
             edits,
             access,
-            checks,
+            settings,
         }
     }
 
@@ -42,7 +43,7 @@ impl Propose {
         };
         let check = check
             .as_str()
-            .and_then(|name| self.checks.get(name))
+            .and_then(|name| self.settings.checks.get(name))
             .ok_or("project_check_unavailable")?;
         let mut arguments = arguments
             .as_object()
@@ -74,14 +75,9 @@ impl Propose {
         }
         let args = self.arguments(arguments)?;
         let work = crate::mode::writable(context.store(), context.session);
-        if !work && (args.edit_id.is_some() || !args.outputs.is_empty()) {
-            return Err("workspace_write_requires_work");
-        }
-        if args.https_origin.is_some() && !self.access.https_grants {
-            return Err("workspace_https_unavailable");
-        }
-        if !args.outputs.is_empty() && !crate::sandbox::OUTPUT_PUBLICATION_SUPPORTED {
-            return Err("workspace_output_publication_unavailable");
+        self.admit(&args, work)?;
+        if let Some(host) = self.host_route(&args, work) {
+            return self.on_host(context, &args, &host);
         }
         let automatic = args.preview == Some(false);
         let policy = self.command_policy(context, automatic)?;
@@ -167,6 +163,83 @@ impl Propose {
             .map(pending)
     }
 
+    /// Refuses requests the session mode or platform cannot serve.
+    fn admit(&self, args: &Arguments, work: bool) -> Result<(), &'static str> {
+        if !work && (args.edit_id.is_some() || !args.outputs.is_empty()) {
+            return Err("workspace_write_requires_work");
+        }
+        if args.https_origin.is_some() && !self.access.https_grants {
+            return Err("workspace_https_unavailable");
+        }
+        if !args.outputs.is_empty() && !crate::sandbox::OUTPUT_PUBLICATION_SUPPORTED {
+            return Err("workspace_output_publication_unavailable");
+        }
+        Ok(())
+    }
+
+    /// Host settings when this request runs on the host. Requests that need
+    /// an isolated copy, such as reviewing a pending edit, use the sandbox.
+    fn host_route(&self, args: &Arguments, work: bool) -> Option<Host> {
+        let isolated = args.edit_id.is_some()
+            || !args.outputs.is_empty()
+            || args.external_input.is_some()
+            || args.https_origin.is_some();
+        self.settings.host.clone().filter(|_| work && !isolated)
+    }
+
+    /// Checks the command against the operator's permissions, then runs it,
+    /// records it for approval, or refuses it.
+    fn on_host(
+        &mut self,
+        context: &TurnContext<'_>,
+        args: &Arguments,
+        host: &Host,
+    ) -> Result<Outcome, &'static str> {
+        let directory = self.workspace.path().join(&args.directory);
+        if !directory.is_dir() {
+            return Err("command_directory_unavailable");
+        }
+        let place = Place {
+            workspace: self.workspace.path(),
+            directory: &directory,
+        };
+        let verdict = permissions::check(&args.argv, &host.rules, place);
+        match verdict.decision {
+            Decision::Deny => Err("operator_command_denied"),
+            Decision::Allow if args.preview != Some(true) => {
+                let workspace = self.workspace.path();
+                automatic::run_on_host(
+                    &mut self.ledger,
+                    context,
+                    args,
+                    host,
+                    workspace,
+                    &self.access,
+                )
+                .map_err(|error| {
+                    eprintln!("Rexy host command: {error}");
+                    "host_command_unavailable"
+                })
+            }
+            _ => {
+                let git =
+                    crate::workspace_history::git::observe(self.workspace.path(), &args.directory);
+                self.ledger
+                    .request(
+                        context.action_id,
+                        context.session,
+                        args,
+                        super::HOST_SNAPSHOT,
+                        git.as_ref(),
+                        &host.reviewed_policy(),
+                    )
+                    .map_err(|_| "command_storage")?
+                    .ok_or("command_request_limit")
+                    .map(|id| asking(id, &verdict))
+            }
+        }
+    }
+
     fn command_policy(
         &self,
         context: &TurnContext<'_>,
@@ -206,11 +279,13 @@ impl TurnTool for Propose {
     }
 
     fn available(&self) -> bool {
-        self.readiness.can_offer_commands()
+        self.settings.host.is_some() || self.readiness.can_offer_commands()
     }
 
     fn description(&self) -> &'static str {
-        if self.readiness.can_offer_development() {
+        if self.settings.host.is_some() {
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files, and .git is read-only. Read-only commands and those the operator allows run now; others wait for approval, which the result reports with approval_required and the reason. Some commands are refused by operator rules. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+        } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with network off. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools and private Cargo cache. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
             "Run a command in a private native sandbox with network off. It uses the sandbox's executables and PATH. On macOS, the Linux guest cannot use host-installed development tools such as mise. Use workspace.read and workspace.search for source inspection. Pass an argv array and preview=false to run now. If the platform supports output publication, list workspace-relative text files in outputs to publish after a successful run in Work mode. Omit outputs for a read-only workspace. On supported platforms, set external_input to an absolute file or directory to request a read-only copy mounted at /workspace/.rexy-input for this command. Set preview=true and pass edit_id only to review a command against a pending edit."
@@ -230,11 +305,11 @@ impl TurnTool for Propose {
                 "edit_id":{"type":"integer","minimum":1,"description":"Edit to apply only to the staged copy before running."}
             }
         });
-        if !self.checks.is_empty() {
+        if !self.settings.checks.is_empty() {
             schema["required"] = json!(["preview"]);
             schema["oneOf"] = json!([{"required":["argv"]},{"required":["check"]}]);
             schema["properties"]["check"] = json!({
-                "enum":self.checks.keys().collect::<Vec<_>>(),
+                "enum":self.settings.checks.keys().collect::<Vec<_>>(),
                 "description":"Trusted project check. Supply check in place of argv and directory. Use preview=false for a direct sandbox check, or preview=true with edit_id to check a reviewable patch."
             });
         }
@@ -278,6 +353,15 @@ impl TurnTool for Propose {
             Err(_) => None,
         }
     }
+}
+
+/// A host command waiting for approval, with why it asks and the rules that
+/// would let commands like it run without asking.
+fn asking(id: i64, verdict: &Verdict) -> Outcome {
+    Outcome::Succeeded(json!({
+        "command_id": id, "approval_required": true,
+        "reason": verdict.reason, "suggested_rules": verdict.suggestions,
+    }))
 }
 
 fn pending(id: i64) -> Outcome {

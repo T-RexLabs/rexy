@@ -35,6 +35,13 @@ jobs:
           cargo test --locked -p rexy-server --lib lua_runner
           cargo test --locked -p rexy-server --test lua_runner
 
+      - name: Check host commands inside Bubblewrap
+        env:
+          REXY_TEST_HOST_CONFINEMENT: "1"
+        run: |
+          cargo test --locked -p rexy-server --bin rexy-server sandbox::host
+          cargo test --locked -p rexy-server --test stdio host_commands
+
       - name: Exercise the installed TUI with Bubblewrap
         shell: bash
         run: |
