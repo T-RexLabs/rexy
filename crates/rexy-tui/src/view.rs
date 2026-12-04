@@ -312,7 +312,9 @@ fn modal_rows(app: &App, scene: Rect) -> usize {
     }
     let limit = dialog::list_capacity(scene);
     let input = usize::from(dialog::input_rows(scene));
-    let content = if let Some(palette) = &app.palette {
+    let content = if let Some(dialog) = &app.lua_dialog {
+        dialog.matches().len().clamp(1, limit) + input + 3
+    } else if let Some(palette) = &app.palette {
         app.command_entries(palette.priority).len().clamp(1, limit) + input + 3
     } else if let Some(picker) = &app.models {
         if picker.manual.is_some() {
@@ -367,7 +369,9 @@ fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
         dialog: true,
         input_rows: dialog::input_rows(scene),
     };
-    if let Some(palette) = &app.palette {
+    if let Some(dialog) = &app.lua_dialog {
+        lua_dialog_view(frame, dialog, &app.ui.theme.surface, menu);
+    } else if let Some(palette) = &app.palette {
         palette_view(frame, app, palette, menu);
     } else if let Some(picker) = &app.models {
         model_view(frame, app, picker, menu);
@@ -547,6 +551,52 @@ fn action_hint(entry: Option<&actions::Entry>) -> &'static str {
         Some(_) => "Enter Run",
         None => "",
     }
+}
+
+/// Draws a `rexy.ui.select` list with its filter, or a `rexy.ui.input` field.
+fn lua_dialog_view(
+    frame: &mut Frame,
+    dialog: &crate::lua_dialog::Dialog,
+    surface: &SurfaceColors,
+    menu: Menu,
+) {
+    use crate::ui::prompts::Kind;
+    let (lines, hint, placeholder) = match &dialog.request.kind {
+        Kind::Select(items) => {
+            let matches = dialog.matches();
+            let rows = menu.rows().saturating_sub(menu.search_rows());
+            let mut lines = menu_entries(
+                matches.iter().map(|index| {
+                    let item = &items[*index];
+                    (item.label.clone(), item.detail.clone())
+                }),
+                dialog.position,
+                rows,
+                menu.width(),
+                surface,
+            );
+            if matches.is_empty() {
+                lines.push(Line::styled("No matching choices", muted(surface)));
+            }
+            let action = if matches.is_empty() {
+                ""
+            } else {
+                "Enter Choose"
+            };
+            let hint = list_hint(matches.len(), dialog.position, rows, action);
+            (lines, hint, "Filter")
+        }
+        Kind::Input { .. } => (Vec::new(), "Enter Confirm  Esc Cancel".into(), ""),
+    };
+    search_menu(
+        frame,
+        menu,
+        &dialog.request.title,
+        &dialog::Input::new(&dialog.text, placeholder),
+        lines,
+        &hint,
+        surface,
+    );
 }
 
 fn list_hint(total: usize, position: usize, rows: usize, action: &str) -> String {

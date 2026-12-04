@@ -5,6 +5,7 @@ mod events;
 mod inspect;
 mod keymap;
 mod modules;
+pub(crate) mod prompts;
 mod store;
 mod style;
 mod timers;
@@ -46,6 +47,7 @@ const MAX_SOURCE: u64 = 256 * 1024;
 struct Runtime {
     host: api::SharedHost,
     conversation: conversation::SharedConversation,
+    prompts: prompts::SharedPrompts,
     store: store::SharedStore,
     timers: timers::SharedTimers,
 }
@@ -55,6 +57,7 @@ impl Runtime {
         api::install(lua, &self.host)?;
         let rexy: Table = lua.globals().get("rexy")?;
         conversation::install(lua, &rexy, &self.conversation)?;
+        prompts::install(lua, &rexy, &self.host, &self.prompts)?;
         store::install(lua, &rexy, &self.store)?;
         timers::install(lua, &rexy, &self.timers)
     }
@@ -271,8 +274,9 @@ impl Ui {
             self.runtime.host.borrow_mut().log(&message);
             message
         })?;
-        // Timers hold callbacks from the replaced script.
+        // Timers and open dialogs hold callbacks from the replaced script.
         self.runtime.timers.borrow_mut().clear();
+        self.runtime.prompts.borrow_mut().clear();
         let runtime = self.runtime.clone();
         let tools = self.tools;
         let activity_notices = self.activity_notices;
@@ -467,6 +471,29 @@ impl Ui {
                 script.engine.reset_budget();
                 callback.call::<()>(())
             });
+        }
+    }
+
+    /// Runs the callback of a `rexy.ui` dialog with the user's answer. An
+    /// answer to a replaced or reloaded dialog does nothing.
+    pub(crate) fn answer_prompt(&mut self, id: u32, answer: prompts::Answer) {
+        let Some(script) = &self.script else {
+            return;
+        };
+        let call = self
+            .runtime
+            .prompts
+            .borrow_mut()
+            .answer(script.engine.lua(), id, answer);
+        match call {
+            Ok(Some((callback, arguments))) => {
+                self.guarded(Slot::Command, |script, _| {
+                    script.engine.reset_budget();
+                    callback.call::<()>(arguments)
+                });
+            }
+            Ok(None) => {}
+            Err(error) => self.disable(Slot::Command, &error),
         }
     }
 

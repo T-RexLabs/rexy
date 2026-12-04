@@ -120,6 +120,28 @@ function composer.set(text) end
 ---@param text string
 function composer.insert(text) end
 
+---@class rexy.SelectItem
+---@field label string
+---@field detail string?
+
+---@class rexy.PromptOptions
+---@field prompt string? Dialog title.
+---@field default string? Starting text for rexy.ui.input.
+
+---@class rexy.Ui
+local ui = {}
+
+---Opens a list to choose from. Added in API version 2.
+---@param items (string|rexy.SelectItem)[]
+---@param options rexy.PromptOptions?
+---@param on_choice fun(item: any, index: integer?)
+function ui.select(items, options, on_choice) end
+
+---Asks for one line of text. Added in API version 2.
+---@param options rexy.PromptOptions?
+---@param on_confirm fun(text: string?)
+function ui.input(options, on_confirm) end
+
 ---@class rexy.Store
 local store = {}
 
@@ -138,6 +160,7 @@ function store.keys() end
 ---@class rexy
 ---@field composer rexy.Composer
 ---@field store rexy.Store
+---@field ui rexy.Ui
 ---@field api_version integer The ui.lua API version. It increases when the API changes.
 ---@field version string The Rexy version.
 rexy = {}

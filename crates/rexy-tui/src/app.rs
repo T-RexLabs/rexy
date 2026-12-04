@@ -85,6 +85,7 @@ pub(crate) struct App {
     pub(crate) access_review: Option<(String, u16)>,
     pub(crate) workspace_mode: Option<rexy_protocol::WorkspaceMode>,
     pub(crate) references: Option<references::Picker>,
+    pub(crate) lua_dialog: Option<crate::lua_dialog::Dialog>,
     pub(crate) switch: Option<Switch>,
     reference_target: Option<Target>,
     pub(crate) ui: Ui,
@@ -289,6 +290,7 @@ impl App {
             access: None,
             access_review: None,
             references: None,
+            lua_dialog: None,
             switch: None,
             reference_target: None,
             activity: Activity::new(ui.tools, ui.activity_notices),
@@ -1728,7 +1730,7 @@ impl App {
         if self.phase == Phase::Disconnected {
             return Ok(false);
         }
-        if self.access_key(key, connection)? {
+        if self.modal_key(key, connection)? {
             return Ok(false);
         }
         if composer::is_word_erase(key) {
@@ -1871,6 +1873,23 @@ impl App {
             KeyOutcome::Disabled | KeyOutcome::Cancelled => self.status = None,
         }
         Ok(())
+    }
+
+    /// Gives a key to a dialog that takes every key: an access review or a
+    /// `rexy.ui` dialog. Reports whether one did.
+    fn modal_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
+        if self.access_key(key, connection)? {
+            return Ok(true);
+        }
+        let Some(dialog) = &mut self.lua_dialog else {
+            return Ok(false);
+        };
+        if let Some(answer) = dialog.key(key.code) {
+            let id = dialog.request.id;
+            self.lua_dialog = None;
+            self.ui.answer_prompt(id, answer);
+        }
+        Ok(true)
     }
 
     fn access_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
@@ -2110,6 +2129,7 @@ impl App {
             || self.models.is_some()
             || self.palette.is_some()
             || self.references.is_some()
+            || self.lua_dialog.is_some()
             || self.show_workspace
             || self.edits.visible
             || self.commands.visible
@@ -2840,6 +2860,12 @@ impl App {
             Effect::Send(text) => self.send_from_lua(&text, connection)?,
             Effect::Action { name, arguments } => {
                 self.run_builtin(&name, &arguments, connection)?;
+            }
+            Effect::Prompt(request) => {
+                self.palette = None;
+                self.return_palette = None;
+                self.references = None;
+                self.lua_dialog = Some(crate::lua_dialog::Dialog::new(request));
             }
         }
         Ok(())
@@ -3921,6 +3947,56 @@ mod tests {
         app.input(alt_m(), &connection)?;
         assert_eq!(app.status.as_deref(), Some("marked"));
         assert!(app.edits.visible);
+        Ok(())
+    }
+
+    #[test]
+    fn lua_dialogs_ask_and_call_back_with_the_answer() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { commands = {
+                pick = { description = 'Pick', run = function()
+                    rexy.ui.select({ 'main', { label = 'dev', detail = 'daily' } },
+                        { prompt = 'Branch' },
+                        function(item) rexy.notify('picked ' .. (item and item.label or 'nothing')) end)
+                end },
+                name = { description = 'Name', run = function()
+                    rexy.ui.input({ prompt = 'Name', default = 'a' },
+                        function(text) rexy.composer.set(text or 'cancelled') end)
+                end },
+            } }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        let press = |app: &mut App, code: KeyCode| {
+            app.input(
+                Input::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+                &connection,
+            )
+        };
+
+        app.run_local("pick", "", &connection)?;
+        app.apply_ui_effects(&connection)?;
+        assert!(app.has_surface());
+        for ch in "dai".chars() {
+            press(&mut app, KeyCode::Char(ch))?;
+        }
+        press(&mut app, KeyCode::Enter)?;
+        assert!(app.lua_dialog.is_none());
+        assert_eq!(app.status.as_deref(), Some("picked dev"));
+
+        app.run_local("name", "", &connection)?;
+        app.apply_ui_effects(&connection)?;
+        press(&mut app, KeyCode::Char('b'))?;
+        press(&mut app, KeyCode::Enter)?;
+        assert_eq!(app.composer.text, "ab");
+
+        app.run_local("name", "", &connection)?;
+        app.apply_ui_effects(&connection)?;
+        press(&mut app, KeyCode::Esc)?;
+        assert_eq!(app.composer.text, "cancelled");
+        assert!(!app.has_surface());
         Ok(())
     }
 

@@ -13,6 +13,7 @@ mod edits;
 mod history;
 mod improvements;
 mod keys;
+mod lua_dialog;
 mod markdown;
 mod models;
 mod queue;
