@@ -286,7 +286,33 @@ commands = {
 
 Run `/lua-messages` to see logged lines and script errors from the current session.
 
-View state includes `workspace`, `session`, `model`, `phase`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to use the default transcript view. The client restores the default view and shows an error if a view callback fails.
+View state includes `workspace`, `session`, `model`, `mode` (`"work"` or `"plan"`), `phase`, `working`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to use the default transcript view.
+
+Use the `on` table to handle client events. Handlers receive the current view state as their last argument. Rexy does not replay events from saved history when a session opens.
+
+| Event | Arguments | When it runs |
+| --- | --- | --- |
+| `submit` | `text`, `state` | Before Rexy sends a new prompt. Return replacement text, `false` to hold the prompt, or `nil` to send it unchanged. A replacement replaces the draft. A retry of the same draft does not run the handler again. Slash commands, `/steer`, and `/queue-next` do not run it. |
+| `turn_start`, `turn_end` | `state` | When the session starts or stops working. |
+| `session` | `state`, `previous_session` | When the client opens a session. |
+| `tool` | `{ kind, name, outcome }`, `state` | When a tool result arrives. `outcome` is `"succeeded"`, `"failed"`, or `"unknown"`. |
+| `edit` | `{ kind, files }`, `state` | When Rexy applies workspace edits. |
+
+```lua
+on = {
+  submit = function(text)
+    if text:find("TODO") then
+      rexy.notify("Resolve the TODO before sending", "error")
+      return false
+    end
+  end,
+  turn_end = function(state)
+    rexy.notify("Finished in " .. state.session)
+  end,
+},
+```
+
+If a callback fails, Rexy discards the changes it requested, turns off that callback until restart, and shows the error. Other callbacks keep running. A failing panel restores the default view.
 
 ## Shared workspace servers
 

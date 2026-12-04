@@ -1,6 +1,12 @@
 mod api;
+mod events;
 
 pub(crate) use api::{Effect, Level};
+pub(crate) use events::Submit;
+
+use crate::activity::LiveEvent;
+use events::Hook;
+use rexy_lua::mlua::{IntoLuaMulti, Lua, Value};
 
 use crate::{
     actions::{self, Entry},
@@ -107,6 +113,27 @@ struct Script {
     mappings: BTreeMap<String, String>,
     on_change: Option<Function>,
     panel: Option<Function>,
+    handlers: BTreeMap<Hook, Function>,
+}
+
+/// A script callback that can be turned off without unloading the script.
+#[derive(Clone, Copy)]
+enum Slot {
+    Command,
+    OnChange,
+    Panel,
+    Hook(Hook),
+}
+
+impl Slot {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::OnChange => "on_change",
+            Self::Panel => "panel",
+            Self::Hook(hook) => hook.name(),
+        }
+    }
 }
 
 struct Command {
@@ -120,7 +147,9 @@ pub(crate) struct State {
     pub(crate) workspace: Option<String>,
     pub(crate) session: Option<String>,
     pub(crate) model: Option<String>,
+    pub(crate) mode: Option<&'static str>,
     pub(crate) phase: String,
+    pub(crate) working: bool,
     pub(crate) transcript_lines: usize,
     pub(crate) columns: u16,
     pub(crate) rows: u16,
@@ -256,36 +285,133 @@ impl Ui {
     /// A command can return a built-in action to run, or `nil` when it acts
     /// only through the `rexy` module.
     pub(crate) fn run(&mut self, name: &str, arguments: &str) -> Option<CommandResult> {
-        let script = self.script.as_ref()?;
-        let command = script.commands.get(name)?;
-        let result = script.run(command, arguments, self.snapshot.as_ref());
-        Some(match result {
-            Ok(request) => CommandResult::Completed(request),
-            Err(error) => {
-                // Discard effects from the failed callback so it has no partial result.
-                self.take_effects();
-                self.fail(&error.to_string());
-                CommandResult::Failed
-            }
+        self.script.as_ref()?.commands.get(name)?;
+        let state = self.snapshot.clone();
+        let request = self.guarded(Slot::Command, |script, _| {
+            script.run(&script.commands[name], arguments, state.as_ref())
+        });
+        Some(request.map_or(CommandResult::Failed, CommandResult::Completed))
+    }
+
+    /// Lets `on.submit` keep, rewrite, or hold a prompt before it is sent.
+    pub(crate) fn submit(&mut self, text: &str) -> Submit {
+        let state = self.snapshot.clone();
+        self.call_hook(Hook::Submit, |lua| {
+            (text.to_owned(), lua.to_value(&state)?).into_lua_multi(lua)
+        })
+        .map_or(Ok(Submit::Keep), events::submit_decision)
+        .unwrap_or_else(|error| {
+            self.disable(Slot::Hook(Hook::Submit), &error);
+            Submit::Keep
         })
     }
 
-    pub(crate) fn update(&mut self, state: State) {
-        let Some(script) = &self.script else { return };
+    /// Delivers live events and view changes to the script's callbacks.
+    pub(crate) fn update(&mut self, state: State, live: Vec<LiveEvent>) {
+        if self.script.is_none() {
+            return;
+        }
+        for event in live {
+            self.deliver(&event);
+        }
         if self.snapshot.as_ref() == Some(&state) {
             return;
         }
         let previous = self.snapshot.replace(state);
-        let Some(state) = &self.snapshot else { return };
-        match script.update(state, previous.as_ref()) {
-            Ok(panel) => self.panel = panel,
+        self.view_changed(previous.as_ref());
+    }
+
+    fn deliver(&mut self, event: &LiveEvent) {
+        let hook = match event {
+            LiveEvent::Tool { .. } => Hook::Tool,
+            LiveEvent::Edit { .. } => Hook::Edit,
+        };
+        let state = self.snapshot.clone();
+        self.call_hook(hook, |lua| {
+            (lua.to_value(event)?, lua.to_value(&state)?).into_lua_multi(lua)
+        });
+    }
+
+    fn view_changed(&mut self, previous: Option<&State>) {
+        let Some(state) = self.snapshot.clone() else {
+            return;
+        };
+        self.guarded(Slot::OnChange, |script, lua| {
+            let Some(on_change) = &script.on_change else {
+                return Ok(());
+            };
+            script.engine.reset_budget();
+            on_change.call::<()>((lua.to_value(&state)?, lua.to_value(&previous)?))
+        });
+        for hook in events::transitions(&state, previous) {
+            let previous_session = previous.and_then(|previous| previous.session.clone());
+            self.call_hook(hook, |lua| match hook {
+                Hook::Session => (lua.to_value(&state)?, previous_session).into_lua_multi(lua),
+                _ => lua.to_value(&state)?.into_lua_multi(lua),
+            });
+        }
+        self.panel = self
+            .guarded(Slot::Panel, |script, _| script.render_panel(&state))
+            .flatten();
+    }
+
+    /// Calls a handler if the script defines one and returns its result.
+    fn call_hook(
+        &mut self,
+        hook: Hook,
+        arguments: impl FnOnce(&Lua) -> mlua::Result<mlua::MultiValue>,
+    ) -> Option<Value> {
+        self.guarded(Slot::Hook(hook), |script, lua| {
+            let Some(handler) = script.handlers.get(&hook) else {
+                return Ok(None);
+            };
+            script.engine.reset_budget();
+            handler.call::<Value>(arguments(lua)?).map(Some)
+        })
+        .flatten()
+    }
+
+    /// Runs one callback and turns off only that callback when it fails.
+    ///
+    /// Effects that the failed callback requested are discarded, so a
+    /// failure never applies part of a callback's work.
+    fn guarded<R>(
+        &mut self,
+        slot: Slot,
+        call: impl FnOnce(&Script, &Lua) -> mlua::Result<R>,
+    ) -> Option<R> {
+        let script = self.script.as_ref()?;
+        let mark = self.host.borrow_mut().begin_callback();
+        let result = call(script, script.engine.lua());
+        match result {
+            Ok(value) => Some(value),
             Err(error) => {
-                self.panel = None;
-                self.script = None;
-                self.take_effects();
-                self.fail(&error.to_string());
+                self.host.borrow_mut().discard_effects_from(mark);
+                self.disable(slot, &error);
+                None
             }
         }
+    }
+
+    fn disable(&mut self, slot: Slot, error: &mlua::Error) {
+        if let Some(script) = &mut self.script {
+            match slot {
+                Slot::Command => {}
+                Slot::OnChange => script.on_change = None,
+                Slot::Panel => {
+                    script.panel = None;
+                    self.panel = None;
+                }
+                Slot::Hook(hook) => {
+                    script.handlers.remove(&hook);
+                }
+            }
+        }
+        let suffix = match slot {
+            Slot::Command => "",
+            _ => " Rexy turned it off until restart.",
+        };
+        self.fail(&format!("{} failed: {error}{suffix}", slot.label()));
     }
 }
 
@@ -377,6 +503,7 @@ impl Script {
             mappings,
             on_change: config.get("on_change")?,
             panel: config.get("panel")?,
+            handlers: events::parse(config.get("on")?)?,
         })
     }
 
@@ -402,12 +529,8 @@ impl Script {
         Ok(Some(request))
     }
 
-    fn update(&self, state: &State, previous: Option<&State>) -> mlua::Result<Option<Panel>> {
+    fn render_panel(&self, state: &State) -> mlua::Result<Option<Panel>> {
         let lua = self.engine.lua();
-        if let Some(event) = &self.on_change {
-            self.engine.reset_budget();
-            event.call::<()>((lua.to_value(state)?, lua.to_value(&previous)?))?;
-        }
         let Some(render) = &self.panel else {
             return Ok(None);
         };
@@ -472,6 +595,93 @@ mod tests {
         Script::from_source(source, path, &api::SharedHost::default())
     }
 
+    fn ready_state() -> State {
+        State {
+            workspace: None,
+            session: None,
+            model: None,
+            mode: None,
+            phase: "Ready".into(),
+            working: false,
+            transcript_lines: 0,
+            columns: 48,
+            rows: 24,
+        }
+    }
+
+    #[test]
+    fn delivers_events_and_turns_off_only_the_failing_handler() -> mlua::Result<()> {
+        let mut ui = Ui::from_source(
+            "local seen = {}
+            return {
+                on = {
+                    submit = function(text)
+                        if text == 'hold' then return false end
+                        if text == 'boom' then error('bad submit') end
+                        return text .. '!'
+                    end,
+                    session = function(s, previous) table.insert(seen, 'session:' .. s.session) end,
+                    turn_start = function() table.insert(seen, 'start') end,
+                    turn_end = function() table.insert(seen, 'end') end,
+                    tool = function(event) table.insert(seen, event.name .. ':' .. event.outcome) end,
+                    edit = function(event) table.insert(seen, 'edit:' .. event.files[1]) end,
+                },
+                panel = function() return { placement = 'top', title = 'Seen', lines = seen } end,
+            }",
+        )?;
+        let session = State {
+            session: Some("a".into()),
+            ..ready_state()
+        };
+        ui.update(session.clone(), Vec::new());
+        ui.update(
+            State {
+                working: true,
+                ..session.clone()
+            },
+            vec![LiveEvent::Tool {
+                name: "workspace.read".into(),
+                outcome: "succeeded",
+            }],
+        );
+        ui.update(
+            session,
+            vec![LiveEvent::Edit {
+                files: vec!["src/lib.rs".into()],
+            }],
+        );
+        assert_eq!(
+            ui.panel.as_ref().map(|panel| panel.lines.clone()),
+            Some(vec![
+                "session:a".into(),
+                "workspace.read:succeeded".into(),
+                "start".into(),
+                "edit:src/lib.rs".into(),
+                "end".into(),
+            ])
+        );
+
+        assert_eq!(ui.submit("hi"), Submit::Replace("hi!".into()));
+        assert_eq!(ui.submit("hold"), Submit::Block);
+        assert_eq!(ui.submit("boom"), Submit::Keep);
+        assert!(ui
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("submit failed")));
+        assert_eq!(ui.submit("hi"), Submit::Keep);
+        assert!(ui.panel.is_some(), "other callbacks keep running");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unknown_events() {
+        assert!(parse(
+            b"return { on = { tick = function() end } }",
+            Path::new("ui.lua")
+        )
+        .is_err());
+    }
+
     #[test]
     fn commands_can_act_through_the_rexy_module_and_failures_are_logged() -> mlua::Result<()> {
         let mut ui = Ui::from_source(
@@ -510,15 +720,7 @@ mod tests {
                 panel = function(s) return { placement = 'left', title = s.phase, lines = { tostring(changes) } } end,
             }
         ", Path::new("fixture.lua"))?;
-        let state = State {
-            workspace: None,
-            session: None,
-            model: None,
-            phase: "Ready".into(),
-            transcript_lines: 0,
-            columns: 48,
-            rows: 24,
-        };
+        let state = ready_state();
         assert_eq!(script.mappings["F4"], "notes");
         assert_eq!(
             script
@@ -526,10 +728,9 @@ mod tests {
                 .map(|request| request.arguments),
             Some("build".into())
         );
-        assert_eq!(
-            script.update(&state, None)?.map(|panel| panel.lines),
-            Some(vec!["1".into()])
-        );
+        let mut ui = Ui::with_script(script, api::SharedHost::default());
+        ui.update(state, Vec::new());
+        assert_eq!(ui.panel.map(|panel| panel.lines), Some(vec!["1".into()]));
         Ok(())
     }
 
@@ -645,20 +846,12 @@ mod tests {
         let path = Path::new("fixture.lua");
         assert!(parse(b"return { keymaps = { F3 = 'edits' } }", path).is_err());
         let script = parse(b"return { panel = function() while true do end end }", path)?;
-        let state = State {
-            workspace: None,
-            session: None,
-            model: None,
-            phase: "Ready".into(),
-            transcript_lines: 0,
-            columns: 48,
-            rows: 24,
-        };
+        let state = ready_state();
         let mut ui = Ui {
             script: Some(script),
             ..Ui::default()
         };
-        ui.update(state);
+        ui.update(state, Vec::new());
         assert!(ui.panel.is_none());
         assert!(ui
             .error

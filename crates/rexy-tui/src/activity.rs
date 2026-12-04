@@ -2,10 +2,19 @@ use rexy_protocol::{
     ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, TaskStage,
     ToolCallActivity, ToolOutcome, WorkStep,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LIVE_TOOL_ROWS: usize = 5;
+const MAX_PENDING_EVENTS: usize = 64;
+
+/// A tool result or applied edit that arrived after the history replay.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum LiveEvent {
+    Tool { name: String, outcome: &'static str },
+    Edit { files: Vec<String> },
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +59,9 @@ pub(crate) struct Activity {
     pub(crate) started_at_ms: Option<i64>,
     pub(crate) paused_elapsed_ms: Option<u64>,
     applied: Option<BTreeSet<i64>>,
+    /// Becomes true after the first complete history page for a session.
+    pub(crate) live: bool,
+    events: Vec<LiveEvent>,
 }
 
 enum Record {
@@ -80,6 +92,19 @@ impl Activity {
             started_at_ms: None,
             paused_elapsed_ms: None,
             applied: None,
+            live: false,
+            events: Vec::new(),
+        }
+    }
+
+    pub(crate) fn take_events(&mut self) -> Vec<LiveEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn push_event(&mut self, event: LiveEvent) {
+        // Older events are dropped if no view consumes them, such as in tests.
+        if self.live && self.events.len() < MAX_PENDING_EVENTS {
+            self.events.push(event);
         }
     }
 
@@ -152,12 +177,19 @@ impl Activity {
     }
 
     fn record(&mut self, record: ActivityRecord) {
-        let tool = matches!(record.item, ActivityItem::Tool { .. });
+        let tool = match &record.item {
+            ActivityItem::Tool { name, outcome, .. } => Some(LiveEvent::Tool {
+                name: name.clone(),
+                outcome: outcome_label(*outcome),
+            }),
+            _ => None,
+        };
         let previous = self
             .records
             .insert(record.sequence, Record::Observation(record));
-        if previous.is_none() && tool {
+        if let (None, Some(event)) = (previous, tool) {
             self.tool_events += 1;
+            self.push_event(event);
         }
     }
 
@@ -205,6 +237,8 @@ impl Activity {
                 "Applied changes to {}",
                 count(files.len(), "file", "files")
             ));
+            let files = files.into_iter().cloned().collect();
+            self.push_event(LiveEvent::Edit { files });
         }
     }
 
@@ -568,6 +602,14 @@ fn active_tool_label(name: &str) -> String {
         "workspace.command" => "Running command".into(),
         "workspace.command_result" => "Reading command result".into(),
         _ => format!("Running {name}"),
+    }
+}
+
+fn outcome_label(outcome: ToolOutcome) -> &'static str {
+    match outcome {
+        ToolOutcome::Succeeded => "succeeded",
+        ToolOutcome::Failed => "failed",
+        ToolOutcome::Unknown => "unknown",
     }
 }
 

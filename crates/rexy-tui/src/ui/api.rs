@@ -33,6 +33,7 @@ pub(crate) enum Level {
 #[derive(Default)]
 pub(crate) struct Host {
     effects: Vec<Effect>,
+    callback_start: usize,
     log: VecDeque<String>,
     composer: String,
 }
@@ -41,7 +42,18 @@ pub(crate) type SharedHost = Rc<RefCell<Host>>;
 
 impl Host {
     pub(crate) fn take_effects(&mut self) -> Vec<Effect> {
+        self.callback_start = 0;
         std::mem::take(&mut self.effects)
+    }
+
+    /// Starts a callback's effect allowance and returns its first position.
+    pub(crate) fn begin_callback(&mut self) -> usize {
+        self.callback_start = self.effects.len();
+        self.callback_start
+    }
+
+    pub(crate) fn discard_effects_from(&mut self, mark: usize) {
+        self.effects.truncate(mark);
     }
 
     pub(crate) fn observe_composer(&mut self, text: &str) {
@@ -73,7 +85,7 @@ impl Host {
     }
 
     fn push(&mut self, effect: Effect) -> mlua::Result<()> {
-        if self.effects.len() >= MAX_EFFECTS {
+        if self.effects.len() - self.callback_start >= MAX_EFFECTS {
             return Err(mlua::Error::runtime(
                 "A callback can request at most 16 client effects",
             ));
