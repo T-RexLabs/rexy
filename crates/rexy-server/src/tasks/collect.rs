@@ -156,6 +156,7 @@ impl TaskCollector<'_> {
             policy: policy.unwrap_or(sandbox::AUTOMATIC_POLICY).into(),
             edit_id: None,
             state: CommandState::Approved,
+            permission: None,
         };
         let (_, output) = sandbox::run_approved(snapshot, &command, false, &|| self.stopped())
             .map_err(|_| "task_probe_unavailable")?;

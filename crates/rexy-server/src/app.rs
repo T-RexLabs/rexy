@@ -224,6 +224,18 @@ impl Server {
             } => self.session_tag(&session, &tag, enabled),
             Call::References { prefix } => self.references(&prefix),
             Call::ExtensionCatalog => encode(self.extension_catalog()?),
+            Call::Permissions => encode(
+                self.commands
+                    .permissions()
+                    .map_err(|error| command_error(&error))?,
+            ),
+            Call::PermissionsForget { rule } => {
+                let changed = self
+                    .commands
+                    .forget_rule(&rule)
+                    .map_err(|error| command_error(&error))?;
+                Ok(json!({ "changed": changed }))
+            }
             Call::Open { session } => self.open(&session),
             Call::SessionFork {
                 session,

@@ -59,3 +59,14 @@ CREATE TABLE IF NOT EXISTS command_observations (
     signature TEXT NOT NULL,
     guidance TEXT NOT NULL
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS command_permissions (
+    command INTEGER PRIMARY KEY REFERENCES commands(id),
+    reason TEXT NOT NULL,
+    rules TEXT NOT NULL CHECK(json_valid(rules))
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS saved_command_rules (
+    rule TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL
+) STRICT;

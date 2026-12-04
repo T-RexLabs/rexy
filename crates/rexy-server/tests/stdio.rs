@@ -1718,18 +1718,20 @@ mod native_commands {
         Ok(())
     }
 
-    fn propose(server: &mut Server, message: &str, input: &str) -> Result<CommandSummary> {
-        let after = server.history(SESSION, 0)?.through;
-        // The cursor may need more than one page after several tool calls.
-        let mut cursor = after;
+    /// The sequence of the session's latest event, reading every page.
+    fn latest(server: &mut Server) -> Result<i64> {
+        let mut cursor = server.history(SESSION, 0)?.through;
         loop {
             let page = server.history(SESSION, cursor)?;
-            if !page.more {
-                cursor = page.through;
-                break;
-            }
             cursor = page.through;
+            if !page.more {
+                return Ok(cursor);
+            }
         }
+    }
+
+    fn propose(server: &mut Server, message: &str, input: &str) -> Result<CommandSummary> {
+        let cursor = latest(server)?;
         server.send(SESSION, message, input)?;
         server.until(SESSION, cursor, |_, events| ended(events))?;
         server
@@ -1742,7 +1744,7 @@ mod native_commands {
 
     /// Sends one `:exec` request and returns the session's commands once the turn ends.
     fn exec(server: &mut Server, message: &str, argv: &[&str]) -> Result<Vec<CommandSummary>> {
-        let cursor = server.history(SESSION, 0)?.through;
+        let cursor = latest(server)?;
         server.send(
             SESSION,
             message,
@@ -1805,6 +1807,45 @@ mod native_commands {
         decide(&mut server, &asked, CommandDecision::Approve)?;
         wait_state(&mut server, asked.id, CommandState::Succeeded)?;
         assert!(project.join("asked.txt").exists());
+
+        // "Always allow" saves the suggested rule, so the next match runs at once.
+        let always = propose(
+            &mut server,
+            "always",
+            r#":exec {"argv":["mkdir","-p","logs"]}"#,
+        )?;
+        let permission = always
+            .permission
+            .clone()
+            .ok_or("missing permission reason")?;
+        assert!(
+            permission.reason.contains("no allow rule covers mkdir"),
+            "{permission:?}"
+        );
+        assert_eq!(permission.suggested_rules, vec!["mkdir *".to_owned()]);
+        decide(&mut server, &always, CommandDecision::AlwaysApprove)?;
+        wait_state(&mut server, always.id, CommandState::Succeeded)?;
+        let commands = exec(&mut server, "saved", &["mkdir", "-p", "cache"])?;
+        assert_eq!(
+            commands.first().map(|row| row.state),
+            Some(CommandState::Succeeded)
+        );
+        assert!(project.join("cache").is_dir(), "{commands:?}");
+        let info: rexy_protocol::PermissionsInfo =
+            serde_json::from_value(server.call(&Call::Permissions)?)?;
+        assert_eq!(info.saved, vec!["mkdir *".to_owned()]);
+        assert_eq!(info.allow, vec!["touch allowed.txt".to_owned()]);
+        assert!(info.host && !info.network);
+        let forgotten = server.call(&Call::PermissionsForget {
+            rule: "mkdir *".into(),
+        })?;
+        assert_eq!(forgotten["changed"], true);
+        let again = propose(
+            &mut server,
+            "again",
+            r#":exec {"argv":["mkdir","-p","tmp"]}"#,
+        )?;
+        assert_eq!(again.state, CommandState::Pending);
 
         // A deny rule refuses the command without recording it.
         let before = server.history(SESSION, 0)?.commands.len();

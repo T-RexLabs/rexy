@@ -593,6 +593,9 @@ impl App {
                 let entries: Vec<rexy_protocol::Extension> = serde_json::from_value(result)?;
                 self.extension_catalog(&entries);
             }
+            call @ (Call::Permissions | Call::PermissionsForget { .. }) => {
+                self.permissions_reply(call, result)?;
+            }
             Call::References { prefix } => {
                 self.reference_reply(&prefix, serde_json::from_value(result)?);
             }
@@ -1179,6 +1182,34 @@ impl App {
             Call::SharedRead { .. } => self.show_result("Shared transcript", text),
             _ => self.local_notice(text),
         }
+        Ok(())
+    }
+
+    /// Sends `/permissions` to the server, or reports how to use it.
+    fn permissions(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
+        match crate::permissions::call(arguments) {
+            Ok(call) => {
+                connection.send(call)?;
+                Ok(true)
+            }
+            Err(usage) => {
+                self.error = Some(usage);
+                Ok(false)
+            }
+        }
+    }
+
+    fn permissions_reply(&mut self, call: Call, result: Value) -> io::Result<()> {
+        if let Call::PermissionsForget { rule } = call {
+            if result["changed"] == true {
+                self.status = Some(format!("Rexy will ask again before running \"{rule}\"."));
+            } else {
+                self.error = Some(format!("No saved rule \"{rule}\". See /permissions."));
+            }
+            return Ok(());
+        }
+        let info: rexy_protocol::PermissionsInfo = serde_json::from_value(result)?;
+        self.show_result("Permissions", crate::permissions::text(&info));
         Ok(())
     }
 
@@ -2988,6 +3019,7 @@ impl App {
             }
             Action::TaskResult => self.show_task_result(arguments),
             Action::Extensions => connection.send(Call::ExtensionCatalog)?,
+            Action::Permissions => return self.permissions(arguments, connection),
             Action::Workspace => self.show_workspace = self.info.is_some(),
             Action::SwitchWorkspace | Action::Attach => {
                 return Ok(self.request_switch(command.action, arguments))

@@ -9,6 +9,7 @@ use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Gateway};
 use rexy_protocol::{
     CommandDecision, CommandOutput, CommandState, CommandSummary, ImprovementSuggestion,
+    PermissionsInfo,
 };
 use serde::Deserialize;
 use std::{
@@ -64,6 +65,25 @@ impl Host {
         Self {
             network,
             rules: Arc::new(rules),
+        }
+    }
+
+    /// The configured rules and network setting, with the rules saved for
+    /// this workspace.
+    fn info(&self, saved: Vec<String>) -> PermissionsInfo {
+        let texts = |patterns: &[rexy_server::permissions::rules::Pattern]| {
+            patterns
+                .iter()
+                .map(|pattern| pattern.text().to_owned())
+                .collect()
+        };
+        PermissionsInfo {
+            host: true,
+            network: self.network,
+            allow: texts(&self.rules.allow),
+            ask: texts(&self.rules.ask),
+            deny: texts(&self.rules.deny),
+            saved,
         }
     }
 
@@ -147,6 +167,23 @@ impl Commands {
 
     pub(crate) fn output(&self, session: &str, id: i64) -> rusqlite::Result<Option<CommandOutput>> {
         self.ledger.output(session, id)
+    }
+
+    /// Host command permissions and the allow rules saved for this workspace.
+    pub(crate) fn permissions(&self) -> rusqlite::Result<PermissionsInfo> {
+        let saved = self.ledger.saved_rules()?;
+        Ok(match &self.host {
+            Some(host) => host.info(saved),
+            None => PermissionsInfo {
+                saved,
+                ..PermissionsInfo::default()
+            },
+        })
+    }
+
+    /// Removes an allow rule saved with "always allow".
+    pub(crate) fn forget_rule(&self, rule: &str) -> rusqlite::Result<bool> {
+        self.ledger.forget_rule(rule)
     }
 
     pub(crate) fn decide(

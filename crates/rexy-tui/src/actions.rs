@@ -28,6 +28,7 @@ pub(crate) enum Action {
     Steer,
     QueueNext,
     Extensions,
+    Permissions,
     Workspace,
     SwitchWorkspace,
     Attach,
@@ -118,6 +119,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         action: Action::Extensions,
         name: "extensions",
         description: "List skills, plugins, and MCP servers",
+        arguments: None,
+    },
+    Builtin {
+        action: Action::Permissions,
+        name: "permissions",
+        description: "Show command permissions, or forget a saved rule",
         arguments: None,
     },
     Builtin {
@@ -411,6 +418,7 @@ impl From<&Builtin> for Entry {
             SwitchWorkspace => ("Switch workspace", "Workspace", None),
             Attach => ("Attach to server", "Workspace", None),
             Action::Extensions => ("Browse extensions", "Workspace", None),
+            Action::Permissions => ("Command permissions", "Review", None),
             Action::ShareSession => ("Share session", "Sharing", None),
             Action::UnshareSession => ("Revoke session share", "Sharing", None),
             Action::SharedCatalog => ("Browse shared sessions", "Sharing", None),
