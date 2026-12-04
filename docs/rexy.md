@@ -512,6 +512,52 @@ Use `/extensions` to see the workspace catalog. Complete `@skill:` or `@mcp:` wi
 
 Rexy loads the shared skill and MCP components of Agent Plugins 1.0 and 1.1, legacy Codex packages, and Copilot packages. An imported MCP server requires an explicit allow list. Rexy supports Streamable HTTP and exposes only allowed tools advertised as read-only. Configure bearer credentials through a direct MCP entry. Stdio servers, hosted app registrations, hooks, and client-specific commands or agents are outside the current import support. [OpenAI plugin packaging](https://developers.openai.com/plugins/build/plugins) · [Copilot plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) · [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
+### Lua plugins
+
+A Lua plugin implements one read-only tool. Its directory holds `rexy-plugin.json` and the entry point the manifest names. The entry point returns a table with a `run(arguments)` function, which receives the model's arguments and returns a JSON-compatible value.
+
+```json
+{
+  "schema": 1,
+  "plugin_id": "word-count",
+  "version": "1.0.0",
+  "api_version": 1,
+  "digest": "sha256:<digest of word-count.lua>",
+  "entry_point": "word-count.lua",
+  "capabilities": ["workspace.read"],
+  "owner": "docs team",
+  "description": "Count the words in a workspace file.",
+  "arguments": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }
+}
+```
+
+```lua
+return {
+  run = function(input)
+    local page = rexy.call("workspace.read", { path = input.path, format = "items" })
+    local words = 0
+    for _, item in ipairs(page.items) do
+      for _ in string.gmatch(item.text, "%S+") do words = words + 1 end
+    end
+    return { words = words }
+  end,
+}
+```
+
+The operator approves a plugin in trusted configuration by pinning the entry point's digest and granting capabilities. A grant must name a capability the manifest declares; the manifest alone grants nothing. Grantable capabilities are `workspace.list`, `workspace.read`, and `workspace.search`, which take the same arguments and return the same results as the model's workspace tools.
+
+```lua
+return {
+  extensions = {
+    lua = {
+      { path = "./plugins/word-count", digest = "sha256:...", capabilities = { "workspace.read" } },
+    },
+  },
+}
+```
+
+Compute the digest with `shasum -a 256 word-count.lua`. When the entry point no longer matches the manifest or the pin, `/extensions` shows the plugin as blocked and the model cannot call it. Each call runs in a fresh `rexy-lua-runner` process with a 10-second deadline and no file, process, network, or module access of its own; see [Lua runner process](decisions.md#lua-runner-process). A call to an ungranted capability fails the tool with `lua_capability_denied`, and the saved tool outcome records it.
+
 Online Rexy sessions provide built-in `web.search` and `web.fetch` without project configuration or a separate API key. They connect on demand to the hosted Exa MCP service and send the public query or page URL to that service. Do not include private workspace contents or credentials in web queries. The tools are unavailable in offline mode; they do not grant network access to commands. Use `/extensions` to see whether web research is enabled. A connectivity or rate-limit failure is reported as a tool failure, not as a successful lookup. Use `session.tool_result` to recover saved output omitted from the model context. Set `extensions = { web = { enabled = false } }` in trusted configuration to disable the built-in tools. An explicit `endpoint` in that table can select another compatible MCP service, with a distinct capability pin; a substituted service is restricted to Work mode. [Exa MCP](https://exa.ai/mcp)
 
 ## Native sandbox

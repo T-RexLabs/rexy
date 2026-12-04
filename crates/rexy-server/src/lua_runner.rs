@@ -18,6 +18,8 @@ use std::{
 
 /// Version of the request and message format.
 pub const SCHEMA: u32 = 1;
+/// Highest Lua API version the runner offers in `rexy.api_version`.
+pub const API_VERSION: u32 = 1;
 /// File name of the runner executable installed next to the server.
 pub const PROGRAM: &str = "rexy-lua-runner";
 /// Largest request, message, or reply line in bytes.

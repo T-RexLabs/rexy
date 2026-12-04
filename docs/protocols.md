@@ -83,7 +83,10 @@ An approved verifier artifact records its stored filename and digest. The option
   "api_version": 1,
   "digest": "sha256:approved-plugin-digest",
   "entry_point": "record-view.lua",
-  "capabilities": ["record.read"]
+  "capabilities": ["record.read"],
+  "owner": "records team",
+  "description": "Show one record.",
+  "arguments": {"type": "object"}
 }
 ```
 

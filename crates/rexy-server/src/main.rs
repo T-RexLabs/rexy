@@ -406,7 +406,7 @@ fn worker_gateway(
     gateway.register_turn_tool(workspace_git::Git(workspace.clone()))?;
     access::register(&mut gateway, access)?;
     gateway.register_turn_tool(harness_runtime::gateway::SavedToolResult)?;
-    extensions.register(&mut gateway)?;
+    extensions.register(&mut gateway, workspace)?;
     Ok(gateway)
 }
 

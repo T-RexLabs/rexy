@@ -1,3 +1,4 @@
+mod lua;
 mod mcp;
 mod web;
 
@@ -30,6 +31,7 @@ pub(crate) struct Settings {
     skills: Vec<PathBuf>,
     plugins: Vec<PathBuf>,
     mcp: BTreeMap<String, mcp::Config>,
+    lua: Vec<lua::Grant>,
     web: web::Settings,
     allow: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
@@ -52,6 +54,7 @@ pub(crate) struct Registry {
     catalog: Vec<Extension>,
     skills: BTreeMap<String, Skill>,
     remotes: Vec<mcp::RemoteTool>,
+    lua: Vec<Arc<lua::Plugin>>,
     web: Vec<web::Tool>,
 }
 
@@ -110,7 +113,8 @@ impl Registry {
         workspace: &Path,
         offline: bool,
     ) -> Result<Self, Failure> {
-        if settings.skills.len() + settings.plugins.len() + settings.mcp.len() > MAX_EXTENSIONS
+        if settings.skills.len() + settings.plugins.len() + settings.mcp.len() + settings.lua.len()
+            > MAX_EXTENSIONS
             || settings.allow.len() > MAX_EXTENSIONS
         {
             return Err("Workspace extension limit exceeded.".into());
@@ -145,6 +149,10 @@ impl Registry {
                 offline,
                 deadline,
             )?;
+        }
+        for grant in &settings.lua {
+            let directory = configured_dir(&root, &grant.path)?;
+            registry.add_lua(&directory, grant)?;
         }
         registry.web = settings.web.tools(offline)?;
         if !offline {
@@ -315,6 +323,24 @@ impl Registry {
         })
     }
 
+    fn add_lua(&mut self, dir: &Dir, grant: &lua::Grant) -> Result<(), Failure> {
+        let loaded = lua::load(dir, grant)?;
+        if self
+            .catalog
+            .iter()
+            .any(|entry| entry.kind == "lua" && entry.name == loaded.id)
+        {
+            return Err("Duplicate Lua plugin.".into());
+        }
+        self.push(Extension {
+            kind: "lua".into(),
+            name: loaded.id,
+            detail: loaded.detail,
+        })?;
+        self.lua.extend(loaded.plugin.map(Arc::new));
+        Ok(())
+    }
+
     fn add_skill(&mut self, plugin: Option<&str>, name: &str, dir: &Dir) -> Result<(), Failure> {
         let source = read_file(dir, Path::new("SKILL.md"))?;
         self.add_skill_source(plugin, name, &source)
@@ -412,16 +438,27 @@ impl Registry {
             .values()
             .map(TurnTool::capability)
             .chain(self.remotes.iter().map(TurnTool::capability))
+            .chain(self.lua.iter().map(|plugin| plugin.capability()))
             .chain(self.web.iter().map(TurnTool::capability))
             .collect()
     }
 
-    pub(crate) fn register(&self, gateway: &mut Gateway<'_>) -> Result<(), gateway::Error> {
+    pub(crate) fn register(
+        &self,
+        gateway: &mut Gateway<'_>,
+        workspace: &Arc<crate::workspace::Workspace>,
+    ) -> Result<(), gateway::Error> {
         for skill in self.skills.values() {
             gateway.register_turn_tool(skill.clone())?;
         }
         for tool in &self.remotes {
             gateway.register_turn_tool(tool.clone())?;
+        }
+        for plugin in &self.lua {
+            gateway.register_turn_tool(lua::Tool {
+                plugin: Arc::clone(plugin),
+                workspace: Arc::clone(workspace),
+            })?;
         }
         for tool in &self.web {
             gateway.register_turn_tool(tool.clone())?;

@@ -815,6 +815,110 @@ fn authorized_plugin_tools_and_skills_pass_through_the_gateway() -> Result<()> {
     Ok(())
 }
 
+fn write_lua_plugin(root: &Path, id: &str, source: &str, declared: &[&str]) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let directory = root.join(id);
+    std::fs::create_dir_all(&directory)?;
+    std::fs::write(directory.join("main.lua"), source)?;
+    let digest = format!("sha256:{:x}", Sha256::digest(source.as_bytes()));
+    std::fs::write(
+        directory.join("rexy-plugin.json"),
+        json!({
+            "schema": 1, "plugin_id": id, "version": "1.0.0", "api_version": 1,
+            "digest": digest, "entry_point": "main.lua", "capabilities": declared,
+            "owner": "tests", "description": "Fixture plugin.",
+            "arguments": {"type": "object", "properties": {"path": {"type": "string"}}},
+        })
+        .to_string(),
+    )?;
+    Ok(digest)
+}
+
+#[test]
+fn lua_plugins_run_with_only_their_granted_capabilities() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    let plugins = workspace.join("plugins");
+    std::fs::create_dir_all(&plugins)?;
+    std::fs::write(workspace.join("notes.txt"), "one two three\nfour\n")?;
+    let count = write_lua_plugin(
+        &plugins,
+        "count",
+        "return { run = function(input)
+            local page = rexy.call('workspace.read', { path = input.path, format = 'items' })
+            local words = 0
+            for _, item in ipairs(page.items) do
+                for _ in string.gmatch(item.text, '%a+') do words = words + 1 end
+            end
+            return { words = words }
+        end }",
+        &["workspace.read"],
+    )?;
+    let escape = write_lua_plugin(
+        &plugins,
+        "escape",
+        "return { run = function(input) return io.open(input.path):read('a') end }",
+        &[],
+    )?;
+    let greedy = write_lua_plugin(
+        &plugins,
+        "greedy",
+        "return { run = function() return rexy.call('workspace.list', { path = '.' }) end }",
+        &["workspace.list"],
+    )?;
+    let config = root.path().join("config.lua");
+    std::fs::write(
+        &config,
+        format!(
+            "return {{ extensions = {{ lua = {{
+                {{ path = 'plugins/count', digest = '{count}', capabilities = {{'workspace.read'}} }},
+                {{ path = 'plugins/escape', digest = '{escape}' }},
+                {{ path = 'plugins/greedy', digest = '{greedy}' }},
+            }} }} }}"
+        ),
+    )?;
+    let mut server = Server::with_options(
+        root.path(),
+        0,
+        &["--config", config.to_str().ok_or("invalid path")?],
+    )?;
+    let catalog = server.call(&Call::ExtensionCatalog)?;
+    assert_eq!(
+        catalog[0],
+        json!({"kind":"lua","name":"count","detail":"1.0.0 · tests · Grants workspace.read"})
+    );
+    server.open("main")?;
+    let mut cursor = 0;
+    for (message, plugin, expected) in [
+        ("count", "count", Ok("\"words\": 4")),
+        ("escape", "escape", Err("lua_script_failed")),
+        ("greedy", "greedy", Err("lua_capability_denied")),
+    ] {
+        server.send(
+            "main",
+            message,
+            &format!(r#":lua {plugin} {{"path":"notes.txt"}}"#),
+        )?;
+        let (next, events) = server.until("main", cursor, |_, events| ended(events))?;
+        cursor = next;
+        let succeeded = expected.is_ok();
+        let event = events
+            .iter()
+            .find(|event| matches!(&event.item, EventItem::Tool { name, outcome } if name.starts_with(&format!("lua.{plugin}.")) && matches!(outcome, ToolOutcome::Succeeded) == succeeded))
+            .ok_or_else(|| format!("{plugin} did not record the expected outcome"))?;
+        let output = server.call(&Call::ToolOutput {
+            session: "main".into(),
+            sequence: event.sequence,
+        })?;
+        let text = expected.unwrap_or_else(|code| code);
+        assert!(
+            output.as_str().is_some_and(|output| output.contains(text)),
+            "{plugin}: {output}"
+        );
+    }
+    Ok(())
+}
+
 fn serve_mcp_fixture(listener: &TcpListener) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(12);
     for method in [
