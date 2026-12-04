@@ -2874,7 +2874,7 @@ impl App {
                 let setting = if self.activity.notices { "on" } else { "off" };
                 self.local_notice(format!("Activity notices {setting}."));
             }
-            Action::LuaMessages => self.show_result("Lua messages", self.ui.log_text()),
+            Action::LuaMessages | Action::ReloadUi => return Ok(self.script_action(command.action)),
             Action::Commands => self.commands.open(),
             Action::Edits => self.edits.open(),
             Action::Pause => {
@@ -2897,6 +2897,24 @@ impl App {
             }
         }
         Ok(true)
+    }
+
+    /// Runs a client action that inspects or replaces the `ui.lua` script.
+    fn script_action(&mut self, action: Action) -> bool {
+        if matches!(action, Action::LuaMessages) {
+            self.show_result("Lua messages", self.ui.log_text());
+            return true;
+        }
+        match self.ui.reload() {
+            Ok(()) => {
+                self.local_notice("Reloaded ui.lua.".into());
+                true
+            }
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        }
     }
 
     fn history_result_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {

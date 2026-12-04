@@ -1,5 +1,6 @@
 mod api;
 mod events;
+mod modules;
 
 pub(crate) use api::{Effect, Level};
 pub(crate) use events::Submit;
@@ -31,6 +32,8 @@ const MAX_SOURCE: u64 = 256 * 1024;
 pub(crate) struct Ui {
     script: Option<Script>,
     host: api::SharedHost,
+    /// The file `/reload-ui` reads, even if it did not exist at startup.
+    path: Option<PathBuf>,
     snapshot: Option<State>,
     pub(crate) panel: Option<Panel>,
     pub(crate) max_width: Option<u16>,
@@ -90,6 +93,7 @@ impl Default for Ui {
         Self {
             script: None,
             host: api::SharedHost::default(),
+            path: None,
             snapshot: None,
             panel: None,
             max_width: None,
@@ -188,7 +192,7 @@ impl Ui {
             return Self::default();
         };
         let host = api::SharedHost::default();
-        match Script::load(path, &host) {
+        let mut ui = match Script::load(path, &host) {
             Ok(script) => Self::with_script(script, host),
             Err(error) if explicit.is_none() && error.kind() == io::ErrorKind::NotFound => {
                 Self::default()
@@ -201,7 +205,38 @@ impl Ui {
                 ui.fail(&error.to_string());
                 ui
             }
-        }
+        };
+        ui.path = Some(path.to_path_buf());
+        ui
+    }
+
+    /// Replaces the script with the current contents of its file.
+    ///
+    /// The running script stays active if the file cannot load. Startup
+    /// settings for tool visibility and notices are not reapplied, so runtime
+    /// toggles keep their state.
+    pub(crate) fn reload(&mut self) -> Result<(), String> {
+        let path = self
+            .path
+            .clone()
+            .ok_or("Start Rexy with --ui-config to reload a UI file in offline mode.")?;
+        let mark = self.host.borrow_mut().begin_callback();
+        let script = Script::load(&path, &self.host).map_err(|error| {
+            self.host.borrow_mut().discard_effects_from(mark);
+            let message = format!("UI Lua: {error}");
+            self.host.borrow_mut().log(&message);
+            message
+        })?;
+        let host = std::mem::take(&mut self.host);
+        let tools = self.tools;
+        let activity_notices = self.activity_notices;
+        *self = Self {
+            path: Some(path),
+            tools,
+            activity_notices,
+            ..Self::with_script(script, host)
+        };
+        Ok(())
     }
 
     fn with_script(script: Script, host: api::SharedHost) -> Self {
@@ -432,6 +467,8 @@ impl Script {
     fn from_source(source: &[u8], path: &Path, host: &api::SharedHost) -> mlua::Result<Self> {
         let engine = Engine::new()?;
         api::install(engine.lua(), host)?;
+        let modules = path.parent().map(|directory| directory.join("lua"));
+        modules::install(engine.lua(), modules)?;
         let config: Table = engine.lua().unpack(engine.evaluate_value(source, path)?)?;
         let layout: Option<LayoutSettings> = engine.lua().from_value(config.get("layout")?)?;
         let max_width = match layout.and_then(|layout| layout.max_width) {
@@ -670,6 +707,32 @@ mod tests {
             .is_some_and(|error| error.contains("submit failed")));
         assert_eq!(ui.submit("hi"), Submit::Keep);
         assert!(ui.panel.is_some(), "other callbacks keep running");
+        Ok(())
+    }
+
+    #[test]
+    fn reload_replaces_the_script_and_keeps_it_when_the_file_breaks() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("ui.lua");
+        std::fs::create_dir(directory.path().join("lua"))?;
+        std::fs::write(directory.path().join("lua/width.lua"), "return 100")?;
+        std::fs::write(&path, "return { layout = { max_width = 80 } }")?;
+        let mut ui = Ui::load(Some(&path), true);
+        assert_eq!(ui.max_width, Some(80));
+        ui.tools = ToolVisibility::Hidden;
+
+        std::fs::write(
+            &path,
+            "return { layout = { max_width = require('width') } }",
+        )?;
+        assert_eq!(ui.reload(), Ok(()));
+        assert_eq!(ui.max_width, Some(100));
+        assert_eq!(ui.tools, ToolVisibility::Hidden);
+
+        std::fs::write(&path, "return {")?;
+        assert!(ui.reload().is_err());
+        assert_eq!(ui.max_width, Some(100));
+        assert!(ui.log_text().contains("UI Lua"));
         Ok(())
     }
 

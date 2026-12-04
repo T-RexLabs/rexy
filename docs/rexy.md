@@ -231,7 +231,11 @@ return {
 
 Set `layout.max_width` to `"full"` to use the terminal width with the usual edge padding. Set it to a number of columns, such as `120`, to cap the width of the conversation and composer. Replies wrap within that width. Omit the setting to use the default 176-column layout and 132-column reply wrap.
 
-User messages align to the left by default. Set `transcript.user_alignment` to `"right"` to place them on the right. The setting applies to sent messages in the transcript. Set `transcript.tools` to `"summary"`, `"expanded"`, or `"hidden"` for the startup tool view. Set `transcript.activity_notices` to `false` to start with routine notices hidden. Palette changes apply until Rexy exits. Restart Rexy to load Lua changes.
+User messages align to the left by default. Set `transcript.user_alignment` to `"right"` to place them on the right. The setting applies to sent messages in the transcript. Set `transcript.tools` to `"summary"`, `"expanded"`, or `"hidden"` for the startup tool view. Set `transcript.activity_notices` to `false` to start with routine notices hidden. Palette changes apply until Rexy exits.
+
+Run `/reload-ui` to load changes to `ui.lua` without restarting. If the file has an error, Rexy keeps the current script and shows the error. Reloading does not reset tool visibility or activity notices that you changed in the palette.
+
+Put shared Lua code in a `lua` directory next to `ui.lua` and load it with `require`. `require("team.status")` loads `lua/team/status.lua`. A module runs once per load, and later calls return its first result. Module names use letters, digits, `_`, `-`, and `.`. Rexy rejects links that lead outside the `lua` directory and loads up to 32 modules.
 
 The model and provider appear on the right side of the composer. Set `composer.model_alignment` to `"left"` to move them to the left.
 
@@ -256,7 +260,7 @@ return {
 }
 ```
 
-Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_language`, `quote`, `marker` (list and quote markers), `table_header`, and `muted` (separators and link destinations). Activity also accepts `working`, `summary`, and `notice`. Rexy uses the activity colors in the transcript, Activity details, and work status. Restart Rexy after editing the file. If the file has an invalid color or an unknown theme key, Rexy shows a configuration error and starts with the default UI settings.
+Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_language`, `quote`, `marker` (list and quote markers), `table_header`, and `muted` (separators and link destinations). Activity also accepts `working`, `summary`, and `notice`. Rexy uses the activity colors in the transcript, Activity details, and work status. If the file has an invalid color or an unknown theme key, Rexy shows a configuration error and starts with the default UI settings.
 
 Set `theme.markdown.diff` to customize `added`, `removed`, `added_background`, and `removed_background` in both the transcript and edit review.
 
@@ -294,7 +298,7 @@ Use the `on` table to handle client events. Handlers receive the current view st
 | --- | --- | --- |
 | `submit` | `text`, `state` | Before Rexy sends a new prompt. Return replacement text, `false` to hold the prompt, or `nil` to send it unchanged. A replacement replaces the draft. A retry of the same draft does not run the handler again. Slash commands, `/steer`, and `/queue-next` do not run it. |
 | `turn_start`, `turn_end` | `state` | When the session starts or stops working. |
-| `session` | `state`, `previous_session` | When the client opens a session. |
+| `session` | `state`, `previous_session` | When the client opens a session, and after `/reload-ui`. |
 | `tool` | `{ kind, name, outcome }`, `state` | When a tool result arrives. `outcome` is `"succeeded"`, `"failed"`, or `"unknown"`. |
 | `edit` | `{ kind, files }`, `state` | When Rexy applies workspace edits. |
 
