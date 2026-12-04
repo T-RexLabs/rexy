@@ -3519,10 +3519,11 @@ impl App {
             }
             return Ok(());
         }
-        if !self.retrying_send() && !self.run_submit_hook() {
+        let text = self.composer.text.clone();
+        let Some(text) = self.run_submit_hook(None, text) else {
             return Ok(());
-        }
-        self.send_prompt(self.composer.text.clone(), false, connection)
+        };
+        self.send_prompt(text, false, connection)
     }
 
     fn retrying_send(&self) -> bool {
@@ -3531,20 +3532,28 @@ impl App {
             .is_some_and(|(_, draft)| draft == &self.composer.text)
     }
 
-    /// Applies `on.submit` to a new prompt. Returns false when it holds the prompt.
+    /// Applies `on.submit` to a new prompt and returns the text to send, or
+    /// `None` when the handler holds it.
     ///
-    /// A rewrite replaces the draft, so a retry resends the same text under the
-    /// same message ID instead of running the handler again.
-    fn run_submit_hook(&mut self) -> bool {
-        match self.ui.submit(&self.composer.text) {
-            Submit::Keep => true,
+    /// A rewrite replaces the draft, keeping a `/steer` or `/queue-next`
+    /// prefix, so a retry resends the same text under the same message ID
+    /// instead of running the handler again.
+    fn run_submit_hook(&mut self, command: Option<&str>, text: String) -> Option<String> {
+        if self.retrying_send() {
+            return Some(text);
+        }
+        match self.ui.submit(&text) {
+            Submit::Keep => Some(text),
             Submit::Replace(text) => {
-                self.composer = Composer::at_end(clean(&text));
-                true
+                let text = clean(&text);
+                let draft =
+                    command.map_or_else(|| text.clone(), |command| format!("{command} {text}"));
+                self.composer = Composer::at_end(draft);
+                Some(text)
             }
             Submit::Block => {
                 self.local_notice("ui.lua held this message.".into());
-                false
+                None
             }
         }
     }
@@ -3569,7 +3578,10 @@ impl App {
             self.error = Some(format!("Enter {command} MESSAGE in the composer."));
             return Ok(false);
         }
-        self.send_prompt(arguments.to_owned(), after_current, connection)?;
+        let Some(text) = self.run_submit_hook(Some(command), arguments.trim().to_owned()) else {
+            return Ok(false);
+        };
+        self.send_prompt(text, after_current, connection)?;
         // Keep the command draft until the server acknowledges the message.
         Ok(false)
     }
@@ -3855,6 +3867,35 @@ mod tests {
         app.update_ui(80, 24);
         assert!(app.error.is_none() && app.ui.error.is_none());
         assert!(app.ui.log_text().contains("no panel"));
+        Ok(())
+    }
+
+    #[test]
+    fn submit_hook_also_checks_steering_and_queued_prompts() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { on = { submit = function(text)
+                if text:find('secret') then return false end
+                return text .. '!'
+            end } }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Running;
+        app.session = Some("session".into());
+
+        app.composer = Composer::at_end("/steer the secret".into());
+        app.send(&connection)?;
+        assert!(calls.try_recv().is_err());
+        assert_eq!(app.status.as_deref(), Some("ui.lua held this message."));
+
+        app.composer = Composer::at_end("/queue-next later".into());
+        app.send(&connection)?;
+        assert!(matches!(
+            calls.try_recv(),
+            Ok(Call::SendAfter { text, .. }) if text == "later!"
+        ));
+        assert_eq!(app.composer.text, "/queue-next later!");
         Ok(())
     }
 
