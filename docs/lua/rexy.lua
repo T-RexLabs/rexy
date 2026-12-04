@@ -19,6 +19,19 @@
 ---@field columns integer
 ---@field rows integer
 
+---@class rexy.SurfaceColors
+---@field accent rexy.Color?
+---@field muted rexy.Color?
+---@field text rexy.Color?
+---@field text_muted rexy.Color?
+---@field menu_background rexy.Color?
+---@field menu_border rexy.Color?
+---@field field_background rexy.Color?
+---@field selection_background rexy.Color?
+---@field composer_background rexy.Color?
+---@field message_background rexy.Color?
+---@field message_border rexy.Color?
+
 ---@class rexy.StyledSpan
 ---@field text string
 ---@field role rexy.Role?
@@ -66,7 +79,7 @@
 ---@field layout { max_width: integer|"full"|nil }?
 ---@field transcript { user_alignment: ("left"|"right")?, tools: ("summary"|"expanded"|"hidden")?, activity_notices: boolean? }?
 ---@field composer { model_alignment: ("left"|"right")? }?
----@field theme table?
+---@field theme { metadata: rexy.Color?, markdown: table?, activity: table?, surface: rexy.SurfaceColors? }?
 ---@field commands table<string, rexy.Command>?
 ---@field keymaps table<string, string|false>?
 ---@field on rexy.Events?

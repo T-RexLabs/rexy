@@ -440,7 +440,8 @@ impl Setup {
             Page::Credential { .. } => "Set up Rexy · Credentials",
             Page::Model(_) | Page::CatalogUnavailable(_) => "Set up Rexy · Model",
         };
-        let inner = crate::view::section(frame, body, stage);
+        let inner =
+            crate::view::section(frame, body, stage, &crate::theme::SurfaceColors::default());
         let mut lines = self.lines(usize::from(inner.height), usize::from(inner.width));
         if let Some(error) = &self.error {
             lines.push(Line::raw(""));

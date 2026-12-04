@@ -1,4 +1,7 @@
-use crate::{diff::Diff, theme::MarkdownColors};
+use crate::{
+    diff::Diff,
+    theme::{ActivityColors, MarkdownColors, Theme},
+};
 use crossterm::event::KeyCode;
 use ratatui_core::{
     layout::Rect,
@@ -229,30 +232,31 @@ impl Edits {
         frame: &mut Frame,
         commands: &[CommandSummary],
         area: Rect,
-        colors: MarkdownColors,
+        theme: &Theme,
     ) {
+        let surface = &theme.surface;
         if let Some(edit) = self.edit() {
             let detail = if let Some([left, _, right]) = crate::view::review_areas(area) {
-                let rows = crate::view::section(frame, left, "Edits");
-                self.draw_list(frame, rows);
+                let rows = crate::view::section(frame, left, "Edits", surface);
+                self.draw_list(frame, rows, &theme.activity);
                 right
             } else {
                 area
             };
-            let body = crate::view::section(frame, detail, "Review edit");
+            let body = crate::view::section(frame, detail, "Review edit", surface);
             let path = crate::app::clean(&edit.path);
-            self.draw_review(frame, commands, (edit.id, edit.state, &path), body, colors);
+            self.draw_review(frame, commands, (edit.id, edit.state, &path), body, theme);
         } else if let Some(Review::Applied { id, path }) = &self.reviewing {
-            let body = crate::view::section(frame, area, "Applied edit");
+            let body = crate::view::section(frame, area, "Applied edit", surface);
             let header = (*id, EditState::Applied, path.as_deref().unwrap_or(""));
-            self.draw_review(frame, commands, header, body, colors);
+            self.draw_review(frame, commands, header, body, theme);
         } else {
-            let body = crate::view::section(frame, area, "Edits");
-            self.draw_list(frame, body);
+            let body = crate::view::section(frame, area, "Edits", surface);
+            self.draw_list(frame, body, &theme.activity);
         }
     }
 
-    fn draw_list(&self, frame: &mut Frame, body: Rect) {
+    fn draw_list(&self, frame: &mut Frame, body: Rect, activity: &ActivityColors) {
         if self.items.is_empty() {
             frame.render_widget(Paragraph::new("No edit requests in this session."), body);
             return;
@@ -265,7 +269,7 @@ impl Edits {
             .skip(skip)
             .take(body.height.into())
             .map(|(index, edit)| {
-                let style = Style::new().fg(color(edit.state));
+                let style = Style::new().fg(color(edit.state, activity));
                 let style = if index == self.selected {
                     style.add_modifier(Modifier::REVERSED)
                 } else {
@@ -292,8 +296,9 @@ impl Edits {
         commands: &[CommandSummary],
         (id, state, path): (i64, EditState, &str),
         body: Rect,
-        colors: MarkdownColors,
+        theme: &Theme,
     ) {
+        let colors: MarkdownColors = theme.markdown;
         let path = match &self.diff {
             Patch::Loaded(diff) if path.is_empty() => diff.path().unwrap_or(""),
             _ => path,
@@ -301,7 +306,9 @@ impl Edits {
         let header = vec![
             Line::styled(
                 format!("#{id}  {}", state.label()),
-                Style::new().fg(color(state)).add_modifier(Modifier::BOLD),
+                Style::new()
+                    .fg(color(state, &theme.activity))
+                    .add_modifier(Modifier::BOLD),
             ),
             Line::raw(path),
         ];
@@ -351,13 +358,13 @@ impl Edits {
     }
 }
 
-fn color(state: EditState) -> Color {
+fn color(state: EditState, activity: &ActivityColors) -> Color {
     match state {
-        EditState::Pending | EditState::Stale => Color::Yellow,
-        EditState::Applying => Color::LightCyan,
-        EditState::Applied => Color::LightGreen,
-        EditState::Rejected => Color::Gray,
-        EditState::Interrupted => Color::LightRed,
+        EditState::Pending | EditState::Stale => activity.warning,
+        EditState::Applying => activity.working,
+        EditState::Applied => activity.success,
+        EditState::Rejected => activity.notice,
+        EditState::Interrupted => activity.error,
     }
 }
 
