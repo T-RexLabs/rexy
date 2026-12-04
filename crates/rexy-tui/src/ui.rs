@@ -1,5 +1,6 @@
 mod api;
 mod events;
+mod inspect;
 mod keymap;
 mod modules;
 mod store;

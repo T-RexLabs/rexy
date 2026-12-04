@@ -8,6 +8,9 @@ use crate::actions;
 use rexy_lua::mlua::{self, Lua, MultiValue, Table, Value};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
+/// Increases when the `rexy` module or `ui.lua` callbacks change, so a
+/// script can check for a feature before it uses it.
+pub(crate) const API_VERSION: u32 = 1;
 const MAX_EFFECTS: usize = 16;
 const MAX_TEXT: usize = rexy_protocol::MAX_MESSAGE_BYTES;
 const MAX_LOG_LINES: usize = 200;
@@ -117,6 +120,12 @@ pub(crate) fn install(lua: &Lua, host: &SharedHost) -> mlua::Result<()> {
     rexy.set("send", send(lua, host)?)?;
     rexy.set("run", run(lua, host)?)?;
     rexy.set("composer", composer(lua, host)?)?;
+    rexy.set("api_version", API_VERSION)?;
+    rexy.set("version", env!("CARGO_PKG_VERSION"))?;
+    rexy.set(
+        "inspect",
+        lua.create_function(|lua, value: Value| super::inspect::inspect(lua, &value))?,
+    )?;
     lua.globals().set("print", log(lua, host)?)?;
     lua.globals().set("rexy", rexy)
 }
@@ -209,6 +218,7 @@ fn bounded(text: String) -> mlua::Result<String> {
 fn display(lua: &Lua, value: Value) -> mlua::Result<String> {
     match value {
         Value::String(text) => Ok(text.to_string_lossy()),
+        table @ Value::Table(_) => super::inspect::inspect(lua, &table),
         other => lua
             .globals()
             .get::<mlua::Function>("tostring")?
@@ -292,10 +302,13 @@ mod tests {
         let host = SharedHost::default();
         let engine = engine(&host)?;
         engine.evaluate_value(
-            b"print('a', 1, true, nil) rexy.log('two\\nlines')",
+            b"print('a', 1, true, nil) rexy.log('two\\nlines') print({ k = 1 })",
             Path::new("fixture.lua"),
         )?;
-        assert_eq!(host.borrow().log_text(), "a 1 true nil\ntwo lines");
+        assert_eq!(
+            host.borrow().log_text(),
+            "a 1 true nil\ntwo lines\n{ k = 1 }"
+        );
         for _ in 0..MAX_LOG_LINES {
             host.borrow_mut().log("x");
         }

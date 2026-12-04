@@ -108,7 +108,14 @@ function store.keys() end
 ---@class rexy
 ---@field composer rexy.Composer
 ---@field store rexy.Store
+---@field api_version integer The ui.lua API version. It increases when the API changes.
+---@field version string The Rexy version.
 rexy = {}
+
+---Returns a readable description of a value.
+---@param value any
+---@return string
+function rexy.inspect(value) end
 
 ---Shows a status message, or an error when `level` is "error".
 ---@param text string
