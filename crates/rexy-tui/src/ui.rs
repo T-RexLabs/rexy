@@ -381,7 +381,7 @@ impl Ui {
     pub(crate) fn submit(&mut self, text: &str) -> Submit {
         let state = self.snapshot.clone();
         self.call_hook(Hook::Submit, |lua| {
-            (text.to_owned(), lua.to_value(&state)?).into_lua_multi(lua)
+            (text.to_owned(), to_lua(lua, &state)?).into_lua_multi(lua)
         })
         .map_or(Ok(Submit::Keep), events::submit_decision)
         .unwrap_or_else(|error| {
@@ -443,7 +443,7 @@ impl Ui {
         };
         let state = self.snapshot.clone();
         self.call_hook(hook, |lua| {
-            (lua.to_value(event)?, lua.to_value(&state)?).into_lua_multi(lua)
+            (to_lua(lua, event)?, to_lua(lua, &state)?).into_lua_multi(lua)
         });
     }
 
@@ -456,13 +456,13 @@ impl Ui {
                 return Ok(());
             };
             script.engine.reset_budget();
-            on_change.call::<()>((lua.to_value(&state)?, lua.to_value(&previous)?))
+            on_change.call::<()>((to_lua(lua, &state)?, to_lua(lua, &previous)?))
         });
         for hook in events::transitions(&state, previous) {
             let previous_session = previous.and_then(|previous| previous.session.clone());
             self.call_hook(hook, |lua| match hook {
-                Hook::Session => (lua.to_value(&state)?, previous_session).into_lua_multi(lua),
-                _ => lua.to_value(&state)?.into_lua_multi(lua),
+                Hook::Session => (to_lua(lua, &state)?, previous_session).into_lua_multi(lua),
+                _ => to_lua(lua, &state)?.into_lua_multi(lua),
             });
         }
         self.render_view();
@@ -650,7 +650,7 @@ impl Script {
     ) -> mlua::Result<Option<ActionRequest>> {
         self.engine.reset_budget();
         let lua = self.engine.lua();
-        let result = command.run.call((arguments, lua.to_value(&state)?))?;
+        let result = command.run.call((arguments, to_lua(lua, &state)?))?;
         let Some(request): Option<ActionRequest> = lua.from_value(result)? else {
             return Ok(None);
         };
@@ -670,7 +670,7 @@ impl Script {
             return Ok(None);
         };
         self.engine.reset_budget();
-        let value = render.call(lua.to_value(state)?)?;
+        let value = render.call(to_lua(lua, state)?)?;
         let panel: Option<Panel> = lua.from_value(value)?;
         if panel.as_ref().is_some_and(|panel| {
             panel.title.len() > 100
@@ -688,7 +688,7 @@ impl Script {
             return Ok(None);
         };
         self.engine.reset_budget();
-        let value = render.call(lua.to_value(state)?)?;
+        let value = render.call(to_lua(lua, state)?)?;
         let status: Option<StyledLine> = lua.from_value(value)?;
         if status
             .as_ref()
@@ -770,6 +770,15 @@ pub(crate) fn check(explicit: Option<&Path>) -> Result<String, String> {
         Some(error) => Err(format!("{}: {error}", path.display())),
         None => Ok(summary),
     }
+}
+
+/// Converts a value for a callback, with absent fields as `nil`.
+///
+/// mlua's default turns `None` into a `NULL` value that is truthy and not
+/// equal to `nil`, so `state.session == nil` would never match.
+fn to_lua<T: Serialize + ?Sized>(lua: &Lua, value: &T) -> mlua::Result<Value> {
+    let options = mlua::SerializeOptions::new().serialize_none_to_null(false);
+    lua.to_value_with(value, options)
 }
 
 /// Converts a palette shortcut such as `Ctrl+L` to key map spelling.
@@ -1003,6 +1012,27 @@ mod tests {
             "return { keymaps = { ['Ctrl+c'] = 'history' } }",
         )?;
         assert!(check(Some(file.path())).is_err_and(|error| error.contains("built-in")));
+        Ok(())
+    }
+
+    #[test]
+    fn absent_state_fields_are_nil_in_callbacks() -> mlua::Result<()> {
+        let mut ui = Ui::from_source(
+            "return {
+                panel = function(state)
+                    return { placement = 'top', title = 'State', lines = {
+                        tostring(state.session == nil), state.mode or 'no mode',
+                    } }
+                end,
+                status = function(state) return { { text = state.model or '?', role = 'muted' } } end,
+            }",
+        )?;
+        ui.update(ready_state(), Vec::new());
+        assert_eq!(
+            ui.panels.first().map(plain_lines),
+            Some(vec!["true".to_owned(), "no mode".to_owned()])
+        );
+        assert!(ui.status.is_some(), "{:?}", ui.error);
         Ok(())
     }
 
