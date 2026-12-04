@@ -84,6 +84,8 @@ pub(crate) struct Config {
     pub(crate) run_budget_ms: Option<u32>,
     pub(crate) worker: WorkerSettings,
     pub(crate) checks: crate::commands::ProjectChecks,
+    /// Operator hooks that can refuse tool calls.
+    pub(crate) hooks: crate::policy::Hooks,
     pub(crate) provider: Box<dyn Provider + Send>,
     pub(crate) model_profile: Option<ModelProfile>,
     pub(crate) triage: Option<Classifier>,
@@ -109,14 +111,18 @@ impl Args {
             && env::var_os("REXY_EMBEDDED_SETUP").is_some_and(|value| value == "1")
     }
 
+    /// Reads the configuration files this launch selected, or none for a bare offline run.
+    fn settings(&self, workspace: &std::path::Path) -> Result<settings::Settings, super::Failure> {
+        if self.offline && self.config.is_none() && !self.workspace_config {
+            return Ok(settings::Settings::default());
+        }
+        settings::Settings::load(self.config.as_deref(), workspace, self.workspace_config)
+            .map_err(|error| Issue::repair(error.as_ref()).into())
+    }
+
     pub(crate) fn resolve(self) -> Result<Config, super::Failure> {
         let workspace = workspace_directory(&self.workspace)?;
-        let mut settings = if self.offline && self.config.is_none() && !self.workspace_config {
-            settings::Settings::default()
-        } else {
-            settings::Settings::load(self.config.as_deref(), &workspace, self.workspace_config)
-                .map_err(|error| Issue::repair(error.as_ref()))?
-        };
+        let mut settings = self.settings(&workspace)?;
         let memory_policy = settings
             .memory()
             .map_err(|error| Issue::repair(error.as_ref()))?;
@@ -126,6 +132,7 @@ impl Args {
         }
         let worker = settings.worker();
         let checks = settings.checks();
+        let hooks = settings.hooks();
         let (provider, triage, model_profile): (Box<dyn Provider + Send>, _, _) = if self.offline {
             (
                 Box::new(Offline(Duration::from_millis(
@@ -196,6 +203,7 @@ impl Args {
             run_budget_ms: self.offline_run_budget_ms,
             worker,
             checks,
+            hooks,
             provider,
             model_profile,
             triage,
@@ -515,6 +523,13 @@ fn offline_tool_reply(message: &model::Message) -> String {
             "edit_text_ambiguous" => "The expected text matches more than once.",
             "edit_has_no_change" => "The proposed content matches the file.",
             "staged_edit_unavailable" => "The edit no longer matches the workspace.",
+            "operator_policy_denied" => "Your Rexy hooks refused that tool call.",
+            "operator_review_required" => {
+                "Your Rexy hooks require review before this command runs."
+            }
+            "operator_policy_unavailable" => {
+                "Your Rexy hooks could not decide, so the call was refused."
+            }
             _ => "The workspace tool rejected the request.",
         };
         return detail.into();

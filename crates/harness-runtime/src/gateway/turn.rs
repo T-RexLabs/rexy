@@ -73,6 +73,13 @@ pub trait TurnTool {
     }
 }
 
+/// A host check that runs after an action is recorded and before its adapter.
+///
+/// It receives the tool name and arguments and returns a credential-free code to
+/// refuse the call. It cannot grant a call the gateway would refuse.
+pub(crate) type TurnPolicy<'a> =
+    dyn FnMut(&TurnContext<'_>, &str, &Value) -> Option<&'static str> + 'a;
+
 /// Authority selected by the worker from the saved model turn.
 pub(crate) struct TurnGrant<'a> {
     pub(crate) input_sequence: i64,
@@ -91,6 +98,14 @@ impl<'a> Gateway<'a> {
         }
         self.turn_tools.push(Box::new(tool));
         Ok(())
+    }
+
+    /// Lets the host refuse turn actions. A refusal is saved as the action's failed outcome.
+    pub fn set_turn_policy(
+        &mut self,
+        policy: impl FnMut(&TurnContext<'_>, &str, &Value) -> Option<&'static str> + 'a,
+    ) {
+        self.turn_policy = Some(Box::new(policy));
     }
 
     pub(crate) fn approved_turn_adapter(&self, pin: Capability<'_>) -> Option<&dyn TurnTool> {
@@ -148,7 +163,13 @@ impl<'a> Gateway<'a> {
             deadline_ms,
             store,
         };
-        let outcome = if tool.available_for(store, lease.session()) {
+        let refusal = self
+            .turn_policy
+            .as_mut()
+            .and_then(|policy| policy(&context, call.name, &call.arguments));
+        let outcome = if let Some(code) = refusal {
+            Outcome::Failed(code)
+        } else if tool.available_for(store, lease.session()) {
             tool.execute(&context, &call.arguments)
         } else {
             Outcome::Failed("turn_tool_unavailable")

@@ -159,6 +159,7 @@ pub struct Gateway<'a> {
     tools: Vec<Box<dyn Tool + 'a>>,
     turn_tools: Vec<Box<dyn TurnTool + 'a>>,
     host_status: Option<Box<HostStatus<'a>>>,
+    turn_policy: Option<Box<turn::TurnPolicy<'a>>>,
 }
 
 impl<'a> Gateway<'a> {
