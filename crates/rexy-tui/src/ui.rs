@@ -1,4 +1,5 @@
 mod api;
+mod completion;
 pub(crate) mod conversation;
 mod events;
 mod inspect;
@@ -9,6 +10,7 @@ mod style;
 mod timers;
 
 pub(crate) use api::{Effect, Level};
+pub(crate) use completion::Choice;
 pub(crate) use events::Submit;
 pub(crate) use keymap::KeyOutcome;
 pub(crate) use style::StyledLine;
@@ -185,6 +187,7 @@ struct Command {
     description: String,
     takes_arguments: bool,
     run: Function,
+    complete: Option<Function>,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -411,6 +414,17 @@ impl Ui {
             script.run(&script.commands[name], arguments, state.as_ref())
         });
         Some(request.map_or(CommandResult::Failed, CommandResult::Completed))
+    }
+
+    /// Asks a command for argument choices. `None` means the command does not
+    /// complete arguments or its callback failed.
+    pub(crate) fn complete(&mut self, name: &str, arguments: &str) -> Option<Vec<Choice>> {
+        let complete = self.script.as_ref()?.commands.get(name)?.complete.clone()?;
+        let state = self.snapshot.clone();
+        self.guarded(Slot::Command, |script, lua| {
+            script.engine.reset_budget();
+            completion::parse(complete.call((arguments, to_lua(lua, &state)?))?)
+        })
     }
 
     /// Lets `on.submit` keep, rewrite, or hold a prompt before it is sent.
@@ -648,14 +662,22 @@ impl Script {
                         "Invalid or reserved command registration",
                     ));
                 }
+                let takes_arguments = command
+                    .get::<Option<bool>>("takes_arguments")?
+                    .unwrap_or(false);
+                let complete: Option<Function> = command.get("complete")?;
+                if complete.is_some() && !takes_arguments {
+                    return Err(mlua::Error::runtime(format!(
+                        "Command {name} has complete but does not take arguments"
+                    )));
+                }
                 commands.insert(
                     name,
                     Command {
                         description,
-                        takes_arguments: command
-                            .get::<Option<bool>>("takes_arguments")?
-                            .unwrap_or(false),
+                        takes_arguments,
                         run: command.get("run")?,
+                        complete,
                     },
                 );
             }
@@ -1273,6 +1295,12 @@ mod tests {
     fn rejects_reserved_commands_and_bounds_callbacks() -> mlua::Result<()> {
         let path = Path::new("fixture.lua");
         assert!(parse(b"return { keymaps = { F3 = 'edits' } }", path).is_err());
+        assert!(parse(
+            b"return { commands = { a = { description = 'A', run = function() end,
+                complete = function() end } } }",
+            path
+        )
+        .is_err());
         let script = parse(b"return { panel = function() while true do end end }", path)?;
         let state = ready_state();
         let mut ui = Ui {
