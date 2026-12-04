@@ -12,7 +12,7 @@ mod timers;
 pub(crate) use api::{Effect, Level};
 pub(crate) use completion::Choice;
 pub(crate) use events::Submit;
-pub(crate) use keymap::KeyOutcome;
+pub(crate) use keymap::{KeyOutcome, Screen};
 pub(crate) use style::StyledLine;
 
 use crate::activity::LiveEvent;
@@ -399,8 +399,8 @@ impl Ui {
     }
 
     /// Matches a key against the script's key maps.
-    pub(crate) fn key(&mut self, event: KeyEvent) -> Option<KeyOutcome> {
-        self.script.as_mut()?.keymap.key(event)
+    pub(crate) fn key(&mut self, screen: Screen, event: KeyEvent) -> Option<KeyOutcome> {
+        self.script.as_mut()?.keymap.key(screen, event)
     }
 
     /// Runs a script command. `None` means no script command has that name.

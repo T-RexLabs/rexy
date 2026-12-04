@@ -341,8 +341,11 @@ keymaps = {
   ["Ctrl+k"] = "history",
   ["Ctrl+x s"] = "sessions",
   ["Ctrl+l"] = false,
+  edits = { ["Alt+t"] = "commands" },
 },
 ```
+
+A table named `edits`, `commands`, `queue`, `history`, or `palette` holds key maps that work only while that screen is open. They take precedence over the screen's own keys and follow the same key rules, so plain letters such as the approval keys keep their meaning. The 64-map limit counts maps on every screen.
 
 View state includes `workspace`, `session`, `model`, `mode` (`"work"` or `"plan"`), `phase`, `working`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to hide it.
 
