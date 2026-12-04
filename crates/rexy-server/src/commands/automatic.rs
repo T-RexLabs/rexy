@@ -86,6 +86,53 @@ pub(super) fn run(
     result(ledger, context.session, id)
 }
 
+/// Runs a host command that the operator's permissions allow, and records it.
+pub(super) fn run_on_host(
+    ledger: &mut Ledger,
+    context: &TurnContext<'_>,
+    args: &Arguments,
+    host: &super::Host,
+    workspace: &std::path::Path,
+    access: &crate::access::Access,
+) -> Result<Outcome, crate::Failure> {
+    let git = crate::workspace_history::git::observe(workspace, &args.directory);
+    let policy = sandbox::host_policy(host.network, true);
+    let id = ledger
+        .request(
+            context.action_id,
+            context.session,
+            args,
+            super::HOST_SNAPSHOT,
+            git.as_ref(),
+            &policy,
+        )?
+        .ok_or("Command request limit")?;
+    let Some(command) = ledger.claim_automatic(id)? else {
+        return result(ledger, context.session, id);
+    };
+    let next = Cell::new(Instant::now());
+    let cancelled = Cell::new(false);
+    let stopping = || {
+        let now = Instant::now();
+        if now >= next.get() {
+            next.set(now + Duration::from_millis(25));
+            cancelled.set(context.pause_requested() || ledger.cancelled(id).unwrap_or(true));
+        }
+        access.stopping() || cancelled.get() || crate::now_ms() >= context.deadline_ms
+    };
+    let (state, output) = match sandbox::run_on_host(workspace, &command, host.network, &stopping) {
+        Ok((CommandState::Succeeded, output)) => ("succeeded", output),
+        Ok((CommandState::Cancelled, output)) => ("cancelled", output),
+        Ok((_, output)) => ("failed", output),
+        Err(error) => {
+            eprintln!("Rexy host command: {error}");
+            ("failed", detail("The host command could not start."))
+        }
+    };
+    ledger.finish(id, state, &output)?;
+    result(ledger, context.session, id)
+}
+
 pub(super) fn result(ledger: &Ledger, session: &str, id: i64) -> Result<Outcome, crate::Failure> {
     let Some(command) = ledger.get(session, id)? else {
         return Ok(Outcome::Failed("command_unavailable"));

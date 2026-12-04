@@ -27,6 +27,9 @@ use store::Ledger;
 
 use crate::sandbox::POLICY;
 const MAX_ARG_BYTES: usize = 1_600;
+/// Host commands run in the live workspace, so they bind to no snapshot. The
+/// ledger stores snapshots as 64 characters.
+const HOST_SNAPSHOT: &str = "hosthosthosthosthosthosthosthosthosthosthosthosthosthosthosthost";
 
 pub(crate) const PINS: [Capability<'static>; 2] = [
     Capability {
@@ -47,6 +50,36 @@ pub(crate) struct ProjectCheck {
     argv: Vec<String>,
     #[serde(default = "root")]
     directory: String,
+}
+
+/// Commands that run on the host, and the rules that decide which ask first.
+#[derive(Clone)]
+pub(crate) struct Host {
+    network: bool,
+    rules: Arc<rexy_server::permissions::rules::Rules>,
+}
+
+impl Host {
+    pub(crate) fn new(network: bool, rules: rexy_server::permissions::rules::Rules) -> Self {
+        Self {
+            network,
+            rules: Arc::new(rules),
+        }
+    }
+
+    /// The policy for commands that waited for approval.
+    pub(crate) fn reviewed_policy(&self) -> String {
+        crate::sandbox::host_policy(self.network, false)
+    }
+}
+
+/// Settings for the command tools.
+#[derive(Default)]
+pub(crate) struct Settings {
+    /// Named project checks the model can run.
+    pub(crate) checks: ProjectChecks,
+    /// Host commands, or `None` when they are off or cannot be confined here.
+    pub(crate) host: Option<Host>,
 }
 
 pub(crate) fn validate_project_checks(checks: &ProjectChecks) -> Result<(), crate::Failure> {
@@ -73,12 +106,14 @@ pub(crate) struct Commands {
     ledger: Ledger,
     path: PathBuf,
     readiness: Arc<crate::sandbox::Readiness>,
+    host: Option<Host>,
 }
 
 impl Commands {
     pub(crate) fn open(
         database: &Path,
         readiness: Arc<crate::sandbox::Readiness>,
+        host: Option<Host>,
     ) -> Result<Self, crate::Failure> {
         let path = database.with_extension("sqlite3-commands");
         let ledger = Ledger::open(&path)?;
@@ -86,6 +121,7 @@ impl Commands {
             ledger,
             path,
             readiness,
+            host,
         })
     }
 
@@ -120,10 +156,15 @@ impl Commands {
         snapshot: &str,
         decision: CommandDecision,
     ) -> rusqlite::Result<bool> {
-        if !self.readiness.can_offer_commands() && decision == CommandDecision::Approve {
+        let host_policy = self.host.as_ref().map(Host::reviewed_policy);
+        if !self.readiness.can_offer_commands()
+            && host_policy.is_none()
+            && decision == CommandDecision::Approve
+        {
             return Ok(false);
         }
-        self.ledger.decide(session, id, snapshot, decision)
+        self.ledger
+            .decide(session, id, snapshot, decision, host_policy.as_deref())
     }
 
     pub(crate) fn worker(
@@ -133,12 +174,17 @@ impl Commands {
         history: crate::workspace_history::History,
     ) -> Result<JoinHandle<()>, crate::Failure> {
         let readiness = self.readiness.clone();
+        let host = self.host.clone();
         let ledger = Ledger::open(&self.path)?.with_history(history);
         let lock_path = self.path.with_extension("sqlite3-command-lock");
         Ok(thread::Builder::new()
             .name("rexy-commands".into())
             .spawn(move || {
-                if let Err(error) = run(ledger, &lock_path, &workspace, &stop, &readiness) {
+                let place = Place {
+                    workspace: &workspace,
+                    host: host.as_ref(),
+                };
+                if let Err(error) = run(ledger, &lock_path, place, &stop, &readiness) {
                     eprintln!("Rexy command runner: {error}");
                 }
             })?)
@@ -152,7 +198,7 @@ fn register(
     readiness: Arc<crate::sandbox::Readiness>,
     access: &Arc<crate::access::Access>,
     history: crate::workspace_history::History,
-    checks: ProjectChecks,
+    settings: Settings,
 ) -> Result<(), crate::Failure> {
     let edits = crate::edits::Edits::open(path, workspace.clone())?;
     gateway.register_turn_tool(tools::Propose::new(
@@ -161,7 +207,7 @@ fn register(
         readiness,
         edits,
         access.clone(),
-        checks,
+        settings,
     ))?;
     gateway.register_turn_tool(tools::ResultTool::new(Ledger::open(path)?))?;
     Ok(())
@@ -174,7 +220,7 @@ pub(crate) fn register_worker(
     readiness: Arc<crate::sandbox::Readiness>,
     access: &Arc<crate::access::Access>,
     history: crate::workspace_history::History,
-    checks: ProjectChecks,
+    settings: Settings,
 ) -> Result<(), crate::Failure> {
     register(
         gateway,
@@ -183,7 +229,7 @@ pub(crate) fn register_worker(
         readiness,
         access,
         history,
-        checks,
+        settings,
     )
 }
 
@@ -265,10 +311,17 @@ pub(crate) fn failure_signature(exit_code: i32, stderr: &str) -> String {
     format!("{exit_code}:{text}")
 }
 
+/// Where approved commands run.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    workspace: &'a Workspace,
+    host: Option<&'a Host>,
+}
+
 fn run(
     mut ledger: Ledger,
     lock_path: &Path,
-    workspace: &Workspace,
+    place: Place<'_>,
     stop: &AtomicBool,
     readiness: &crate::sandbox::Readiness,
 ) -> Result<(), crate::Failure> {
@@ -299,12 +352,12 @@ fn run(
             eprintln!("Could not resume a command session: {error}");
             thread::park_timeout(Duration::from_secs(1));
         }
-        if let Some(command) = if readiness.ready() {
-            ledger.claim()?
-        } else {
-            None
-        } {
-            let (state, output) = execute(&ledger, &command, workspace, stop);
+        if let Some(command) = ledger.claim(readiness.ready())? {
+            let (state, output) = if crate::sandbox::on_host(&command.policy) {
+                execute_on_host(&ledger, &command, place, stop)
+            } else {
+                execute(&ledger, &command, place.workspace, stop)
+            };
             ledger.finish(command.id, state, &output)?;
         } else {
             thread::park_timeout(Duration::from_millis(125));
@@ -374,6 +427,48 @@ fn execute(
                 "failed",
                 detail("The native sandbox could not start the command."),
             )
+        }
+    }
+}
+
+/// Runs an approved host command in the live workspace, if the host policy
+/// it was approved under still applies.
+fn execute_on_host(
+    ledger: &Ledger,
+    command: &CommandSummary,
+    place: Place<'_>,
+    stop: &AtomicBool,
+) -> (&'static str, CommandOutput) {
+    let Some(host) = place
+        .host
+        .filter(|host| host.reviewed_policy() == command.policy)
+    else {
+        return (
+            "stale",
+            detail("The host command policy changed. Request a new approval."),
+        );
+    };
+    let cancelled = Cell::new(false);
+    let next = Cell::new(Instant::now());
+    let stopping = || {
+        let now = Instant::now();
+        if now >= next.get() {
+            next.set(now + Duration::from_millis(25));
+            cancelled.set(ledger.cancelled(command.id).unwrap_or(true));
+        }
+        stop.load(Ordering::Relaxed) || cancelled.get()
+    };
+    let git = crate::workspace_history::git::observe(place.workspace.path(), &command.directory);
+    if let Err(error) = ledger.observe_git(command.id, git.as_ref()) {
+        eprintln!("Could not record command Git metadata: {error}");
+    }
+    match crate::sandbox::run_on_host(place.workspace.path(), command, host.network, &stopping) {
+        Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),
+        Ok((CommandState::Succeeded, output)) => ("succeeded", output),
+        Ok((_, output)) => ("failed", output),
+        Err(error) => {
+            eprintln!("Rexy host command: {error}");
+            ("failed", detail("The host command could not start."))
         }
     }
 }

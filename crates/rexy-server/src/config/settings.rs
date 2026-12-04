@@ -24,8 +24,78 @@ pub(super) struct Settings {
     extensions: Option<crate::extensions::Settings>,
     worker: Option<WorkerSettings>,
     checks: Option<crate::commands::ProjectChecks>,
+    permissions: Option<Permissions>,
     #[serde(skip)]
     hooks: crate::policy::Hooks,
+}
+
+/// The `permissions` table: where commands run and which run without asking.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Permissions {
+    /// Run commands on the host with the operator's tools. Defaults to true
+    /// where Seatbelt or Bubblewrap can confine them.
+    host: Option<bool>,
+    /// Let host commands use the network. Defaults to true.
+    network: Option<bool>,
+    #[serde(default)]
+    commands: CommandRules,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandRules {
+    #[serde(default)]
+    allow: Vec<String>,
+    #[serde(default)]
+    ask: Vec<String>,
+    #[serde(default)]
+    deny: Vec<String>,
+}
+
+impl Permissions {
+    /// Adds a workspace's permissions, which may only make commands safer, so
+    /// a cloned repository cannot approve its own commands.
+    fn tighten(&mut self, workspace: Self) -> Result<(), Failure> {
+        if !workspace.commands.allow.is_empty()
+            || workspace.host == Some(true)
+            || workspace.network == Some(true)
+        {
+            return Err(
+                "Workspace configuration can add ask and deny rules or turn host commands \
+                        and network off. Put allow rules and host = true or network = true in \
+                        your init.lua."
+                    .into(),
+            );
+        }
+        self.host = workspace.host.or(self.host);
+        self.network = workspace.network.or(self.network);
+        self.commands.ask.extend(workspace.commands.ask);
+        self.commands.deny.extend(workspace.commands.deny);
+        Ok(())
+    }
+
+    fn host(self) -> Result<Option<crate::commands::Host>, Failure> {
+        use rexy_server::permissions::rules::{Pattern, Rules};
+        if self.host == Some(false) {
+            return Ok(None);
+        }
+        let parse = |texts: Vec<String>| {
+            texts
+                .iter()
+                .map(|text| Pattern::parse(text))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let rules = Rules {
+            allow: parse(self.commands.allow)?,
+            ask: parse(self.commands.ask)?,
+            deny: parse(self.commands.deny)?,
+        };
+        Ok(Some(crate::commands::Host::new(
+            self.network.unwrap_or(true),
+            rules,
+        )))
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -141,6 +211,12 @@ impl Settings {
             if project.checks.is_some() {
                 settings.checks = project.checks;
             }
+            if let Some(permissions) = project.permissions {
+                settings
+                    .permissions
+                    .get_or_insert_with(Permissions::default)
+                    .tighten(permissions)?;
+            }
             settings.hooks.extend(project.hooks);
         }
         settings.manual_conversation = settings.conversation.is_some();
@@ -173,8 +249,20 @@ impl Settings {
         self.worker.unwrap_or_default()
     }
 
-    pub(super) fn checks(&mut self) -> crate::commands::ProjectChecks {
-        self.checks.take().unwrap_or_default()
+    /// Project checks and host commands, which stay off where Seatbelt or
+    /// Bubblewrap cannot confine them.
+    pub(super) fn commands(&mut self) -> Result<crate::commands::Settings, Failure> {
+        Ok(crate::commands::Settings {
+            checks: self.checks.take().unwrap_or_default(),
+            host: self
+                .host()?
+                .filter(|_| crate::sandbox::host_unavailable().is_none()),
+        })
+    }
+
+    /// Host command settings, or `None` when the operator turned them off.
+    pub(super) fn host(&mut self) -> Result<Option<crate::commands::Host>, Failure> {
+        self.permissions.take().unwrap_or_default().host()
     }
 
     pub(super) fn hooks(&mut self) -> crate::policy::Hooks {
@@ -628,6 +716,48 @@ pub(super) fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_permissions_can_only_make_commands_safer() -> Result<(), Failure> {
+        let directory = tempfile::tempdir()?;
+        let user = directory.path().join("user.lua");
+        std::fs::write(
+            &user,
+            "return { permissions = { commands = { allow = { 'cargo test *' } } } }",
+        )?;
+        let project = directory.path().join("project");
+        std::fs::create_dir_all(project.join(".rexy"))?;
+        let config = project.join(".rexy/config.lua");
+        let host = |workspace: &str| -> Result<Option<String>, Failure> {
+            std::fs::write(&config, workspace)?;
+            let host = Settings::load(Some(&user), &project, true)?.host()?;
+            Ok(host.as_ref().map(crate::commands::Host::reviewed_policy))
+        };
+        assert_eq!(
+            host("return {}")?.as_deref(),
+            Some("Host v1 · workspace write · network on")
+        );
+        assert_eq!(
+            host("return { permissions = { network = false, commands = { deny = { 'rm *' } } } }")?
+                .as_deref(),
+            Some("Host v1 · workspace write · network off")
+        );
+        assert_eq!(host("return { permissions = { host = false } }")?, None);
+        for loosening in [
+            "return { permissions = { commands = { allow = { 'curl *' } } } }",
+            "return { permissions = { network = true } }",
+            "return { permissions = { host = true } }",
+        ] {
+            assert!(host(loosening).is_err(), "{loosening}");
+        }
+        std::fs::write(
+            &user,
+            "return { permissions = { commands = { allow = { '*' } } } }",
+        )?;
+        std::fs::write(&config, "return {}")?;
+        assert!(Settings::load(Some(&user), &project, true)?.host().is_err());
+        Ok(())
+    }
 
     #[test]
     fn personal_preferences_survive_project_and_guidance_changes() -> Result<(), Failure> {

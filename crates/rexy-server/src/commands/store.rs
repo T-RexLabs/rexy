@@ -240,12 +240,16 @@ impl Ledger {
         text.map(|text| read_json(&text, 0)).transpose()
     }
 
+    /// Records the operator's decision. Approval needs the command's policy to
+    /// be the current sandbox policy or `host_policy`, the current policy for
+    /// reviewed host commands.
     pub(super) fn decide(
         &mut self,
         session: &str,
         id: i64,
         snapshot: &str,
         decision: CommandDecision,
+        host_policy: Option<&str>,
     ) -> rusqlite::Result<bool> {
         let transaction = self
             .connection
@@ -253,7 +257,7 @@ impl Ledger {
         let (sql, label) = match decision {
             CommandDecision::Approve => (
                 "UPDATE commands SET decision = ?4, state = 'approved', decided_at = ?6
-                 WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending' AND policy = ?5", "approve",
+                 WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending' AND policy IN (?5, ?7)", "approve",
             ),
             CommandDecision::Reject => (
                 "UPDATE commands SET decision = ?4, state = 'rejected', decided_at = ?5, resolved_at = ?5
@@ -270,7 +274,15 @@ impl Ledger {
         let changed = match decision {
             CommandDecision::Approve => transaction.execute(
                 sql,
-                params![session, id, snapshot, label, super::POLICY, now],
+                params![
+                    session,
+                    id,
+                    snapshot,
+                    label,
+                    super::POLICY,
+                    now,
+                    host_policy.unwrap_or(super::POLICY)
+                ],
             )?,
             CommandDecision::Reject => {
                 transaction.execute(sql, params![session, id, snapshot, label, now])?
@@ -288,14 +300,24 @@ impl Ledger {
         Ok(accepted)
     }
 
-    pub(super) fn claim(&mut self) -> rusqlite::Result<Option<CommandSummary>> {
+    /// Claims the oldest approved command. Commands for the isolated sandbox
+    /// wait until it is ready; host commands do not need it.
+    pub(super) fn claim(
+        &mut self,
+        sandbox_ready: bool,
+    ) -> rusqlite::Result<Option<CommandSummary>> {
         let sql = format!(
             "UPDATE commands SET state = 'running', started_at = ?1
-             WHERE id = (SELECT id FROM commands WHERE state = 'approved' ORDER BY id LIMIT 1)
+             WHERE id = (SELECT id FROM commands WHERE state = 'approved'
+                 AND (?2 OR substr(policy, 1, length(?3)) = ?3) ORDER BY id LIMIT 1)
              RETURNING {COLUMNS}"
         );
         self.connection
-            .query_row(&sql, [crate::now_ms()], summary)
+            .query_row(
+                &sql,
+                params![crate::now_ms(), sandbox_ready, crate::sandbox::HOST_PREFIX],
+                summary,
+            )
             .optional()
     }
 
@@ -303,7 +325,7 @@ impl Ledger {
         let sql = format!(
             "UPDATE commands SET state = 'running', started_at = ?2
              WHERE id = ?1 AND state = 'pending'
-               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4)
+               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4 OR substr(policy, 1, length(?5)) = ?5)
              RETURNING {COLUMNS}"
         );
         self.connection
@@ -313,7 +335,8 @@ impl Ledger {
                     id,
                     crate::now_ms(),
                     crate::sandbox::AUTOMATIC_POLICY,
-                    crate::sandbox::DEVELOPMENT_POLICY_PREFIX
+                    crate::sandbox::DEVELOPMENT_POLICY_PREFIX,
+                    crate::sandbox::HOST_AUTOMATIC_PREFIX
                 ],
                 summary,
             )
@@ -324,12 +347,13 @@ impl Ledger {
         self.connection.execute(
             "UPDATE commands SET state = 'interrupted', resolved_at = ?2
              WHERE id = ?1 AND state IN ('pending','running')
-               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4)",
+               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4 OR substr(policy, 1, length(?5)) = ?5)",
             params![
                 id,
                 crate::now_ms(),
                 crate::sandbox::AUTOMATIC_POLICY,
-                crate::sandbox::DEVELOPMENT_POLICY_PREFIX
+                crate::sandbox::DEVELOPMENT_POLICY_PREFIX,
+                crate::sandbox::HOST_AUTOMATIC_PREFIX
             ],
         )?;
         Ok(())
@@ -339,8 +363,13 @@ impl Ledger {
         self.connection.execute(
             "UPDATE commands SET state = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'interrupted' END,
                  resolved_at = ?1 WHERE state = 'running' AND policy <> ?2
-                 AND substr(policy, 1, length(?3)) <> ?3",
-            params![crate::now_ms(), crate::sandbox::AUTOMATIC_POLICY, crate::sandbox::DEVELOPMENT_POLICY_PREFIX],
+                 AND substr(policy, 1, length(?3)) <> ?3 AND substr(policy, 1, length(?4)) <> ?4",
+            params![
+                crate::now_ms(),
+                crate::sandbox::AUTOMATIC_POLICY,
+                crate::sandbox::DEVELOPMENT_POLICY_PREFIX,
+                crate::sandbox::HOST_AUTOMATIC_PREFIX
+            ],
         )?;
         Ok(())
     }
@@ -559,7 +588,7 @@ mod tests {
                 super::super::POLICY,
             )?
             .ok_or("command not saved")?;
-        assert!(ledger.claim()?.is_none());
+        assert!(ledger.claim(true)?.is_none());
         drop(ledger);
 
         let mut ledger = Ledger::open(&db)?;
@@ -574,14 +603,20 @@ mod tests {
             )?,
             Some(id)
         );
-        assert!(!ledger.decide("other", id, &snap, CommandDecision::Approve)?);
-        assert!(!ledger.decide("session", id, &"b".repeat(64), CommandDecision::Approve)?);
-        assert!(ledger.decide("session", id, &snap, CommandDecision::Approve)?);
-        let claimed = ledger.claim()?.ok_or("approval not claimed")?;
+        assert!(!ledger.decide("other", id, &snap, CommandDecision::Approve, None)?);
+        assert!(!ledger.decide(
+            "session",
+            id,
+            &"b".repeat(64),
+            CommandDecision::Approve,
+            None
+        )?);
+        assert!(ledger.decide("session", id, &snap, CommandDecision::Approve, None)?);
+        let claimed = ledger.claim(true)?.ok_or("approval not claimed")?;
         assert_eq!(claimed.argv, args.argv);
-        assert!(ledger.decide("session", id, &snap, CommandDecision::Approve)?);
-        assert!(ledger.claim()?.is_none());
-        assert!(!ledger.decide("session", id, &snap, CommandDecision::Reject)?);
+        assert!(ledger.decide("session", id, &snap, CommandDecision::Approve, None)?);
+        assert!(ledger.claim(true)?.is_none());
+        assert!(!ledger.decide("session", id, &snap, CommandDecision::Reject, None)?);
         drop(ledger);
 
         let mut ledger = Ledger::open(&db)?;
@@ -593,7 +628,7 @@ mod tests {
                 .state,
             CommandState::Interrupted
         );
-        assert!(ledger.claim()?.is_none());
+        assert!(ledger.claim(true)?.is_none());
         Ok(())
     }
 
@@ -691,8 +726,8 @@ mod tests {
                     super::super::POLICY,
                 )?
                 .ok_or("missing command")?;
-            assert!(ledger.decide(session, id, &snapshot, CommandDecision::Approve)?);
-            assert_eq!(ledger.claim()?.ok_or("missing claim")?.id, id);
+            assert!(ledger.decide(session, id, &snapshot, CommandDecision::Approve, None)?);
+            assert_eq!(ledger.claim(true)?.ok_or("missing claim")?.id, id);
             ledger.finish(
                 id,
                 "failed",
@@ -803,8 +838,8 @@ mod tests {
                 super::super::POLICY,
             )?
             .ok_or("command not saved")?;
-        assert!(ledger.decide(session, id, &snap, CommandDecision::Approve)?);
-        assert_eq!(ledger.claim()?.ok_or("approval not claimed")?.id, id);
+        assert!(ledger.decide(session, id, &snap, CommandDecision::Approve, None)?);
+        assert_eq!(ledger.claim(true)?.ok_or("approval not claimed")?.id, id);
         ledger.finish(
             id,
             outcome.0,

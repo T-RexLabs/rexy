@@ -1,5 +1,7 @@
 //! Native process isolation and the checks that gate its use.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod host;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -186,7 +188,100 @@ pub(crate) fn automatic_policy() -> io::Result<String> {
 }
 
 pub(crate) fn automatic(policy: &str) -> bool {
-    policy == AUTOMATIC_POLICY || policy.starts_with(DEVELOPMENT_POLICY_PREFIX)
+    policy == AUTOMATIC_POLICY
+        || policy.starts_with(DEVELOPMENT_POLICY_PREFIX)
+        || policy.starts_with(HOST_AUTOMATIC_PREFIX)
+}
+
+/// Policies of commands that run on the host start with this.
+pub(crate) const HOST_PREFIX: &str = "Host v1 · ";
+/// Host commands that an allow rule or the read-only set let run without asking.
+pub(crate) const HOST_AUTOMATIC_PREFIX: &str = "Host v1 · allowed by rule · ";
+
+/// The policy recorded with a host command. Changing the network setting
+/// changes the policy, so earlier approvals no longer apply.
+pub(crate) fn host_policy(network: bool, automatic: bool) -> String {
+    let prefix = if automatic {
+        HOST_AUTOMATIC_PREFIX
+    } else {
+        HOST_PREFIX
+    };
+    let network = if network { "on" } else { "off" };
+    format!("{prefix}workspace write · network {network}")
+}
+
+/// True when the command runs on the host rather than in an isolated copy.
+pub(crate) fn on_host(policy: &str) -> bool {
+    policy.starts_with(HOST_PREFIX)
+}
+
+/// Runs a command on the host in the live workspace.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "other platforms have no host backend"
+    )
+)]
+pub(crate) fn run_on_host(
+    workspace: &std::path::Path,
+    command: &rexy_protocol::CommandSummary,
+    network: bool,
+    stopping: &impl Fn() -> bool,
+) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let host = host::HostCommand {
+            workspace,
+            directory: &command.directory,
+            argv: &command.argv,
+            network,
+        };
+        Ok(settle(host::execute(&host, host::MAX_RUNTIME, stopping)?))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (workspace, command, network, stopping);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Host commands are unavailable on this platform",
+        ))
+    }
+}
+
+/// Why host commands cannot run here, or `None` when they can.
+pub(crate) fn host_unavailable() -> Option<&'static str> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return host::unavailable();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Some("Host commands need Seatbelt on macOS or Bubblewrap on Linux.")
+}
+
+/// The ledger state and saved output for a finished run.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn settle(
+    output: output::RunOutput,
+) -> (rexy_protocol::CommandState, rexy_protocol::CommandOutput) {
+    use output::Termination;
+    use rexy_protocol::{CommandOutput, CommandState};
+    let (state, detail) = match output.termination {
+        Termination::Exited if output.is_success() => {
+            (CommandState::Succeeded, "Command completed.")
+        }
+        Termination::Exited => (CommandState::Failed, COMMAND_EXIT_ERROR),
+        Termination::Cancelled => (CommandState::Cancelled, "Command cancelled."),
+        Termination::TimedOut => (CommandState::Failed, "Command exceeded its time limit."),
+        Termination::OutputLimit => (CommandState::Failed, "Command exceeded its output limit."),
+    };
+    (
+        state,
+        CommandOutput {
+            exit_code: output.exit_code,
+            detail: detail.into(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        },
+    )
 }
 
 pub(crate) fn run_approved(
@@ -203,8 +298,6 @@ pub(crate) fn run_approved(
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
-        use output::Termination;
-        use rexy_protocol::{CommandOutput, CommandState};
         use std::time::Duration;
         let argv: Vec<_> = command.argv.iter().map(String::as_str).collect();
         #[cfg(target_os = "linux")]
@@ -244,26 +337,7 @@ pub(crate) fn run_approved(
             Duration::from_secs(120),
             stopping,
         )?;
-        let (state, detail) = match output.termination {
-            Termination::Exited if output.is_success() => {
-                (CommandState::Succeeded, "Command completed.")
-            }
-            Termination::Exited => (CommandState::Failed, COMMAND_EXIT_ERROR),
-            Termination::Cancelled => (CommandState::Cancelled, "Command cancelled."),
-            Termination::TimedOut => (CommandState::Failed, "Command exceeded its time limit."),
-            Termination::OutputLimit => {
-                (CommandState::Failed, "Command exceeded its output limit.")
-            }
-        };
-        Ok((
-            state,
-            CommandOutput {
-                exit_code: output.exit_code,
-                detail: detail.into(),
-                stdout: output.stdout,
-                stderr: output.stderr,
-            },
-        ))
+        Ok(settle(output))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {

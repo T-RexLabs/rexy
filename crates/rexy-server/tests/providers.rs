@@ -277,10 +277,13 @@ fn a_stopped_request_can_switch_models_and_retry_after_restart() -> Result<(), F
     Ok(())
 }
 
+/// Provider settings for these tests, which exercise the isolated sandbox, so
+/// host commands stay off.
 fn settings(provider: &str, route: &str, port: u16) -> String {
     format!(
         r#"return {{conversation = {{ provider = "{provider}", model = "{provider}-fixture",
-        endpoint = "http://127.0.0.1:{port}/v1/{route}", credential_env = "REXY_TEST_PROVIDER_KEY" }}}}"#
+        endpoint = "http://127.0.0.1:{port}/v1/{route}", credential_env = "REXY_TEST_PROVIDER_KEY" }},
+        permissions = {{ host = false }}}}"#
     )
 }
 

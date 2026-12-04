@@ -24,8 +24,11 @@ class Fixture:
         self.broker = None
         self.attached = attached
         self.server = server
+        # Recovery is checked with the native sandbox, so host commands stay off.
+        config = root / "sandboxed.lua"
+        config.write_text("return { permissions = { host = false } }\n")
         self.options = [
-            "--offline", "--offline-delay-ms", "8500",
+            "--offline", "--offline-delay-ms", "8500", "--config", str(config),
             "--workspace", str(self.project), "--state-dir", str(self.state),
         ]
         ui = root / "ui.lua"

@@ -637,13 +637,49 @@ Rexy can call `workspace.command` with `check = "tui-tests"` and `preview = fals
 
 A reviewed command can set `preview = true` and `resume = true`. After the command settles, Rexy can continue from its saved outcome, including after a server restart. `workspace.command_result` returns the command state, snapshot, exit code, and saved output. For more output, pass `stream` and the returned byte `offset` for that stream. Cargo compiler diagnostics are included when the check emits Cargo JSON. A check applies to the recorded snapshot.
 
+## Host commands and permissions
+
+On macOS with Seatbelt and on Linux with Bubblewrap, `workspace.command` runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, and `~/.kube` are hidden, and environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD` are removed. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
+
+Before a host command runs, Rexy checks it against your rules:
+
+1. A deny rule that matches any part of the command refuses it.
+2. An ask rule that matches any part makes it wait for approval.
+3. High-risk commands wait for approval even when an allow rule matches: `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `python -c`, `eval`, `xargs`, `find -exec`, redirects outside the workspace, and arguments that name credential files.
+4. Read-only commands such as `ls`, `cat`, `rg`, `git status`, and `git diff` run without a rule.
+5. A command whose every part matches an allow rule runs now.
+6. Anything else waits for approval. The result tells the agent why and suggests allow rules.
+
+Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. A script that uses `$(...)`, backticks, subshells, `if`, loops, or here-documents waits for approval. Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
+
+Configure host commands in `init.lua`:
+
+```lua
+return {
+  permissions = {
+    network = true, -- set false to block network access for host commands
+    commands = {
+      allow = { "cargo test *", "cargo build *", "npm run test:*" },
+      ask = { "npm publish *" },
+      deny = { "git push *" },
+    },
+  },
+}
+```
+
+A rule is a list of words. `*` as a word matches any remaining arguments, including none, so `git push *` also matches `git push`. Inside a word, `*` matches any text, so `test:*` matches `test:unit`.
+
+A workspace's `.rexy/config.lua` can add `ask` and `deny` rules and set `network = false` or `host = false`. It cannot add `allow` rules or turn the network or host commands on, so a cloned repository cannot approve its own commands. Set `host = false` in `init.lua` to keep every command in the native sandbox. Requests that review a pending edit, publish outputs, mount an external input, or use an HTTPS grant always use the native sandbox.
+
+Approving a host command covers that exact command under the current policy. Changing `network` changes the policy, so earlier pending approvals report **stale** and need a new request.
+
 ## Command approvals
 
-When the native sandbox is ready, Rexy can request a command. Press F2, select the request, and press Enter. The review shows the exact arguments in order, the working directory, the sandbox policy, and the snapshot digest. Press A to approve or R to reject. Press X to cancel an approved or running command.
+When the native sandbox is ready, or a host command needs approval, Rexy can request a command. Press F2, select the request, and press Enter. The review shows the exact arguments in order, the working directory, the sandbox policy, and the snapshot digest. Press A to approve or R to reject. Press X to cancel an approved or running command.
 
-Approval permits one execution against the reviewed snapshot. If workspace contents change before launch, the request reports **Workspace changed**. A request that was pending when the server stopped is available on restart. An interrupted execution needs a new request.
+Approval permits one execution. A sandboxed command runs against the reviewed snapshot; if workspace contents change before launch, the request reports **Workspace changed**. A request that was pending when the server stopped is available on restart. An interrupted execution needs a new request.
 
-Commands can write to private scratch space and read the staged project. Open a completed request to see its exit code and output. The agent can read the saved outcome when asked about the command.
+Sandboxed commands can write to private scratch space and read the staged project. Host commands run in the live workspace under the policy shown in the review. Open a completed request to see its exit code and output. The agent can read the saved outcome when asked about the command.
 
 To try the approval flow with the offline provider, enter this in the Rexy prompt.
 

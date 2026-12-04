@@ -1,0 +1,333 @@
+//! Runs commands on the host with the operator's tools, confined so they can
+//! write only the workspace and temporary files.
+//!
+//! macOS uses Seatbelt through `sandbox-exec`; Linux uses Bubblewrap. Both
+//! keep `.git` read-only, hide common credential directories, remove
+//! secret-named environment variables, and turn the network off when the
+//! operator's permissions say so.
+
+use super::{
+    output::RunOutput,
+    process::{capture_group, Overflow},
+};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+    time::Duration,
+};
+
+/// Output kept from each stream; older output is dropped first.
+const OUTPUT_BYTES: usize = 256 * 1024;
+/// Longest a host command may run.
+pub(crate) const MAX_RUNTIME: Duration = Duration::from_secs(600);
+/// Environment variable names that hold secrets contain one of these.
+const SECRET_NAMES: [&str; 4] = ["KEY", "SECRET", "TOKEN", "PASSWORD"];
+/// Home directories that hold credentials, hidden from host commands.
+const CREDENTIAL_DIRECTORIES: [&str; 5] = [".ssh", ".aws", ".gnupg", ".config/gh", ".kube"];
+
+#[cfg(target_os = "macos")]
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+#[cfg(target_os = "linux")]
+const BWRAP: &str = "/usr/bin/bwrap";
+
+/// A command to run on the host.
+#[derive(Clone, Copy)]
+pub(crate) struct HostCommand<'a> {
+    /// Canonical workspace root; the only tree the command may write.
+    pub(crate) workspace: &'a Path,
+    /// Workspace-relative directory to start in.
+    pub(crate) directory: &'a str,
+    pub(crate) argv: &'a [String],
+    /// Whether the command may use the network.
+    pub(crate) network: bool,
+}
+
+/// Why host commands are unavailable, or `None` when they work.
+pub(crate) fn unavailable() -> Option<&'static str> {
+    static PROBE: OnceLock<Option<&'static str>> = OnceLock::new();
+    *PROBE.get_or_init(|| {
+        let workspace = tempfile::tempdir().ok()?;
+        let workspace = workspace.path().canonicalize().ok()?;
+        let argv = [
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "echo ok > probe".to_owned(),
+        ];
+        let command = HostCommand {
+            workspace: &workspace,
+            directory: ".",
+            argv: &argv,
+            network: false,
+        };
+        let works = execute(&command, Duration::from_secs(10), &|| false)
+            .is_ok_and(|output| output.is_success())
+            && std::fs::read(workspace.join("probe")).is_ok_and(|text| text == b"ok\n");
+        (!works).then_some(UNAVAILABLE)
+    })
+}
+
+#[cfg(target_os = "macos")]
+const UNAVAILABLE: &str = "Seatbelt (sandbox-exec) could not confine a host command.";
+#[cfg(target_os = "linux")]
+const UNAVAILABLE: &str = "Bubblewrap could not confine a host command.";
+
+/// Runs the command and collects its output.
+pub(super) fn execute(
+    command: &HostCommand<'_>,
+    timeout: Duration,
+    stopping: &impl Fn() -> bool,
+) -> io::Result<RunOutput> {
+    // Seatbelt and Bubblewrap match resolved paths, such as /private/var on macOS.
+    let workspace = command.workspace.canonicalize()?;
+    let directory = workspace.join(command.directory).canonicalize()?;
+    if command.argv.is_empty() || !directory.starts_with(&workspace) || !directory.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid host command",
+        ));
+    }
+    let command = HostCommand {
+        workspace: &workspace,
+        ..*command
+    };
+    let mut process = launcher(&command, &directory);
+    process
+        .current_dir(&directory)
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| !secret(&name.to_string_lossy())));
+    Ok(capture_group(
+        process,
+        timeout.min(MAX_RUNTIME),
+        OUTPUT_BYTES,
+        Overflow::KeepLatest,
+        stopping,
+    )?
+    .into_text())
+}
+
+fn secret(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    SECRET_NAMES.iter().any(|part| name.contains(part))
+}
+
+/// Credential directories under the operator's home that exist.
+fn credential_directories() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    CREDENTIAL_DIRECTORIES
+        .iter()
+        .map(|directory| home.join(directory))
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+/// Temporary directories host commands may write, canonicalized.
+fn temporary_directories() -> Vec<PathBuf> {
+    let mut directories = vec![PathBuf::from("/tmp"), std::env::temp_dir()];
+    directories.retain_mut(|path| match path.canonicalize() {
+        Ok(canonical) => {
+            *path = canonical;
+            true
+        }
+        Err(_) => false,
+    });
+    directories.dedup();
+    directories
+}
+
+#[cfg(target_os = "macos")]
+fn launcher(command: &HostCommand<'_>, _directory: &Path) -> Command {
+    let mut process = Command::new(SANDBOX_EXEC);
+    process
+        .arg("-p")
+        .arg(profile(command))
+        .arg("--")
+        .args(command.argv);
+    process
+}
+
+/// A Seatbelt profile that allows everything except writes outside the
+/// workspace and temporary directories, Git metadata writes, credential reads,
+/// and, when off, the network.
+#[cfg(target_os = "macos")]
+fn profile(command: &HostCommand<'_>) -> String {
+    use std::fmt::Write as _;
+    let quote = |path: &Path| format!("{:?}", path.to_string_lossy());
+    let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
+    let mut writable = vec![quote(command.workspace)];
+    writable.extend(temporary_directories().iter().map(|path| quote(path)));
+    let _ = writeln!(
+        profile,
+        "(allow file-write* {} (literal \"/dev/null\") (literal \"/dev/tty\") (regex #\"^/dev/fd/\"))",
+        writable
+            .iter()
+            .map(|path| format!("(subpath {path})"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let _ = writeln!(
+        profile,
+        "(deny file-write* (subpath {}))",
+        quote(&command.workspace.join(".git"))
+    );
+    for directory in credential_directories() {
+        let _ = writeln!(
+            profile,
+            "(deny file-read* file-write* (subpath {}))",
+            quote(&directory)
+        );
+    }
+    if !command.network {
+        profile.push_str("(deny network*)\n(allow network* (remote unix-socket))\n");
+    }
+    profile
+}
+
+#[cfg(target_os = "linux")]
+fn launcher(command: &HostCommand<'_>, directory: &Path) -> Command {
+    let mut process = Command::new(BWRAP);
+    process.args([
+        "--die-with-parent",
+        "--new-session",
+        // Every process the command starts ends when the command does.
+        "--unshare-pid",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+    ]);
+    for path in temporary_directories()
+        .iter()
+        .chain(std::iter::once(&command.workspace.to_path_buf()))
+    {
+        process.arg("--bind").arg(path).arg(path);
+    }
+    let git = command.workspace.join(".git");
+    if git.exists() {
+        process.arg("--ro-bind").arg(&git).arg(&git);
+    }
+    for path in credential_directories() {
+        process.arg("--tmpfs").arg(path);
+    }
+    if !command.network {
+        process.args(["--unshare-user", "--unshare-net"]);
+    }
+    process
+        .arg("--chdir")
+        .arg(directory)
+        .arg("--")
+        .args(command.argv);
+    process
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Run {
+        workspace: tempfile::TempDir,
+        outside: tempfile::TempDir,
+    }
+
+    impl Run {
+        fn new() -> io::Result<Self> {
+            let run = Self {
+                workspace: tempfile::tempdir()?,
+                outside: tempfile::tempdir_in(std::env::var_os("HOME").unwrap_or_default())?,
+            };
+            std::fs::create_dir(run.workspace.path().join(".git"))?;
+            Ok(run)
+        }
+
+        fn shell(&self, script: &str, network: bool) -> io::Result<RunOutput> {
+            let workspace = self.workspace.path().canonicalize()?;
+            let argv = ["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()];
+            let command = HostCommand {
+                workspace: &workspace,
+                directory: ".",
+                argv: &argv,
+                network,
+            };
+            execute(&command, Duration::from_secs(20), &|| false)
+        }
+    }
+
+    /// Host confinement needs Seatbelt or Bubblewrap. CI sets the variable so
+    /// a missing backend fails instead of skipping.
+    fn confinement() -> bool {
+        let required = std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some();
+        assert!(!required || unavailable().is_none(), "{:?}", unavailable());
+        unavailable().is_none()
+    }
+
+    #[test]
+    fn writes_only_the_workspace_and_temporary_files() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let output = run.shell(
+            "echo a > inside && echo b > \"${TMPDIR:-/tmp}/rexy-host-probe\"",
+            false,
+        )?;
+        assert!(output.is_success(), "{output:?}");
+        assert!(run.workspace.path().join("inside").exists());
+        let outside = run.outside.path().join("escaped");
+        let output = run.shell(&format!("echo x > '{}'", outside.display()), false)?;
+        assert!(!output.is_success(), "{output:?}");
+        assert!(!outside.exists());
+        let output = run.shell("echo x > .git/config", false)?;
+        assert!(!output.is_success(), "{output:?}");
+        assert!(!run.workspace.path().join(".git/config").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn hides_secrets_and_follows_the_network_setting() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let output = run.shell("env", false)?;
+        assert!(output.is_success(), "{output:?}");
+        assert!(!output.stdout.contains("TOKEN="), "{}", output.stdout);
+        let ssh = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(".ssh");
+        if ssh.is_dir() {
+            let output = run.shell(&format!("ls '{}'", ssh.display()), false)?;
+            assert!(output.stdout.trim().is_empty(), "{output:?}");
+        }
+        let connect = "exec 3<>/dev/tcp/1.1.1.1/53";
+        let output = run.shell(&format!("bash -c '{connect}'"), false)?;
+        assert!(!output.is_success(), "{output:?}");
+        if std::env::var_os("REXY_TEST_HOST_NETWORK").is_some() {
+            let output = run.shell(&format!("bash -c '{connect}'"), true)?;
+            assert!(output.is_success(), "{output:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn removes_secret_environment_names() {
+        for name in [
+            "OPENAI_API_KEY",
+            "GITHUB_TOKEN",
+            "db_password",
+            "AWS_SECRET_ACCESS_KEY",
+        ] {
+            assert!(secret(name), "{name}");
+        }
+        for name in ["PATH", "HOME", "CARGO_HOME", "LANG"] {
+            assert!(!secret(name), "{name}");
+        }
+    }
+}
