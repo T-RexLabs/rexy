@@ -282,8 +282,7 @@ struct Arguments {
     outputs: Vec<String>,
     external_input: Option<String>,
     https_origin: Option<String>,
-    #[serde(default)]
-    resume: bool,
+    resume: Option<bool>,
 }
 
 fn root() -> String {
@@ -307,7 +306,6 @@ impl Arguments {
                 .chars()
                 .any(crate::review_character_is_hidden)
             || args.edit_id.is_some_and(|id| id <= 0)
-            || (args.resume && args.preview == Some(false))
             || args.external_input.as_ref().is_some_and(|path| {
                 args.preview != Some(false)
                     || path.len() > 512

@@ -688,7 +688,7 @@ A workspace's `.rexy/config.lua` can add `ask` and `deny` rules and set `network
 
 When a host command waits, its review in F2 shows why Rexy asks and the allow rules it suggests, such as `cargo build *`. Press A to approve once, or W to approve and save the suggested rules for this workspace so matching commands run without asking. Rexy never suggests a rule that would allow any shell or interpreter script, and high-risk commands still ask. Enter `/permissions` to see where commands run, the network setting, your configured rules, and the rules saved here. `/permissions forget cargo build *` removes a saved rule.
 
-Approving a host command covers that exact command under the current policy. Changing `network` changes the policy, so earlier pending approvals report **stale** and need a new request.
+An ordinary host command that needs approval resumes the same session when it settles, unless the request sets `resume = false`. The agent can read the saved outcome after approval, rejection, or failure. Explicit previews still require `resume = true` to resume the session. Approving a host command covers that exact command under the current policy. Changing `network` changes the policy, so earlier pending approvals report **stale** and need a new request.
 
 ## Command approvals
 

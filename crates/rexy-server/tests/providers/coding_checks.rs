@@ -104,6 +104,87 @@ fn named_check_resumes_after_restart_and_repairs_a_grouped_patch() -> Result<(),
     Ok(())
 }
 
+/// An ordinary host command that needs approval returns its outcome without
+/// requiring a second user message, even after the server restarts.
+#[test]
+fn host_approval_resumes_after_restart() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replace(
+            "host = false",
+            "host = true, network = false, commands = { ask = { \"false\" } }",
+        ),
+    )?;
+    let start = || connect(root.path(), &project, &config, true);
+    let (server, mut call) = start()?;
+    call("initialize", json!({"version":VERSION}))?;
+    let permissions = call("permissions.list", Value::Null)?;
+    if permissions["host"] != true {
+        if std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some() {
+            return Err("Host confinement is unavailable".into());
+        }
+        return Ok(());
+    }
+    call("session.open", json!({"session":"shared"}))?;
+    let fixture = thread::spawn(move || host_approval_provider(&listener));
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"Run the failing check"}),
+    )?;
+    let waiting = wait_for_reply(&mut call, WAITING)?;
+    let pending = &waiting["commands"][0];
+    assert_eq!(pending["state"], "pending");
+    drop(call);
+    drop(server);
+
+    let (_server, mut call) = start()?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "command.decide",
+        json!({"session":"shared","id":pending["id"],
+        "snapshot":pending["snapshot"],"decision":"approve"}),
+    )?;
+    let final_page = wait_for_reply(&mut call, "The command failed.")?;
+    assert_eq!(final_page["commands"][0]["state"], "failed");
+    assert_eq!(final_page["commands"].as_array().map(Vec::len), Some(1));
+    fixture
+        .join()
+        .map_err(|_| "Provider fixture worker failed")??;
+    Ok(())
+}
+
+fn host_approval_provider(listener: &TcpListener) -> Result<(), Failure> {
+    let (connection, _, _) = read_provider_request(listener)?;
+    send_tools(
+        connection,
+        &json!([{"name":"workspace.command","arguments":{"argv":["false"],"preview":false}}]),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let pending = result(&body, "workspace.command")?;
+    assert_eq!(pending["approval_required"], true);
+    send_reply(connection, WAITING)?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    assert!(model_projection(&body)?
+        .to_string()
+        .contains("command_completion"));
+    send_tools(
+        connection,
+        &json!([{"name":"workspace.command_result","arguments":{"id":pending["command_id"]}}]),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let failed = result(&body, "workspace.command_result")?;
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["output"]["exit_code"], 1);
+    send_reply(connection, "The command failed.")
+}
+
 fn setup_project(project: &Path) -> Result<(), Failure> {
     fs::create_dir_all(project.join("src"))?;
     fs::create_dir_all(project.join(".rexy"))?;

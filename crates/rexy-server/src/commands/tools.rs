@@ -302,7 +302,7 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files, and .git is read-only. Read-only commands and those the operator allows run now; others wait for approval, which the result reports with approval_required and the reason. Some commands are refused by operator rules. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files, and .git is read-only. Read-only commands and those the operator allows run now; others wait for approval, which the result reports with approval_required and the reason. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with network off. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools and private Cargo cache. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
@@ -317,7 +317,7 @@ impl TurnTool for Propose {
                 "argv":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"}},
                 "directory":{"type":"string","description":"Workspace-relative directory, or . for the root."},
                 "preview":{"type":"boolean"},
-                "resume":{"type":"boolean","description":"When preview is true, resume this session with the saved outcome after review and execution."},
+                "resume":{"type":"boolean","description":"Resume this session with the saved outcome if review is required. Defaults to true for an ordinary host command that needs approval, and false for explicit previews. Direct execution returns its result immediately."},
                 "outputs":{"type":"array","maxItems":8,"items":{"type":"string"}},
                 "external_input":{"type":"string"},
                 "edit_id":{"type":"integer","minimum":1,"description":"Edit to apply only to the staged copy before running."}
