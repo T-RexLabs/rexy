@@ -9,7 +9,7 @@ use super::{read_file, Failure};
 use crate::{workspace::Workspace, workspace_tools};
 use cap_std::fs::Dir;
 use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool, MAX_PAYLOAD_BYTES};
-use rexy_server::lua_runner::{self, Access, Capabilities, Request, Runner};
+use rexy_server::lua_runner::{self, Access, Capabilities, Report, Request, Runner};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -52,6 +52,14 @@ struct Manifest {
     arguments: Value,
 }
 
+/// A plugin directory as read from disk: a valid manifest, its entry point,
+/// and the entry point's actual digest.
+pub(crate) struct Package {
+    manifest: Manifest,
+    source: String,
+    digest: String,
+}
+
 /// The catalog entry for a configured plugin, and the plugin when it may run.
 pub(super) struct Loaded {
     pub(super) id: String,
@@ -59,8 +67,8 @@ pub(super) struct Loaded {
     pub(super) plugin: Option<Plugin>,
 }
 
-/// A plugin revision that matches its operator pin.
-pub(super) struct Plugin {
+/// A plugin revision with the capabilities it may use.
+pub(crate) struct Plugin {
     id: String,
     name: String,
     revision: String,
@@ -75,20 +83,18 @@ pub(super) struct Plugin {
 
 /// Reads a plugin directory and checks it against the operator's grant.
 pub(super) fn load(dir: &Dir, grant: &Grant) -> Result<Loaded, Failure> {
-    let manifest: Manifest = serde_json::from_str(&read_file(dir, Path::new(MANIFEST))?)?;
-    check(&manifest, grant)?;
-    let source = read_file(dir, &manifest.entry_point)?;
-    let digest = format!("sha256:{:x}", Sha256::digest(source.as_bytes()));
-    let blocked = if digest != manifest.digest {
+    let package = Package::read(dir)?;
+    package.check_grant(&grant.capabilities)?;
+    let blocked = if !package.matches_manifest() {
         Some("Blocked: the entry point does not match its manifest digest")
-    } else if digest != grant.digest {
+    } else if package.digest != grant.digest {
         Some("Blocked: this revision is not the one the operator approved")
     } else {
         None
     };
     if let Some(reason) = blocked {
         return Ok(Loaded {
-            id: manifest.plugin_id,
+            id: package.manifest.plugin_id,
             detail: reason.into(),
             plugin: None,
         });
@@ -99,58 +105,154 @@ pub(super) fn load(dir: &Dir, grant: &Grant) -> Result<Loaded, Failure> {
         grant.capabilities.join(", ")
     };
     let runner = Runner::installed()?;
-    let isolation = if runner.sandboxed() {
-        "sandboxed"
-    } else {
-        "process limits only"
-    };
+    let detail = format!(
+        "{} · {} · Grants {grants} · {}",
+        package.version(),
+        package.owner(),
+        isolation(&runner)
+    );
+    let plugin = package.into_plugin(grant.capabilities.clone(), runner);
     Ok(Loaded {
-        id: manifest.plugin_id.clone(),
-        detail: format!(
-            "{} · {} · Grants {grants} · {isolation}",
-            manifest.version, manifest.owner
-        ),
-        plugin: Some(Plugin {
-            name: format!("lua.{}.{}", manifest.plugin_id, &digest[7..19]),
-            id: manifest.plugin_id,
-            revision: digest,
-            version: manifest.version,
-            entry_point: manifest.entry_point.display().to_string(),
-            source,
-            description: manifest.description,
-            arguments: manifest.arguments,
-            granted: grant.capabilities.clone(),
-            runner,
-        }),
+        id: plugin.id.clone(),
+        detail,
+        plugin: Some(plugin),
     })
 }
 
-/// Accepts a manifest this host can run and a grant it can honor.
-fn check(manifest: &Manifest, grant: &Grant) -> Result<(), Failure> {
-    if manifest.schema != 1
-        || manifest.api_version == 0
-        || manifest.api_version > lua_runner::API_VERSION
-    {
-        return Err("Unsupported Lua plugin manifest.".into());
+/// Describes the protection a runner gives, as `/extensions` and `rexy plugin check` show it.
+pub(crate) fn isolation(runner: &Runner) -> &'static str {
+    if runner.sandboxed() {
+        "sandboxed"
+    } else {
+        "process limits only"
     }
-    if !super::mcp::valid_name(&manifest.plugin_id)
-        || manifest.description.trim().is_empty()
-        || manifest.description.chars().count() > 1_024
-        || manifest.arguments["type"] != "object"
-    {
-        return Err("Invalid Lua plugin manifest.".into());
-    }
-    for capability in &grant.capabilities {
-        if !manifest.capabilities.contains(capability) {
-            return Err(format!(
-                "Lua plugin {} does not declare {capability}.",
-                manifest.plugin_id
+}
+
+impl Package {
+    /// Reads and validates `rexy-plugin.json` and the entry point it names.
+    pub(crate) fn read(dir: &Dir) -> Result<Self, Failure> {
+        let text = read_file(dir, Path::new(MANIFEST))
+            .map_err(|error| format!("Cannot read {MANIFEST}: {error}"))?;
+        let manifest: Manifest =
+            serde_json::from_str(&text).map_err(|error| format!("{MANIFEST}: {error}"))?;
+        validate(&manifest).map_err(|problem| format!("{MANIFEST}: {problem}"))?;
+        let source = read_file(dir, &manifest.entry_point).map_err(|error| {
+            format!(
+                "Cannot read the entry point {}: {error}",
+                manifest.entry_point.display()
             )
-            .into());
+        })?;
+        let digest = format!("sha256:{:x}", Sha256::digest(source.as_bytes()));
+        Ok(Self {
+            manifest,
+            source,
+            digest,
+        })
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.manifest.plugin_id
+    }
+
+    pub(crate) fn version(&self) -> &str {
+        &self.manifest.version
+    }
+
+    pub(crate) fn owner(&self) -> &str {
+        &self.manifest.owner
+    }
+
+    pub(crate) fn entry_point(&self) -> &Path {
+        &self.manifest.entry_point
+    }
+
+    /// The digest of the entry point as it is on disk now.
+    pub(crate) fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// The digest the manifest declares.
+    pub(crate) fn declared_digest(&self) -> &str {
+        &self.manifest.digest
+    }
+
+    pub(crate) fn matches_manifest(&self) -> bool {
+        self.digest == self.manifest.digest
+    }
+
+    /// Declared capabilities an operator can grant on this host.
+    pub(crate) fn grantable(&self) -> Vec<String> {
+        self.manifest
+            .capabilities
+            .iter()
+            .filter(|name| workspace_tools::read_only_capability(name))
+            .cloned()
+            .collect()
+    }
+
+    /// Accepts a grant only of declared capabilities that plugins can hold.
+    pub(crate) fn check_grant(&self, capabilities: &[String]) -> Result<(), Failure> {
+        for capability in capabilities {
+            if !self.manifest.capabilities.contains(capability) {
+                return Err(format!(
+                    "Lua plugin {} does not declare {capability}. It declares: {}.",
+                    self.manifest.plugin_id,
+                    self.manifest.capabilities.join(", ")
+                )
+                .into());
+            }
+            if !workspace_tools::read_only_capability(capability) {
+                return Err(format!(
+                    "Lua plugins cannot be granted {capability}. Grantable capabilities are \
+                     workspace.list, workspace.read, and workspace.search."
+                )
+                .into());
+            }
         }
-        if !workspace_tools::read_only_capability(capability) {
-            return Err(format!("Lua plugins cannot be granted {capability}.").into());
+        Ok(())
+    }
+
+    /// Makes a runnable plugin from this revision with the given grant.
+    pub(crate) fn into_plugin(self, granted: Vec<String>, runner: Runner) -> Plugin {
+        let manifest = self.manifest;
+        Plugin {
+            name: format!("lua.{}.{}", manifest.plugin_id, &self.digest[7..19]),
+            id: manifest.plugin_id,
+            revision: self.digest,
+            version: manifest.version,
+            entry_point: manifest.entry_point.display().to_string(),
+            source: self.source,
+            description: manifest.description,
+            arguments: manifest.arguments,
+            granted,
+            runner,
         }
+    }
+}
+
+/// Explains the first manifest field this host cannot accept.
+fn validate(manifest: &Manifest) -> Result<(), String> {
+    if manifest.schema != 1 {
+        return Err(format!(
+            "schema {} is not supported; use 1.",
+            manifest.schema
+        ));
+    }
+    if manifest.api_version == 0 || manifest.api_version > lua_runner::API_VERSION {
+        return Err(format!(
+            "api_version {} is not supported; this Rexy offers 1 to {}.",
+            manifest.api_version,
+            lua_runner::API_VERSION
+        ));
+    }
+    if !super::mcp::valid_name(&manifest.plugin_id) {
+        return Err("plugin_id must be 1 to 64 letters, digits, '.', '-', or '_'.".into());
+    }
+    if manifest.description.trim().is_empty() || manifest.description.chars().count() > 1_024 {
+        return Err("description must have 1 to 1024 characters.".into());
+    }
+    if manifest.arguments["type"] != "object" {
+        return Err(r#"arguments must be a JSON schema with "type": "object"."#.into());
     }
     Ok(())
 }
@@ -161,6 +263,35 @@ impl Plugin {
             name: &self.name,
             version: &self.revision,
         }
+    }
+
+    /// Calls the plugin's `run` function with its grants over `workspace`.
+    pub(crate) fn run(
+        &self,
+        workspace: &Workspace,
+        arguments: &Value,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Report {
+        let stop = || Instant::now() >= deadline || cancelled();
+        self.runner.run(
+            &Request {
+                schema: lua_runner::SCHEMA,
+                name: self.entry_point.clone(),
+                source: self.source.clone(),
+                function: vec!["run".into()],
+                argument: arguments.clone(),
+            },
+            &mut Access {
+                granted: &self.granted,
+                capabilities: &mut WorkspaceAccess {
+                    workspace,
+                    stop: &stop,
+                },
+                deadline,
+                cancelled,
+            },
+        )
     }
 }
 
@@ -224,27 +355,9 @@ impl TurnTool for Tool {
             return Outcome::Failed("lua_deadline");
         };
         let deadline = Instant::now() + Duration::from_millis(remaining).min(MAX_TIME);
-        let stop = || Instant::now() >= deadline || context.pause_requested();
-        let plugin = &self.plugin;
-        let request = Request {
-            schema: lua_runner::SCHEMA,
-            name: plugin.entry_point.clone(),
-            source: plugin.source.clone(),
-            function: vec!["run".into()],
-            argument: args.clone(),
-        };
-        let report = plugin.runner.run(
-            &request,
-            &mut Access {
-                granted: &plugin.granted,
-                capabilities: &mut WorkspaceAccess {
-                    workspace: &self.workspace,
-                    stop: &stop,
-                },
-                deadline,
-                cancelled: &|| context.pause_requested(),
-            },
-        );
+        let report = self.plugin.run(&self.workspace, args, deadline, &|| {
+            context.pause_requested()
+        });
         // Record the refused grant rather than the Lua error it caused.
         if !report.denied.is_empty() {
             return Outcome::Failed("lua_capability_denied");
@@ -252,7 +365,13 @@ impl TurnTool for Tool {
         match report.outcome {
             Ok(value) if value.to_string().len() <= MAX_PAYLOAD_BYTES => Outcome::Succeeded(value),
             Ok(_) => Outcome::Failed("lua_output_limit"),
-            Err(failure) => Outcome::Failed(failure.code()),
+            Err(failure) => {
+                if let lua_runner::Failure::Script(error) = &failure {
+                    // Operators debug with `rexy plugin check --run`; the server log keeps the text.
+                    eprintln!("Rexy Lua plugin {}: {error}", self.plugin.id);
+                }
+                Outcome::Failed(failure.code())
+            }
         }
     }
 
