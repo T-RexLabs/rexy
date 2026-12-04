@@ -111,6 +111,7 @@ impl Server {
     fn open(&mut self, session: &str) -> Result<Value> {
         self.call(&Call::Open {
             session: session.into(),
+            inherit_from: None,
         })
     }
 

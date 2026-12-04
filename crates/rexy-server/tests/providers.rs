@@ -168,11 +168,40 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
     assert_eq!(call("model.catalog", session)?["current"], "switched-model");
     let history = call("session.events", json!({"session": "shared", "after": 0}))?;
     assert_eq!(assistant_event(&history)?, &saved_reply);
+    let inherited = call(
+        "session.open",
+        json!({"session":"new", "inherit_from":"shared"}),
+    )?;
+    assert_eq!(inherited["created"], true);
+    assert_eq!(inherited["model"], "switched-model");
+    assert_eq!(
+        call("model.catalog", json!({"session":"new"}))?["current"],
+        "switched-model"
+    );
+
     call("session.open", json!({"session": "separate"}))?;
     assert_eq!(
         call("model.catalog", json!({"session": "separate"}))?["current"],
         "openai-fixture"
     );
+    let reopened = call(
+        "session.open",
+        json!({"session":"separate", "inherit_from":"shared"}),
+    )?;
+    assert_eq!(reopened["created"], false);
+    assert_eq!(
+        call("model.catalog", json!({"session":"separate"}))?["current"],
+        "openai-fixture"
+    );
+    assert!(call(
+        "session.open",
+        json!({"session":"not-created","inherit_from":"missing"})
+    )
+    .is_err());
+    let sessions = call("session.list", Value::Null)?;
+    assert!(sessions
+        .as_array()
+        .is_some_and(|items| !items.contains(&json!("not-created"))));
     Ok(())
 }
 
@@ -368,14 +397,16 @@ fn connection_switch(retry: bool) -> Result<(), Failure> {
         )
     });
     let alternate = thread::spawn(move || {
-        let (connection, headers, request) = read_provider_request(&second)?;
-        assert!(headers.contains("authorization: bearer second-key"));
-        assert_eq!(request["model"], "shared-model");
-        write_openai_stream(
-            connection,
-            "shared-model",
+        for response in [
             r#"{"finish":"reply","text":"second connection"}"#,
-        )
+            r#"{"finish":"reply","text":"inherited connection"}"#,
+        ] {
+            let (connection, headers, request) = read_provider_request(&second)?;
+            assert!(headers.contains("authorization: bearer second-key"));
+            assert_eq!(request["model"], "shared-model");
+            write_openai_stream(connection, "shared-model", response)?;
+        }
+        Ok::<(), Failure>(())
     });
     let session = json!({"session":"shared"});
     let connect = || {
@@ -420,9 +451,16 @@ fn connection_switch(retry: bool) -> Result<(), Failure> {
         )?;
         assert_eq!(switched["changed"], true);
         assert_eq!(switched["retry"], retry);
-        call("session.open", json!({"session":"other"}))?;
+        let opened = call(
+            "session.open",
+            json!({"session":"other","inherit_from":"shared"}),
+        )?;
+        assert_eq!(opened["model"], "shared-model");
+        assert!(opened["model_provider"]
+            .as_str()
+            .is_some_and(|label| label.contains(&second_port.to_string())));
         let other = call("model.catalog", json!({"session":"other"}))?;
-        assert_ne!(other["current_connection"], identity);
+        assert_eq!(other["current_connection"], identity);
     }
     default
         .join()
@@ -453,6 +491,20 @@ fn connection_switch(retry: bool) -> Result<(), Failure> {
     }
     assert_eq!(page["model"], "shared-model");
     assert!(page["model_provider"]
+        .as_str()
+        .is_some_and(|label| label.contains(&second_port.to_string())));
+    call("session.open", json!({"session":"other"}))?;
+    assert_eq!(
+        call("model.catalog", json!({"session":"other"}))?["current_connection"],
+        identity
+    );
+    call(
+        "session.send",
+        json!({"session":"other","message_id":"new","text":"new session"}),
+    )?;
+    let inherited = wait_for_session_message(&mut call, "other", "inherited connection")?;
+    assert_eq!(inherited["model"], "shared-model");
+    assert!(inherited["model_provider"]
         .as_str()
         .is_some_and(|label| label.contains(&second_port.to_string())));
     alternate

@@ -601,7 +601,11 @@ impl App {
             Call::References { prefix } => {
                 self.reference_reply(&prefix, serde_json::from_value(result)?);
             }
-            Call::Open { session } => self.open_reply(session, connection)?,
+            Call::Open { session, .. } => {
+                self.open_reply(session, connection)?;
+                self.current_model = result["model"].as_str().map(str::to_owned);
+                self.current_provider = result["model_provider"].as_str().map(str::to_owned);
+            }
             Call::SessionFork { target, .. } => self.open_reply(target, connection)?,
             Call::SessionUsage { session } => {
                 if self.session.as_deref() == Some(&session) && !self.has_surface() {
@@ -1692,11 +1696,23 @@ impl App {
     }
 
     fn open(&mut self, session: String, connection: &Connection) -> io::Result<()> {
+        self.request_open(session, None, connection)
+    }
+
+    fn request_open(
+        &mut self,
+        session: String,
+        inherit_from: Option<String>,
+        connection: &Connection,
+    ) -> io::Result<()> {
         self.history_findings.clear();
         self.pending_findings = 0;
         self.error = None;
         self.unanswered.insert(Unanswered::Open);
-        connection.send(Call::Open { session })
+        connection.send(Call::Open {
+            session,
+            inherit_from,
+        })
     }
 
     fn observe_sent_draft(&mut self, message_id: &str) {
@@ -3474,7 +3490,11 @@ impl App {
         }
         self.picker = None;
         self.return_palette = None;
-        self.open(format!("session-{}", identifier(5)?), connection)
+        self.request_open(
+            format!("session-{}", identifier(5)?),
+            self.session.clone(),
+            connection,
+        )
     }
 
     fn tag_active(
@@ -4345,7 +4365,7 @@ mod tests {
             app.accept_server(info, &connection)?;
             assert!(matches!(
                 calls.try_recv(),
-                Ok(Call::Open { session }) if session == "original"
+                Ok(Call::Open { session, inherit_from: None }) if session == "original"
             ));
         }
 
@@ -4740,24 +4760,41 @@ mod tests {
     }
 
     #[test]
-    fn new_session_from_the_palette_keeps_the_previous_session_draft() -> io::Result<()> {
+    fn new_session_from_the_palette_inherits_model_and_preserves_the_previous_draft(
+    ) -> io::Result<()> {
         let (connection, requests) = Connection::test_requests();
         let mut app = App::new(None, Ui::default());
         app.open_reply("saved".into(), &connection)?;
         assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
 
         app.composer = Composer::at_end("Unsent in saved session".into());
+        app.current_model = Some("gateway-model".into());
+        app.current_provider = Some("OpenAI API · gateway".into());
         app.palette = Some(Palette::default());
         app.input(Input::Paste("new session".into()), &connection)?;
         app.input(
             Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             &connection,
         )?;
-        let Ok(Call::Open { session }) = requests.try_recv() else {
+        let Ok(Call::Open {
+            session,
+            inherit_from,
+        }) = requests.try_recv()
+        else {
             return Err(io::Error::other("New session did not request an open"));
         };
         assert_ne!(session, "saved");
-        app.open_reply(session, &connection)?;
+        assert_eq!(inherit_from.as_deref(), Some("saved"));
+        app.reply(
+            Call::Open { session, inherit_from },
+            serde_json::json!({"created":true,"model":"gateway-model","model_provider":"OpenAI API · gateway"}),
+            &connection,
+        )?;
+        assert_eq!(app.current_model.as_deref(), Some("gateway-model"));
+        assert_eq!(
+            app.current_provider.as_deref(),
+            Some("OpenAI API · gateway")
+        );
         assert!(app.composer.text.is_empty());
         app.open_reply("saved".into(), &connection)?;
         assert_eq!(app.composer.text, "Unsent in saved session");

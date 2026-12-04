@@ -76,6 +76,21 @@ impl State {
             .find(|connection| connection.identity == identity)
     }
 
+    /// Captures the source session's model and connection for a new session.
+    pub(crate) fn inherited_selection(
+        &self,
+        store: &Store,
+        session: &str,
+    ) -> Result<Option<Selection>, Error> {
+        if self.connections.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Selection {
+            provider: self.identity(store, session)?,
+            model: self.current(store, session)?,
+        }))
+    }
+
     pub(crate) fn current(&self, store: &Store, session: &str) -> Result<String, Error> {
         Ok(self
             .selected(store, session)?

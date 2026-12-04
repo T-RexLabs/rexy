@@ -35,7 +35,7 @@ use std::io::{self, BufRead, Read, Write};
 /// JSON-RPC envelope version.
 pub const JSON_RPC: &str = "2.0";
 /// Rexy application protocol version.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
 /// Embedded startup can continue after the operator chooses a model provider.
@@ -226,6 +226,9 @@ pub enum Call {
     Open {
         /// Stable session ID.
         session: String,
+        /// Owned source session whose selection a new session inherits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inherit_from: Option<String>,
     },
     /// Rename a session in the current workspace.
     #[serde(rename = "session.rename")]
