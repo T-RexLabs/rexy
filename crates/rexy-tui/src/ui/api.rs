@@ -77,6 +77,20 @@ impl Host {
         self.log.push_back(line);
     }
 
+    pub(crate) fn log_lines(&self) -> Vec<String> {
+        self.log.iter().cloned().collect()
+    }
+
+    /// Adds older lines before the current ones, keeping the newest lines.
+    pub(crate) fn prepend_log(&mut self, earlier: Vec<String>) {
+        for line in earlier.into_iter().rev() {
+            if self.log.len() == MAX_LOG_LINES {
+                break;
+            }
+            self.log.push_front(line);
+        }
+    }
+
     pub(crate) fn log_text(&self) -> String {
         if self.log.is_empty() {
             return "No Lua messages. Use rexy.log or print in ui.lua.".into();

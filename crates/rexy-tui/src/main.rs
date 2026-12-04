@@ -340,8 +340,13 @@ fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -
 }
 
 /// Loads `ui.lua` with the `rexy.store` file for the draft store's workspace.
-fn workspace_ui(args: &Args, drafts: Option<&drafts::Store>) -> ui::Ui {
+///
+/// After a workspace switch, the Lua message log carries over from `previous`.
+fn workspace_ui(args: &Args, drafts: Option<&drafts::Store>, previous: Option<&ui::Ui>) -> ui::Ui {
     let mut ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
+    if let Some(previous) = previous {
+        ui.continue_log(previous);
+    }
     if let Some((state, target, mode)) = drafts.map(drafts::Store::scope) {
         ui.open_store(state, target, mode);
     }
@@ -359,7 +364,7 @@ fn run_session(
         args.attach.as_deref().unwrap_or(&args.workspace),
         args.attach.is_some(),
     );
-    let ui = workspace_ui(args, draft_store.as_ref());
+    let ui = workspace_ui(args, draft_store.as_ref(), None);
     let mut app = App::new(args.session.clone(), ui);
     app.draft_store = draft_store;
     if args.attach.is_some() {
@@ -505,7 +510,7 @@ fn interact(
                     let next = pending
                         .take()
                         .ok_or_else(|| io::Error::other("Workspace switch ended"))?;
-                    let ui = workspace_ui(args, next.draft_store.as_ref());
+                    let ui = workspace_ui(args, next.draft_store.as_ref(), Some(&app.ui));
                     let mut fresh = App::new(None, ui);
                     fresh.mode = next.mode;
                     fresh.draft_store = next.draft_store;

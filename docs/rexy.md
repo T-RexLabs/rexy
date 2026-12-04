@@ -288,7 +288,7 @@ commands = {
 },
 ```
 
-Run `/lua-messages` to see logged lines and script errors from the current session.
+Run `/lua-messages` to see logged lines and script errors from the current session. The log continues after a workspace switch.
 
 `rexy.store` keeps small values across restarts. Use `rexy.store.get(key)`, `rexy.store.set(key, value)`, and `rexy.store.keys()`. Set a key to `nil` to remove it. Values can be strings, numbers, booleans, and tables of those types. Each workspace and connection mode has its own store in the Rexy state directory, limited to 256 keys of up to 64 bytes and 64 KiB in total. Rexy writes changes after the callback finishes. If two windows on a workspace change the store, the last write is kept.
 

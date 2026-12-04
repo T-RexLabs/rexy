@@ -316,6 +316,12 @@ impl Ui {
         self.runtime.host.borrow_mut().observe_composer(text);
     }
 
+    /// Puts an earlier client's Lua messages before this client's messages.
+    pub(crate) fn continue_log(&mut self, previous: &Self) {
+        let earlier = previous.runtime.host.borrow().log_lines();
+        self.runtime.host.borrow_mut().prepend_log(earlier);
+    }
+
     pub(crate) fn log_text(&self) -> String {
         self.runtime.host.borrow().log_text()
     }
@@ -1050,6 +1056,15 @@ mod tests {
             Some(vec!["true".to_owned(), "no mode".to_owned()])
         );
         assert!(ui.status.is_some(), "{:?}", ui.error);
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_switch_keeps_earlier_lua_messages() -> mlua::Result<()> {
+        let before = Ui::from_source("print('first workspace') return {}")?;
+        let mut after = Ui::from_source("print('second workspace') return {}")?;
+        after.continue_log(&before);
+        assert_eq!(after.log_text(), "first workspace\nsecond workspace");
         Ok(())
     }
 
