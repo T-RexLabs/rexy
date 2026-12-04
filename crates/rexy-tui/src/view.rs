@@ -167,10 +167,7 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
     } else if let Some(result) = &app.result {
         result_view(frame, app, result, body);
     } else {
-        viewport = match &app.ui.panel {
-            Some(panel) => panel_view(frame, app, panel, body),
-            None => transcript_view(frame, app, body),
-        };
+        viewport = panels_view(frame, app, body);
         render_activity(
             frame,
             &activity,
@@ -902,61 +899,80 @@ fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {
     menu.paint(frame, lines, &hint);
 }
 
-fn panel_view(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) -> Viewport {
-    let viewport;
-    let panel_area = match panel.placement {
-        Placement::Replace => {
-            viewport = Viewport::default();
-            area
+/// Draws script panels around the transcript, in the order the script lists them.
+///
+/// Each panel takes space from what the previous panels left. A `replace`
+/// panel uses all remaining space, so the transcript and later panels are not
+/// drawn. A panel that does not fit is skipped.
+fn panels_view(frame: &mut Frame, app: &App, area: Rect) -> Viewport {
+    let mut remaining = area;
+    for panel in &app.ui.panels {
+        let Some((panel_area, rest)) = split_panel(panel, remaining) else {
+            continue;
+        };
+        draw_panel(frame, app, panel, panel_area);
+        match rest {
+            Some(rest) => remaining = rest,
+            None => return Viewport::default(),
         }
+    }
+    transcript_view(frame, app, remaining)
+}
+
+/// Returns the panel's area and the area left for the rest of the view.
+fn split_panel(panel: &Panel, area: Rect) -> Option<(Rect, Option<Rect>)> {
+    match panel.placement {
+        Placement::Replace => Some((area, None)),
         Placement::Top | Placement::Bottom if area.height >= 8 => {
             let height = u16::try_from(panel.lines.len() + 2)
                 .unwrap_or_default()
                 .clamp(3, area.height / 2);
             let bottom = matches!(panel.placement, Placement::Bottom);
-            let rect = Rect {
+            let rest = Rect {
                 height: area.height - height,
                 y: area.y + if bottom { 0 } else { height },
                 ..area
             };
-            viewport = transcript_view(frame, app, rect);
-            Rect {
+            let panel_area = Rect {
                 height,
-                y: if bottom { rect.bottom() } else { area.y },
+                y: if bottom { rest.bottom() } else { area.y },
                 ..area
-            }
+            };
+            Some((panel_area, Some(rest)))
         }
         Placement::Left | Placement::Right if area.width >= 36 => {
             let width = area.width / 3;
             let right = matches!(panel.placement, Placement::Right);
-            let rect = Rect {
+            let rest = Rect {
                 width: area.width - width,
                 x: area.x + if right { 0 } else { width },
                 ..area
             };
-            viewport = transcript_view(frame, app, rect);
-            Rect {
+            let panel_area = Rect {
                 width,
-                x: if right { rect.right() } else { area.x },
+                x: if right { rest.right() } else { area.x },
                 ..area
-            }
+            };
+            Some((panel_area, Some(rest)))
         }
-        _ => return transcript_view(frame, app, area),
-    };
+        _ => None,
+    }
+}
+
+fn draw_panel(frame: &mut Frame, app: &App, panel: &Panel, area: Rect) {
     let title = single_line(&panel.title);
     let lines: Vec<_> = panel
         .lines
         .iter()
-        .map(|line| Line::raw(single_line(line)))
+        .map(|line| line.render(&app.ui.theme))
         .collect();
     let block = Block::bordered().title(title).border_style(muted());
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
             .wrap(Wrap { trim: false }),
-        panel_area,
+        area,
     );
-    viewport
 }
 
 fn single_line(text: &str) -> String {
@@ -1973,6 +1989,11 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     };
     let hint = app.latest_hint();
     let width = usize::from(hints.width);
+    let status = app
+        .ui
+        .status
+        .as_ref()
+        .filter(|status| hint.is_none() && shortcuts.width() + status.width() + 3 <= width);
     let hints_text = if let Some(latest) = hint {
         if shortcuts.width() + latest.width() + 3 <= width {
             let spaces = " ".repeat(width - shortcuts.width() - latest.width());
@@ -1986,6 +2007,12 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         Cow::Borrowed(shortcuts)
     };
     frame.render_widget(Paragraph::new(hints_text).style(muted()), hints);
+    if let Some(status) = status {
+        frame.render_widget(
+            Paragraph::new(status.render(&app.ui.theme)).alignment(Alignment::Right),
+            hints,
+        );
+    }
     if let Some((text, style)) = feedback(app) {
         frame.render_widget(
             Paragraph::new(clean(text.lines().next().unwrap_or_default())).style(style),
@@ -2481,6 +2508,60 @@ mod tests {
                 "Unexpected color for {label}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn script_panels_stack_and_the_status_line_uses_theme_roles() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return {
+                theme = { activity = { success = '#a9ee71' } },
+                panels = {
+                    a = function() return { placement = 'top', title = 'Build', lines = {
+                        { 'Tests ', { text = 'passing', role = 'success' } },
+                    } } end,
+                    b = function() return { placement = 'right', title = 'Notes', lines = { 'one' } } end,
+                },
+                status = function() return { { text = 'lua-status', fg = '#010203' } } end,
+            }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        app.update_ui(100, 30);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| {
+                draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
+        let buffer = terminal.backend().buffer();
+        let find = |label: &str| {
+            buffer
+                .content
+                .windows(label.len())
+                .position(|cells| {
+                    cells
+                        .iter()
+                        .flat_map(|cell| cell.symbol().chars())
+                        .eq(label.chars())
+                })
+                .ok_or_else(|| io::Error::other(format!("Missing text: {label}")))
+        };
+        let width = usize::from(buffer.area.width);
+        let (build, notes, passing, status) = (
+            find("Build")?,
+            find("Notes")?,
+            find("passing")?,
+            find("lua-status")?,
+        );
+        assert!(
+            build / width < notes / width,
+            "top panel is above the side panel"
+        );
+        assert!(notes % width > width / 2, "side panel is on the right");
+        assert_eq!(buffer.content[passing].fg, Color::Rgb(169, 238, 113));
+        assert_eq!(buffer.content[status].fg, Color::Rgb(1, 2, 3));
         Ok(())
     }
 

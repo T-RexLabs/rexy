@@ -1,9 +1,11 @@
 mod api;
 mod events;
 mod modules;
+mod style;
 
 pub(crate) use api::{Effect, Level};
 pub(crate) use events::Submit;
+pub(crate) use style::StyledLine;
 
 use crate::activity::LiveEvent;
 use events::Hook;
@@ -35,7 +37,9 @@ pub(crate) struct Ui {
     /// The file `/reload-ui` reads, even if it did not exist at startup.
     path: Option<PathBuf>,
     snapshot: Option<State>,
-    pub(crate) panel: Option<Panel>,
+    /// Panels in drawing order. At most one panel replaces the transcript.
+    pub(crate) panels: Vec<Panel>,
+    pub(crate) status: Option<StyledLine>,
     pub(crate) max_width: Option<u16>,
     pub(crate) user_alignment: UserAlignment,
     pub(crate) model_alignment: ModelAlignment,
@@ -95,7 +99,8 @@ impl Default for Ui {
             host: api::SharedHost::default(),
             path: None,
             snapshot: None,
-            panel: None,
+            panels: Vec::new(),
+            status: None,
             max_width: None,
             user_alignment: UserAlignment::default(),
             model_alignment: ModelAlignment::default(),
@@ -116,7 +121,9 @@ struct Script {
     commands: BTreeMap<String, Command>,
     mappings: BTreeMap<String, String>,
     on_change: Option<Function>,
-    panel: Option<Function>,
+    /// Panel callbacks in drawing order; `panel` comes before named `panels`.
+    panels: Vec<Option<Function>>,
+    status: Option<Function>,
     handlers: BTreeMap<Hook, Function>,
 }
 
@@ -125,7 +132,8 @@ struct Script {
 enum Slot {
     Command,
     OnChange,
-    Panel,
+    Panel(usize),
+    Status,
     Hook(Hook),
 }
 
@@ -134,7 +142,8 @@ impl Slot {
         match self {
             Self::Command => "command",
             Self::OnChange => "on_change",
-            Self::Panel => "panel",
+            Self::Panel(_) => "panel",
+            Self::Status => "status",
             Self::Hook(hook) => hook.name(),
         }
     }
@@ -164,7 +173,7 @@ pub(crate) struct State {
 pub(crate) struct Panel {
     pub(crate) placement: Placement,
     pub(crate) title: String,
-    pub(crate) lines: Vec<String>,
+    pub(crate) lines: Vec<StyledLine>,
 }
 
 #[derive(Deserialize)]
@@ -385,9 +394,22 @@ impl Ui {
                 _ => lua.to_value(&state)?.into_lua_multi(lua),
             });
         }
-        self.panel = self
-            .guarded(Slot::Panel, |script, _| script.render_panel(&state))
+        self.render_panels(&state);
+        self.status = self
+            .guarded(Slot::Status, |script, _| script.render_status(&state))
             .flatten();
+    }
+
+    fn render_panels(&mut self, state: &State) {
+        let count = self.script.as_ref().map_or(0, |script| script.panels.len());
+        let mut panels = Vec::new();
+        for index in 0..count {
+            let panel = self.guarded(Slot::Panel(index), |script, _| {
+                script.render_panel(index, state)
+            });
+            panels.extend(panel.flatten());
+        }
+        self.panels = panels;
     }
 
     /// Calls a handler if the script defines one and returns its result.
@@ -433,9 +455,10 @@ impl Ui {
             match slot {
                 Slot::Command => {}
                 Slot::OnChange => script.on_change = None,
-                Slot::Panel => {
-                    script.panel = None;
-                    self.panel = None;
+                Slot::Panel(index) => script.panels[index] = None,
+                Slot::Status => {
+                    script.status = None;
+                    self.status = None;
                 }
                 Slot::Hook(hook) => {
                     script.handlers.remove(&hook);
@@ -539,7 +562,8 @@ impl Script {
             commands,
             mappings,
             on_change: config.get("on_change")?,
-            panel: config.get("panel")?,
+            panels: panel_callbacks(&config)?,
+            status: config.get("status")?,
             handlers: events::parse(config.get("on")?)?,
         })
     }
@@ -566,9 +590,9 @@ impl Script {
         Ok(Some(request))
     }
 
-    fn render_panel(&self, state: &State) -> mlua::Result<Option<Panel>> {
+    fn render_panel(&self, index: usize, state: &State) -> mlua::Result<Option<Panel>> {
         let lua = self.engine.lua();
-        let Some(render) = &self.panel else {
+        let Some(render) = &self.panels[index] else {
             return Ok(None);
         };
         self.engine.reset_budget();
@@ -577,12 +601,48 @@ impl Script {
         if panel.as_ref().is_some_and(|panel| {
             panel.title.len() > 100
                 || panel.lines.len() > 32
-                || panel.lines.iter().any(|line| line.len() > 512)
+                || !panel.lines.iter().all(StyledLine::within_limits)
         }) {
             return Err(mlua::Error::runtime("Panel content exceeds its size limit"));
         }
         Ok(panel)
     }
+
+    fn render_status(&self, state: &State) -> mlua::Result<Option<StyledLine>> {
+        let lua = self.engine.lua();
+        let Some(render) = &self.status else {
+            return Ok(None);
+        };
+        self.engine.reset_budget();
+        let value = render.call(lua.to_value(state)?)?;
+        let status: Option<StyledLine> = lua.from_value(value)?;
+        if status
+            .as_ref()
+            .is_some_and(|status| !status.within_limits())
+        {
+            return Err(mlua::Error::runtime(
+                "Status content exceeds its size limit",
+            ));
+        }
+        Ok(status)
+    }
+}
+
+/// Reads `panel` and up to four named `panels`, sorted by name.
+fn panel_callbacks(config: &Table) -> mlua::Result<Vec<Option<Function>>> {
+    let mut callbacks = vec![config.get::<Option<Function>>("panel")?];
+    if let Some(named) = config.get::<Option<Table>>("panels")? {
+        let mut named = named
+            .pairs::<String, Function>()
+            .collect::<mlua::Result<Vec<_>>>()?;
+        if named.len() > 4 {
+            return Err(mlua::Error::runtime("Define at most four named panels"));
+        }
+        named.sort_by(|(left, _), (right, _)| left.cmp(right));
+        callbacks.extend(named.into_iter().map(|(_, callback)| Some(callback)));
+    }
+    callbacks.retain(Option::is_some);
+    Ok(callbacks)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -630,6 +690,42 @@ mod tests {
 
     fn parse(source: &[u8], path: &Path) -> mlua::Result<Script> {
         Script::from_source(source, path, &api::SharedHost::default())
+    }
+
+    fn plain_lines(panel: &Panel) -> Vec<String> {
+        panel
+            .lines
+            .iter()
+            .map(|line| match line {
+                StyledLine::Plain(text) => text.clone(),
+                StyledLine::Spans(_) => "<spans>".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn renders_named_panels_in_order_and_a_status_line() -> mlua::Result<()> {
+        let mut ui = Ui::from_source(
+            "return {
+                panels = {
+                    zeta = function() return { placement = 'right', title = 'Z', lines = {} } end,
+                    alpha = function() return { placement = 'top', title = 'A', lines = {
+                        { { text = 'ok', role = 'success' } },
+                    } } end,
+                },
+                status = function(s) return { { text = s.phase, role = 'working' } } end,
+            }",
+        )?;
+        ui.update(ready_state(), Vec::new());
+        let titles: Vec<_> = ui.panels.iter().map(|panel| panel.title.as_str()).collect();
+        assert_eq!(titles, ["A", "Z"]);
+        assert_eq!(ui.status.as_ref().map(StyledLine::width), Some(5));
+        assert!(Ui::from_source(
+            "local f = function() end
+            return { panels = { a = f, b = f, c = f, d = f, e = f } }"
+        )
+        .is_err());
+        Ok(())
     }
 
     fn ready_state() -> State {
@@ -688,7 +784,7 @@ mod tests {
             }],
         );
         assert_eq!(
-            ui.panel.as_ref().map(|panel| panel.lines.clone()),
+            ui.panels.first().map(plain_lines),
             Some(vec![
                 "session:a".into(),
                 "workspace.read:succeeded".into(),
@@ -706,7 +802,7 @@ mod tests {
             .as_deref()
             .is_some_and(|error| error.contains("submit failed")));
         assert_eq!(ui.submit("hi"), Submit::Keep);
-        assert!(ui.panel.is_some(), "other callbacks keep running");
+        assert!(!ui.panels.is_empty(), "other callbacks keep running");
         Ok(())
     }
 
@@ -793,7 +889,10 @@ mod tests {
         );
         let mut ui = Ui::with_script(script, api::SharedHost::default());
         ui.update(state, Vec::new());
-        assert_eq!(ui.panel.map(|panel| panel.lines), Some(vec!["1".into()]));
+        assert_eq!(
+            ui.panels.first().map(plain_lines),
+            Some(vec!["1".to_owned()])
+        );
         Ok(())
     }
 
@@ -915,7 +1014,7 @@ mod tests {
             ..Ui::default()
         };
         ui.update(state, Vec::new());
-        assert!(ui.panel.is_none());
+        assert!(ui.panels.is_empty());
         assert!(ui
             .error
             .is_some_and(|error| error.contains("instruction limit")));
