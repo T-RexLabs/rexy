@@ -1810,6 +1810,12 @@ impl App {
             self.editor_key(key, connection)?;
         }
         if key.code == KeyCode::Esc && !self.has_surface() {
+            if self.palette.is_none() && self.return_palette.is_none() {
+                // Script errors stay on screen until dismissed, since a failed
+                // panel or hook only reports once; /lua-messages keeps them.
+                self.error = None;
+                self.ui.error = None;
+            }
             self.palette = self.return_palette.take();
         }
         Ok(false)
@@ -2709,7 +2715,7 @@ impl App {
                 Ok(true)
             }
             Some(CommandResult::Failed) => {
-                self.error.clone_from(&self.ui.error);
+                self.error = self.ui.error.take();
                 Ok(false)
             }
             None => self.run_builtin(name, arguments, connection),
@@ -3820,6 +3826,35 @@ mod tests {
         };
         assert_eq!(shortcut("models"), None);
         assert_eq!(shortcut("history").as_deref(), Some("Ctrl+k"));
+        Ok(())
+    }
+
+    #[test]
+    fn script_errors_show_a_short_location_and_esc_dismisses_them() -> io::Result<()> {
+        let ui = Ui::from_source("return { panel = function()\n error('no panel') end }")
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        app.update_ui(80, 24);
+        // Startup and session replies reset the client error, so the script
+        // error must survive them until the user dismisses it.
+        app.error = None;
+        assert!(
+            app.ui
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("ui.lua:2: no panel")),
+            "{:?}",
+            app.ui.error
+        );
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        app.update_ui(80, 24);
+        assert!(app.error.is_none() && app.ui.error.is_none());
+        assert!(app.ui.log_text().contains("no panel"));
         Ok(())
     }
 

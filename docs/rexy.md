@@ -360,7 +360,7 @@ on = {
 },
 ```
 
-If a callback fails, Rexy discards the changes it requested, turns off that callback until you reload `ui.lua` or restart, and shows the error. Other callbacks keep running. A failing panel restores the default view.
+If a callback fails, Rexy discards the changes it requested, turns off that callback until you reload `ui.lua` or restart, and shows the error with its file and line. Press Esc to dismiss the error. `/lua-messages` keeps it. Other callbacks keep running. A failing panel restores the default view.
 
 ## Shared workspace servers
 
