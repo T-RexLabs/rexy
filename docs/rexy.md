@@ -340,7 +340,7 @@ Use the `on` table to handle client events. Handlers receive the current view st
 
 | Event | Arguments | When it runs |
 | --- | --- | --- |
-| `submit` | `text`, `state` | Before Rexy sends a new prompt. Return replacement text, `false` to hold the prompt, or `nil` to send it unchanged. A replacement replaces the draft. A retry of the same draft does not run the handler again. Slash commands, `/steer`, and `/queue-next` do not run it. |
+| `submit` | `text`, `state` | Before Rexy sends a new prompt. Return replacement text, `false` to hold the prompt, or `nil` to send it unchanged. A replacement replaces the draft. A retry of the same draft does not run the handler again. The handler also checks the message of `/steer` and `/queue-next`, and a replacement keeps the command. Other slash commands do not run it. |
 | `turn_start`, `turn_end` | `state` | When the session starts or stops working. |
 | `session` | `state`, `previous_session` | When the client opens a session, and after `/reload-ui`. |
 | `tool` | `{ kind, name, outcome }`, `state` | When a tool result arrives. `outcome` is `"succeeded"`, `"failed"`, or `"unknown"`. |
