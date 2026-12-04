@@ -21,6 +21,7 @@ Run `rexy ui check` to load the file outside the terminal. It runs the view call
 | `panel` | `function(state) -> panel?` | One panel. |
 | `panels` | table of name → `function(state) -> panel?` | Up to four more panels, drawn in name order. |
 | `status` | `function(state) -> line?` | Segment at the right of the shortcut row. |
+| `annotate` | `function(message, state) -> lines?` | Up to 8 lines under a transcript message. `message` has `role`, `text`, and `sequence`. |
 
 Unknown keys in `layout`, `transcript`, `composer`, `theme`, `on`, panel tables, and span tables are errors.
 
@@ -78,7 +79,7 @@ A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit
 | Version | Adds |
 | --- | --- |
 | 1 | The functions above except those listed for later versions. |
-| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`, `theme.surface`, `complete` in commands, screen key maps, `rexy.ui.select`, and `rexy.ui.input`. |
+| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`, `theme.surface`, `complete` in commands, screen key maps, `rexy.ui.select`, `rexy.ui.input`, and `annotate`. |
 
 ## Limits
 

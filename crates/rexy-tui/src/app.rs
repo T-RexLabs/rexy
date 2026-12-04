@@ -13,7 +13,7 @@ use crate::{
     references::{self, Suggestion, Target},
     sessions::{self, Picker},
     theme::MarkdownColors,
-    ui::{CommandResult, Effect, KeyOutcome, Level, Screen, State, Submit, Ui},
+    ui::{AnnotatedMessage, CommandResult, Effect, KeyOutcome, Level, Screen, State, Submit, Ui},
     view::Viewport,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -213,6 +213,19 @@ pub(crate) enum LineKind {
     Assistant,
     Tool,
     AppliedEdit,
+}
+
+impl LineKind {
+    /// The role `ui.lua` sees for a transcript line.
+    pub(crate) fn lua_role(self) -> crate::ui::conversation::Role {
+        use crate::ui::conversation::Role;
+        match self {
+            Self::User => Role::User,
+            Self::Assistant => Role::Assistant,
+            Self::Tool => Role::Tool,
+            Self::AppliedEdit => Role::Edit,
+        }
+    }
 }
 
 #[derive(Eq, PartialEq)]
@@ -3357,24 +3370,25 @@ impl App {
             rows,
         };
         self.ui.update(state, self.activity.take_events());
+        self.ui
+            .annotate(self.transcript.iter().rev().map(|line| AnnotatedMessage {
+                sequence: line.sequence,
+                role: line.kind.lua_role(),
+                text: &line.text,
+            }));
     }
 
     /// Shares what `ui.lua` may read: the draft, and the transcript and edit
     /// list when they changed.
     fn share_with_ui(&self) {
-        use crate::ui::conversation::{Edit, Message, Role};
+        use crate::ui::conversation::{Edit, Message};
         self.ui.observe_composer(&self.composer.text);
         let key = self.transcript.last().map_or((0, 0, 0), |line| {
             (self.transcript.len(), line.sequence, line.text.len())
         });
         self.ui.observe_messages(key, || {
             self.transcript.iter().rev().map(|line| Message {
-                role: match line.kind {
-                    LineKind::User => Role::User,
-                    LineKind::Assistant => Role::Assistant,
-                    LineKind::Tool => Role::Tool,
-                    LineKind::AppliedEdit => Role::Edit,
-                },
+                role: line.kind.lua_role(),
                 text: line.text.clone(),
                 at_ms: line.metadata.at_ms,
             })

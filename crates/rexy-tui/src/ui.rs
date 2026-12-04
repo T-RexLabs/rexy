@@ -1,3 +1,4 @@
+mod annotations;
 mod api;
 mod completion;
 pub(crate) mod conversation;
@@ -10,6 +11,7 @@ mod store;
 mod style;
 mod timers;
 
+pub(crate) use annotations::Message as AnnotatedMessage;
 pub(crate) use api::{Effect, Level};
 pub(crate) use completion::Choice;
 pub(crate) use events::Submit;
@@ -81,6 +83,7 @@ pub(crate) struct Ui {
     pub(crate) error: Option<String>,
     /// Set when a callback may have changed what panels or the status show.
     view_dirty: bool,
+    annotations: annotations::Annotations,
 }
 
 #[derive(Default, Deserialize)]
@@ -143,6 +146,7 @@ impl Default for Ui {
             activity_notices: true,
             theme: Theme::default(),
             error: None,
+            annotations: annotations::Annotations::default(),
         }
     }
 }
@@ -159,6 +163,7 @@ struct Script {
     /// Panel callbacks in drawing order; `panel` comes before named `panels`.
     panels: Vec<Option<Function>>,
     status: Option<Function>,
+    annotate: Option<Function>,
     handlers: BTreeMap<Hook, Function>,
 }
 
@@ -171,6 +176,7 @@ enum Slot {
     Status,
     Hook(Hook),
     Timer(u32),
+    Annotate,
 }
 
 impl Slot {
@@ -182,6 +188,7 @@ impl Slot {
             Self::Status => "status",
             Self::Hook(hook) => hook.name(),
             Self::Timer(_) => "timer",
+            Self::Annotate => "annotate",
         }
     }
 }
@@ -453,11 +460,70 @@ impl Ui {
             self.deliver(&event);
         }
         if self.snapshot.as_ref() != Some(&state) {
+            if self.snapshot.as_ref().map(|previous| &previous.session) != Some(&state.session) {
+                // Message sequences restart in another session.
+                self.annotations.clear();
+            }
             let previous = self.snapshot.replace(state);
             self.view_changed(previous.as_ref());
         } else if self.view_dirty {
             self.render_view();
         }
+    }
+
+    /// Lines `annotate` added under a message.
+    pub(crate) fn annotation(&self, sequence: i64) -> &[StyledLine] {
+        self.annotations.get(sequence)
+    }
+
+    /// Runs `annotate` for messages without a current annotation, newest
+    /// first and at most `CALLS_PER_UPDATE` times. Reports whether any
+    /// annotation changed.
+    pub(crate) fn annotate<'a>(
+        &mut self,
+        newest: impl Iterator<Item = AnnotatedMessage<'a>>,
+    ) -> bool {
+        let Some(annotate) = self
+            .script
+            .as_ref()
+            .and_then(|script| script.annotate.clone())
+        else {
+            return false;
+        };
+        let state = self.snapshot.clone();
+        let mut calls = 0;
+        for message in newest {
+            if calls == annotations::CALLS_PER_UPDATE {
+                break;
+            }
+            if self.annotations.is_current(&message) {
+                continue;
+            }
+            calls += 1;
+            let lines = self.guarded(Slot::Annotate, |script, lua| {
+                script.engine.reset_budget();
+                let table = lua.create_table()?;
+                table.set("role", message.role.name())?;
+                table.set("text", message.text)?;
+                table.set("sequence", message.sequence)?;
+                let value = annotate.call((table, to_lua(lua, &state)?))?;
+                let lines: Option<Vec<StyledLine>> = lua.from_value(value)?;
+                let lines = lines.unwrap_or_default();
+                if lines.len() > annotations::MAX_LINES
+                    || !lines.iter().all(StyledLine::within_limits)
+                {
+                    return Err(mlua::Error::runtime(
+                        "annotate returns at most 8 lines of up to 512 bytes",
+                    ));
+                }
+                Ok(lines)
+            });
+            let Some(lines) = lines else {
+                break;
+            };
+            self.annotations.store(&message, lines);
+        }
+        calls > 0
     }
 
     /// Runs timers that are due. The view redraws on the next update.
@@ -596,7 +662,7 @@ impl Ui {
         let script = self.script.as_ref()?;
         let mark = self.runtime.host.borrow_mut().begin_callback();
         let result = call(script, script.engine.lua());
-        if !matches!(slot, Slot::Panel(_) | Slot::Status) {
+        if !matches!(slot, Slot::Panel(_) | Slot::Status | Slot::Annotate) {
             self.view_dirty = true;
         }
         match result {
@@ -623,6 +689,7 @@ impl Ui {
                     script.handlers.remove(&hook);
                 }
                 Slot::Timer(id) => self.runtime.timers.borrow_mut().cancel(id),
+                Slot::Annotate => script.annotate = None,
             }
         }
         let suffix = match slot {
@@ -726,6 +793,7 @@ impl Script {
             on_change: config.get("on_change")?,
             panels: panel_callbacks(&config)?,
             status: config.get("status")?,
+            annotate: config.get("annotate")?,
             handlers: events::parse(config.get("on")?)?,
         })
     }
