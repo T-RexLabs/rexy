@@ -28,6 +28,13 @@ jobs:
           sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
           /usr/bin/bwrap --version
 
+      - name: Check the Lua runner inside Bubblewrap
+        env:
+          REXY_TEST_LUA_CONFINEMENT: "1"
+        run: |
+          cargo test --locked -p rexy-server --lib lua_runner
+          cargo test --locked -p rexy-server --test lua_runner
+
       - name: Exercise the installed TUI with Bubblewrap
         shell: bash
         run: |

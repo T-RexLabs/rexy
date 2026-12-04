@@ -19,8 +19,9 @@ impl Capabilities for Recorded {
     }
 }
 
+/// Runs every check inside the platform sandbox when this host provides one.
 fn runner() -> Runner {
-    Runner::new(PathBuf::from(env!("CARGO_BIN_EXE_rexy-lua-runner")))
+    Runner::confined(PathBuf::from(env!("CARGO_BIN_EXE_rexy-lua-runner")))
 }
 
 fn request(source: &str) -> Request {
@@ -171,6 +172,14 @@ fn stops_when_the_caller_cancels() {
 fn limits_output_size() {
     let report = run("return { run = function() return string.rep('x', 1024 * 1024) end }");
     assert_eq!(report.outcome, Err(Failure::OutputLimit));
+}
+
+#[test]
+fn uses_the_platform_sandbox_where_it_is_required() {
+    // macOS always has Seatbelt. Linux CI sets the variable where Bubblewrap is installed.
+    if cfg!(target_os = "macos") || std::env::var_os("REXY_TEST_LUA_CONFINEMENT").is_some() {
+        assert!(runner().sandboxed());
+    }
 }
 
 #[test]

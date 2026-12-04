@@ -4,14 +4,20 @@
 //! only the capabilities the operator granted and kills the process at the
 //! deadline, on cancellation, or when it exceeds an output limit.
 
+mod confinement;
+
+use confinement::Launch;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     env,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    process::{Child, ChildStdin, ChildStdout, Stdio},
+    sync::{
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -89,6 +95,15 @@ pub trait Capabilities {
     fn call(&mut self, capability: &str, argument: &Value) -> Result<Value, &'static str>;
 }
 
+/// Grants nothing, for Lua code that must not reach the host.
+pub struct NoCapabilities;
+
+impl Capabilities for NoCapabilities {
+    fn call(&mut self, _capability: &str, _argument: &Value) -> Result<Value, &'static str> {
+        Err("capability_not_granted")
+    }
+}
+
 /// Authority and limits for one run.
 pub struct Access<'a> {
     /// Capability names the operator granted. Every other call is refused.
@@ -152,23 +167,79 @@ pub struct Report {
 #[derive(Clone, Debug)]
 pub struct Runner {
     program: PathBuf,
+    launch: Launch,
 }
 
 impl Runner {
-    /// Uses the runner executable at `program`.
+    /// Starts the runner executable at `program` directly, with only its own limits.
     #[must_use]
     pub fn new(program: PathBuf) -> Self {
-        Self { program }
+        Self {
+            program,
+            launch: Launch::Direct,
+        }
     }
 
-    /// Uses the runner installed next to the current executable.
+    /// Starts `program` inside the platform sandbox when one is installed and
+    /// works on this host, and directly otherwise.
+    #[must_use]
+    pub fn confined(program: PathBuf) -> Self {
+        let program = program.canonicalize().unwrap_or(program);
+        let Some(launch) = Launch::platform(&program) else {
+            return Self::new(program);
+        };
+        let candidate = Self {
+            program: program.clone(),
+            launch,
+        };
+        if candidate.works() {
+            candidate
+        } else {
+            Self::new(program)
+        }
+    }
+
+    /// Uses the runner installed next to the current executable, confined when possible.
+    ///
+    /// The sandbox check runs once per process.
     ///
     /// # Errors
     ///
     /// Returns an error if the current executable path is unavailable.
     pub fn installed() -> io::Result<Self> {
+        static INSTALLED: OnceLock<Runner> = OnceLock::new();
+        if let Some(runner) = INSTALLED.get() {
+            return Ok(runner.clone());
+        }
         let name = format!("{PROGRAM}{}", env::consts::EXE_SUFFIX);
-        Ok(Self::new(env::current_exe()?.with_file_name(name)))
+        let runner = Self::confined(env::current_exe()?.with_file_name(name));
+        Ok(INSTALLED.get_or_init(|| runner).clone())
+    }
+
+    /// Reports whether runs use an operating system sandbox as well as resource limits.
+    #[must_use]
+    pub fn sandboxed(&self) -> bool {
+        self.launch.sandboxed()
+    }
+
+    /// Runs a trivial function to check that this launch can start the runner.
+    fn works(&self) -> bool {
+        let report = self.run(
+            &Request {
+                schema: SCHEMA,
+                name: "check.lua".into(),
+                source: "return function() return 1 end".into(),
+                function: Vec::new(),
+                argument: Value::Null,
+            },
+            &mut Access {
+                granted: &[],
+                capabilities: &mut NoCapabilities,
+                deadline: Instant::now() + Duration::from_secs(5),
+                cancelled: &|| false,
+            },
+        );
+        report.outcome == Ok(Value::from(1))
     }
 
     /// Runs one Lua function in a new process and answers its capability calls.
@@ -185,8 +256,8 @@ impl Runner {
         access: &mut Access<'_>,
         denied: &mut Vec<String>,
     ) -> Result<Value, Failure> {
-        let mut process =
-            Process::start(&self.program, request).map_err(|_| Failure::Unavailable)?;
+        let mut process = Process::start(&self.launch, &self.program, request)
+            .map_err(|_| Failure::Unavailable)?;
         let mut calls = 0;
         loop {
             match process.next(access)? {
@@ -238,10 +309,11 @@ impl Drop for Reaped {
 }
 
 impl Process {
-    fn start(program: &Path, request: &Request) -> io::Result<Self> {
+    fn start(launch: &Launch, program: &Path, request: &Request) -> io::Result<Self> {
         let scratch = tempfile::tempdir()?;
         let mut child = Reaped(
-            Command::new(program)
+            launch
+                .command(program)
                 .env_clear()
                 .current_dir(scratch.path())
                 .stdin(Stdio::piped())
