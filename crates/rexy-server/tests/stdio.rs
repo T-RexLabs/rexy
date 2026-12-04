@@ -1805,8 +1805,7 @@ mod native_commands {
         )?;
         assert_eq!(asked.policy, "Host v1 · workspace write · network off");
         assert!(!project.join("asked.txt").exists());
-        decide(&mut server, &asked, CommandDecision::Approve)?;
-        wait_state(&mut server, asked.id, CommandState::Succeeded)?;
+        approve_and_wait_for_reply(&mut server, &asked, CommandDecision::Approve)?;
         assert!(project.join("asked.txt").exists());
 
         // "Always allow" saves the suggested rule, so the next match runs at once.
@@ -1824,8 +1823,7 @@ mod native_commands {
             "{permission:?}"
         );
         assert_eq!(permission.suggested_rules, vec!["mkdir *".to_owned()]);
-        decide(&mut server, &always, CommandDecision::AlwaysApprove)?;
-        wait_state(&mut server, always.id, CommandState::Succeeded)?;
+        approve_and_wait_for_reply(&mut server, &always, CommandDecision::AlwaysApprove)?;
         let commands = exec(&mut server, "saved", &["mkdir", "-p", "cache"])?;
         assert_eq!(
             commands.first().map(|row| row.state),
@@ -1853,6 +1851,24 @@ mod native_commands {
         let commands = exec(&mut server, "denied", &["rm", "notes.txt"])?;
         assert_eq!(commands.len(), before);
         assert!(project.join("notes.txt").exists());
+        Ok(())
+    }
+
+    fn approve_and_wait_for_reply(
+        server: &mut Server,
+        row: &CommandSummary,
+        decision: CommandDecision,
+    ) -> Result<()> {
+        let cursor = latest(server)?;
+        decide(server, row, decision)?;
+        wait_state(server, row.id, CommandState::Succeeded)?;
+        let expected = format!("Command #{} · Succeeded", row.id);
+        server.until(SESSION, cursor, |_, events| {
+            ended(events)
+                && events.iter().any(|event| {
+                    matches!(&event.item, EventItem::Assistant { text } if text == &expected)
+                })
+        })?;
         Ok(())
     }
 

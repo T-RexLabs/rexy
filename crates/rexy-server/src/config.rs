@@ -456,6 +456,26 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
     offline_dispatch(request, message, proposal)
 }
 
+/// A reviewed command's completion belongs to the original command result.
+/// Use its event as a new boundary so the offline provider reads fresh state.
+fn offline_command_completion<'a>(
+    request: &'a model::Request,
+    result: &model::Message,
+) -> Option<(&'a model::Message, i64)> {
+    let value: serde_json::Value = serde_json::from_str(&result.text).ok()?;
+    if value["approval_required"] != true {
+        return None;
+    }
+    let id = value["command_id"].as_i64()?;
+    let finding = request.messages.iter().rev().find(|entry| {
+        entry.sequence > result.sequence
+            && entry.kind == "related_finding"
+            && serde_json::from_str::<serde_json::Value>(&entry.text)
+                .is_ok_and(|value| value["command_completion"]["id"].as_i64() == Some(id))
+    })?;
+    Some((finding, id))
+}
+
 fn offline_dispatch(
     request: &model::Request,
     message: &model::Message,
@@ -465,6 +485,15 @@ fn offline_dispatch(
         entry.sequence > message.sequence
             && matches!(entry.kind.as_str(), "tool_result" | "tool_rejected")
     }) {
+        if proposal.0 == "workspace.command" {
+            if let Some((finding, id)) = offline_command_completion(request, result) {
+                return offline_dispatch(
+                    request,
+                    finding,
+                    ("workspace.command_result", serde_json::json!({"id":id})),
+                );
+            }
+        }
         return model::Content::Reply {
             text: offline_tool_reply(result),
         };
