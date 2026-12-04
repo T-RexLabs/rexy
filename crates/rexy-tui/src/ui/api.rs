@@ -24,6 +24,7 @@ pub(crate) enum Effect {
     InsertComposer(String),
     Send(String),
     Action { name: String, arguments: String },
+    Prompt(super::prompts::Request),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,7 +102,7 @@ impl Host {
         self.log.iter().cloned().collect::<Vec<_>>().join("\n")
     }
 
-    fn push(&mut self, effect: Effect) -> mlua::Result<()> {
+    pub(crate) fn push(&mut self, effect: Effect) -> mlua::Result<()> {
         if self.effects.len() - self.callback_start >= MAX_EFFECTS {
             return Err(mlua::Error::runtime(
                 "A callback can request at most 16 client effects",

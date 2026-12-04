@@ -55,6 +55,8 @@ Unknown keys in `layout`, `transcript`, `composer`, `theme`, `on`, panel tables,
 | `rexy.messages(limit)` | Up to `limit` (1–50, default 20) recent messages, oldest first, as `{ role, text, at_ms }`. |
 | `rexy.last_reply()` | Latest assistant message text, or `nil`. |
 | `rexy.edits()` | Reviewed edits as `{ id, path, state, detail }`. |
+| `rexy.ui.select(items, options, on_choice)` | List of 1–200 strings or `{ label, detail }`. Calls `on_choice(item, index)` or `on_choice(nil)`. |
+| `rexy.ui.input(options, on_confirm)` | One line of text. Calls `on_confirm(text)` or `on_confirm(nil)`. `options` has `prompt` and `default`. |
 | `rexy.composer.text()` | Current draft. |
 | `rexy.composer.set(text)`, `rexy.composer.insert(text)` | Replace the draft or insert at the cursor. |
 | `rexy.send(text)` | Submit text as typed. Keeps a different unsent draft. |
@@ -76,7 +78,7 @@ A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit
 | Version | Adds |
 | --- | --- |
 | 1 | The functions above except those listed for later versions. |
-| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`, `theme.surface`, `complete` in commands, and screen key maps. |
+| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`, `theme.surface`, `complete` in commands, screen key maps, `rexy.ui.select`, and `rexy.ui.input`. |
 
 ## Limits
 

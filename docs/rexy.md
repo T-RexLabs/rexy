@@ -319,6 +319,22 @@ commands = {
 },
 ```
 
+`rexy.ui.select(items, options, on_choice)` opens a list to choose from. Each item is a string or `{ label, detail }`, up to 200 items. Typing filters the list. Rexy calls `on_choice(item, index)` with the chosen item as you passed it, or with `nil` if you press Esc. `rexy.ui.input(options, on_confirm)` asks for one line of text and calls `on_confirm(text)`, or `on_confirm(nil)` on Esc. Both take `options.prompt` as the title, and `rexy.ui.input` also takes `options.default`. The dialog opens after the current callback returns. A newer dialog replaces an open one, and that one's callback does not run.
+
+```lua
+commands = {
+  branch = {
+    description = "Pick a branch to ask about",
+    run = function()
+      rexy.ui.select({ "main", { label = "release", detail = "Next version" } }, { prompt = "Branch" },
+        function(item)
+          if item then rexy.composer.set("Summarize " .. (item.label or item)) end
+        end)
+    end,
+  },
+},
+```
+
 Run `/lua-messages` to see logged lines and script errors from the current session. The log continues after a workspace switch.
 
 `rexy.store` keeps small values across restarts. Use `rexy.store.get(key)`, `rexy.store.set(key, value)`, and `rexy.store.keys()`. Set a key to `nil` to remove it. Values can be strings, numbers, booleans, and tables of those types. Each workspace and connection mode has its own store in the Rexy state directory, limited to 256 keys of up to 64 bytes and 64 KiB in total. Rexy writes changes after the callback finishes. If two windows on a workspace change the store, the last write is kept.
