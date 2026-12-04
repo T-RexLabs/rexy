@@ -277,7 +277,10 @@ The `rexy` module requests client changes. Rexy applies them in order after the 
 | `rexy.run(name, arguments)` | Run a built-in action. |
 | `rexy.log(...)` and `print(...)` | Add a line to the Lua messages log. Tables are written as with `rexy.inspect`. |
 | `rexy.inspect(value)` | Return a readable description of a value. Nested tables are shortened after four levels and 50 entries. |
-| `rexy.api_version`, `rexy.version` | The `ui.lua` API version, currently `1`, and the Rexy version. Check `rexy.api_version` before using a newer feature. |
+| `rexy.api_version`, `rexy.version` | The `ui.lua` API version, currently `2`, and the Rexy version. Check `rexy.api_version` before using a newer feature. |
+| `rexy.messages(limit)` | Return up to `limit` recent transcript messages, oldest first, as `{ role, text, at_ms }`. `role` is `user`, `assistant`, `tool`, or `edit`. The default limit is 20 and the maximum is 50. Text longer than 8 KiB is shortened. |
+| `rexy.last_reply()` | Return the text of the latest assistant message among those messages, or `nil`. |
+| `rexy.edits()` | Return the reviewed edits Rexy lists for this workspace as `{ id, path, state, detail }`. `state` is `pending`, `applying`, `applied`, `rejected`, `stale`, or `interrupted`. |
 
 ```lua
 commands = {

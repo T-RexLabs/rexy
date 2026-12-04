@@ -1,4 +1,5 @@
 mod api;
+pub(crate) mod conversation;
 mod events;
 mod inspect;
 mod keymap;
@@ -42,6 +43,7 @@ const MAX_SOURCE: u64 = 256 * 1024;
 #[derive(Clone, Default)]
 struct Runtime {
     host: api::SharedHost,
+    conversation: conversation::SharedConversation,
     store: store::SharedStore,
     timers: timers::SharedTimers,
 }
@@ -50,6 +52,7 @@ impl Runtime {
     fn install(&self, lua: &Lua) -> mlua::Result<()> {
         api::install(lua, &self.host)?;
         let rexy: Table = lua.globals().get("rexy")?;
+        conversation::install(lua, &rexy, &self.conversation)?;
         store::install(lua, &rexy, &self.store)?;
         timers::install(lua, &rexy, &self.timers)
     }
@@ -315,6 +318,32 @@ impl Ui {
     /// Makes the current draft available to `rexy.composer.text()`.
     pub(crate) fn observe_composer(&self, text: &str) {
         self.runtime.host.borrow_mut().observe_composer(text);
+    }
+
+    /// Copies the messages scripts can read when the transcript changed.
+    pub(crate) fn observe_messages<I>(
+        &self,
+        key: conversation::TranscriptKey,
+        newest: impl FnOnce() -> I,
+    ) where
+        I: Iterator<Item = conversation::Message>,
+    {
+        self.runtime
+            .conversation
+            .borrow_mut()
+            .observe_messages(key, newest);
+    }
+
+    /// Copies the edit list scripts can read when its revision changed.
+    pub(crate) fn observe_edits(
+        &self,
+        revision: u64,
+        edits: impl FnOnce() -> Vec<conversation::Edit>,
+    ) {
+        self.runtime
+            .conversation
+            .borrow_mut()
+            .observe_edits(revision, edits);
     }
 
     /// Puts an earlier client's Lua messages before this client's messages.

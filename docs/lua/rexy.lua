@@ -75,6 +75,17 @@
 ---@field panels table<string, fun(state: rexy.State): rexy.Panel?>?
 ---@field status (fun(state: rexy.State): rexy.Line?)?
 
+---@class rexy.Message
+---@field role "user"|"assistant"|"tool"|"edit"
+---@field text string
+---@field at_ms integer?
+
+---@class rexy.Edit
+---@field id integer
+---@field path string
+---@field state "pending"|"applying"|"applied"|"rejected"|"stale"|"interrupted"
+---@field detail string?
+
 ---@class rexy.Composer
 local composer = {}
 
@@ -116,6 +127,19 @@ rexy = {}
 ---@param value any
 ---@return string
 function rexy.inspect(value) end
+
+---Returns recent transcript messages, oldest first. Added in API version 2.
+---@param limit integer? 1 to 50, default 20.
+---@return rexy.Message[]
+function rexy.messages(limit) end
+
+---Returns the latest assistant message text. Added in API version 2.
+---@return string?
+function rexy.last_reply() end
+
+---Returns the reviewed edits for this workspace. Added in API version 2.
+---@return rexy.Edit[]
+function rexy.edits() end
 
 ---Shows a status message, or an error when `level` is "error".
 ---@param text string
