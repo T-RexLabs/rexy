@@ -372,6 +372,7 @@ impl App {
 
     pub(crate) fn refresh(&mut self, connection: &Connection) -> io::Result<()> {
         // View callbacks run while drawing, so their effects wait for this tick.
+        self.ui.run_timers(Instant::now());
         self.apply_ui_effects(connection)?;
         if let Some(session) = &self.session {
             if self.phase != Phase::Disconnected
@@ -2723,6 +2724,7 @@ impl App {
         for effect in self.ui.take_effects() {
             self.apply_ui_effect(effect, connection)?;
         }
+        self.ui.flush_store();
         Ok(())
     }
 

@@ -2,7 +2,9 @@ mod api;
 mod events;
 mod keymap;
 mod modules;
+mod store;
 mod style;
+mod timers;
 
 pub(crate) use api::{Effect, Level};
 pub(crate) use events::Submit;
@@ -33,9 +35,28 @@ use std::{
 
 const MAX_SOURCE: u64 = 256 * 1024;
 
+/// Client state that the `rexy` module reads and changes.
+///
+/// It outlives a script, so reloading keeps the message log and store.
+#[derive(Clone, Default)]
+struct Runtime {
+    host: api::SharedHost,
+    store: store::SharedStore,
+    timers: timers::SharedTimers,
+}
+
+impl Runtime {
+    fn install(&self, lua: &Lua) -> mlua::Result<()> {
+        api::install(lua, &self.host)?;
+        let rexy: Table = lua.globals().get("rexy")?;
+        store::install(lua, &rexy, &self.store)?;
+        timers::install(lua, &rexy, &self.timers)
+    }
+}
+
 pub(crate) struct Ui {
     script: Option<Script>,
-    host: api::SharedHost,
+    runtime: Runtime,
     /// The file `/reload-ui` reads, even if it did not exist at startup.
     path: Option<PathBuf>,
     snapshot: Option<State>,
@@ -49,6 +70,8 @@ pub(crate) struct Ui {
     pub(crate) activity_notices: bool,
     pub(crate) theme: Theme,
     pub(crate) error: Option<String>,
+    /// Set when a callback may have changed what panels or the status show.
+    view_dirty: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -98,8 +121,9 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             script: None,
-            host: api::SharedHost::default(),
+            runtime: Runtime::default(),
             path: None,
+            view_dirty: false,
             snapshot: None,
             panels: Vec::new(),
             status: None,
@@ -137,6 +161,7 @@ enum Slot {
     Panel(usize),
     Status,
     Hook(Hook),
+    Timer(u32),
 }
 
 impl Slot {
@@ -147,6 +172,7 @@ impl Slot {
             Self::Panel(_) => "panel",
             Self::Status => "status",
             Self::Hook(hook) => hook.name(),
+            Self::Timer(_) => "timer",
         }
     }
 }
@@ -202,15 +228,15 @@ impl Ui {
         let Some(path) = explicit.or(implicit.as_deref()) else {
             return Self::default();
         };
-        let host = api::SharedHost::default();
-        let mut ui = match Script::load(path, &host) {
-            Ok(script) => Self::with_script(script, host),
+        let runtime = Runtime::default();
+        let mut ui = match Script::load(path, &runtime) {
+            Ok(script) => Self::with_script(script, runtime),
             Err(error) if explicit.is_none() && error.kind() == io::ErrorKind::NotFound => {
                 Self::default()
             }
             Err(error) => {
                 let mut ui = Self {
-                    host,
+                    runtime,
                     ..Self::default()
                 };
                 ui.fail(&error.to_string());
@@ -231,26 +257,28 @@ impl Ui {
             .path
             .clone()
             .ok_or("Start Rexy with --ui-config to reload a UI file in offline mode.")?;
-        let mark = self.host.borrow_mut().begin_callback();
-        let script = Script::load(&path, &self.host).map_err(|error| {
-            self.host.borrow_mut().discard_effects_from(mark);
+        let mark = self.runtime.host.borrow_mut().begin_callback();
+        let script = Script::load(&path, &self.runtime).map_err(|error| {
+            self.runtime.host.borrow_mut().discard_effects_from(mark);
             let message = format!("UI Lua: {error}");
-            self.host.borrow_mut().log(&message);
+            self.runtime.host.borrow_mut().log(&message);
             message
         })?;
-        let host = std::mem::take(&mut self.host);
+        // Timers hold callbacks from the replaced script.
+        self.runtime.timers.borrow_mut().clear();
+        let runtime = self.runtime.clone();
         let tools = self.tools;
         let activity_notices = self.activity_notices;
         *self = Self {
             path: Some(path),
             tools,
             activity_notices,
-            ..Self::with_script(script, host)
+            ..Self::with_script(script, runtime)
         };
         Ok(())
     }
 
-    fn with_script(script: Script, host: api::SharedHost) -> Self {
+    fn with_script(script: Script, runtime: Runtime) -> Self {
         Self {
             max_width: script.max_width,
             user_alignment: script.transcript.user_alignment,
@@ -259,37 +287,37 @@ impl Ui {
             activity_notices: script.transcript.activity_notices.unwrap_or(true),
             theme: script.theme,
             script: Some(script),
-            host,
+            runtime,
             ..Self::default()
         }
     }
 
     #[cfg(test)]
     pub(crate) fn from_source(source: &str) -> mlua::Result<Self> {
-        let host = api::SharedHost::default();
-        let script = Script::from_source(source.as_bytes(), Path::new("ui.lua"), &host)?;
-        Ok(Self::with_script(script, host))
+        let runtime = Runtime::default();
+        let script = Script::from_source(source.as_bytes(), Path::new("ui.lua"), &runtime)?;
+        Ok(Self::with_script(script, runtime))
     }
 
     /// Shows a script failure and keeps it in the Lua message log.
     fn fail(&mut self, error: &str) {
         let message = format!("UI Lua: {error}");
-        self.host.borrow_mut().log(&message);
+        self.runtime.host.borrow_mut().log(&message);
         self.error = Some(message);
     }
 
     /// Returns the effects that callbacks requested since the last call.
     pub(crate) fn take_effects(&self) -> Vec<Effect> {
-        self.host.borrow_mut().take_effects()
+        self.runtime.host.borrow_mut().take_effects()
     }
 
     /// Makes the current draft available to `rexy.composer.text()`.
     pub(crate) fn observe_composer(&self, text: &str) {
-        self.host.borrow_mut().observe_composer(text);
+        self.runtime.host.borrow_mut().observe_composer(text);
     }
 
     pub(crate) fn log_text(&self) -> String {
-        self.host.borrow().log_text()
+        self.runtime.host.borrow().log_text()
     }
 
     pub(crate) fn entries(&self) -> Vec<Entry> {
@@ -370,11 +398,42 @@ impl Ui {
         for event in live {
             self.deliver(&event);
         }
-        if self.snapshot.as_ref() == Some(&state) {
+        if self.snapshot.as_ref() != Some(&state) {
+            let previous = self.snapshot.replace(state);
+            self.view_changed(previous.as_ref());
+        } else if self.view_dirty {
+            self.render_view();
+        }
+    }
+
+    /// Runs timers that are due. The view redraws on the next update.
+    pub(crate) fn run_timers(&mut self, now: std::time::Instant) {
+        if self.script.is_none() {
             return;
         }
-        let previous = self.snapshot.replace(state);
-        self.view_changed(previous.as_ref());
+        let due = self.runtime.timers.borrow_mut().take_due(now);
+        for (id, callback) in due {
+            self.guarded(Slot::Timer(id), |script, _| {
+                script.engine.reset_budget();
+                callback.call::<()>(())
+            });
+        }
+    }
+
+    /// Opens the per-workspace `rexy.store` file.
+    pub(crate) fn open_store(&mut self, state: &Path, target: &Path, mode: &str) {
+        match store::Store::open(state, target, mode) {
+            Ok(store) => *self.runtime.store.borrow_mut() = store,
+            Err(error) => self.fail(&format!("rexy.store: {error}")),
+        }
+    }
+
+    /// Writes store changes that callbacks made.
+    pub(crate) fn flush_store(&mut self) {
+        let result = self.runtime.store.borrow_mut().flush();
+        if let Err(error) = result {
+            self.fail(&format!("rexy.store: {error}"));
+        }
     }
 
     fn deliver(&mut self, event: &LiveEvent) {
@@ -406,10 +465,18 @@ impl Ui {
                 _ => lua.to_value(&state)?.into_lua_multi(lua),
             });
         }
+        self.render_view();
+    }
+
+    fn render_view(&mut self) {
+        let Some(state) = self.snapshot.clone() else {
+            return;
+        };
         self.render_panels(&state);
         self.status = self
             .guarded(Slot::Status, |script, _| script.render_status(&state))
             .flatten();
+        self.view_dirty = false;
     }
 
     fn render_panels(&mut self, state: &State) {
@@ -450,12 +517,15 @@ impl Ui {
         call: impl FnOnce(&Script, &Lua) -> mlua::Result<R>,
     ) -> Option<R> {
         let script = self.script.as_ref()?;
-        let mark = self.host.borrow_mut().begin_callback();
+        let mark = self.runtime.host.borrow_mut().begin_callback();
         let result = call(script, script.engine.lua());
+        if !matches!(slot, Slot::Panel(_) | Slot::Status) {
+            self.view_dirty = true;
+        }
         match result {
             Ok(value) => Some(value),
             Err(error) => {
-                self.host.borrow_mut().discard_effects_from(mark);
+                self.runtime.host.borrow_mut().discard_effects_from(mark);
                 self.disable(slot, &error);
                 None
             }
@@ -475,6 +545,7 @@ impl Ui {
                 Slot::Hook(hook) => {
                     script.handlers.remove(&hook);
                 }
+                Slot::Timer(id) => self.runtime.timers.borrow_mut().cancel(id),
             }
         }
         let suffix = match slot {
@@ -491,17 +562,18 @@ pub(crate) enum CommandResult {
 }
 
 impl Script {
-    fn load(path: &Path, host: &api::SharedHost) -> io::Result<Self> {
+    fn load(path: &Path, runtime: &Runtime) -> io::Result<Self> {
         let mut source = Vec::new();
         File::open(path)?
             .take(MAX_SOURCE + 1)
             .read_to_end(&mut source)?;
-        Self::from_source(&source, path, host).map_err(|error| io::Error::other(error.to_string()))
+        Self::from_source(&source, path, runtime)
+            .map_err(|error| io::Error::other(error.to_string()))
     }
 
-    fn from_source(source: &[u8], path: &Path, host: &api::SharedHost) -> mlua::Result<Self> {
+    fn from_source(source: &[u8], path: &Path, runtime: &Runtime) -> mlua::Result<Self> {
         let engine = Engine::new()?;
-        api::install(engine.lua(), host)?;
+        runtime.install(engine.lua())?;
         let modules = path.parent().map(|directory| directory.join("lua"));
         modules::install(engine.lua(), modules)?;
         let config: Table = engine.lua().unpack(engine.evaluate_value(source, path)?)?;
@@ -680,7 +752,7 @@ mod tests {
     use super::*;
 
     fn parse(source: &[u8], path: &Path) -> mlua::Result<Script> {
-        Script::from_source(source, path, &api::SharedHost::default())
+        Script::from_source(source, path, &Runtime::default())
     }
 
     fn plain_lines(panel: &Panel) -> Vec<String> {
@@ -824,6 +896,41 @@ mod tests {
     }
 
     #[test]
+    fn timers_refresh_panels_and_failing_timers_stop() -> mlua::Result<()> {
+        let mut ui = Ui::from_source(
+            "local ticks = 0
+            rexy.every(100, function() ticks = ticks + 1 end)
+            rexy.defer(0, function() error('late failure') end)
+            return { panel = function()
+                return { placement = 'top', title = 'Ticks', lines = { tostring(ticks) } }
+            end }",
+        )?;
+        ui.update(ready_state(), Vec::new());
+        assert_eq!(
+            ui.panels.first().map(plain_lines),
+            Some(vec!["0".to_owned()])
+        );
+
+        let later = std::time::Instant::now() + std::time::Duration::from_millis(150);
+        ui.run_timers(later);
+        ui.update(ready_state(), Vec::new());
+        assert_eq!(
+            ui.panels.first().map(plain_lines),
+            Some(vec!["1".to_owned()])
+        );
+        assert!(ui.log_text().contains("timer failed: "));
+        assert!(ui.log_text().contains("late failure"));
+
+        ui.run_timers(later + std::time::Duration::from_millis(100));
+        ui.update(ready_state(), Vec::new());
+        assert_eq!(
+            ui.panels.first().map(plain_lines),
+            Some(vec!["2".to_owned()])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn rejects_unknown_events() {
         assert!(parse(
             b"return { on = { tick = function() end } }",
@@ -878,7 +985,7 @@ mod tests {
                 .map(|request| request.arguments),
             Some("build".into())
         );
-        let mut ui = Ui::with_script(script, api::SharedHost::default());
+        let mut ui = Ui::with_script(script, Runtime::default());
         ui.update(state, Vec::new());
         assert_eq!(
             ui.panels.first().map(plain_lines),

@@ -290,6 +290,17 @@ commands = {
 
 Run `/lua-messages` to see logged lines and script errors from the current session.
 
+`rexy.store` keeps small values across restarts. Use `rexy.store.get(key)`, `rexy.store.set(key, value)`, and `rexy.store.keys()`. Set a key to `nil` to remove it. Values can be strings, numbers, booleans, and tables of those types. Each workspace and connection mode has its own store in the Rexy state directory, limited to 256 keys of up to 64 bytes and 64 KiB in total. Rexy writes changes after the callback finishes. If two windows on a workspace change the store, the last write is kept.
+
+`rexy.defer(ms, fn)` runs a callback once after a delay. `rexy.every(ms, fn)` repeats it with an interval of at least 100 ms. Both return an ID for `rexy.cancel(id)`. Up to 16 timers can be active, with delays up to 24 hours. Rexy checks timers about five times a second, so a timer can run up to 200 ms late. Panels and the status line redraw after a timer, command, or event handler runs. `/reload-ui` cancels the timers of the previous script.
+
+```lua
+local started = rexy.store.get("opened") or 0
+rexy.store.set("opened", started + 1)
+local clock = 0
+rexy.every(1000, function() clock = clock + 1 end)
+```
+
 Use `keymaps` to bind a key to a built-in action or script command that takes no arguments. A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit, or a function key such as `F4`. Separate up to three keys with spaces to make a sequence, such as `"Ctrl+x s"`. The first key of a sequence needs a modifier or is a function key, so later keys can be plain letters. While a sequence is in progress, Rexy shows it in the status line. Press Esc or another key to cancel.
 
 Key maps take precedence over built-in keys in the conversation view. Map a key to `false` to turn off its built-in action. The command palette shows the mapped shortcuts. Ctrl+C, Ctrl+Q, Ctrl+Z, Ctrl+R, F1–F3, F6, and F7 keep their built-in meaning. Ctrl+H, Ctrl+I, Ctrl+J, Ctrl+M, and Ctrl+W also stay reserved because terminals use them for Backspace, Tab, line breaks, Enter, and word deletion.
