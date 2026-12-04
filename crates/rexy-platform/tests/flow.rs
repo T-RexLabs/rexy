@@ -1719,7 +1719,12 @@ fn calendar_alternative_dates_are_options_for_one_booking() -> Result {
     let week = &draft["card"]["week"];
     assert_eq!(week["requested_days"].as_array().map(Vec::len), Some(2));
     assert_eq!(week["book_each_date"], false);
-    let ordinary = server.draft("ordinary", 1, "book a meeting with Jan Berg", None)?;
+    let ordinary = server.draft(
+        "ordinary",
+        1,
+        "book a meeting with Jan Berg next week",
+        None,
+    )?;
     let slots = ordinary["card"]["week"]["days"]
         .as_array()
         .ok_or("Missing calendar days")?;

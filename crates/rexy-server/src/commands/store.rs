@@ -129,7 +129,12 @@ impl Ledger {
                     params![id, git.to_string()],
                 )?;
             }
-            if command.resume {
+            // Implicit host reviews must return the outcome to the waiting session.
+            // Direct execution already returns its result synchronously.
+            let resume = command.resume.unwrap_or_else(|| {
+                crate::sandbox::on_host(policy) && command.preview == Some(false)
+            });
+            if resume && !crate::sandbox::automatic(policy) {
                 transaction.execute("INSERT INTO command_resumptions VALUES (?1)", [id])?;
             }
             Some(id)
@@ -599,6 +604,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resumption_tracks_reviewed_commands_only() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(&root.path().join("commands.sqlite3"))?;
+        let reviewed = crate::sandbox::host_policy(false, false);
+        let automatic = crate::sandbox::host_policy(false, true);
+        let cases = [
+            (&reviewed, false, None, true),
+            (&reviewed, false, Some(false), false),
+            (&reviewed, true, None, false),
+            (&reviewed, true, Some(true), true),
+            (&automatic, false, Some(true), false),
+        ];
+        for (index, (policy, preview, resume, expected)) in cases.into_iter().enumerate() {
+            let args = super::super::Arguments::parse(&serde_json::json!({
+                "argv":["false"], "preview":preview, "resume":resume,
+            }))?;
+            let id = ledger
+                .request(
+                    &format!("action-{index}"),
+                    "session",
+                    &args,
+                    super::super::HOST_SNAPSHOT,
+                    None,
+                    policy,
+                )?
+                .ok_or("missing command")?;
+            let registered: bool = ledger.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM command_resumptions WHERE command=?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(registered, expected, "case {index}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn command_migration_retains_pending_reviews() -> Result<(), crate::Failure> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("commands.sqlite3");
@@ -636,7 +678,7 @@ mod tests {
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,
-            resume: false,
+            resume: None,
         };
         let snap = "a".repeat(64);
         let id = ledger
@@ -762,7 +804,7 @@ mod tests {
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,
-            resume: false,
+            resume: None,
         };
         let snapshot = "a".repeat(64);
         let mut ids = Vec::new();
@@ -886,7 +928,7 @@ mod tests {
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,
-            resume: false,
+            resume: None,
         };
         let snap = "a".repeat(64);
         let id = ledger

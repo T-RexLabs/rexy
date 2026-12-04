@@ -1,6 +1,7 @@
 use crate::{digest, now, simulation::Workplace, Result};
 use harness_runtime::evaluation::{Evidence, Observation, Precision, RunEvidence};
 use harness_store::Verdict;
+use jiff::{civil::Date, ToSpan as _, Zoned};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -16,7 +17,6 @@ use std::{
 
 const SUITE: &str = "seeded-calendar-v1";
 const INTERVAL: Duration = Duration::from_secs(86_400);
-const CALENDAR_DATE: &str = "2026-11-30";
 
 #[derive(Serialize)]
 pub(crate) struct Report {
@@ -129,9 +129,12 @@ fn run(seed: u64) -> Result<Report> {
         other => other,
     };
     let checker = Checker::open()?;
+    // Both cases use the same future week, even when the evaluation runs on a weekend.
+    let today = Zoned::now().date();
+    let week = crate::calendar::monday(today) + 7.days();
     let cases = vec![
-        calendar_case(generated_seed, false, &checker)?,
-        calendar_case(generated_seed, true, &checker)?,
+        calendar_case(generated_seed, false, &checker, today, week)?,
+        calendar_case(generated_seed, true, &checker, today, week)?,
     ];
     let status = if cases.iter().any(|case| {
         case.outcome.verdict == Verdict::Fail
@@ -317,7 +320,13 @@ impl Fixture {
     }
 }
 
-fn calendar_case(seed: u64, alter_readback: bool, checker: &Checker) -> Result<CaseResult> {
+fn calendar_case(
+    seed: u64,
+    alter_readback: bool,
+    checker: &Checker,
+    today: Date,
+    week: Date,
+) -> Result<CaseResult> {
     let mut fixture = Fixture::start(seed)?;
     let model_start = Instant::now();
     let workplace = Workplace::generate(seed);
@@ -327,7 +336,7 @@ fn calendar_case(seed: u64, alter_readback: bool, checker: &Checker) -> Result<C
         "/draft",
         Some(&json!({
             "id":"training","revision":1,"text":format!("Book a meeting with {}",person.name),
-            "attendee":person.id,"calendar":{"today":CALENDAR_DATE,"time_zone":"Europe/Stockholm"},
+            "attendee":person.id,"calendar":{"today":today.to_string(),"week":week.to_string(),"time_zone":"Europe/Stockholm"},
         })),
         200,
     )?;

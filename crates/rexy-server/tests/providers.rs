@@ -440,6 +440,7 @@ fn connection_switch(retry: bool) -> Result<(), Failure> {
                 "first connection"
             },
         )?;
+        wait_for_first_run_end(&mut call)?;
         let unknown = call(
             "model.select",
             json!({"session":"shared","model":"shared-model","connection":"unknown"}),
@@ -759,6 +760,26 @@ fn wait_for_session_message(
         if Instant::now() >= deadline {
             return Err(format!("Missing provider response: {page}").into());
         }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A saved reply can be visible before its run releases the session lease.
+fn wait_for_first_run_end(call: &mut Call) -> Result<(), Failure> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut cursor = 0;
+    loop {
+        let page = call("session.events", json!({"session":"shared","after":cursor}))?;
+        if page["events"]
+            .as_array()
+            .is_some_and(|events| events.iter().any(|event| event["kind"] == "ended"))
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("The first run did not end: {page}").into());
+        }
+        cursor = page["through"].as_i64().ok_or("Missing history cursor")?;
         thread::sleep(Duration::from_millis(25));
     }
 }
