@@ -13,6 +13,7 @@ mod goals;
 mod improvements;
 mod mode;
 mod models;
+mod policy;
 mod sandbox;
 mod session_title;
 mod shares;
@@ -193,6 +194,10 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             gateway
                 .register_turn_tool(worker_history)
+                .map_err(|error| error.to_string())?;
+            config
+                .hooks
+                .install(&mut gateway)
                 .map_err(|error| error.to_string())?;
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {

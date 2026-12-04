@@ -919,6 +919,74 @@ fn lua_plugins_run_with_only_their_granted_capabilities() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn init_lua_hooks_refuse_tool_calls_and_fail_closed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    std::fs::create_dir_all(&workspace)?;
+    std::fs::write(workspace.join("notes.txt"), "shared\n")?;
+    std::fs::write(workspace.join("secret.txt"), "private\n")?;
+    let config = root.path().join("init.lua");
+    std::fs::write(
+        &config,
+        "return {
+            hooks = {
+                tool_call = function(call)
+                    if call.tool == 'workspace.read' and call.arguments.path == 'secret.txt' then
+                        return 'deny'
+                    end
+                    if call.tool == 'workspace.list' then
+                        return io.open('secret.txt')
+                    end
+                end,
+            },
+        }",
+    )?;
+    let mut server = Server::with_options(
+        root.path(),
+        0,
+        &["--config", config.to_str().ok_or("invalid path")?],
+    )?;
+    server.open("main")?;
+    let mut cursor = 0;
+    for (message, text, expected) in [
+        ("allowed", ":read notes.txt", Ok("shared")),
+        ("denied", ":read secret.txt", Err("operator_policy_denied")),
+        ("broken", ":list", Err("operator_policy_unavailable")),
+    ] {
+        server.send("main", message, text)?;
+        let (next, events) = server.until("main", cursor, |_, events| ended(events))?;
+        cursor = next;
+        let succeeded = expected.is_ok();
+        let event = events
+            .iter()
+            .find(|event| matches!(&event.item, EventItem::Tool { outcome, .. } if matches!(outcome, ToolOutcome::Succeeded) == succeeded))
+            .ok_or_else(|| format!("{message} did not record the expected outcome"))?;
+        let output = server.call(&Call::ToolOutput {
+            session: "main".into(),
+            sequence: event.sequence,
+        })?;
+        let text = expected.unwrap_or_else(|code| code);
+        assert!(
+            output.as_str().is_some_and(|output| output.contains(text)),
+            "{message}: {output}"
+        );
+    }
+    drop(server);
+
+    std::fs::write(
+        &config,
+        "return { hooks = { approve = function() return 'allow' end } }",
+    )?;
+    assert!(Server::with_options(
+        root.path(),
+        0,
+        &["--config", config.to_str().ok_or("invalid path")?],
+    )
+    .is_err());
+    Ok(())
+}
+
 fn serve_mcp_fixture(listener: &TcpListener) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(12);
     for method in [

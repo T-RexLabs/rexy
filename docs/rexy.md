@@ -26,7 +26,7 @@ The default install directory is `~/.local/bin`. Include it in your `PATH` to ru
 
 Set `PREFIX` to change the installation prefix, or set `BINDIR` to choose the executable directory directly. Use the same values for install and uninstall. For a staged installation, set `DESTDIR` to the staging root.
 
-The install and uninstall targets manage the client, server, and task checker. Follow the [native sandbox setup](#native-sandbox) for command probes and the [file verification setup](#verify-workspace-files) for explicit file checks. For an installed server on macOS or Windows, set the platform's sandbox directory variable to the absolute path of the built runner.
+The install and uninstall targets manage the client, server, task checker, and Lua runner. Follow the [native sandbox setup](#native-sandbox) for command probes and the [file verification setup](#verify-workspace-files) for explicit file checks. For an installed server on macOS or Windows, set the platform's sandbox directory variable to the absolute path of the built runner.
 
 ## Try Rexy locally
 
@@ -650,6 +650,27 @@ To try the approval flow with the offline provider, enter this in the Rexy promp
 ```text
 :run ["/usr/bin/printf","%s","two words"]
 ```
+
+### Tool call hooks
+
+A `hooks.tool_call` function in `init.lua` or `.rexy/config.lua` sees every tool call before it runs and can refuse it. It receives `{ tool = name, arguments = table }` and returns `nil` or `"allow"` to continue, `"deny"` to refuse, or `"review"` to refuse a command that would run without approval. Review leaves commands that already go through approval unchanged and refuses any other tool.
+
+```lua
+return {
+  hooks = {
+    tool_call = function(call)
+      if call.tool == "workspace.read" and call.arguments.path:match("^secrets/") then
+        return "deny"
+      end
+      if call.tool == "workspace.command" then
+        return "review"
+      end
+    end,
+  },
+}
+```
+
+Hooks can only narrow what Rexy already allows; they cannot approve a command, grant access, or change arguments. A refused call is saved as a failed tool outcome with `operator_policy_denied` or `operator_review_required`, so the model sees the refusal and the history keeps it. Each hook runs in a fresh `rexy-lua-runner` process with no capabilities and a 2-second deadline. A hook error, timeout, or other return value refuses the call with `operator_policy_unavailable`. When both configuration files define a hook, each one runs and any refusal applies. Hook functions do not reach settings: the rest of the file still produces the settings table.
 
 ## Reviewed edits
 

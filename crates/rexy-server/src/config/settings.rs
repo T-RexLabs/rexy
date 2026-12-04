@@ -1,5 +1,6 @@
 use crate::Failure;
 use harness_runtime::model::{catalog, triage::Classifier, Anthropic, OpenAi, Provider};
+use rexy_lua::mlua::LuaSerdeExt;
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -23,6 +24,8 @@ pub(super) struct Settings {
     extensions: Option<crate::extensions::Settings>,
     worker: Option<WorkerSettings>,
     checks: Option<crate::commands::ProjectChecks>,
+    #[serde(skip)]
+    hooks: crate::policy::Hooks,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -138,6 +141,7 @@ impl Settings {
             if project.checks.is_some() {
                 settings.checks = project.checks;
             }
+            settings.hooks.extend(project.hooks);
         }
         settings.manual_conversation = settings.conversation.is_some();
         if user.is_none() && settings.conversation.is_none() {
@@ -171,6 +175,10 @@ impl Settings {
 
     pub(super) fn checks(&mut self) -> crate::commands::ProjectChecks {
         self.checks.take().unwrap_or_default()
+    }
+
+    pub(super) fn hooks(&mut self) -> crate::policy::Hooks {
+        std::mem::take(&mut self.hooks)
     }
 
     pub(super) fn has_conversation(&self) -> bool {
@@ -552,9 +560,43 @@ fn read(path: &Path) -> Result<Settings, Failure> {
         .read_to_end(&mut source)?;
     // Do not copy Lua diagnostics into the server protocol. A script can put its
     // own source values in an error message.
-    rexy_lua::Engine::new()?
-        .evaluate(&source, path)
-        .map_err(|_| format!("Invalid Rexy configuration in {}.", path.display()).into())
+    let invalid =
+        || -> Failure { format!("Invalid Rexy configuration in {}.", path.display()).into() };
+    let engine = rexy_lua::Engine::new()?;
+    let value = engine
+        .evaluate_value(&source, path)
+        .map_err(|_| invalid())?;
+    let has_hooks = take_hooks(&value).map_err(|_| invalid())?;
+    let mut settings: Settings = engine.lua().from_value(value).map_err(|_| invalid())?;
+    if has_hooks {
+        // Hooks run later in the restricted runner, which evaluates the file again.
+        settings
+            .hooks
+            .add(path, String::from_utf8(source).map_err(|_| invalid())?);
+    }
+    Ok(settings)
+}
+
+/// Removes the `hooks` table so the rest parses as settings, and reports
+/// whether it defined any. Each entry must be a known hook function.
+fn take_hooks(value: &rexy_lua::mlua::Value) -> rexy_lua::mlua::Result<bool> {
+    use rexy_lua::mlua::{Error, Value};
+    let Value::Table(settings) = value else {
+        return Ok(false);
+    };
+    let hooks = match settings.get::<Value>("hooks")? {
+        Value::Nil => return Ok(false),
+        Value::Table(hooks) => hooks,
+        _ => return Err(Error::runtime("hooks must be a table")),
+    };
+    for pair in hooks.pairs::<String, Value>() {
+        let (name, hook) = pair?;
+        if !crate::policy::HOOKS.contains(&name.as_str()) || !hook.is_function() {
+            return Err(Error::runtime("unknown hook"));
+        }
+    }
+    settings.set("hooks", Value::Nil)?;
+    Ok(true)
 }
 
 pub(super) fn read_optional(path: &Path) -> Result<Option<Settings>, Failure> {
