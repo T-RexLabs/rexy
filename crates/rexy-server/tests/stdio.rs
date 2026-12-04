@@ -883,10 +883,13 @@ fn lua_plugins_run_with_only_their_granted_capabilities() -> Result<()> {
         &["--config", config.to_str().ok_or("invalid path")?],
     )?;
     let catalog = server.call(&Call::ExtensionCatalog)?;
-    assert_eq!(
-        catalog[0],
-        json!({"kind":"lua","name":"count","detail":"1.0.0 · tests · Grants workspace.read"})
-    );
+    assert_eq!(catalog[0]["kind"], "lua");
+    assert_eq!(catalog[0]["name"], "count");
+    let detail = catalog[0]["detail"].as_str().unwrap_or_default();
+    assert!(detail.starts_with("1.0.0 · tests · Grants workspace.read · "));
+    if cfg!(target_os = "macos") {
+        assert!(detail.ends_with("sandboxed"), "{detail}");
+    }
     server.open("main")?;
     let mut cursor = 0;
     for (message, plugin, expected) in [

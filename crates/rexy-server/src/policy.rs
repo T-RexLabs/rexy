@@ -4,7 +4,7 @@
 //! restricted Lua runner with no capabilities, and any failure refuses the call.
 
 use harness_runtime::gateway::{Gateway, TurnContext};
-use rexy_server::lua_runner::{self, Access, Capabilities, Request, Runner};
+use rexy_server::lua_runner::{self, Access, NoCapabilities, Request, Runner};
 use serde_json::{json, Value};
 use std::{
     io,
@@ -35,15 +35,6 @@ enum Decision {
     Allow,
     Deny,
     Review,
-}
-
-/// Hooks receive no capabilities, so every call they make is refused.
-struct NoCapabilities;
-
-impl Capabilities for NoCapabilities {
-    fn call(&mut self, _capability: &str, _argument: &Value) -> Result<Value, &'static str> {
-        Err("capability_not_granted")
-    }
 }
 
 impl Hooks {

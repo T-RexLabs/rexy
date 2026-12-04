@@ -98,10 +98,16 @@ pub(super) fn load(dir: &Dir, grant: &Grant) -> Result<Loaded, Failure> {
     } else {
         grant.capabilities.join(", ")
     };
+    let runner = Runner::installed()?;
+    let isolation = if runner.sandboxed() {
+        "sandboxed"
+    } else {
+        "process limits only"
+    };
     Ok(Loaded {
         id: manifest.plugin_id.clone(),
         detail: format!(
-            "{} · {} · Grants {grants}",
+            "{} · {} · Grants {grants} · {isolation}",
             manifest.version, manifest.owner
         ),
         plugin: Some(Plugin {
@@ -114,7 +120,7 @@ pub(super) fn load(dir: &Dir, grant: &Grant) -> Result<Loaded, Failure> {
             description: manifest.description,
             arguments: manifest.arguments,
             granted: grant.capabilities.clone(),
-            runner: Runner::installed()?,
+            runner,
         }),
     })
 }
@@ -300,7 +306,9 @@ mod tests {
         let root = tempfile::tempdir()?;
         let dir = write_plugin(root.path(), SOURCE, &["workspace.read"])?;
         let loaded = load(&dir, &grant(digest(SOURCE), &["workspace.read"]))?;
-        assert_eq!(loaded.detail, "1.0.0 · docs team · Grants workspace.read");
+        assert!(loaded
+            .detail
+            .starts_with("1.0.0 · docs team · Grants workspace.read · "));
         let plugin = loaded.plugin.ok_or("pinned plugin did not load")?;
         assert_eq!(plugin.granted, vec!["workspace.read".to_owned()]);
         assert_eq!(
