@@ -13,7 +13,7 @@ use crate::{
     references::{self, Target},
     sessions::{self, Picker},
     theme::MarkdownColors,
-    ui::{CommandResult, Effect, Level, State, Submit, Ui},
+    ui::{CommandResult, Effect, KeyOutcome, Level, State, Submit, Ui},
     view::Viewport,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -1801,10 +1801,10 @@ impl App {
             {
                 self.reference_key(key.code);
             }
+        } else if let Some(outcome) = self.ui.key(key) {
+            self.mapped_key(outcome, connection)?;
         } else if key.modifiers.contains(KeyModifiers::CONTROL) && !composer::is_line_break(key) {
             self.control_key(key.code, connection)?;
-        } else if let Some(command) = self.ui.key(key).map(str::to_owned) {
-            self.run_local(&command, "", connection)?;
         } else {
             self.editor_key(key, connection)?;
         }
@@ -1812,6 +1812,18 @@ impl App {
             self.palette = self.return_palette.take();
         }
         Ok(false)
+    }
+
+    /// Applies a `ui.lua` key map, which takes precedence over built-in keys.
+    fn mapped_key(&mut self, outcome: KeyOutcome, connection: &Connection) -> io::Result<()> {
+        match outcome {
+            KeyOutcome::Run(command) => {
+                self.run_local(&command, "", connection)?;
+            }
+            KeyOutcome::Pending(keys) => self.local_notice(format!("{keys} …")),
+            KeyOutcome::Disabled | KeyOutcome::Cancelled => self.status = None,
+        }
+        Ok(())
     }
 
     fn access_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
@@ -3764,6 +3776,48 @@ mod tests {
         ));
         assert_eq!(app.composer.text, "Context: hello");
         assert!(app.retrying_send());
+        Ok(())
+    }
+
+    #[test]
+    fn lua_key_maps_override_built_in_keys_and_update_the_palette() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { keymaps = { ['Ctrl+l'] = false, ['Ctrl+k'] = 'history', ['Ctrl+x f'] = 'history' } }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        app.session = Some("session".into());
+        let key = |app: &mut App, code, modifiers| {
+            app.input(Input::Key(KeyEvent::new(code, modifiers)), &connection)
+        };
+
+        key(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL)?;
+        assert!(app.models.is_none());
+        assert!(calls.try_recv().is_err());
+        key(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL)?;
+        assert!(app.search.is_some());
+
+        app.search = None;
+        key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL)?;
+        assert_eq!(app.status.as_deref(), Some("Ctrl+x …"));
+        key(&mut app, KeyCode::Char('f'), KeyModifiers::NONE)?;
+        assert!(app.search.is_some());
+        assert!(
+            app.composer.text.is_empty(),
+            "the sequence key is not typed"
+        );
+
+        let entries = app.ui.entries();
+        let shortcut = |name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .and_then(|entry| entry.shortcut.clone())
+        };
+        assert_eq!(shortcut("models"), None);
+        assert_eq!(shortcut("history").as_deref(), Some("Ctrl+k"));
         Ok(())
     }
 
