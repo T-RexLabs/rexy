@@ -7,10 +7,34 @@ pub(crate) struct Target {
     pub(crate) prefix: String,
 }
 
+/// Choices for the text before the cursor: workspace files after `@`, or
+/// arguments a `ui.lua` command offers.
 pub(crate) struct Picker {
+    pub(crate) title: &'static str,
     pub(crate) target: Target,
-    pub(crate) entries: Vec<Reference>,
+    pub(crate) entries: Vec<Suggestion>,
     pub(crate) position: usize,
+}
+
+pub(crate) struct Suggestion {
+    pub(crate) label: String,
+    pub(crate) detail: String,
+    /// Text that replaces the target.
+    pub(crate) insertion: String,
+}
+
+impl Suggestion {
+    pub(crate) fn reference(reference: &Reference) -> Self {
+        Self {
+            label: format!(
+                "{}{}",
+                reference.path,
+                if reference.directory { "/" } else { "" }
+            ),
+            detail: String::new(),
+            insertion: Target::insertion(reference),
+        }
+    }
 }
 
 impl Target {

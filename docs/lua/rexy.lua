@@ -53,10 +53,16 @@
 ---@field action string A built-in action name.
 ---@field arguments string?
 
+---@class rexy.Choice
+---@field value string Replaces the arguments typed so far.
+---@field description string?
+
 ---@class rexy.Command
 ---@field description string
 ---@field takes_arguments boolean?
 ---@field run fun(arguments: string, state: rexy.State?): rexy.ActionRequest?
+---Returns argument choices for Tab. Requires takes_arguments. Added in API version 2.
+---@field complete (fun(typed: string, state: rexy.State?): (string|rexy.Choice)[]?)?
 
 ---@class rexy.ToolEvent
 ---@field kind "tool"

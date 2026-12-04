@@ -271,7 +271,26 @@ Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_langu
 
 Set `theme.markdown.diff` to customize `added`, `removed`, `added_background`, and `removed_background` in both the transcript and edit review.
 
-Commands appear in the palette and in slash completion. A command callback can return `{ action = NAME, arguments = TEXT }` to run a built-in action, or return `nil` and act through the `rexy` module. Review decisions still require the keys on the review screen.
+Commands appear in the palette and in slash completion. A command that takes arguments can also define `complete = function(typed, state)`. Press Tab after `/name ` to call it with the arguments typed so far. It returns up to 50 choices, each a string or `{ value, description }`. One choice replaces the typed arguments directly; several open a list.
+
+```lua
+commands = {
+  topic = {
+    description = "Ask about a topic",
+    takes_arguments = true,
+    run = function(topic) rexy.send("Explain " .. topic) end,
+    complete = function(typed)
+      local found = {}
+      for _, name in ipairs({ "ownership", "lifetimes", "traits" }) do
+        if name:sub(1, #typed) == typed then found[#found + 1] = name end
+      end
+      return found
+    end,
+  },
+},
+```
+
+ A command callback can return `{ action = NAME, arguments = TEXT }` to run a built-in action, or return `nil` and act through the `rexy` module. Review decisions still require the keys on the review screen.
 
 The `rexy` module requests client changes. Rexy applies them in order after the callback returns. A callback can request up to 16 changes, and text is limited to 4 KiB. If a callback fails, Rexy discards its changes.
 

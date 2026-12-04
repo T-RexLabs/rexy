@@ -10,7 +10,7 @@ use crate::{
     history::{Context, Jump, Search},
     keys, models,
     queue::{Action as QueueAction, Queue},
-    references::{self, Target},
+    references::{self, Suggestion, Target},
     sessions::{self, Picker},
     theme::MarkdownColors,
     ui::{CommandResult, Effect, KeyOutcome, Level, State, Submit, Ui},
@@ -1355,20 +1355,20 @@ impl App {
             .collect();
         match entries.len() {
             0 => self.error = Some("No matching workspace references.".into()),
-            1 => self.insert_reference(&target, &entries.remove(0)),
+            1 => self.insert_suggestion(&target, &Target::insertion(&entries.remove(0))),
             _ => {
                 self.references = Some(references::Picker {
+                    title: "Workspace files",
                     target,
-                    entries,
+                    entries: entries.iter().map(Suggestion::reference).collect(),
                     position: 0,
                 });
             }
         }
     }
 
-    fn insert_reference(&mut self, target: &Target, reference: &Reference) {
-        let insertion = Target::insertion(reference);
-        if !self.composer.replace(target.start..target.end, &insertion) {
+    fn insert_suggestion(&mut self, target: &Target, insertion: &str) {
+        if !self.composer.replace(target.start..target.end, insertion) {
             self.error = Some("Message limit is 4 KiB".into());
             return;
         }
@@ -2512,7 +2512,8 @@ impl App {
             KeyCode::Esc => self.references = None,
             KeyCode::Enter => {
                 if let Some(picker) = self.references.take() {
-                    self.insert_reference(&picker.target, &picker.entries[picker.position]);
+                    let insertion = &picker.entries[picker.position].insertion;
+                    self.insert_suggestion(&picker.target, insertion);
                 }
             }
             _ => {}
@@ -2529,8 +2530,53 @@ impl App {
             }
         } else if actions::slash_prefix(&self.composer.text).is_some() {
             self.slash = Some(0);
+        } else {
+            self.complete_arguments();
         }
         Ok(())
+    }
+
+    /// Offers the choices a `ui.lua` command returns for the arguments typed
+    /// so far. A choice replaces those arguments.
+    fn complete_arguments(&mut self) {
+        let text = &self.composer.text;
+        let Some((name, start)) = text.strip_prefix('/').and_then(|rest| {
+            let end = rest.find(char::is_whitespace)?;
+            let start = 1 + end + rest[end..].chars().next()?.len_utf8();
+            Some((rest[..end].to_owned(), start))
+        }) else {
+            return;
+        };
+        let Some(arguments) = text.get(start..self.composer.cursor) else {
+            return;
+        };
+        let target = Target {
+            start,
+            end: self.composer.cursor,
+            prefix: arguments.to_owned(),
+        };
+        let Some(mut choices) = self.ui.complete(&name, arguments) else {
+            return;
+        };
+        match choices.len() {
+            0 => self.status = Some(format!("/{name} has no matching choices.")),
+            1 => self.insert_suggestion(&target, &choices.remove(0).value),
+            _ => {
+                self.references = Some(references::Picker {
+                    title: "Choices",
+                    target,
+                    entries: choices
+                        .into_iter()
+                        .map(|choice| Suggestion {
+                            label: choice.value.clone(),
+                            detail: choice.description,
+                            insertion: choice.value,
+                        })
+                        .collect(),
+                    position: 0,
+                });
+            }
+        }
     }
 
     fn palette_priority(&self) -> Priority {
@@ -3751,6 +3797,68 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_offers_the_arguments_a_lua_command_completes() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { commands = { branch = {
+                description = 'Switch branch',
+                takes_arguments = true,
+                run = function() end,
+                complete = function(typed)
+                    local names = { 'main', 'feature/lua', 'feature/theme' }
+                    local found = {}
+                    for _, name in ipairs(names) do
+                        if name:sub(1, #typed) == typed then
+                            found[#found + 1] = { value = name, description = 'branch' }
+                        end
+                    end
+                    return found
+                end,
+            } } }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        let tab = |app: &mut App| {
+            app.input(
+                Input::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+                &connection,
+            )
+        };
+
+        app.composer = Composer::at_end("/branch ma".into());
+        tab(&mut app)?;
+        assert_eq!(app.composer.text, "/branch main");
+
+        app.composer = Composer::at_end("/branch feat".into());
+        tab(&mut app)?;
+        let picker = app
+            .references
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no choices shown"))?;
+        assert_eq!(picker.title, "Choices");
+        assert_eq!(picker.entries.len(), 2);
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert_eq!(app.composer.text, "/branch feature/theme");
+        assert!(app.references.is_none());
+
+        app.composer = Composer::at_end("/branch zzz".into());
+        tab(&mut app)?;
+        assert_eq!(
+            app.status.as_deref(),
+            Some("/branch has no matching choices.")
+        );
+        Ok(())
+    }
 
     #[test]
     fn lua_commands_read_the_transcript_and_edits() -> io::Result<()> {

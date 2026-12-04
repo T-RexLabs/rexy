@@ -477,15 +477,11 @@ impl Suggestions {
     fn from_app(app: &App) -> Option<Self> {
         if let Some(picker) = &app.references {
             return Some(Self {
-                title: Some("Workspace files"),
+                title: Some(picker.title),
                 rows: picker
                     .entries
                     .iter()
-                    .map(|entry| {
-                        let path =
-                            format!("{}{}", entry.path, if entry.directory { "/" } else { "" });
-                        (path, String::new())
-                    })
+                    .map(|entry| (entry.label.clone(), entry.detail.clone()))
                     .collect(),
                 position: picker.position,
                 action: "Enter Insert",
