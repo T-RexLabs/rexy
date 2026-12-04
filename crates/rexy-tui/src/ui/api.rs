@@ -10,7 +10,7 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 /// Increases when the `rexy` module or `ui.lua` callbacks change, so a
 /// script can check for a feature before it uses it.
-pub(crate) const API_VERSION: u32 = 1;
+pub(crate) const API_VERSION: u32 = 2;
 const MAX_EFFECTS: usize = 16;
 const MAX_TEXT: usize = rexy_protocol::MAX_MESSAGE_BYTES;
 const MAX_LOG_LINES: usize = 200;

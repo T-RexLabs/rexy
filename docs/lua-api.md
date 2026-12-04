@@ -51,7 +51,10 @@ Unknown keys in `layout`, `transcript`, `composer`, `theme`, `on`, panel tables,
 | `rexy.notify(text, level)` | Status message, or error when `level` is `"error"`. |
 | `rexy.log(...)`, `print(...)` | Line in `/lua-messages`. Tables print as with `rexy.inspect`. |
 | `rexy.inspect(value)` | Readable description of a value. |
-| `rexy.api_version`, `rexy.version` | API version (`1`) and Rexy version. |
+| `rexy.api_version`, `rexy.version` | API version (`2`) and Rexy version. |
+| `rexy.messages(limit)` | Up to `limit` (1–50, default 20) recent messages, oldest first, as `{ role, text, at_ms }`. |
+| `rexy.last_reply()` | Latest assistant message text, or `nil`. |
+| `rexy.edits()` | Reviewed edits as `{ id, path, state, detail }`. |
 | `rexy.composer.text()` | Current draft. |
 | `rexy.composer.set(text)`, `rexy.composer.insert(text)` | Replace the draft or insert at the cursor. |
 | `rexy.send(text)` | Submit text as typed. Keeps a different unsent draft. |
@@ -67,6 +70,13 @@ A panel is `{ placement, title, lines }`. `placement` is `top`, `bottom`, `left`
 ## Key names
 
 A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit, or `F1`–`F12` without a modifier. A sequence has up to three keys separated by spaces. Its first key needs a modifier or is a function key. A sequence cannot also start a longer one. These keys are reserved: Ctrl+C, Ctrl+H, Ctrl+I, Ctrl+J, Ctrl+M, Ctrl+Q, Ctrl+R, Ctrl+W, Ctrl+Z, F1, F2, F3, F6, and F7.
+
+## API versions
+
+| Version | Adds |
+| --- | --- |
+| 1 | The functions above except those listed for later versions. |
+| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`. |
 
 ## Limits
 

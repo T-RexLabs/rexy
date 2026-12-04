@@ -19,6 +19,8 @@ pub(crate) struct Edits {
     diff: Patch,
     scroll: u16,
     pub(crate) deciding: bool,
+    /// Counts list updates so readers can tell when `items` changed.
+    revision: u64,
 }
 
 enum Review {
@@ -99,6 +101,7 @@ impl Edits {
     }
 
     pub(crate) fn update(&mut self, items: Vec<EditSummary>) {
+        self.revision += 1;
         let selected = self.items.get(self.selected).map(|row| row.id);
         self.items = items;
         if let Some(index) = self
@@ -116,6 +119,14 @@ impl Edits {
         if matches!(self.reviewing, Some(Review::Listed(_))) && self.edit().is_none() {
             self.reviewing = None;
         }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn items(&self) -> &[EditSummary] {
+        &self.items
     }
 
     pub(crate) fn save_diff(&mut self, id: i64, diff: Option<String>) {

@@ -2704,7 +2704,7 @@ impl App {
         arguments: &str,
         connection: &Connection,
     ) -> io::Result<bool> {
-        self.ui.observe_composer(&self.composer.text);
+        self.share_with_ui();
         match self.ui.run(name, arguments) {
             Some(CommandResult::Completed(Some(request))) => {
                 self.run_builtin(&request.action, request.arguments.trim(), connection)
@@ -3226,7 +3226,7 @@ impl App {
     pub(crate) fn update_ui(&mut self, columns: u16, rows: u16) {
         self.composer_width = crate::view::composer_width(columns, self.ui.max_width);
         self.queue_editor_width = crate::view::queue_editor_width(columns);
-        self.ui.observe_composer(&self.composer.text);
+        self.share_with_ui();
         let state = State {
             workspace: self.info.as_ref().map(|info| info.workspace.clone()),
             session: self.session.clone(),
@@ -3245,6 +3245,31 @@ impl App {
             rows,
         };
         self.ui.update(state, self.activity.take_events());
+    }
+
+    /// Shares what `ui.lua` may read: the draft, and the transcript and edit
+    /// list when they changed.
+    fn share_with_ui(&self) {
+        use crate::ui::conversation::{Edit, Message, Role};
+        self.ui.observe_composer(&self.composer.text);
+        let key = self.transcript.last().map_or((0, 0, 0), |line| {
+            (self.transcript.len(), line.sequence, line.text.len())
+        });
+        self.ui.observe_messages(key, || {
+            self.transcript.iter().rev().map(|line| Message {
+                role: match line.kind {
+                    LineKind::User => Role::User,
+                    LineKind::Assistant => Role::Assistant,
+                    LineKind::Tool => Role::Tool,
+                    LineKind::AppliedEdit => Role::Edit,
+                },
+                text: line.text.clone(),
+                at_ms: line.metadata.at_ms,
+            })
+        });
+        self.ui.observe_edits(self.edits.revision(), || {
+            self.edits.items().iter().map(Edit::from_summary).collect()
+        });
     }
 
     pub(crate) fn update_viewport(&mut self, viewport: Viewport) {
@@ -3726,6 +3751,44 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lua_commands_read_the_transcript_and_edits() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { commands = { recap = { description = 'Recap', run = function()
+                local edit = rexy.edits()[1]
+                rexy.notify(#rexy.messages() .. ' ' .. rexy.last_reply() .. ' ' .. edit.path .. ' ' .. edit.state)
+            end } } }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        for (sequence, kind, text) in [
+            (1, LineKind::User, "fix it"),
+            (2, LineKind::Assistant, "first"),
+            (3, LineKind::Assistant, "done"),
+        ] {
+            app.transcript.push(Line::message(
+                sequence,
+                sequence,
+                kind,
+                text.into(),
+                MessageMetadata::default(),
+            ));
+        }
+        app.edits.update(vec![rexy_protocol::EditSummary {
+            id: 4,
+            path: "src/main.rs".into(),
+            digest: "d".into(),
+            state: rexy_protocol::EditState::Pending,
+            detail: None,
+        }]);
+        app.run_local("recap", "", &connection)?;
+        app.apply_ui_effects(&connection)?;
+        assert_eq!(app.status.as_deref(), Some("3 done src/main.rs pending"));
+        Ok(())
+    }
 
     #[test]
     fn lua_effects_edit_the_composer_and_send_without_replacing_a_draft() -> io::Result<()> {
