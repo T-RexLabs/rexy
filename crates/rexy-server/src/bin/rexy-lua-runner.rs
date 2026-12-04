@@ -1,0 +1,158 @@
+//! Runs one operator-installed Lua function in a restricted process.
+//!
+//! The process lowers its own resource limits before it reads any Lua. It
+//! reaches the host only through `rexy.call`, which writes a request to
+//! standard output and waits for the host's reply on standard input.
+
+use rexy_lua::{
+    mlua::{self, LuaSerdeExt, SerializeOptions},
+    Engine,
+};
+use rexy_server::lua_runner::{Message, Reply, Request, MAX_ERROR, MAX_LINE, SCHEMA};
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::Value;
+use std::{
+    io::{self, BufRead, Read, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+/// The highest API version Lua code can rely on in `rexy.api_version`.
+const API_VERSION: u32 = 1;
+
+fn main() -> ExitCode {
+    let message = match restrict() {
+        Ok(()) => match run() {
+            Ok(value) => Message::Returned { value },
+            Err(error) => Message::Failed {
+                error: crop(&error.to_string()),
+            },
+        },
+        Err(error) => Message::Failed {
+            error: format!("cannot restrict the Lua runner: {error}"),
+        },
+    };
+    let failed = matches!(message, Message::Failed { .. });
+    match write(&message) {
+        Ok(()) if !failed => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+fn run() -> Result<Value, Box<dyn std::error::Error>> {
+    let request: Request = read()?;
+    if request.schema != SCHEMA {
+        return Err("unsupported Lua runner request".into());
+    }
+    let engine = Engine::new()?;
+    let lua = engine.lua();
+    let rexy = lua.create_table()?;
+    rexy.set("api_version", API_VERSION)?;
+    rexy.set("call", lua.create_function(call)?)?;
+    lua.globals().set("rexy", rexy)?;
+    let mut current = engine.evaluate_value(request.source.as_bytes(), Path::new(&request.name))?;
+    for key in &request.function {
+        let mlua::Value::Table(table) = current else {
+            return Err(
+                format!("Lua entry point {} is missing", request.function.join(".")).into(),
+            );
+        };
+        current = table.get(key.as_str())?;
+    }
+    let mlua::Value::Function(function) = current else {
+        return Err("Lua entry point is not a function".into());
+    };
+    let argument = lua.to_value_with(&request.argument, options())?;
+    engine.reset_budget();
+    let value: mlua::Value = function.call(argument)?;
+    Ok(lua.from_value(value)?)
+}
+
+/// Asks the host to perform one granted capability and returns its result.
+fn call(
+    lua: &mlua::Lua,
+    (capability, argument): (String, mlua::Value),
+) -> mlua::Result<mlua::Value> {
+    let argument: Value = lua.from_value(argument)?;
+    write(&Message::Call {
+        capability: capability.clone(),
+        argument,
+    })
+    .map_err(mlua::Error::external)?;
+    match read::<Reply>().map_err(mlua::Error::external)? {
+        Reply::Value(value) => lua.to_value_with(&value, options()),
+        Reply::Error(code) => Err(mlua::Error::RuntimeError(format!(
+            "{capability} failed: {code}"
+        ))),
+    }
+}
+
+/// JSON null becomes nil, so Lua code tests absent values the usual way.
+fn options() -> SerializeOptions {
+    SerializeOptions::new()
+        .serialize_none_to_null(false)
+        .serialize_unit_to_null(false)
+}
+
+fn read<T: DeserializeOwned>() -> io::Result<T> {
+    let mut line = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut line)?;
+    if line.len() > MAX_LINE {
+        return Err(io::Error::other("Lua runner input exceeds its line limit"));
+    }
+    serde_json::from_slice(&line).map_err(io::Error::other)
+}
+
+fn write(message: &impl Serialize) -> io::Result<()> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&line)?;
+    stdout.flush()
+}
+
+fn crop(text: &str) -> String {
+    let mut end = text.len().min(MAX_ERROR);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Lowers limits the runner cannot raise again: CPU time, created files,
+/// child processes, open descriptors, and core dumps. Lua's own allocator and
+/// instruction limits still apply inside these.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn restrict() -> io::Result<()> {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    let lower = |resource: Resource, value: u64| {
+        let value = getrlimit(resource)
+            .maximum
+            .map_or(value, |hard| hard.min(value));
+        setrlimit(
+            resource,
+            Rlimit {
+                current: Some(value),
+                maximum: Some(value),
+            },
+        )
+    };
+    lower(Resource::Cpu, 2)?;
+    lower(Resource::Fsize, 0)?;
+    lower(Resource::Core, 0)?;
+    lower(Resource::Nproc, 0)?;
+    // Standard input, output, and error stay open. No further descriptor can.
+    lower(Resource::Nofile, 3)?;
+    #[cfg(target_os = "linux")]
+    lower(Resource::As, 512 * 1024 * 1024)?;
+    Ok(())
+}
+
+/// Other platforms rely on the host deadline and Lua's own limits.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn restrict() -> io::Result<()> {
+    Ok(())
+}

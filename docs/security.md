@@ -17,4 +17,6 @@ When implementing a runner, review platform-specific process isolation with test
 
 - [Anthropic session and sandbox separation](https://www.anthropic.com/research/managed-agents)
 - [Uber agent identities and gateway](https://www.uber.com/us/en/blog/solving-the-agent-identity-crisis/)
+Rexy runs server-side Lua in the `rexy-lua-runner` process described in [Lua runner process](decisions.md#lua-runner-process). Its isolation tests are in `crates/rexy-server/tests/lua_runner.rs`.
+
 - [mlua safe library and runtime limits](https://docs.rs/mlua/latest/mlua/struct.Lua.html)
