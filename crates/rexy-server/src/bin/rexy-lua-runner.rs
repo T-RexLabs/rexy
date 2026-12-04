@@ -8,7 +8,7 @@ use rexy_lua::{
     mlua::{self, LuaSerdeExt, SerializeOptions},
     Engine,
 };
-use rexy_server::lua_runner::{Message, Reply, Request, MAX_ERROR, MAX_LINE, SCHEMA};
+use rexy_server::lua_runner::{Message, Reply, Request, API_VERSION, MAX_ERROR, MAX_LINE, SCHEMA};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::{
@@ -16,9 +16,6 @@ use std::{
     path::Path,
     process::ExitCode,
 };
-
-/// The highest API version Lua code can rely on in `rexy.api_version`.
-const API_VERSION: u32 = 1;
 
 fn main() -> ExitCode {
     let message = match restrict() {

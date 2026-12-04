@@ -56,11 +56,7 @@ struct Adapter {
 
 impl TurnTool for Adapter {
     fn capability(&self) -> Capability<'_> {
-        match self.kind {
-            Kind::List => PINS[0],
-            Kind::Read => PINS[1],
-            Kind::Search => PINS[2],
-        }
+        self.kind.pin()
     }
 
     fn description(&self) -> &'static str {
@@ -127,32 +123,9 @@ impl TurnTool for Adapter {
             }
             interrupted.get()
         };
-        let arguments = match self.kind.parse(arguments) {
-            Ok(arguments) => arguments,
-            Err(code) => return Outcome::Failed(code),
-        };
-        let result = match arguments {
-            Arguments::List { path, pattern } => match pattern {
-                Some(pattern) => self.workspace.list_matching(&path, &pattern, &stop),
-                None => self.workspace.list(&path, &stop),
-            }
-            .and_then(fit),
-            Arguments::Read {
-                path,
-                range,
-                format,
-            } => self
-                .workspace
-                .read(&path, &range, &stop)
-                .and_then(|page| fit_read(page, &path, range.start.offset, format)),
-            Arguments::Search { path, options } => self
-                .workspace
-                .search(&path, &options, &stop)
-                .and_then(fit_search),
-        };
-        match result {
+        match self.kind.perform(&self.workspace, arguments, &stop) {
             Ok(value) => Outcome::Succeeded(value),
-            Err(error) => Outcome::Failed(error.code()),
+            Err(code) => Outcome::Failed(code),
         }
     }
 
@@ -162,7 +135,65 @@ impl TurnTool for Adapter {
     }
 }
 
+/// Reports whether a Lua plugin can be granted this read-only workspace capability.
+pub(crate) fn read_only_capability(name: &str) -> bool {
+    Kind::named(name).is_some()
+}
+
+/// Performs a read-only workspace capability for code other than the model, such as a
+/// Lua plugin, with the same path policy and output limits as the model's tools.
+pub(crate) fn read_only(
+    workspace: &Workspace,
+    capability: &str,
+    arguments: &Value,
+    stop: &impl Fn() -> bool,
+) -> Result<Value, &'static str> {
+    Kind::named(capability)
+        .ok_or("capability_unavailable")?
+        .perform(workspace, arguments, stop)
+}
+
 impl Kind {
+    fn named(name: &str) -> Option<Self> {
+        [Self::List, Self::Read, Self::Search]
+            .into_iter()
+            .find(|kind| kind.pin().name == name)
+    }
+
+    fn pin(self) -> Capability<'static> {
+        match self {
+            Self::List => PINS[0],
+            Self::Read => PINS[1],
+            Self::Search => PINS[2],
+        }
+    }
+
+    fn perform(
+        self,
+        workspace: &Workspace,
+        arguments: &Value,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Value, &'static str> {
+        let result = match self.parse(arguments)? {
+            Arguments::List { path, pattern } => match pattern {
+                Some(pattern) => workspace.list_matching(&path, &pattern, stop),
+                None => workspace.list(&path, stop),
+            }
+            .and_then(fit),
+            Arguments::Read {
+                path,
+                range,
+                format,
+            } => workspace
+                .read(&path, &range, stop)
+                .and_then(|page| fit_read(page, &path, range.start.offset, format)),
+            Arguments::Search { path, options } => {
+                workspace.search(&path, &options, stop).and_then(fit_search)
+            }
+        };
+        result.map_err(workspace::Error::code)
+    }
+
     fn parse(self, value: &Value) -> Result<Arguments, &'static str> {
         const INVALID: &str = "invalid_workspace_arguments";
         match self {

@@ -136,7 +136,7 @@ pub(super) fn run_case(
     let mut store = Store::open(&database)?;
     let mut gateway = Gateway::new();
     let input_tools = Registry::from_sources(&bundle.guidance.skills)?;
-    input_tools.register(&mut gateway)?;
+    input_tools.register(&mut gateway, &workspace)?;
     gateway.register_turn_tool(Edit {
         workspace: workspace.clone(),
         paths: case.expected.keys().cloned().collect(),

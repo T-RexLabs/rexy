@@ -473,6 +473,9 @@ fn extension_proposal<'a>(
             format!("skill.{}.", name.replace('/', ".")),
             serde_json::json!({}),
         )
+    } else if let Some(rest) = text.strip_prefix(":lua ") {
+        let (plugin, args) = rest.split_once(' ')?;
+        (format!("lua.{plugin}."), serde_json::from_str(args).ok()?)
     } else {
         let (server, rest) = text.strip_prefix(":mcp ")?.split_once(' ')?;
         let (tool, args) = rest.split_once(' ')?;
