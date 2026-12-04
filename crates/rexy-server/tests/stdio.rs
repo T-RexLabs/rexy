@@ -1770,15 +1770,18 @@ mod native_commands {
         std::fs::write(project.join("notes.txt"), "kept\n")?;
         server.open(SESSION)?;
 
-        // Read-only commands run on the host right away.
+        // Read-only commands run on the host right away. Without host
+        // confinement the request uses the sandbox or is refused.
         let commands = exec(&mut server, "list", &["ls"])?;
-        let listed = commands.last().ok_or("ls was not recorded")?;
-        if !listed.policy.starts_with("Host v1") {
+        let host = commands
+            .last()
+            .filter(|row| row.policy.starts_with("Host v1"));
+        let Some(listed) = host else {
             if std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some() {
-                return Err(format!("host commands unavailable: {}", listed.policy).into());
+                return Err(format!("host commands unavailable: {commands:?}").into());
             }
             return Ok(());
-        }
+        };
         assert_eq!(listed.state, CommandState::Succeeded, "{listed:?}");
         let listing = output(&mut server, listed.id)?.ok_or("missing ls output")?;
         assert!(listing.stdout.contains("notes.txt"), "{listing:?}");
