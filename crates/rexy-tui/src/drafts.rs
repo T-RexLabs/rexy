@@ -51,6 +51,12 @@ impl Store {
         })
     }
 
+    /// Returns the state directory, target, and connection mode of this store.
+    pub(crate) fn scope(&self) -> (&Path, &Path, &'static str) {
+        let state = self.root.parent().unwrap_or(&self.root);
+        (state, &self.target, self.mode)
+    }
+
     pub(crate) fn load(&self, workspace: &str, session: &str) -> io::Result<Option<Saved>> {
         read(&self.path(workspace, session))
     }
