@@ -58,15 +58,25 @@ pub(super) fn draw(frame: &mut Frame, app: &App, scene: Rect) -> bool {
     true
 }
 
-fn sheet(
-    frame: &mut Frame,
-    scene: Rect,
+/// What a sheet shows: its body height, header, and footer hints.
+#[derive(Clone, Copy)]
+struct Sheet<'a> {
     rows: u16,
-    (title, detail): (&str, &str),
-    actions: &[(&str, &str)],
-    reserve_actions: &[(&str, &str)],
-    surface: &SurfaceColors,
-) -> Rect {
+    title: &'a str,
+    detail: &'a str,
+    actions: &'a [(&'a str, &'a str)],
+    /// Hints whose footer height is reserved so the sheet keeps its size.
+    reserve_actions: &'a [(&'a str, &'a str)],
+}
+
+fn sheet(frame: &mut Frame, scene: Rect, content: &Sheet<'_>, surface: &SurfaceColors) -> Rect {
+    let Sheet {
+        rows,
+        title,
+        detail,
+        actions,
+        reserve_actions,
+    } = *content;
     let mut area = dialog::horizontal(scene);
     let inset = sheet_inset(area.width);
     let width = area.width.saturating_sub(inset * 2);
@@ -205,15 +215,14 @@ fn history(frame: &mut Frame, app: &App, search: &Search, scene: Rect) {
         + 1
         + preview_rows
         + u16::from(preview_rows > 0);
-    let body = sheet(
-        frame,
-        scene,
+    let content = Sheet {
         rows,
-        ("Conversation history", &count),
-        &actions,
-        &HISTORY_ACTIONS,
-        surface,
-    );
+        title: "Conversation history",
+        detail: &count,
+        actions: &actions,
+        reserve_actions: &HISTORY_ACTIONS,
+    };
+    let body = sheet(frame, scene, &content, surface);
     let height = input_rows
         .min(body.height.saturating_sub(1).max(1))
         .min(body.height);
@@ -404,15 +413,14 @@ fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect, theme: &Theme) {
         + 1
         + preview_rows
         + u16::from(preview_rows > 0);
-    let body = sheet(
-        frame,
-        scene,
+    let content = Sheet {
         rows,
-        ("Queued prompts", &detail),
-        &actions,
-        &[],
-        surface,
-    );
+        title: "Queued prompts",
+        detail: &detail,
+        actions: &actions,
+        reserve_actions: &[],
+    };
+    let body = sheet(frame, scene, &content, surface);
     let (body, feedback) = queue_feedback(frame, body, queue, theme);
     if count == 0 {
         if !feedback {
@@ -460,15 +468,14 @@ fn queue_editor(frame: &mut Frame, queue: &Queue, composer: &Composer, scene: Re
         ("Enter", "Save")
     };
     let actions = [primary, BACK, ("Ctrl+J", "New line")];
-    let body = sheet(
-        frame,
-        scene,
-        (scene.height / 4).clamp(6, 16),
-        ("Edit queued prompt", ""),
-        &actions,
-        &[],
-        surface,
-    );
+    let content = Sheet {
+        rows: (scene.height / 4).clamp(6, 16),
+        title: "Edit queued prompt",
+        detail: "",
+        actions: &actions,
+        reserve_actions: &[],
+    };
+    let body = sheet(frame, scene, &content, surface);
     let (field, _) = queue_feedback(frame, body, queue, theme);
     if field.is_empty() || field.width <= 2 {
         return;
@@ -535,15 +542,14 @@ fn queue_feedback(frame: &mut Frame, mut body: Rect, queue: &Queue, theme: &Them
 fn context_report(frame: &mut Frame, app: &App, context: &Context, scene: Rect) {
     let surface = &app.ui.theme.surface;
     let Some(report) = &context.report else {
-        let body = sheet(
-            frame,
-            scene,
-            2,
-            ("Model context", ""),
-            &[BACK],
-            &[],
-            surface,
-        );
+        let layout = Sheet {
+            rows: 2,
+            title: "Model context",
+            detail: "",
+            actions: &[BACK],
+            reserve_actions: &[],
+        };
+        let body = sheet(frame, scene, &layout, surface);
         frame.render_widget(
             Paragraph::new("No model request saved yet")
                 .style(muted(surface))
@@ -561,15 +567,15 @@ fn context_report(frame: &mut Frame, app: &App, context: &Context, scene: Rect) 
     }
     let limit = dialog::list_capacity(scene).max(10);
     let rows = u16::try_from(report.records.len().clamp(2, limit)).unwrap_or_default() + 5;
-    let body = sheet(
-        frame,
-        scene,
+    let request = format!("Request #{}", report.request);
+    let layout = Sheet {
         rows,
-        ("Model context", &format!("Request #{}", report.request)),
-        &actions,
-        &[],
-        surface,
-    );
+        title: "Model context",
+        detail: &request,
+        actions: &actions,
+        reserve_actions: &[],
+    };
+    let body = sheet(frame, scene, &layout, surface);
     if body.height < 2 || body.width == 0 {
         return;
     }
