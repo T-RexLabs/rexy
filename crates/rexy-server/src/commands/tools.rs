@@ -1,7 +1,7 @@
 use super::{automatic, output, Arguments, Host, Ledger, Settings, PINS};
 use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
-use rexy_server::permissions::{self, risk::Place, Decision, Verdict};
+use rexy_server::permissions::{self, risk::Place, rules::Pattern, Decision, Verdict};
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
@@ -163,6 +163,18 @@ impl Propose {
             .map(pending)
     }
 
+    /// Allow rules saved with "always allow". A saved rule that no longer
+    /// parses is skipped rather than widening anything.
+    fn saved_rules(&self) -> Result<Vec<Pattern>, &'static str> {
+        Ok(self
+            .ledger
+            .saved_rules()
+            .map_err(|_| "command_storage")?
+            .iter()
+            .filter_map(|rule| Pattern::parse(rule).ok())
+            .collect())
+    }
+
     /// Refuses requests the session mode or platform cannot serve.
     fn admit(&self, args: &Arguments, work: bool) -> Result<(), &'static str> {
         if !work && (args.edit_id.is_some() || !args.outputs.is_empty()) {
@@ -203,7 +215,9 @@ impl Propose {
             workspace: self.workspace.path(),
             directory: &directory,
         };
-        let verdict = permissions::check(&args.argv, &host.rules, place);
+        let mut rules = (*host.rules).clone();
+        rules.allow.extend(self.saved_rules()?);
+        let verdict = permissions::check(&args.argv, &rules, place);
         match verdict.decision {
             Decision::Deny => Err("operator_command_denied"),
             Decision::Allow if args.preview != Some(true) => {
@@ -224,7 +238,8 @@ impl Propose {
             _ => {
                 let git =
                     crate::workspace_history::git::observe(self.workspace.path(), &args.directory);
-                self.ledger
+                let id = self
+                    .ledger
                     .request(
                         context.action_id,
                         context.session,
@@ -234,8 +249,11 @@ impl Propose {
                         &host.reviewed_policy(),
                     )
                     .map_err(|_| "command_storage")?
-                    .ok_or("command_request_limit")
-                    .map(|id| asking(id, &verdict))
+                    .ok_or("command_request_limit")?;
+                self.ledger
+                    .note_permission(id, &verdict.reason, &verdict.suggestions)
+                    .map_err(|_| "command_storage")?;
+                Ok(asking(id, &verdict))
             }
         }
     }

@@ -1,5 +1,6 @@
 use rexy_protocol::{
-    CommandDecision, CommandOutput, CommandState, CommandSummary, ImprovementSuggestion,
+    CommandDecision, CommandOutput, CommandPermission, CommandState, CommandSummary,
+    ImprovementSuggestion,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use std::{
@@ -14,6 +15,9 @@ pub(super) struct Ledger {
 }
 
 const COLUMNS: &str = "id, argv, directory, snapshot, policy, state, edit_id";
+/// The command columns followed by the permission check's reason and rules.
+const REVIEW: &str = "id, argv, directory, snapshot, policy, state, edit_id, reason, rules
+     FROM commands LEFT JOIN command_permissions ON command = id";
 
 impl Ledger {
     pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -212,19 +216,52 @@ impl Ledger {
 
     pub(super) fn list(&self, session: &str) -> rusqlite::Result<Vec<CommandSummary>> {
         let sql = format!(
-            "SELECT {COLUMNS} FROM commands WHERE session = ?1
+            "SELECT {REVIEW} WHERE session = ?1
              ORDER BY CASE WHEN state IN ('pending','approved','running') THEN 0 ELSE 1 END, id DESC LIMIT 32"
         );
         let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement.query_map([session], summary)?;
+        let rows = statement.query_map([session], reviewed)?;
         rows.collect()
     }
 
     pub(super) fn get(&self, session: &str, id: i64) -> rusqlite::Result<Option<CommandSummary>> {
-        let sql = format!("SELECT {COLUMNS} FROM commands WHERE session = ?1 AND id = ?2");
+        let sql = format!("SELECT {REVIEW} WHERE session = ?1 AND id = ?2");
         self.connection
-            .query_row(&sql, params![session, id], summary)
+            .query_row(&sql, params![session, id], reviewed)
             .optional()
+    }
+
+    /// Records why the permission check asked about a host command.
+    pub(super) fn note_permission(
+        &self,
+        id: i64,
+        reason: &str,
+        rules: &[String],
+    ) -> rusqlite::Result<()> {
+        let rules = serde_json::to_string(rules)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+        self.connection.execute(
+            "INSERT OR IGNORE INTO command_permissions VALUES (?1, ?2, ?3)",
+            params![id, reason, rules],
+        )?;
+        Ok(())
+    }
+
+    /// Allow rules saved with "always allow", oldest first.
+    pub(super) fn saved_rules(&self) -> rusqlite::Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT rule FROM saved_command_rules ORDER BY created_at, rule")?;
+        let rules = statement.query_map([], |row| row.get(0))?;
+        rules.collect()
+    }
+
+    /// Removes a saved allow rule, reporting whether it existed.
+    pub(super) fn forget_rule(&self, rule: &str) -> rusqlite::Result<bool> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM saved_command_rules WHERE rule = ?1", [rule])?
+            != 0)
     }
 
     pub(super) fn output(&self, session: &str, id: i64) -> rusqlite::Result<Option<CommandOutput>> {
@@ -255,7 +292,7 @@ impl Ledger {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (sql, label) = match decision {
-            CommandDecision::Approve => (
+            CommandDecision::Approve | CommandDecision::AlwaysApprove => (
                 "UPDATE commands SET decision = ?4, state = 'approved', decided_at = ?6
                  WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending' AND policy IN (?5, ?7)", "approve",
             ),
@@ -272,7 +309,7 @@ impl Ledger {
         };
         let now = crate::now_ms();
         let changed = match decision {
-            CommandDecision::Approve => transaction.execute(
+            CommandDecision::Approve | CommandDecision::AlwaysApprove => transaction.execute(
                 sql,
                 params![
                     session,
@@ -291,6 +328,13 @@ impl Ledger {
                 transaction.execute(sql, params![session, id, snapshot, now])?
             }
         };
+        if changed != 0 && decision == CommandDecision::AlwaysApprove {
+            transaction.execute(
+                "INSERT OR IGNORE INTO saved_command_rules
+                 SELECT value, ?2 FROM command_permissions, json_each(rules) WHERE command = ?1",
+                params![id, now],
+            )?;
+        }
         let accepted = changed != 0 || transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM commands WHERE session = ?1 AND id = ?2 AND snapshot = ?3
              AND ((?4 <> '' AND decision = ?4) OR (?4 = '' AND cancel_requested = 1)))",
@@ -530,7 +574,24 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
         policy: row.get(4)?,
         state,
         edit_id: row.get(6)?,
+        permission: None,
     })
+}
+
+/// A command row selected with `REVIEW`, including the permission reason.
+fn reviewed(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
+    let mut command = summary(row)?;
+    if let Some(reason) = row.get::<_, Option<String>>(7)? {
+        let rules: Option<String> = row.get(8)?;
+        command.permission = Some(CommandPermission {
+            reason,
+            suggested_rules: rules
+                .map(|text| read_json(&text, 8))
+                .transpose()?
+                .unwrap_or_default(),
+        });
+    }
+    Ok(command)
 }
 
 #[cfg(test)]

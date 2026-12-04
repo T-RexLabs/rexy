@@ -11,7 +11,10 @@ pub mod supervisor;
 #[cfg(windows)]
 pub mod windows_local;
 
-pub use command::{CommandDecision, CommandOutput, CommandState, CommandSummary};
+pub use command::{
+    CommandDecision, CommandOutput, CommandPermission, CommandState, CommandSummary,
+    PermissionsInfo,
+};
 pub use edit::{EditState, EditSummary};
 pub use goal::{
     FileExpectation, FileGoal, GoalCall, GoalReply, TaskCondition, TaskState, TaskUpdate,
@@ -175,6 +178,15 @@ pub enum Call {
     /// Lists extensions configured for the current workspace.
     #[serde(rename = "extensions.list")]
     ExtensionCatalog,
+    /// Reads host command permissions and saved allow rules.
+    #[serde(rename = "permissions.list")]
+    Permissions,
+    /// Removes an allow rule saved with "always allow".
+    #[serde(rename = "permissions.forget")]
+    PermissionsForget {
+        /// Saved rule text, as `permissions.list` returns it.
+        rule: String,
+    },
     /// Grant or revoke an isolated transcript snapshot.
     #[serde(rename = "session.share")]
     SessionShare {

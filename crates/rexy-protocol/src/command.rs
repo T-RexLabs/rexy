@@ -66,6 +66,36 @@ pub struct CommandSummary {
     pub edit_id: Option<i64>,
     /// Current command state.
     pub state: CommandState,
+    /// Why a host command asks for approval, when the permission check asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<CommandPermission>,
+}
+
+/// The permission check's reason for asking about a host command.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CommandPermission {
+    /// Why the command needs approval.
+    pub reason: String,
+    /// Allow rules that would let commands like this one run without asking.
+    #[serde(default)]
+    pub suggested_rules: Vec<String>,
+}
+
+/// Host command permissions for the current workspace.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PermissionsInfo {
+    /// True when commands run on the host.
+    pub host: bool,
+    /// True when host commands may use the network.
+    pub network: bool,
+    /// Allow rules from configuration.
+    pub allow: Vec<String>,
+    /// Ask rules from configuration.
+    pub ask: Vec<String>,
+    /// Deny rules from configuration.
+    pub deny: Vec<String>,
+    /// Allow rules saved with "always allow" for this workspace.
+    pub saved: Vec<String>,
 }
 
 /// One operator decision about a command.
@@ -74,6 +104,8 @@ pub struct CommandSummary {
 pub enum CommandDecision {
     /// Permit one execution with the recorded parameters.
     Approve,
+    /// Approve, and save the suggested allow rules for this workspace.
+    AlwaysApprove,
     /// Reject the pending request.
     Reject,
     /// Cancel a queued or running command.

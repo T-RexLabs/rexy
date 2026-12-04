@@ -16,6 +16,7 @@ mod keys;
 mod lua_dialog;
 mod markdown;
 mod models;
+mod permissions;
 mod queue;
 mod references;
 mod selection;

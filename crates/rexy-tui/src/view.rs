@@ -2144,7 +2144,17 @@ fn command_shortcuts(app: &App, width: u16) -> &'static str {
         return "↑↓ Move   Enter Review   Esc Back";
     }
     let state = app.commands.selected().map(|command| command.state);
+    let saves_rule = app.commands.selected().is_some_and(|command| {
+        command
+            .permission
+            .as_ref()
+            .is_some_and(|permission| !permission.suggested_rules.is_empty())
+    });
     match state {
+        Some(CommandState::Pending) if saves_rule && width >= 72 => {
+            "A Approve   W Always allow   R Reject   ↑↓ Scroll   Esc Back"
+        }
+        Some(CommandState::Pending) if saves_rule => "A Approve  W Always  R Reject  Esc Back",
         Some(CommandState::Pending) if width >= 52 => "A Approve   R Reject   ↑↓ Scroll   Esc Back",
         Some(CommandState::Pending) => "A Approve  R Reject  ↑↓  Esc Back",
         Some(CommandState::Approved | CommandState::Running) => "X Cancel   ↑↓ Scroll   Esc Back",
@@ -4049,12 +4059,42 @@ mod tests {
             edit_id: None,
             snapshot: "a".repeat(64),
             state: CommandState::Pending,
+            permission: None,
         }]);
         app.commands.key(crossterm::event::KeyCode::Enter);
         let display = screen(&app, 44, 15)?;
         assert!(display.contains("#17  Needs approval"), "{display}");
         assert!(display.contains("1  \"two words\""));
         assert!(display.contains("A Approve") && display.contains("R Reject"));
+        Ok(())
+    }
+
+    #[test]
+    fn host_command_review_explains_why_it_asks() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.commands.open();
+        app.commands.update(vec![rexy_protocol::CommandSummary {
+            id: 4,
+            argv: vec!["touch".into(), "build.log".into()],
+            directory: ".".into(),
+            policy: "Host v1 · workspace write · network on".into(),
+            edit_id: None,
+            snapshot: "host".repeat(16),
+            state: CommandState::Pending,
+            permission: Some(rexy_protocol::CommandPermission {
+                reason: "no allow rule covers touch build.log".into(),
+                suggested_rules: vec!["touch *".into()],
+            }),
+        }]);
+        app.commands.key(crossterm::event::KeyCode::Enter);
+        let display = screen(&app, 100, 24)?;
+        assert!(
+            display.contains("no allow rule covers touch build.log"),
+            "{display}"
+        );
+        assert!(display.contains("  touch *"), "{display}");
+        assert!(display.contains("W Always allow"), "{display}");
+        assert!(!display.contains("Snapshot SHA-256"), "{display}");
         Ok(())
     }
 
@@ -4072,6 +4112,7 @@ mod tests {
             edit_id: None,
             snapshot: "a".repeat(64),
             state: CommandState::Pending,
+            permission: None,
         }]);
         app.commands.key(KeyCode::Enter);
 

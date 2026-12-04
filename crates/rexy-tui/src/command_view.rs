@@ -108,15 +108,39 @@ fn review(
         let displayed = serde_json::to_string(argument).unwrap_or_default();
         lines.push(Line::raw(format!("{index}  {displayed}")));
     }
-    lines.push(Line::raw(""));
-    lines.push(Line::styled(
-        "Snapshot SHA-256",
-        Style::new().fg(theme.surface.muted),
-    ));
-    lines.push(Line::styled(
-        clean(&command.snapshot),
-        Style::new().fg(theme.surface.muted),
-    ));
+    if let Some(permission) = &command.permission {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(
+            "Why Rexy asks",
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+        lines.push(Line::raw(clean(&permission.reason)));
+        if !permission.suggested_rules.is_empty() {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "W saves these allow rules for this workspace",
+                Style::new().add_modifier(Modifier::BOLD),
+            ));
+            lines.extend(
+                permission
+                    .suggested_rules
+                    .iter()
+                    .map(|rule| Line::raw(format!("  {}", clean(rule)))),
+            );
+        }
+    }
+    // Host commands run in the live workspace, so they have no snapshot to show.
+    if !command.policy.starts_with("Host ") {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(
+            "Snapshot SHA-256",
+            Style::new().fg(theme.surface.muted),
+        ));
+        lines.push(Line::styled(
+            clean(&command.snapshot),
+            Style::new().fg(theme.surface.muted),
+        ));
+    }
     if let Some(output) = &panel.output {
         lines.push(Line::raw(""));
         lines.push(Line::raw(clean(&output.detail)));

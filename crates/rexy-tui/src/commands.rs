@@ -106,6 +106,14 @@ impl CommandPanel {
                 };
                 let decision = match (command.state, key) {
                     (CommandState::Pending, KeyCode::Char('a' | 'A')) => CommandDecision::Approve,
+                    (CommandState::Pending, KeyCode::Char('w' | 'W'))
+                        if command
+                            .permission
+                            .as_ref()
+                            .is_some_and(|permission| !permission.suggested_rules.is_empty()) =>
+                    {
+                        CommandDecision::AlwaysApprove
+                    }
                     (CommandState::Pending, KeyCode::Char('r' | 'R')) => CommandDecision::Reject,
                     (CommandState::Approved | CommandState::Running, KeyCode::Char('x' | 'X')) => {
                         CommandDecision::Cancel
@@ -197,6 +205,7 @@ mod tests {
             policy: "Native sandbox".into(),
             edit_id: None,
             state,
+            permission: None,
         }
     }
 
@@ -234,5 +243,33 @@ mod tests {
         assert_eq!(panel.selected, Some(1));
         assert!(matches!(panel.key(KeyCode::Enter), Action::Fetch(1)));
         assert!(matches!(panel.key(KeyCode::Char('a')), Action::None));
+    }
+
+    #[test]
+    fn always_allow_needs_a_suggested_rule() {
+        let mut panel = CommandPanel::default();
+        let plain = command(1, CommandState::Pending);
+        let mut suggested = command(2, CommandState::Pending);
+        suggested.permission = Some(rexy_protocol::CommandPermission {
+            reason: "no allow rule covers touch x".into(),
+            suggested_rules: vec!["touch *".into()],
+        });
+        panel.update(vec![suggested, plain]);
+        panel.open();
+        panel.key(KeyCode::Enter);
+        assert!(matches!(
+            panel.key(KeyCode::Char('w')),
+            Action::Decide {
+                id: 2,
+                decision: CommandDecision::AlwaysApprove,
+                ..
+            }
+        ));
+
+        let mut panel = CommandPanel::default();
+        panel.update(vec![command(1, CommandState::Pending)]);
+        panel.open();
+        panel.key(KeyCode::Enter);
+        assert!(matches!(panel.key(KeyCode::Char('w')), Action::None));
     }
 }
