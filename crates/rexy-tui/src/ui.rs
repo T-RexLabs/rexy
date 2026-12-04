@@ -1,3 +1,7 @@
+mod api;
+
+pub(crate) use api::{Effect, Level};
+
 use crate::{
     actions::{self, Entry},
     activity::ToolVisibility,
@@ -20,6 +24,7 @@ const MAX_SOURCE: u64 = 256 * 1024;
 
 pub(crate) struct Ui {
     script: Option<Script>,
+    host: api::SharedHost,
     snapshot: Option<State>,
     pub(crate) panel: Option<Panel>,
     pub(crate) max_width: Option<u16>,
@@ -78,6 +83,7 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             script: None,
+            host: api::SharedHost::default(),
             snapshot: None,
             panel: None,
             max_width: None,
@@ -152,25 +158,63 @@ impl Ui {
         let Some(path) = explicit.or(implicit.as_deref()) else {
             return Self::default();
         };
-        match Script::load(path) {
-            Ok(script) => Self {
-                max_width: script.max_width,
-                user_alignment: script.transcript.user_alignment,
-                model_alignment: script.composer.model_alignment,
-                tools: script.transcript.tools,
-                activity_notices: script.transcript.activity_notices.unwrap_or(true),
-                theme: script.theme,
-                script: Some(script),
-                ..Self::default()
-            },
+        let host = api::SharedHost::default();
+        match Script::load(path, &host) {
+            Ok(script) => Self::with_script(script, host),
             Err(error) if explicit.is_none() && error.kind() == io::ErrorKind::NotFound => {
                 Self::default()
             }
-            Err(error) => Self {
-                error: Some(format!("UI Lua: {error}")),
-                ..Self::default()
-            },
+            Err(error) => {
+                let mut ui = Self {
+                    host,
+                    ..Self::default()
+                };
+                ui.fail(&error.to_string());
+                ui
+            }
         }
+    }
+
+    fn with_script(script: Script, host: api::SharedHost) -> Self {
+        Self {
+            max_width: script.max_width,
+            user_alignment: script.transcript.user_alignment,
+            model_alignment: script.composer.model_alignment,
+            tools: script.transcript.tools,
+            activity_notices: script.transcript.activity_notices.unwrap_or(true),
+            theme: script.theme,
+            script: Some(script),
+            host,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_source(source: &str) -> mlua::Result<Self> {
+        let host = api::SharedHost::default();
+        let script = Script::from_source(source.as_bytes(), Path::new("ui.lua"), &host)?;
+        Ok(Self::with_script(script, host))
+    }
+
+    /// Shows a script failure and keeps it in the Lua message log.
+    fn fail(&mut self, error: &str) {
+        let message = format!("UI Lua: {error}");
+        self.host.borrow_mut().log(&message);
+        self.error = Some(message);
+    }
+
+    /// Returns the effects that callbacks requested since the last call.
+    pub(crate) fn take_effects(&self) -> Vec<Effect> {
+        self.host.borrow_mut().take_effects()
+    }
+
+    /// Makes the current draft available to `rexy.composer.text()`.
+    pub(crate) fn observe_composer(&self, text: &str) {
+        self.host.borrow_mut().observe_composer(text);
+    }
+
+    pub(crate) fn log_text(&self) -> String {
+        self.host.borrow().log_text()
     }
 
     pub(crate) fn entries(&self) -> Vec<Entry> {
@@ -207,14 +251,23 @@ impl Ui {
             .map(String::as_str)
     }
 
-    pub(crate) fn run(&self, name: &str, arguments: &str) -> Option<Result<ActionRequest, String>> {
+    /// Runs a script command. `None` means no script command has that name.
+    ///
+    /// A command can return a built-in action to run, or `nil` when it acts
+    /// only through the `rexy` module.
+    pub(crate) fn run(&mut self, name: &str, arguments: &str) -> Option<CommandResult> {
         let script = self.script.as_ref()?;
         let command = script.commands.get(name)?;
-        Some(
-            script
-                .run(command, arguments, self.snapshot.as_ref())
-                .map_err(|error| format!("UI Lua: {error}")),
-        )
+        let result = script.run(command, arguments, self.snapshot.as_ref());
+        Some(match result {
+            Ok(request) => CommandResult::Completed(request),
+            Err(error) => {
+                // Discard effects from the failed callback so it has no partial result.
+                self.take_effects();
+                self.fail(&error.to_string());
+                CommandResult::Failed
+            }
+        })
     }
 
     pub(crate) fn update(&mut self, state: State) {
@@ -228,24 +281,31 @@ impl Ui {
             Ok(panel) => self.panel = panel,
             Err(error) => {
                 self.panel = None;
-                self.error = Some(format!("UI Lua: {error}"));
                 self.script = None;
+                self.take_effects();
+                self.fail(&error.to_string());
             }
         }
     }
 }
 
+pub(crate) enum CommandResult {
+    Completed(Option<ActionRequest>),
+    Failed,
+}
+
 impl Script {
-    fn load(path: &Path) -> io::Result<Self> {
+    fn load(path: &Path, host: &api::SharedHost) -> io::Result<Self> {
         let mut source = Vec::new();
         File::open(path)?
             .take(MAX_SOURCE + 1)
             .read_to_end(&mut source)?;
-        Self::from_source(&source, path).map_err(|error| io::Error::other(error.to_string()))
+        Self::from_source(&source, path, host).map_err(|error| io::Error::other(error.to_string()))
     }
 
-    fn from_source(source: &[u8], path: &Path) -> mlua::Result<Self> {
+    fn from_source(source: &[u8], path: &Path, host: &api::SharedHost) -> mlua::Result<Self> {
         let engine = Engine::new()?;
+        api::install(engine.lua(), host)?;
         let config: Table = engine.lua().unpack(engine.evaluate_value(source, path)?)?;
         let layout: Option<LayoutSettings> = engine.lua().from_value(config.get("layout")?)?;
         let max_width = match layout.and_then(|layout| layout.max_width) {
@@ -325,11 +385,13 @@ impl Script {
         command: &Command,
         arguments: &str,
         state: Option<&State>,
-    ) -> mlua::Result<ActionRequest> {
+    ) -> mlua::Result<Option<ActionRequest>> {
         self.engine.reset_budget();
         let lua = self.engine.lua();
         let result = command.run.call((arguments, lua.to_value(&state)?))?;
-        let request: ActionRequest = lua.from_value(result)?;
+        let Some(request): Option<ActionRequest> = lua.from_value(result)? else {
+            return Ok(None);
+        };
         if actions::find(&request.action).is_none()
             || request.arguments.len() > rexy_protocol::MAX_MESSAGE_BYTES
         {
@@ -337,7 +399,7 @@ impl Script {
                 "Return a registered built-in action and valid arguments",
             ));
         }
-        Ok(request)
+        Ok(Some(request))
     }
 
     fn update(&self, state: &State, previous: Option<&State>) -> mlua::Result<Option<Panel>> {
@@ -406,9 +468,38 @@ fn default_path() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn parse(source: &[u8], path: &Path) -> mlua::Result<Script> {
+        Script::from_source(source, path, &api::SharedHost::default())
+    }
+
+    #[test]
+    fn commands_can_act_through_the_rexy_module_and_failures_are_logged() -> mlua::Result<()> {
+        let mut ui = Ui::from_source(
+            "return { commands = {
+                stamp = { description = 'Stamp', run = function()
+                    rexy.composer.insert('ok')
+                end },
+                broken = { description = 'Broken', run = function()
+                    rexy.notify('partial')
+                    error('boom')
+                end },
+            } }",
+        )?;
+        assert!(matches!(
+            ui.run("stamp", ""),
+            Some(CommandResult::Completed(None))
+        ));
+        assert_eq!(ui.take_effects(), vec![Effect::InsertComposer("ok".into())]);
+        assert!(matches!(ui.run("broken", ""), Some(CommandResult::Failed)));
+        assert!(ui.take_effects().is_empty());
+        assert!(ui.log_text().contains("boom"));
+        assert!(ui.run("missing", "").is_none());
+        Ok(())
+    }
+
     #[test]
     fn exposes_commands_keymaps_and_layout_through_restricted_callbacks() -> mlua::Result<()> {
-        let script = Script::from_source(br"
+        let script = parse(br"
             local changes = 0
             return {
                 commands = { notes = { description = 'Find notes', run = function(q)
@@ -432,8 +523,8 @@ mod tests {
         assert_eq!(
             script
                 .run(&script.commands["notes"], "build", Some(&state))?
-                .arguments,
-            "build"
+                .map(|request| request.arguments),
+            Some("build".into())
         );
         assert_eq!(
             script.update(&state, None)?.map(|panel| panel.lines),
@@ -450,19 +541,13 @@ mod tests {
             ("return { layout = { max_width = 120 } }", Some(120)),
             ("return { layout = { max_width = 'full' } }", Some(u16::MAX)),
         ] {
-            assert_eq!(
-                Script::from_source(source.as_bytes(), path)?.max_width,
-                width
-            );
+            assert_eq!(parse(source.as_bytes(), path)?.max_width, width);
         }
         for source in [
             "return { layout = { max_width = 0 } }",
             "return { layout = { max_width = 'wide' } }",
         ] {
-            assert!(
-                Script::from_source(source.as_bytes(), path).is_err(),
-                "{source}"
-            );
+            assert!(parse(source.as_bytes(), path).is_err(), "{source}");
         }
         Ok(())
     }
@@ -482,13 +567,11 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                Script::from_source(source.as_bytes(), path)?
-                    .transcript
-                    .user_alignment,
+                parse(source.as_bytes(), path)?.transcript.user_alignment,
                 alignment
             );
         }
-        assert!(Script::from_source(
+        assert!(parse(
             b"return { transcript = { user_alignment = 'center' } }",
             path
         )
@@ -500,10 +583,9 @@ mod tests {
     fn loads_composer_model_alignment_with_a_right_default() -> mlua::Result<()> {
         let path = Path::new("fixture.lua");
         assert_eq!(Ui::default().model_alignment, ModelAlignment::Right);
-        let script =
-            Script::from_source(b"return { composer = { model_alignment = 'left' } }", path)?;
+        let script = parse(b"return { composer = { model_alignment = 'left' } }", path)?;
         assert_eq!(script.composer.model_alignment, ModelAlignment::Left);
-        assert!(Script::from_source(
+        assert!(parse(
             b"return { composer = { model_alignment = 'center' } }",
             path,
         )
@@ -517,13 +599,13 @@ mod tests {
         let defaults = Ui::default();
         assert_eq!(defaults.tools, ToolVisibility::Summary);
         assert!(defaults.activity_notices);
-        let script = Script::from_source(
+        let script = parse(
             b"return { transcript = { tools = 'hidden', activity_notices = false } }",
             path,
         )?;
         assert_eq!(script.transcript.tools, ToolVisibility::Hidden);
         assert_eq!(script.transcript.activity_notices, Some(false));
-        assert!(Script::from_source(b"return { transcript = { tools = 'all' } }", path).is_err());
+        assert!(parse(b"return { transcript = { tools = 'all' } }", path).is_err());
         Ok(())
     }
 
@@ -561,9 +643,8 @@ mod tests {
     #[test]
     fn rejects_reserved_commands_and_bounds_callbacks() -> mlua::Result<()> {
         let path = Path::new("fixture.lua");
-        assert!(Script::from_source(b"return { keymaps = { F3 = 'edits' } }", path).is_err());
-        let script =
-            Script::from_source(b"return { panel = function() while true do end end }", path)?;
+        assert!(parse(b"return { keymaps = { F3 = 'edits' } }", path).is_err());
+        let script = parse(b"return { panel = function() while true do end end }", path)?;
         let state = State {
             workspace: None,
             session: None,

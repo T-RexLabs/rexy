@@ -13,7 +13,7 @@ use crate::{
     references::{self, Target},
     sessions::{self, Picker},
     theme::MarkdownColors,
-    ui::{State, Ui},
+    ui::{CommandResult, Effect, Level, State, Ui},
     view::Viewport,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -371,6 +371,8 @@ impl App {
     }
 
     pub(crate) fn refresh(&mut self, connection: &Connection) -> io::Result<()> {
+        // View callbacks run while drawing, so their effects wait for this tick.
+        self.apply_ui_effects(connection)?;
         if let Some(session) = &self.session {
             if self.phase != Phase::Disconnected
                 && !self.unanswered.contains(&Unanswered::History)
@@ -1648,7 +1650,9 @@ impl App {
     }
 
     pub(crate) fn input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
-        let result = self.handle_input(input, connection);
+        let result = self
+            .handle_input(input, connection)
+            .and_then(|quit| self.apply_ui_effects(connection).map(|()| quit));
         self.persist_draft();
         result
     }
@@ -2679,18 +2683,76 @@ impl App {
         arguments: &str,
         connection: &Connection,
     ) -> io::Result<bool> {
-        if let Some(result) = self.ui.run(name, arguments) {
-            return match result {
-                Ok(request) => {
-                    self.run_builtin(&request.action, request.arguments.trim(), connection)
-                }
-                Err(error) => {
-                    self.error = Some(error);
-                    Ok(false)
-                }
-            };
+        self.ui.observe_composer(&self.composer.text);
+        match self.ui.run(name, arguments) {
+            Some(CommandResult::Completed(Some(request))) => {
+                self.run_builtin(&request.action, request.arguments.trim(), connection)
+            }
+            Some(CommandResult::Completed(None)) => {
+                self.error = None;
+                self.status = None;
+                Ok(true)
+            }
+            Some(CommandResult::Failed) => {
+                self.error.clone_from(&self.ui.error);
+                Ok(false)
+            }
+            None => self.run_builtin(name, arguments, connection),
         }
-        self.run_builtin(name, arguments, connection)
+    }
+
+    /// Applies the client effects that `ui.lua` requested, in request order.
+    ///
+    /// Input handling calls this after a command finishes, so the command's own
+    /// composer cleanup happens before the script's edits.
+    pub(crate) fn apply_ui_effects(&mut self, connection: &Connection) -> io::Result<()> {
+        for effect in self.ui.take_effects() {
+            self.apply_ui_effect(effect, connection)?;
+        }
+        Ok(())
+    }
+
+    fn apply_ui_effect(&mut self, effect: Effect, connection: &Connection) -> io::Result<()> {
+        match effect {
+            Effect::Notify {
+                text,
+                level: Level::Info,
+            } => self.local_notice(text),
+            Effect::Notify {
+                text,
+                level: Level::Error,
+            } => self.error = Some(text),
+            Effect::SetComposer(text) => {
+                let all = 0..self.composer.text.len();
+                self.edit_composer_from_lua(|composer| composer.replace(all, &clean(&text)));
+            }
+            Effect::InsertComposer(text) => {
+                self.edit_composer_from_lua(|composer| composer.insert(&clean(&text)));
+            }
+            Effect::Send(text) => self.send_from_lua(&text, connection)?,
+            Effect::Action { name, arguments } => {
+                self.run_builtin(&name, &arguments, connection)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn edit_composer_from_lua(&mut self, edit: impl FnOnce(&mut Composer) -> bool) {
+        if !edit(&mut self.composer) {
+            self.error = Some("UI Lua: Message limit is 4 KiB".into());
+        }
+        self.refresh_slash();
+    }
+
+    /// Submits script text as if the user typed it, without replacing a draft.
+    fn send_from_lua(&mut self, text: &str, connection: &Connection) -> io::Result<()> {
+        if !self.composer.text.trim().is_empty() && self.composer.text != text {
+            self.error = Some("UI Lua: rexy.send kept your unsent draft.".into());
+            return Ok(());
+        }
+        self.composer = Composer::at_end(clean(text));
+        self.refresh_slash();
+        self.send(connection)
     }
 
     fn request_session_catalog(&mut self, connection: &Connection) -> io::Result<()> {
@@ -2810,6 +2872,7 @@ impl App {
                 let setting = if self.activity.notices { "on" } else { "off" };
                 self.local_notice(format!("Activity notices {setting}."));
             }
+            Action::LuaMessages => self.show_result("Lua messages", self.ui.log_text()),
             Action::Commands => self.commands.open(),
             Action::Edits => self.edits.open(),
             Action::Pause => {
@@ -3123,6 +3186,7 @@ impl App {
     pub(crate) fn update_ui(&mut self, columns: u16, rows: u16) {
         self.composer_width = crate::view::composer_width(columns, self.ui.max_width);
         self.queue_editor_width = crate::view::queue_editor_width(columns);
+        self.ui.observe_composer(&self.composer.text);
         self.ui.update(State {
             workspace: self.info.as_ref().map(|info| info.workspace.clone()),
             session: self.session.clone(),
@@ -3577,6 +3641,48 @@ fn identifier(length: usize) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lua_effects_edit_the_composer_and_send_without_replacing_a_draft() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { commands = {
+                stamp = { description = 'Stamp', run = function()
+                    rexy.composer.set('Review ' .. rexy.composer.text())
+                    rexy.notify('Stamped')
+                end },
+                ask = { description = 'Ask', run = function() rexy.send('hello') end },
+            } }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        app.session = Some("session".into());
+
+        app.composer = Composer::at_end("café".into());
+        assert!(app.run_local("stamp", "", &connection)?);
+        app.apply_ui_effects(&connection)?;
+        assert_eq!(app.composer.text, "Review café");
+        assert_eq!(app.status.as_deref(), Some("Stamped"));
+
+        app.run_local("ask", "", &connection)?;
+        app.apply_ui_effects(&connection)?;
+        assert_eq!(app.composer.text, "Review café");
+        assert!(app
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("draft")));
+        assert!(calls.try_recv().is_err());
+
+        app.composer = Composer::default();
+        app.run_local("ask", "", &connection)?;
+        app.apply_ui_effects(&connection)?;
+        assert!(matches!(
+            calls.try_recv(),
+            Ok(Call::Send { text, .. }) if text == "hello"
+        ));
+        Ok(())
+    }
 
     #[test]
     fn recall_prompt_keeps_drafts_and_does_not_send() -> io::Result<()> {

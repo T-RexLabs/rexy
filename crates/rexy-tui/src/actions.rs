@@ -49,6 +49,7 @@ pub(crate) enum Action {
     SharedCatalog,
     SharedRead,
     UnshareMemory,
+    LuaMessages,
 }
 
 pub(crate) struct Builtin {
@@ -59,8 +60,8 @@ pub(crate) struct Builtin {
 }
 
 use Action::{
-    Attach, Commands, Edits, Forget, Memory, Pause, Remember, Resume, Sessions, ShareMemory,
-    SwitchWorkspace, Tag, UnshareMemory, Untag, Workspace,
+    Attach, Commands, Edits, Forget, LuaMessages, Memory, Pause, Remember, Resume, Sessions,
+    ShareMemory, SwitchWorkspace, Tag, UnshareMemory, Untag, Workspace,
 };
 
 pub(crate) const BUILTINS: &[Builtin] = &[
@@ -340,6 +341,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         description: "Revoke a workspace memory grant",
         arguments: Some("KEY ABSOLUTE_DIRECTORY"),
     },
+    Builtin {
+        action: LuaMessages,
+        name: "lua-messages",
+        description: "Show messages and errors from ui.lua",
+        arguments: None,
+    },
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
@@ -391,6 +398,7 @@ impl From<&Builtin> for Entry {
             Action::Activity => ("View activity", "Session", Some("Ctrl+T")),
             Action::ToolActivity => ("Cycle tool visibility", "Session", None),
             Action::ExtraActivity => ("Toggle activity notices", "Session", None),
+            Action::LuaMessages => ("Lua messages", "Lua", None),
             Workspace => ("Workspace details", "Workspace", Some("F1")),
             SwitchWorkspace => ("Switch workspace", "Workspace", None),
             Attach => ("Attach to server", "Workspace", None),

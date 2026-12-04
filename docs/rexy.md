@@ -260,7 +260,31 @@ Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_langu
 
 Set `theme.markdown.diff` to customize `added`, `removed`, `added_background`, and `removed_background` in both the transcript and edit review.
 
-Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback selects a built-in action. Review decisions still require the keys on the review screen.
+Commands appear in the palette and in slash completion. Bind a command that accepts no arguments to F4–F12 or Alt plus a lowercase letter. A command callback can return `{ action = NAME, arguments = TEXT }` to run a built-in action, or return `nil` and act through the `rexy` module. Review decisions still require the keys on the review screen.
+
+The `rexy` module requests client changes. Rexy applies them in order after the callback returns. A callback can request up to 16 changes, and text is limited to 4 KiB. If a callback fails, Rexy discards its changes.
+
+| Function | Effect |
+| --- | --- |
+| `rexy.notify(text, level)` | Show a status message. Set `level` to `"error"` to show an error. |
+| `rexy.composer.text()` | Return the current draft. |
+| `rexy.composer.set(text)` / `rexy.composer.insert(text)` | Replace the draft or insert text at the cursor. |
+| `rexy.send(text)` | Submit text as if you typed it, including slash commands. Rexy keeps a different unsent draft and shows an error instead. |
+| `rexy.run(name, arguments)` | Run a built-in action. |
+| `rexy.log(...)` and `print(...)` | Add a line to the Lua messages log. |
+
+```lua
+commands = {
+  review = {
+    description = "Ask for a review of the current draft",
+    run = function()
+      rexy.composer.set("Review this change: " .. rexy.composer.text())
+    end,
+  },
+},
+```
+
+Run `/lua-messages` to see logged lines and script errors from the current session.
 
 View state includes `workspace`, `session`, `model`, `phase`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to use the default transcript view. The client restores the default view and shows an error if a view callback fails.
 
