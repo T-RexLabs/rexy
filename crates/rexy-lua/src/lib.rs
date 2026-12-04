@@ -78,7 +78,9 @@ impl Engine {
         self.reset_budget();
         self.lua
             .load(source)
-            .set_name(name.to_string_lossy())
+            // The "@" prefix marks a file name, so errors read "ui.lua:6:"
+            // instead of quoting the start of the path as source text.
+            .set_name(format!("@{}", name.display()))
             .set_mode(mlua::ChunkMode::Text)
             .eval()
     }
@@ -107,6 +109,16 @@ mod tests {
         assert!(engine
             .evaluate::<Fixture>(b"while true do end", name)
             .is_err());
+        let located = engine
+            .evaluate::<Fixture>(b"\nerror('broken')", name)
+            .err()
+            .map(|error| error.to_string());
+        assert!(
+            located
+                .as_deref()
+                .is_some_and(|error| error.contains("fixture.lua:2: broken")),
+            "{located:?}"
+        );
         let value = engine.evaluate::<Fixture>(b"return { count = 1 + 2 }", name)?;
         assert_eq!(value.count, 3);
         Ok(())

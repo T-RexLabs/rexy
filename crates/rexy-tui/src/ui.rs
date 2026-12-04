@@ -576,7 +576,10 @@ impl Script {
         runtime.install(engine.lua())?;
         let modules = path.parent().map(|directory| directory.join("lua"));
         modules::install(engine.lua(), modules)?;
-        let config: Table = engine.lua().unpack(engine.evaluate_value(source, path)?)?;
+        // Name the chunk by file name alone so error locations stay short
+        // enough for the footer, like `lua/<module>.lua` for modules.
+        let name = path.file_name().map_or(path, Path::new);
+        let config: Table = engine.lua().unpack(engine.evaluate_value(source, name)?)?;
         let layout: Option<LayoutSettings> = engine.lua().from_value(config.get("layout")?)?;
         let max_width = match layout.and_then(|layout| layout.max_width) {
             None => None,
@@ -980,6 +983,20 @@ mod tests {
         assert_eq!(
             ui.panels.first().map(plain_lines),
             Some(vec!["2".to_owned()])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn errors_name_the_file_without_its_directory() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("ui.lua");
+        std::fs::write(&path, "\nerror('broken')")?;
+        let error = check(Some(&path)).err().unwrap_or_default();
+        let location = error.rsplit_once(": runtime error: ").map(|(_, rest)| rest);
+        assert!(
+            location.is_some_and(|rest| rest.starts_with("ui.lua:2: broken")),
+            "{error}"
         );
         Ok(())
     }
