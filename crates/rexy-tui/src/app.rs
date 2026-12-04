@@ -13,7 +13,7 @@ use crate::{
     references::{self, Target},
     sessions::{self, Picker},
     theme::MarkdownColors,
-    ui::{CommandResult, Effect, Level, State, Ui},
+    ui::{CommandResult, Effect, Level, State, Submit, Ui},
     view::Viewport,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -1516,6 +1516,8 @@ impl App {
         self.cursor = page.through;
         self.paused = page.paused;
         self.replaying = page.more;
+        // Events recorded before this point belong to the replayed history.
+        self.activity.live |= !page.more;
         if !page.more && self.submission == Submission::Acknowledged {
             self.submission = Submission::Idle;
         }
@@ -3187,18 +3189,24 @@ impl App {
         self.composer_width = crate::view::composer_width(columns, self.ui.max_width);
         self.queue_editor_width = crate::view::queue_editor_width(columns);
         self.ui.observe_composer(&self.composer.text);
-        self.ui.update(State {
+        let state = State {
             workspace: self.info.as_ref().map(|info| info.workspace.clone()),
             session: self.session.clone(),
             model: self
                 .current_model
                 .clone()
                 .or_else(|| self.info.as_ref().map(|info| info.model.clone())),
+            mode: self.workspace_mode.map(|mode| match mode {
+                rexy_protocol::WorkspaceMode::Work => "work",
+                rexy_protocol::WorkspaceMode::Plan => "plan",
+            }),
             phase: self.phase.label().into(),
+            working: matches!(self.phase, Phase::Queued | Phase::Running | Phase::Pausing),
             transcript_lines: self.transcript.len() + self.tasks.len() + self.activity.tool_events,
             columns,
             rows,
-        });
+        };
+        self.ui.update(state, self.activity.take_events());
     }
 
     pub(crate) fn update_viewport(&mut self, viewport: Viewport) {
@@ -3473,7 +3481,34 @@ impl App {
             }
             return Ok(());
         }
+        if !self.retrying_send() && !self.run_submit_hook() {
+            return Ok(());
+        }
         self.send_prompt(self.composer.text.clone(), false, connection)
+    }
+
+    fn retrying_send(&self) -> bool {
+        self.pending_send
+            .as_ref()
+            .is_some_and(|(_, draft)| draft == &self.composer.text)
+    }
+
+    /// Applies `on.submit` to a new prompt. Returns false when it holds the prompt.
+    ///
+    /// A rewrite replaces the draft, so a retry resends the same text under the
+    /// same message ID instead of running the handler again.
+    fn run_submit_hook(&mut self) -> bool {
+        match self.ui.submit(&self.composer.text) {
+            Submit::Keep => true,
+            Submit::Replace(text) => {
+                self.composer = Composer::at_end(clean(&text));
+                true
+            }
+            Submit::Block => {
+                self.local_notice("ui.lua held this message.".into());
+                false
+            }
+        }
     }
 
     fn send_action(
@@ -3681,6 +3716,36 @@ mod tests {
             calls.try_recv(),
             Ok(Call::Send { text, .. }) if text == "hello"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn submit_hook_rewrites_or_holds_new_prompts() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { on = { submit = function(text)
+                if text == 'secret' then return false end
+                return 'Context: ' .. text
+            end } }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        app.session = Some("session".into());
+
+        app.composer = Composer::at_end("secret".into());
+        app.send(&connection)?;
+        assert!(calls.try_recv().is_err());
+        assert_eq!(app.composer.text, "secret");
+
+        app.composer = Composer::at_end("hello".into());
+        app.send(&connection)?;
+        assert!(matches!(
+            calls.try_recv(),
+            Ok(Call::Send { text, .. }) if text == "Context: hello"
+        ));
+        assert_eq!(app.composer.text, "Context: hello");
+        assert!(app.retrying_send());
         Ok(())
     }
 
