@@ -87,7 +87,7 @@
 ---@field composer { model_alignment: ("left"|"right")? }?
 ---@field theme { metadata: rexy.Color?, markdown: table?, activity: table?, surface: rexy.SurfaceColors? }?
 ---@field commands table<string, rexy.Command>?
----@field keymaps table<string, string|false>?
+---@field keymaps table<string, string|false|table<string, string|false>>? Conversation maps, plus tables named edits, commands, queue, history, or palette.
 ---@field on rexy.Events?
 ---@field on_change fun(state: rexy.State, previous: rexy.State?)?
 ---@field panel (fun(state: rexy.State): rexy.Panel?)?

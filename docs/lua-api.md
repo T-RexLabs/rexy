@@ -15,7 +15,7 @@ Run `rexy ui check` to load the file outside the terminal. It runs the view call
 | `composer.model_alignment` | `"left"` or `"right"` | Side for the model label. |
 | `theme` | table | Colors: `metadata`, `markdown`, `activity`, and `surface`. See the terminal guide. |
 | `commands` | table of `{ description, takes_arguments, run, complete }` | Palette and slash commands. Up to 32. `complete(typed, state)` returns up to 50 strings or `{ value, description }` tables for Tab. |
-| `keymaps` | table of key → command name or `false` | Key maps. Up to 64. |
+| `keymaps` | table of key → command name or `false` | Key maps in the conversation. A nested table named `edits`, `commands`, `queue`, `history`, or `palette` holds maps for that screen. Up to 64 in total. |
 | `on` | table of event → function | Event handlers. |
 | `on_change` | `function(state, previous)` | Runs when the view state changes. |
 | `panel` | `function(state) -> panel?` | One panel. |
@@ -76,7 +76,7 @@ A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit
 | Version | Adds |
 | --- | --- |
 | 1 | The functions above except those listed for later versions. |
-| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`, `theme.surface`, and `complete` in commands. |
+| 2 | `rexy.messages`, `rexy.last_reply`, `rexy.edits`, `theme.surface`, `complete` in commands, and screen key maps. |
 
 ## Limits
 

@@ -13,7 +13,7 @@ use crate::{
     references::{self, Suggestion, Target},
     sessions::{self, Picker},
     theme::MarkdownColors,
-    ui::{CommandResult, Effect, KeyOutcome, Level, State, Submit, Ui},
+    ui::{CommandResult, Effect, KeyOutcome, Level, Screen, State, Submit, Ui},
     view::Viewport,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -1736,6 +1736,9 @@ impl App {
             return Ok(false);
         }
         let key = self.list_navigation_key(key);
+        if self.screen_mapped_key(key, connection)? {
+            return Ok(false);
+        }
         if self.search.is_some() || self.context.is_some() || self.queue.is_some() {
             self.session_dialog_key(key, connection)?;
             return Ok(false);
@@ -1802,7 +1805,7 @@ impl App {
             {
                 self.reference_key(key.code);
             }
-        } else if let Some(outcome) = self.ui.key(key) {
+        } else if let Some(outcome) = self.ui.key(Screen::Conversation, key) {
             self.mapped_key(outcome, connection)?;
         } else if key.modifiers.contains(KeyModifiers::CONTROL) && !composer::is_line_break(key) {
             self.control_key(key.code, connection)?;
@@ -1819,6 +1822,43 @@ impl App {
             self.palette = self.return_palette.take();
         }
         Ok(false)
+    }
+
+    /// Runs a `ui.lua` key map for the open screen. Reports whether one ran.
+    fn screen_mapped_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
+        let Some(outcome) = self
+            .key_screen()
+            .and_then(|screen| self.ui.key(screen, key))
+        else {
+            return Ok(false);
+        };
+        self.mapped_key(outcome, connection)?;
+        Ok(true)
+    }
+
+    /// The open screen whose `ui.lua` key maps apply before its own keys. The
+    /// conversation's maps apply later, after dialogs and menus had the key.
+    fn key_screen(&self) -> Option<Screen> {
+        if self.search.is_some() {
+            Some(Screen::History)
+        } else if self.queue.is_some() {
+            Some(Screen::Queue)
+        } else if self.context.is_some() || self.activity.position.is_some() {
+            None
+        } else if self.edits.visible {
+            Some(Screen::Edits)
+        } else if self.commands.visible {
+            Some(Screen::Commands)
+        } else if self.show_workspace
+            || self.session_editor.is_some()
+            || self.picker.is_some()
+            || self.result.is_some()
+            || self.models.is_some()
+        {
+            None
+        } else {
+            self.palette.as_ref().map(|_| Screen::Palette)
+        }
     }
 
     /// Applies a `ui.lua` key map, which takes precedence over built-in keys.
@@ -3857,6 +3897,30 @@ mod tests {
             app.status.as_deref(),
             Some("/branch has no matching choices.")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn screen_key_maps_run_only_on_their_screen() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return {
+                commands = { mark = { description = 'Mark', run = function()
+                    rexy.notify('marked')
+                end } },
+                keymaps = { edits = { ['Alt+m'] = 'mark' } },
+            }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let (connection, _) = Connection::test_requests();
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        let alt_m = || Input::Key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT));
+        app.input(alt_m(), &connection)?;
+        assert_eq!(app.status, None);
+        app.edits.open();
+        app.input(alt_m(), &connection)?;
+        assert_eq!(app.status.as_deref(), Some("marked"));
+        assert!(app.edits.visible);
         Ok(())
     }
 

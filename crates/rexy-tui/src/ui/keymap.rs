@@ -4,6 +4,10 @@
 //! lowercase letter, a digit, or `F1`–`F12`. A sequence separates keys with
 //! spaces, such as `"Ctrl+x s"`. Its first key needs a modifier or a function
 //! key, so ordinary typing never starts a sequence.
+//!
+//! Top-level maps work in the conversation. A table named after a screen,
+//! such as `edits = { ... }`, holds maps that work only while that screen is
+//! open.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rexy_lua::mlua::{self, Table, Value};
@@ -26,6 +30,40 @@ enum Binding {
     Disabled,
 }
 
+/// A screen with its own key maps.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Screen {
+    Conversation,
+    Edits,
+    Commands,
+    Queue,
+    History,
+    Palette,
+}
+
+impl Screen {
+    const SCOPED: [Self; 5] = [
+        Self::Edits,
+        Self::Commands,
+        Self::Queue,
+        Self::History,
+        Self::Palette,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Conversation => "conversation",
+            Self::Edits => "edits",
+            Self::Commands => "commands",
+            Self::Queue => "queue",
+            Self::History => "history",
+            Self::Palette => "palette",
+        }
+    }
+}
+
+type Bindings = BTreeMap<String, Binding>;
+
 /// What a key press did to the key map.
 #[derive(Debug, PartialEq)]
 pub(crate) enum KeyOutcome {
@@ -37,8 +75,10 @@ pub(crate) enum KeyOutcome {
 
 #[derive(Default)]
 pub(crate) struct Keymap {
-    bindings: BTreeMap<String, Binding>,
+    screens: BTreeMap<Screen, Bindings>,
+    /// Keys of an unfinished sequence and the screen it started on.
     pending: Vec<String>,
+    pending_screen: Option<Screen>,
 }
 
 impl Keymap {
@@ -47,53 +87,63 @@ impl Keymap {
         table: Option<Table>,
         accepts: impl Fn(&str) -> bool,
     ) -> mlua::Result<Self> {
-        let mut bindings = BTreeMap::new();
+        let mut screens = BTreeMap::new();
         let Some(table) = table else {
             return Ok(Self::default());
         };
+        let mut count = 0;
         for item in table.pairs::<String, Value>() {
             let (keys, value) = item?;
-            let binding = match value {
-                Value::Boolean(false) => Binding::Disabled,
-                Value::String(name) if accepts(&name.to_str()?) => {
-                    Binding::Command(name.to_str()?.to_owned())
+            if let Value::Table(scoped) = value {
+                let screen = Screen::SCOPED
+                    .into_iter()
+                    .find(|screen| screen.name() == keys)
+                    .ok_or_else(|| {
+                        mlua::Error::runtime(format!(
+                            "keymaps.{keys} is not a screen. Use edits, commands, queue, history, or palette"
+                        ))
+                    })?;
+                for item in scoped.pairs::<String, Value>() {
+                    let (keys, value) = item?;
+                    let bindings: &mut Bindings = screens.entry(screen).or_default();
+                    add(bindings, &keys, &value, &accepts, &mut count)?;
                 }
-                _ => {
-                    return Err(mlua::Error::runtime(format!(
-                        "keymaps['{keys}'] needs a command without arguments or false"
-                    )))
-                }
-            };
-            let keys = normalize(&keys)?;
-            if bindings.len() >= MAX_BINDINGS {
-                return Err(mlua::Error::runtime("Define at most 64 key maps"));
+            } else {
+                let bindings = screens.entry(Screen::Conversation).or_default();
+                add(bindings, &keys, &value, &accepts, &mut count)?;
             }
-            bindings.insert(keys, binding);
         }
-        check_prefixes(&bindings)?;
+        for bindings in screens.values() {
+            check_prefixes(bindings)?;
+        }
         Ok(Self {
-            bindings,
-            pending: Vec::new(),
+            screens,
+            ..Self::default()
         })
     }
 
-    /// Matches a key press, continuing any sequence in progress.
-    pub(crate) fn key(&mut self, event: KeyEvent) -> Option<KeyOutcome> {
+    /// Matches a key press on `screen`, continuing any sequence started there.
+    pub(crate) fn key(&mut self, screen: Screen, event: KeyEvent) -> Option<KeyOutcome> {
+        if self.pending_screen != Some(screen) {
+            self.pending.clear();
+        }
         let Some(token) = key_token(event) else {
             return self.cancel();
         };
+        let bindings = self.screens.get(&screen)?;
         let mut sequence = std::mem::take(&mut self.pending);
         let continuing = !sequence.is_empty();
         sequence.push(token);
         let typed = sequence.join(" ");
-        match self.bindings.get(&typed) {
+        match bindings.get(&typed) {
             Some(Binding::Command(name)) => return Some(KeyOutcome::Run(name.clone())),
             Some(Binding::Disabled) => return Some(KeyOutcome::Disabled),
             None => {}
         }
         let prefix = format!("{typed} ");
-        if self.bindings.keys().any(|keys| keys.starts_with(&prefix)) {
+        if bindings.keys().any(|keys| keys.starts_with(&prefix)) {
             self.pending = sequence;
+            self.pending_screen = Some(screen);
             return Some(KeyOutcome::Pending(typed));
         }
         continuing.then_some(KeyOutcome::Cancelled)
@@ -107,21 +157,53 @@ impl Keymap {
         Some(KeyOutcome::Cancelled)
     }
 
-    /// Returns the first key sequence bound to a command.
+    fn conversation(&self) -> Option<&Bindings> {
+        self.screens.get(&Screen::Conversation)
+    }
+
+    /// Returns the first conversation key sequence bound to a command.
     pub(crate) fn shortcut(&self, name: &str) -> Option<String> {
-        self.bindings.iter().find_map(|(keys, binding)| {
+        self.conversation()?.iter().find_map(|(keys, binding)| {
             (binding == &Binding::Command(name.to_owned())).then(|| keys.clone())
         })
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.bindings.len()
+        self.screens.values().map(BTreeMap::len).sum()
     }
 
-    /// Reports whether the script changed what a single key does.
+    /// Reports whether the script changed what a conversation key does.
     pub(crate) fn binds(&self, keys: &str) -> bool {
-        self.bindings.contains_key(keys)
+        self.conversation()
+            .is_some_and(|bindings| bindings.contains_key(keys))
     }
+}
+
+fn add(
+    bindings: &mut Bindings,
+    keys: &str,
+    value: &Value,
+    accepts: impl Fn(&str) -> bool,
+    count: &mut usize,
+) -> mlua::Result<()> {
+    let binding = match value {
+        Value::Boolean(false) => Binding::Disabled,
+        Value::String(name) if accepts(&name.to_str()?) => {
+            Binding::Command(name.to_str()?.to_owned())
+        }
+        _ => {
+            return Err(mlua::Error::runtime(format!(
+                "keymaps['{keys}'] needs a command without arguments or false"
+            )))
+        }
+    };
+    let keys = normalize(keys)?;
+    if *count >= MAX_BINDINGS {
+        return Err(mlua::Error::runtime("Define at most 64 key maps"));
+    }
+    *count += 1;
+    bindings.insert(keys, binding);
+    Ok(())
 }
 
 /// Converts a key map name to its canonical spelling and checks its keys.
@@ -171,7 +253,7 @@ fn split_modifiers(token: &str) -> Option<(&'static str, &str)> {
 
 /// A sequence cannot also be the start of a longer sequence, which would make
 /// the shorter one impossible to finish.
-fn check_prefixes(bindings: &BTreeMap<String, Binding>) -> mlua::Result<()> {
+fn check_prefixes(bindings: &Bindings) -> mlua::Result<()> {
     for keys in bindings.keys() {
         let prefix = format!("{keys} ");
         if let Some(longer) = bindings.keys().find(|other| other.starts_with(&prefix)) {
@@ -230,40 +312,78 @@ mod tests {
         )?;
         let ctrl = KeyModifiers::CONTROL;
         assert_eq!(
-            keys.key(press(KeyCode::Char('k'), ctrl)),
+            keys.key(Screen::Conversation, press(KeyCode::Char('k'), ctrl)),
             Some(KeyOutcome::Run("history".into()))
         );
         assert_eq!(
-            keys.key(press(KeyCode::Char('l'), ctrl)),
+            keys.key(Screen::Conversation, press(KeyCode::Char('l'), ctrl)),
             Some(KeyOutcome::Disabled)
         );
         assert_eq!(
-            keys.key(press(KeyCode::Char('1'), ctrl | KeyModifiers::ALT)),
+            keys.key(
+                Screen::Conversation,
+                press(KeyCode::Char('1'), ctrl | KeyModifiers::ALT)
+            ),
             Some(KeyOutcome::Run("mode".into()))
         );
         assert_eq!(
-            keys.key(press(KeyCode::Char('x'), ctrl)),
+            keys.key(Screen::Conversation, press(KeyCode::Char('x'), ctrl)),
             Some(KeyOutcome::Pending("Ctrl+x".into()))
         );
         assert_eq!(
-            keys.key(press(KeyCode::Char('s'), KeyModifiers::NONE)),
+            keys.key(
+                Screen::Conversation,
+                press(KeyCode::Char('s'), KeyModifiers::NONE)
+            ),
             Some(KeyOutcome::Run("sessions".into()))
         );
         assert_eq!(
-            keys.key(press(KeyCode::Char('x'), ctrl)),
+            keys.key(Screen::Conversation, press(KeyCode::Char('x'), ctrl)),
             Some(KeyOutcome::Pending("Ctrl+x".into()))
         );
         assert_eq!(
-            keys.key(press(KeyCode::Esc, KeyModifiers::NONE)),
+            keys.key(
+                Screen::Conversation,
+                press(KeyCode::Esc, KeyModifiers::NONE)
+            ),
             Some(KeyOutcome::Cancelled)
         );
         assert_eq!(
-            keys.key(press(KeyCode::Char('s'), KeyModifiers::NONE)),
+            keys.key(
+                Screen::Conversation,
+                press(KeyCode::Char('s'), KeyModifiers::NONE)
+            ),
             None
         );
-        assert_eq!(keys.key(press(KeyCode::Char('e'), ctrl)), None);
+        assert_eq!(
+            keys.key(Screen::Conversation, press(KeyCode::Char('e'), ctrl)),
+            None
+        );
         assert_eq!(keys.shortcut("sessions").as_deref(), Some("Ctrl+x s"));
         assert!(keys.binds("Ctrl+l"));
+        Ok(())
+    }
+
+    #[test]
+    fn screen_maps_apply_only_on_their_screen() -> mlua::Result<()> {
+        let mut keys = keymap(
+            "return { ['Ctrl+k'] = 'history', edits = { ['Alt+n'] = 'sessions', ['Ctrl+k'] = false } }",
+        )?;
+        let alt_n = press(KeyCode::Char('n'), KeyModifiers::ALT);
+        let ctrl_k = press(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        assert_eq!(keys.key(Screen::Conversation, alt_n), None);
+        assert_eq!(
+            keys.key(Screen::Edits, alt_n),
+            Some(KeyOutcome::Run("sessions".into()))
+        );
+        assert_eq!(keys.key(Screen::Edits, ctrl_k), Some(KeyOutcome::Disabled));
+        assert_eq!(keys.key(Screen::Queue, ctrl_k), None);
+        assert_eq!(
+            keys.key(Screen::Conversation, ctrl_k),
+            Some(KeyOutcome::Run("history".into()))
+        );
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys.shortcut("sessions"), None);
         Ok(())
     }
 
@@ -280,6 +400,10 @@ mod tests {
             "return { ['Ctrl+k'] = 'rename-session' }",
             "return { ['Ctrl+k'] = true }",
             "return { ['Ctrl+x'] = 'history', ['Ctrl+x s'] = 'sessions' }",
+            "return { review = { ['Ctrl+k'] = 'history' } }",
+            "return { edits = { a = 'history' } }",
+            "return { edits = { F2 = 'history' } }",
+            "return { edits = { ['Ctrl+k'] = { 'history' } } }",
         ] {
             assert!(keymap(source).is_err(), "{source}");
         }
