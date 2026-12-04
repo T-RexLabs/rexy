@@ -81,6 +81,11 @@
 ---@field tool fun(event: rexy.ToolEvent, state: rexy.State?)?
 ---@field edit fun(event: rexy.EditEvent, state: rexy.State?)?
 
+---@class rexy.AnnotatedMessage
+---@field role "user"|"assistant"|"tool"|"edit"
+---@field text string
+---@field sequence integer
+
 ---@class rexy.Config
 ---@field layout { max_width: integer|"full"|nil }?
 ---@field transcript { user_alignment: ("left"|"right")?, tools: ("summary"|"expanded"|"hidden")?, activity_notices: boolean? }?
@@ -93,6 +98,8 @@
 ---@field panel (fun(state: rexy.State): rexy.Panel?)?
 ---@field panels table<string, fun(state: rexy.State): rexy.Panel?>?
 ---@field status (fun(state: rexy.State): rexy.Line?)?
+---Lines under a transcript message. Added in API version 2.
+---@field annotate (fun(message: rexy.AnnotatedMessage, state: rexy.State?): rexy.Line[]?)?
 
 ---@class rexy.Message
 ---@field role "user"|"assistant"|"tool"|"edit"

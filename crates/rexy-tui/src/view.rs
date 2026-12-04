@@ -1278,6 +1278,11 @@ impl TranscriptBlock {
         } else {
             text_rows(&entry.text)
         };
+        lines.extend(
+            ui.annotation(entry.sequence)
+                .iter()
+                .map(|line| line.render(&ui.theme)),
+        );
         if let Some(details) = message_details(entry.metadata, today, tool_count, ui.theme.metadata)
         {
             if entry.kind == LineKind::Assistant && !lines.is_empty() && area.height >= 6 {
@@ -2632,6 +2637,59 @@ mod tests {
                 "Unexpected color for {label}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn annotate_adds_lines_under_messages_a_few_per_update() -> io::Result<()> {
+        let ui = Ui::from_source(
+            "return { annotate = function(message)
+                if message.role == 'assistant' then
+                    return { { { text = 'note ' .. message.sequence, role = 'success' } } }
+                end
+            end }",
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let mut app = App::new(None, ui);
+        app.phase = Phase::Ready;
+        for sequence in 1..=40 {
+            app.transcript.push(crate::app::Line::message(
+                sequence,
+                sequence,
+                LineKind::Assistant,
+                format!("reply {sequence}"),
+                crate::app::MessageMetadata::default(),
+            ));
+        }
+        app.update_ui(100, 30);
+        assert_eq!(app.ui.annotation(40).len(), 1);
+        assert!(
+            app.ui.annotation(24).is_empty(),
+            "newest messages come first"
+        );
+        app.update_ui(100, 30);
+        assert_eq!(app.ui.annotation(24).len(), 1);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| {
+                draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui_core::buffer::Cell::symbol)
+            .collect();
+        let reply = text
+            .find("reply 40")
+            .ok_or_else(|| io::Error::other("no reply"))?;
+        let note = text
+            .find("note 40")
+            .ok_or_else(|| io::Error::other("no note"))?;
+        assert!(note > reply);
         Ok(())
     }
 

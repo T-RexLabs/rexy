@@ -365,6 +365,16 @@ A table named `edits`, `commands`, `queue`, `history`, or `palette` holds key ma
 
 View state includes `workspace`, `session`, `model`, `mode` (`"work"` or `"plan"`), `phase`, `working`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to hide it.
 
+Set `annotate = function(message, state)` to add lines under transcript messages. `message` has `role` (`user`, `assistant`, `tool`, or `edit`), `text`, and `sequence`. Return up to eight lines in the panel line format, or `nil`. Rexy calls `annotate` once for each message, starting with the newest and at most 16 times per screen update, and calls it again only when the message text changes or you switch sessions.
+
+```lua
+annotate = function(message)
+  if message.role == "assistant" and message.text:find("TODO") then
+    return { { { text = "Contains a TODO", role = "warning" } } }
+  end
+end,
+```
+
 Define up to four more panels in a `panels` table. Rexy draws `panel` first and then the named panels in name order. Each panel takes space from what the earlier panels left, and a `replace` panel uses the rest of the view. A panel that does not fit is skipped.
 
 A panel line can be a string or a list of spans. A span is a string or a table with `text` and optional `role`, `fg`, `bg`, `bold`, `italic`, and `dim`. A role uses a theme color: `working`, `success`, `warning`, `error`, `notice`, `muted`, `metadata`, `heading`, `link`, or `code`. `fg` and `bg` accept the same colors as `theme` and take precedence over the role. A line can have up to 32 spans and 512 bytes of text.
