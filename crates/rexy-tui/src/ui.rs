@@ -550,7 +550,7 @@ impl Ui {
         }
         let suffix = match slot {
             Slot::Command => "",
-            _ => " Rexy turned it off until restart.",
+            _ => " Rexy turned it off until ui.lua reloads.",
         };
         self.fail(&format!("{} failed: {error}{suffix}", slot.label()));
     }
@@ -725,6 +725,51 @@ fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// Loads a UI file outside the terminal and runs its view callbacks once.
+///
+/// Returns a summary of what the file defines, or the first error.
+pub(crate) fn check(explicit: Option<&Path>) -> Result<String, String> {
+    let path = explicit
+        .map(Path::to_path_buf)
+        .or_else(default_path)
+        .ok_or("Pass --ui-config PATH; Rexy could not find a configuration directory.")?;
+    let runtime = Runtime::default();
+    let script =
+        Script::load(&path, &runtime).map_err(|error| format!("{}: {error}", path.display()))?;
+    let summary = format!(
+        "{}: {} commands, {} key maps, {} event handlers, {} panels{}",
+        path.display(),
+        script.commands.len(),
+        script.keymap.len(),
+        script.handlers.len(),
+        script.panels.len(),
+        if script.status.is_some() {
+            ", status line"
+        } else {
+            ""
+        },
+    );
+    let mut ui = Ui::with_script(script, runtime);
+    ui.update(
+        State {
+            workspace: Some("/workspace".into()),
+            session: Some("check".into()),
+            model: Some("model".into()),
+            mode: Some("work"),
+            phase: "Ready".into(),
+            working: false,
+            transcript_lines: 0,
+            columns: 120,
+            rows: 40,
+        },
+        Vec::new(),
+    );
+    match ui.error {
+        Some(error) => Err(format!("{}: {error}", path.display())),
+        None => Ok(summary),
+    }
 }
 
 /// Converts a palette shortcut such as `Ctrl+L` to key map spelling.
@@ -927,6 +972,37 @@ mod tests {
             ui.panels.first().map(plain_lines),
             Some(vec!["2".to_owned()])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn check_reports_definitions_and_view_callback_failures() -> io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(
+            file.path(),
+            "return {
+                commands = { a = { description = 'A', run = function() end } },
+                keymaps = { ['Ctrl+k'] = 'a' },
+                on = { submit = function() end },
+                status = function() return 'ok' end,
+            }",
+        )?;
+        let summary = check(Some(file.path())).map_err(io::Error::other)?;
+        assert!(
+            summary.ends_with("1 commands, 1 key maps, 1 event handlers, 0 panels, status line"),
+            "{summary}"
+        );
+
+        std::fs::write(
+            file.path(),
+            "return { panel = function() error('no panel') end }",
+        )?;
+        assert!(check(Some(file.path())).is_err_and(|error| error.contains("no panel")));
+        std::fs::write(
+            file.path(),
+            "return { keymaps = { ['Ctrl+c'] = 'history' } }",
+        )?;
+        assert!(check(Some(file.path())).is_err_and(|error| error.contains("built-in")));
         Ok(())
     }
 

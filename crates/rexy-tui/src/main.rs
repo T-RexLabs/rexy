@@ -116,6 +116,19 @@ enum ClientCommand {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[command(subcommand)]
     Server(server_command::ServerCommand),
+    /// Work with the terminal client's ui.lua.
+    #[command(subcommand)]
+    Ui(UiCommand),
+}
+
+#[derive(Clone, Subcommand)]
+enum UiCommand {
+    /// Load ui.lua, run its view callbacks once, and report errors.
+    Check {
+        /// File to check instead of the configured ui.lua.
+        #[arg(long)]
+        ui_config: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Subcommand)]
@@ -268,6 +281,12 @@ fn run(args: &Args) -> io::Result<()> {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some(ClientCommand::Server(command)) => return command.execute(),
+        Some(ClientCommand::Ui(UiCommand::Check { ui_config })) => {
+            let path = ui_config.as_deref().or(args.ui_config.as_deref());
+            let summary = ui::check(path).map_err(io::Error::other)?;
+            println!("{summary}");
+            return Ok(());
+        }
         None => {}
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {

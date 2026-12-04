@@ -194,7 +194,7 @@ Use `/share-session ABSOLUTE_DIRECTORY` to send a read-only snapshot of the curr
 
 ## Customize the terminal client
 
-Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use `--ui-config PATH` to select an explicit file. In offline mode, Rexy loads the UI file only when you pass this option.
+Create `rexy/ui.lua` in the same user configuration directory as `init.lua`. Use `--ui-config PATH` to select an explicit file. In offline mode, Rexy loads the UI file only when you pass this option. Run `rexy ui check` to find errors without opening the terminal client. The [ui.lua reference](lua-api.md) lists every option, function, and limit, and [`docs/lua/rexy.lua`](lua/rexy.lua) provides type definitions for the Lua language server.
 
 ```lua
 return {
@@ -360,7 +360,7 @@ on = {
 },
 ```
 
-If a callback fails, Rexy discards the changes it requested, turns off that callback until restart, and shows the error. Other callbacks keep running. A failing panel restores the default view.
+If a callback fails, Rexy discards the changes it requested, turns off that callback until you reload `ui.lua` or restart, and shows the error. Other callbacks keep running. A failing panel restores the default view.
 
 ## Shared workspace servers
 
