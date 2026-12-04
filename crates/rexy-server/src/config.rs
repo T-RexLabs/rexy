@@ -74,6 +74,15 @@ pub(crate) enum Command {
     SetupModels(setup::ModelOptions),
     #[command(hide = true)]
     Supervise(crate::supervise::Options),
+    /// Create a Lua plugin directory from a working template.
+    #[command(hide = true)]
+    PluginNew(crate::lua_check::NewOptions),
+    /// Validate a Lua plugin, print its approval entry, and optionally run it.
+    #[command(hide = true)]
+    PluginCheck(crate::lua_check::PluginOptions),
+    /// Show what the configured hooks decide about one tool call.
+    #[command(hide = true)]
+    HooksCheck(crate::lua_check::HookOptions),
 }
 
 pub(crate) struct Config {
@@ -218,6 +227,16 @@ impl Args {
             supervision: self.supervision,
         })
     }
+}
+
+/// Loads the hooks the server would install for these configuration options.
+pub(crate) fn hooks(
+    config: Option<&std::path::Path>,
+    workspace: &std::path::Path,
+    workspace_config: bool,
+) -> Result<crate::policy::Hooks, super::Failure> {
+    let workspace = workspace_directory(workspace)?;
+    Ok(settings::Settings::load(config, &workspace, workspace_config)?.hooks())
 }
 
 fn workspace_directory(path: &std::path::Path) -> Result<PathBuf, super::Failure> {

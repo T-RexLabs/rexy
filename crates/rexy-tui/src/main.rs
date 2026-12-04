@@ -120,6 +120,42 @@ enum ClientCommand {
     /// Work with the terminal client's ui.lua.
     #[command(subcommand)]
     Ui(UiCommand),
+    /// Develop server-side Lua plugins.
+    #[command(subcommand)]
+    Plugin(PluginCommand),
+    /// Develop the hooks in init.lua.
+    #[command(subcommand)]
+    Hooks(HooksCommand),
+}
+
+#[derive(Clone, Subcommand)]
+enum PluginCommand {
+    /// Create a plugin directory from a working template.
+    New {
+        /// Directory to create. Its name becomes the plugin ID.
+        directory: PathBuf,
+    },
+    /// Validate a plugin directory, print the entry that approves it, and optionally run it.
+    Check {
+        /// Plugin directory that holds rexy-plugin.json.
+        directory: PathBuf,
+        /// Call the plugin's run function with these JSON arguments, reading --workspace.
+        #[arg(long, value_name = "JSON")]
+        run: Option<String>,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum HooksCommand {
+    /// Show what each configured hook decides about one tool call.
+    Check {
+        /// Tool name of the call, such as workspace.read or workspace.command.
+        #[arg(long)]
+        tool: String,
+        /// JSON arguments of the call.
+        #[arg(long, value_name = "JSON", default_value = "{}")]
+        arguments: String,
+    },
 }
 
 #[derive(Clone, Subcommand)]
@@ -274,6 +310,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// Runs a server check command in this terminal. The server prints its own
+/// findings, so a failed check exits with its status and no further message.
+fn check(mut command: Command) -> io::Result<()> {
+    let status = command.status()?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
 fn run(args: &Args) -> io::Result<()> {
     match &args.command {
         Some(ClientCommand::Account(account)) => {
@@ -282,6 +328,37 @@ fn run(args: &Args) -> io::Result<()> {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some(ClientCommand::Server(command)) => return command.execute(),
+        Some(ClientCommand::Plugin(PluginCommand::New { directory })) => {
+            let mut command = Command::new(args.server_path()?);
+            command.arg("plugin-new").arg(directory);
+            return check(command);
+        }
+        Some(ClientCommand::Plugin(PluginCommand::Check { directory, run })) => {
+            let mut command = Command::new(args.server_path()?);
+            command
+                .arg("plugin-check")
+                .arg(directory)
+                .arg("--workspace")
+                .arg(&args.workspace);
+            if let Some(run) = run {
+                command.arg("--run").arg(run);
+            }
+            return check(command);
+        }
+        Some(ClientCommand::Hooks(HooksCommand::Check { tool, arguments })) => {
+            let mut command = Command::new(args.server_path()?);
+            command
+                .args(["hooks-check", "--tool", tool, "--arguments", arguments])
+                .arg("--workspace")
+                .arg(&args.workspace);
+            if let Some(config) = &args.config {
+                command.arg("--config").arg(config);
+            }
+            if args.workspace_trust.workspace_config {
+                command.arg("--workspace-config");
+            }
+            return check(command);
+        }
         Some(ClientCommand::Ui(UiCommand::Check { ui_config })) => {
             let path = ui_config.as_deref().or(args.ui_config.as_deref());
             let summary = ui::check(path).map_err(io::Error::other)?;

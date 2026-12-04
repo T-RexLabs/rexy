@@ -514,7 +514,7 @@ Rexy loads the shared skill and MCP components of Agent Plugins 1.0 and 1.1, leg
 
 ### Lua plugins
 
-A Lua plugin implements one read-only tool. Its directory holds `rexy-plugin.json` and the entry point the manifest names. The entry point returns a table with a `run(arguments)` function, which receives the model's arguments and returns a JSON-compatible value.
+A Lua plugin implements one read-only tool. Start one with `rexy plugin new plugins/word-count`, which writes a working plugin, and try it with `rexy plugin check plugins/word-count --run '{"path": "README.md"}'`. Its directory holds `rexy-plugin.json` and the entry point the manifest names. The entry point returns a table with a `run(arguments)` function, which receives the model's arguments and returns a JSON-compatible value.
 
 ```json
 {
@@ -556,7 +556,7 @@ return {
 }
 ```
 
-Compute the digest with `shasum -a 256 word-count.lua`. When the entry point no longer matches the manifest or the pin, `/extensions` shows the plugin as blocked and the model cannot call it. Each call runs in a fresh `rexy-lua-runner` process with a 10-second deadline and no file, process, network, or module access of its own. On Linux with Bubblewrap and on macOS, that process also runs in an operating system sandbox that hides user files; `/extensions` ends each plugin's line with `sandboxed` or `process limits only`. See [Lua runner process](decisions.md#lua-runner-process). A call to an ungranted capability fails the tool with `lua_capability_denied`, and the saved tool outcome records it.
+`rexy plugin check DIR` validates the manifest, names the first field it cannot accept, and prints the `extensions.lua` entry for the current revision with its digest and every grantable capability the manifest declares. After you edit the entry point, the check prints its new digest; update `digest` in `rexy-plugin.json` once you have reviewed the change, then the pin in your configuration. Add `--run JSON` to call `run` against the current workspace (or `--workspace DIR`) with the declared capabilities and print its result, or the Lua error with its line and stack. When the entry point no longer matches the manifest or the pin, `/extensions` shows the plugin as blocked and the model cannot call it. Each call runs in a fresh `rexy-lua-runner` process with a 10-second deadline and no file, process, network, or module access of its own. On Linux with Bubblewrap and on macOS, that process also runs in an operating system sandbox that hides user files; `/extensions` ends each plugin's line with `sandboxed` or `process limits only`. See [Lua runner process](decisions.md#lua-runner-process). A call to an ungranted capability fails the tool with `lua_capability_denied`, and the saved tool outcome records it. Clients only see the failure code; the server log keeps the Lua error, and `rexy plugin check --run` shows it in your terminal.
 
 Online Rexy sessions provide built-in `web.search` and `web.fetch` without project configuration or a separate API key. They connect on demand to the hosted Exa MCP service and send the public query or page URL to that service. Do not include private workspace contents or credentials in web queries. The tools are unavailable in offline mode; they do not grant network access to commands. Use `/extensions` to see whether web research is enabled. A connectivity or rate-limit failure is reported as a tool failure, not as a successful lookup. Use `session.tool_result` to recover saved output omitted from the model context. Set `extensions = { web = { enabled = false } }` in trusted configuration to disable the built-in tools. An explicit `endpoint` in that table can select another compatible MCP service, with a distinct capability pin; a substituted service is restricted to Work mode. [Exa MCP](https://exa.ai/mcp)
 
@@ -670,7 +670,9 @@ return {
 }
 ```
 
-Hooks can only narrow what Rexy already allows; they cannot approve a command, grant access, or change arguments. A refused call is saved as a failed tool outcome with `operator_policy_denied` or `operator_review_required`, so the model sees the refusal and the history keeps it. Each hook runs in a fresh `rexy-lua-runner` process with no capabilities and a 2-second deadline. A hook error, timeout, or other return value refuses the call with `operator_policy_unavailable`. When both configuration files define a hook, each one runs and any refusal applies. Hook functions do not reach settings: the rest of the file still produces the settings table.
+Hooks can only narrow what Rexy already allows; they cannot approve a command, grant access, or change arguments. A refused call is saved as a failed tool outcome with `operator_policy_denied` or `operator_review_required`, so the model sees the refusal and the history keeps it. Each hook runs in a fresh `rexy-lua-runner` process with no capabilities and a 2-second deadline. A hook error, timeout, or other return value refuses the call with `operator_policy_unavailable`. When both configuration files define a hook, each one runs and any refusal applies.
+
+Try a hook before relying on it. `rexy hooks check --tool workspace.read --arguments '{"path": "secrets/key"}'` runs each configured hook on that call and prints each file's decision, the resulting refusal code, and the full Lua error when a hook fails. It reads the same files as the server: add `--config FILE` for another `init.lua` and `--workspace-config` to include `.rexy/config.lua`. Hook functions do not reach settings: the rest of the file still produces the settings table.
 
 ## Reviewed edits
 

@@ -1,4 +1,4 @@
-mod lua;
+pub(crate) mod lua;
 mod mcp;
 mod web;
 

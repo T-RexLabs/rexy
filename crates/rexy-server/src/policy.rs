@@ -7,8 +7,8 @@ use harness_runtime::gateway::{Gateway, TurnContext};
 use rexy_server::lua_runner::{self, Access, NoCapabilities, Request, Runner};
 use serde_json::{json, Value};
 use std::{
-    io,
-    path::Path,
+    fmt, io,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -16,6 +16,8 @@ use std::{
 pub(crate) const HOOKS: [&str; 1] = ["tool_call"];
 const COMMAND: &str = "workspace.command";
 const MAX_TIME: Duration = Duration::from_secs(2);
+/// Refusal code when a hook gives no decision.
+pub(crate) const UNAVAILABLE: &str = "operator_policy_unavailable";
 
 /// Configuration files whose `hooks.tool_call` runs before every tool call.
 #[derive(Clone, Default)]
@@ -25,22 +27,62 @@ pub(crate) struct Hooks {
 
 #[derive(Clone)]
 struct Script {
+    path: PathBuf,
     name: String,
     source: String,
 }
 
 /// What a hook decided about one call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Decision {
+pub(crate) enum Decision {
     Allow,
     Deny,
     Review,
+}
+
+/// Why a hook gave no decision. Any of these refuses the call.
+#[derive(Debug)]
+pub(crate) enum Problem {
+    /// The runner reported an error, such as a Lua error or a missed deadline.
+    Failed(lua_runner::Failure),
+    /// The hook returned something other than nil, "allow", "deny", or "review".
+    Unexpected(Value),
+}
+
+/// One configuration file's answer about a call.
+pub(crate) struct Verdict<'a> {
+    pub(crate) file: &'a Path,
+    pub(crate) decision: Result<Decision, Problem>,
+}
+
+impl fmt::Display for Decision {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+            Self::Review => "review",
+        })
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Failed(lua_runner::Failure::Script(error)) => write!(formatter, "{error}"),
+            Self::Failed(failure) => write!(formatter, "{}", failure.code()),
+            Self::Unexpected(value) => write!(
+                formatter,
+                r#"returned {value}; return nil, "allow", "deny", or "review""#
+            ),
+        }
+    }
 }
 
 impl Hooks {
     /// Adds the hooks defined by one configuration file.
     pub(crate) fn add(&mut self, path: &Path, source: String) {
         self.scripts.push(Script {
+            path: path.to_owned(),
             name: path
                 .file_name()
                 .map_or_else(|| "init.lua".into(), |name| name.to_string_lossy().into()),
@@ -51,6 +93,10 @@ impl Hooks {
     /// Adds hooks from a later configuration file. Each file's hooks still run.
     pub(crate) fn extend(&mut self, other: Self) {
         self.scripts.extend(other.scripts);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.scripts.is_empty()
     }
 
     /// Makes the gateway consult the hooks before every turn action.
@@ -69,6 +115,23 @@ impl Hooks {
         Ok(())
     }
 
+    /// Runs every hook on one call and reports each answer, for `rexy hooks check`.
+    pub(crate) fn explain(
+        &self,
+        runner: &Runner,
+        tool: &str,
+        arguments: &Value,
+    ) -> Vec<Verdict<'_>> {
+        let call = json!({"tool": tool, "arguments": arguments});
+        self.scripts
+            .iter()
+            .map(|script| Verdict {
+                file: &script.path,
+                decision: script.evaluate(runner, &call, Instant::now() + MAX_TIME, &|| false),
+            })
+            .collect()
+    }
+
     fn refusal(
         &self,
         runner: &Runner,
@@ -77,25 +140,29 @@ impl Hooks {
         arguments: &Value,
     ) -> Option<&'static str> {
         let call = json!({"tool": tool, "arguments": arguments});
-        self.scripts
-            .iter()
-            .find_map(|script| match script.decide(runner, context, &call) {
+        let remaining = u64::try_from(context.deadline_ms.saturating_sub(crate::now_ms())).ok()?;
+        let deadline = Instant::now() + Duration::from_millis(remaining).min(MAX_TIME);
+        self.scripts.iter().find_map(|script| {
+            match script.evaluate(runner, &call, deadline, &|| context.pause_requested()) {
                 Ok(decision) => refusal(decision, tool, arguments),
-                Err(code) => Some(code),
-            })
+                Err(problem) => {
+                    // Operators debug with `rexy hooks check`; the server log keeps the text.
+                    eprintln!("Rexy hook in {}: {problem}", script.path.display());
+                    Some(UNAVAILABLE)
+                }
+            }
+        })
     }
 }
 
 impl Script {
-    fn decide(
+    fn evaluate(
         &self,
         runner: &Runner,
-        context: &TurnContext<'_>,
         call: &Value,
-    ) -> Result<Decision, &'static str> {
-        const UNAVAILABLE: &str = "operator_policy_unavailable";
-        let remaining = u64::try_from(context.deadline_ms.saturating_sub(crate::now_ms()))
-            .map_err(|_| UNAVAILABLE)?;
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Decision, Problem> {
         let report = runner.run(
             &Request {
                 schema: lua_runner::SCHEMA,
@@ -107,23 +174,23 @@ impl Script {
             &mut Access {
                 granted: &[],
                 capabilities: &mut NoCapabilities,
-                deadline: Instant::now() + Duration::from_millis(remaining).min(MAX_TIME),
-                cancelled: &|| context.pause_requested(),
+                deadline,
+                cancelled,
             },
         );
-        match report.outcome.map_err(|_| UNAVAILABLE)? {
+        match report.outcome.map_err(Problem::Failed)? {
             Value::Null => Ok(Decision::Allow),
             Value::String(text) if text == "allow" => Ok(Decision::Allow),
             Value::String(text) if text == "deny" => Ok(Decision::Deny),
             Value::String(text) if text == "review" => Ok(Decision::Review),
-            _ => Err(UNAVAILABLE),
+            other => Err(Problem::Unexpected(other)),
         }
     }
 }
 
 /// Turns a decision into a refusal code. Review only changes a command that
 /// would otherwise run without the user's approval, and refuses any other tool.
-fn refusal(decision: Decision, tool: &str, arguments: &Value) -> Option<&'static str> {
+pub(crate) fn refusal(decision: Decision, tool: &str, arguments: &Value) -> Option<&'static str> {
     match decision {
         Decision::Allow => None,
         Decision::Review if tool == COMMAND => (arguments.get("preview")

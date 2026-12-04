@@ -11,6 +11,7 @@ mod edits;
 mod extensions;
 mod goals;
 mod improvements;
+mod lua_check;
 mod mode;
 mod models;
 mod policy;
@@ -50,12 +51,24 @@ fn main() -> ExitCode {
     if args.sandbox_check {
         return check_sandbox();
     }
+    // Check commands talk to a developer in a terminal rather than to a client.
+    let label = match &args.account {
+        Some(
+            config::Command::PluginNew(_)
+            | config::Command::PluginCheck(_)
+            | config::Command::HooksCheck(_),
+        ) => "error",
+        _ => "Rexy server",
+    };
     let result = if let Some(command) = args.account.take() {
         match command {
             config::Command::Account(command) => auth::run(command),
             config::Command::Configure(options) => config::configure(&options),
             config::Command::SetupModels(options) => config::setup_models(&options),
             config::Command::Supervise(options) => supervise::run(&options),
+            config::Command::PluginNew(options) => lua_check::new(&options),
+            config::Command::PluginCheck(options) => lua_check::plugin(&options),
+            config::Command::HooksCheck(options) => lua_check::hooks(&options),
         }
     } else {
         run(args)
@@ -63,7 +76,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Rexy server: {error}");
+            eprintln!("{label}: {error}");
             ExitCode::FAILURE
         }
     }
