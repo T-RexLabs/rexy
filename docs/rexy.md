@@ -290,7 +290,28 @@ commands = {
 
 Run `/lua-messages` to see logged lines and script errors from the current session.
 
-View state includes `workspace`, `session`, `model`, `mode` (`"work"` or `"plan"`), `phase`, `working`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to use the default transcript view.
+View state includes `workspace`, `session`, `model`, `mode` (`"work"` or `"plan"`), `phase`, `working`, `transcript_lines`, `columns`, and `rows`. `on_change` runs when these values change. A panel can return `top`, `bottom`, `left`, `right`, or `replace` for its placement. Return `nil` to hide it.
+
+Define up to four more panels in a `panels` table. Rexy draws `panel` first and then the named panels in name order. Each panel takes space from what the earlier panels left, and a `replace` panel uses the rest of the view. A panel that does not fit is skipped.
+
+A panel line can be a string or a list of spans. A span is a string or a table with `text` and optional `role`, `fg`, `bg`, `bold`, `italic`, and `dim`. A role uses a theme color: `working`, `success`, `warning`, `error`, `notice`, `muted`, `metadata`, `heading`, `link`, or `code`. `fg` and `bg` accept the same colors as `theme` and take precedence over the role. A line can have up to 32 spans and 512 bytes of text.
+
+Return a line from `status` to show it at the right of the shortcut row. Rexy hides it when the row is too narrow or shows a hint to the latest output.
+
+```lua
+panels = {
+  build = function(state)
+    return {
+      placement = "top",
+      title = "Build",
+      lines = { { "Tests ", { text = "passing", role = "success", bold = true } } },
+    }
+  end,
+},
+status = function(state)
+  return { { text = state.mode or "", role = "muted" } }
+end,
+```
 
 Use the `on` table to handle client events. Handlers receive the current view state as their last argument. Rexy does not replay events from saved history when a session opens.
 
