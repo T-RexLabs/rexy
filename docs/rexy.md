@@ -66,7 +66,7 @@ return {
 }
 ```
 
-Use `anthropic` with `ANTHROPIC_API_KEY`, or `openai` with `OPENAI_API_KEY`. Set `endpoint` to the full Messages or Chat Completions URL to use a compatible service. A custom endpoint requires a `credential_env` field with the name of the environment variable for that service. HTTP endpoints are supported on loopback. `--model` overrides the selected model name.
+Use `anthropic` with `ANTHROPIC_API_KEY`, or `openai` with `OPENAI_API_KEY`. Set `endpoint` to the full Messages or Chat Completions URL to use a compatible service. A custom endpoint requires a `credential_env` field with the name of the environment variable for that service. HTTP endpoints are supported on loopback and literal private-network IP addresses. HTTP sends credentials without TLS; use HTTPS on untrusted networks. `--model` overrides the selected model name.
 
 Pass `--workspace-config` to discover repository skills and load `.rexy/config.lua` if it exists. A project can replace `conversation` or `instructions` from the user configuration. Rexy records the adapter, model, endpoint, and instruction identity with each request. Keep the previous settings available if a saved request must resume. The settings interpreter has no filesystem, network, or environment access.
 
@@ -156,7 +156,22 @@ Press Ctrl+P and select **New session** to start a conversation in the same work
 
 Use `/switch ABSOLUTE_DIRECTORY` to open another workspace in the same TUI. Rexy connects to the new server before releasing the old connection. The new server loads user settings and the remembered trust decision for that directory. Start Rexy with `--workspace-config` to allow project settings for this launch only. Use `--trust-workspace` instead to remember permission to load the project settings, instructions and repository skills on later launches and workspace switches. Only trust workspaces whose configuration and extensions you control. The permission applies to later changes to that project configuration; it does not grant tool execution access. Use `--forget-workspace-trust` to revoke the remembered decision. If a shared server is already running with different settings, restart it using the instructions in the mismatch error. Offline startup does not load remembered project settings. F1 shows whether the connected server enabled project settings. In attached mode, use `/attach ENDPOINT` to connect to another running workspace server.
 
-Use `/models` or select **Switch model** in the command palette. Pick a model from the signed-in ChatGPT catalog, or press F4 in the picker to enter an exact model ID for the configured provider. The change applies to the next model call and stays with this session. If a turn is running, let it stop or press Ctrl+C and wait for the pause. If Rexy saved a request without a reply, press Ctrl+R after switching to retry that prompt with the selected model. Other sessions keep their own selection or the provider default. An offline session uses the built-in model.
+Use `/models`, Ctrl+L, or select **Switch model** in the command palette. Rexy lists available models from the configured conversation connection, signed-in ChatGPT accounts, and configured API connections. For automatic API discovery, Rexy uses the workspace `.env` before exported environment variables. It keeps the key and base URL from the same source and does not fall back to an exported key when the workspace connection needs repair. Explicit connection settings take precedence. Each row identifies its connection. Search by model or connection, and select the row to use that model and connection for the current session. To enter an exact model ID, select that connection's **Enter model ID** row or press F4 on a model row.
+
+The selected model and connection stay with the session after reopening it. Other sessions keep their own selection or the configured default. Rexy does not change connections if a catalog is unavailable. If a turn is running, pause it or wait for it to stop. After an explicit model or connection switch, press Ctrl+R to retry an unanswered request. Rexy keeps the original request in the history. An offline session uses the built-in model.
+
+For an additional explicitly configured API endpoint or `.env` source, add a `connections` list to your user `init.lua`. For example, with ChatGPT as the default:
+
+```lua
+return {
+  conversation = { provider = "chatgpt", account = "personal", model = "MODEL_SLUG" },
+  connections = {
+    { provider = "openai", model = "MODEL_ID", env_file = "/absolute/path/to/.env" },
+  },
+}
+```
+
+The file must supply the provider's key and optional base URL together. Alternatively set `endpoint` and `credential_env` as for the default conversation. The server reads available connections at startup; switching between them needs no restart. Independent task and evaluation profiles keep their configured provider.
 
 Run `/usage` to inspect the provider-reported token measurements for all saved main-conversation responses in the current session, including tool proposals. Rexy identifies partial or missing measurements. These totals exclude inherited replies, calls that did not save a response, and separate evaluator or routing requests. They are not a billing or quota estimate.
 

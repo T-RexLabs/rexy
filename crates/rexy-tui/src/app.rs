@@ -81,6 +81,7 @@ pub(crate) struct App {
     pub(crate) slash: Option<usize>,
     pub(crate) models: Option<models::Picker>,
     pub(crate) current_model: Option<String>,
+    pub(crate) current_provider: Option<String>,
     pub(crate) access: Option<rexy_protocol::AccessRequest>,
     pub(crate) access_review: Option<(String, u16)>,
     pub(crate) workspace_mode: Option<rexy_protocol::WorkspaceMode>,
@@ -299,6 +300,7 @@ impl App {
             slash: None,
             models: None,
             current_model: None,
+            current_provider: None,
             workspace_mode: None,
             access: None,
             access_review: None,
@@ -1057,6 +1059,18 @@ impl App {
         if self.session.as_deref() != Some(session) {
             return;
         }
+        if let Some(picker) = &self.models {
+            self.current_provider = picker
+                .manual_connection
+                .as_ref()
+                .map(|(_, provider)| provider.clone())
+                .or_else(|| {
+                    picker
+                        .matches()
+                        .get(picker.position)
+                        .map(|entry| entry.provider.clone())
+                });
+        }
         self.models = None;
         self.return_palette = None;
         if result["changed"] != false {
@@ -1088,8 +1102,9 @@ impl App {
                     self.workspace_mode = Some(serde_json::from_value(result)?);
                 }
             }
-            Call::ModelSelect { session, model } => {
+            Call::ModelSelect { session, model, .. } => {
                 self.model_select_reply(&session, model, &result);
+                self.refresh(connection)?;
             }
             _ => return Err(io::Error::other("Unexpected session policy reply")),
         }
@@ -1252,6 +1267,7 @@ impl App {
             profile.map(|(_, id)| format!("Training profile {id} is active in this session."));
         self.submission = Submission::Idle;
         self.current_model = None;
+        self.current_provider = None;
         self.models = None;
         self.cursor = 0;
         self.scroll_through = 0;
@@ -1520,6 +1536,7 @@ impl App {
     fn events(&mut self, mut page: EventPage, connection: &Connection) -> io::Result<()> {
         self.update_workspace_policy(&mut page);
         self.current_model = page.model;
+        self.current_provider = page.model_provider;
         self.pending_findings = page.pending_findings;
         if !page.more {
             self.activity.observe_edits(&page.edits);
@@ -2821,6 +2838,7 @@ impl App {
         match key {
             KeyCode::Esc if picker.manual.is_some() => {
                 picker.manual = None;
+                picker.manual_connection = None;
                 picker.failure = None;
             }
             KeyCode::Esc => self.models = None,
@@ -2830,14 +2848,15 @@ impl App {
                     .as_ref()
                     .is_some_and(|choices| choices.selectable) =>
             {
-                picker.manual = Some(String::new());
-                picker.failure = None;
+                picker.begin_manual();
             }
+            KeyCode::Enter if picker.manual_entry_selected() => picker.begin_manual(),
             KeyCode::Enter => {
-                if let Some(model) = picker.selection() {
+                if let Some((model, selected_connection)) = picker.selection() {
                     connection.send(Call::ModelSelect {
                         session: session.clone(),
                         model,
+                        connection: Some(selected_connection),
                     })?;
                     self.unanswered.insert(Unanswered::ModelSelect);
                     picker.saving = true;
@@ -3349,6 +3368,12 @@ impl App {
         true
     }
 
+    pub(crate) fn provider_label(&self) -> Option<&str> {
+        self.current_provider
+            .as_deref()
+            .or_else(|| self.info.as_ref()?.provider.as_deref())
+    }
+
     fn session_info(&self) -> Option<String> {
         let session = self.session.as_deref()?;
         let info = self.info.as_ref()?;
@@ -3375,7 +3400,7 @@ impl App {
             "Rexy {} ({} {})\nProtocol: {}\nWorkspace: {}\nSession: {}\nProvider: {}\nModel: {}\nMode: {}\nStatus: {}\nLast event: {}",
             env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH,
             info.version, one_line(workspace), one_line(session),
-            one_line(info.provider.as_deref().unwrap_or("Unknown")), one_line(model), mode,
+            one_line(self.provider_label().unwrap_or("Unknown")), one_line(model), mode,
             status, self.cursor,
         ))
     }

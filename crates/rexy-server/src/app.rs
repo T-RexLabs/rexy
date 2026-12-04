@@ -350,12 +350,18 @@ impl Server {
                 })?;
                 encode(mode)
             }
-            Call::ModelSelect { session, model } => {
+            Call::ModelSelect {
+                session,
+                model,
+                connection,
+            } => {
                 self.require_owner(&session)?;
-                let (changed, retry) =
-                    self.workspace
-                        .models
-                        .select(&mut self.store, &session, &model)?;
+                let (changed, retry) = self.workspace.models.select(
+                    &mut self.store,
+                    &session,
+                    &model,
+                    connection.as_deref(),
+                )?;
                 Ok(json!({ "model": model, "changed": changed, "retry": retry }))
             }
             _ => Err(rpc_error(-32600, "Invalid session policy method")),
@@ -924,7 +930,7 @@ impl Server {
         let model = self
             .workspace
             .models
-            .current(&self.store, session)
+            .default_model(&self.store, session)
             .map_err(|error| store_error(&error))?;
         let improvements = self
             .workspace
@@ -1215,6 +1221,11 @@ impl Server {
                 .workspace
                 .models
                 .selected(&self.store, session)
+                .map_err(|error| store_error(&error))?,
+            model_provider: self
+                .workspace
+                .models
+                .label(&self.store, session)
                 .map_err(|error| store_error(&error))?,
             through,
             more,

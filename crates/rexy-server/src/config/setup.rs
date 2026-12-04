@@ -237,6 +237,31 @@ pub(super) fn file_access(
     key: &str,
     base_url: Option<&str>,
 ) -> Result<FileAccess, Failure> {
+    let text = read_env(path)?;
+    let credential = extract_key(&text, key)?;
+    let base_url = base_url
+        .map(|name| literal(&text, name))
+        .transpose()?
+        .flatten()
+        .map(str::to_owned);
+    Ok(FileAccess {
+        credential,
+        base_url,
+    })
+}
+
+/// An existing workspace source takes precedence even when its values need repair.
+pub(super) fn file_mentions_provider(path: &Path, key: &str, base: &str) -> Result<bool, Failure> {
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    let text = read_env(path)?;
+    Ok(!matches!(literal(&text, key), Ok(None)) || !matches!(literal(&text, base), Ok(None)))
+}
+
+fn read_env(path: &Path) -> Result<String, Failure> {
     let path = env_path(path)?;
     let mut text = String::new();
     let parent = path
@@ -260,16 +285,7 @@ pub(super) fn file_access(
     if text.len() > 262_144 {
         return Err("The selected .env file exceeds its size limit.".into());
     }
-    let credential = extract_key(&text, key)?;
-    let base_url = base_url
-        .map(|name| literal(&text, name))
-        .transpose()?
-        .flatten()
-        .map(str::to_owned);
-    Ok(FileAccess {
-        credential,
-        base_url,
-    })
+    Ok(text)
 }
 
 fn extract_key(text: &str, name: &str) -> Result<String, String> {

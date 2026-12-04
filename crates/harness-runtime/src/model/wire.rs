@@ -82,8 +82,8 @@ pub(super) fn revision(backend: &str, endpoint: &str, instructions: &str) -> Str
 pub(super) fn endpoint(address: &str) -> Result<String, Error> {
     let url = Url::parse(address).map_err(|_| invalid_configuration())?;
     let local = match url.host() {
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local(),
         Some(url::Host::Domain(name)) => name == "localhost",
         None => return Err(invalid_configuration()),
     };
@@ -320,6 +320,28 @@ impl<R: Read> Events<R> {
 mod tests {
     use super::{instructions, status_code, Request, SYSTEM};
     use serde_json::json;
+
+    #[test]
+    fn plaintext_endpoints_require_a_local_ip_or_loopback() {
+        for address in [
+            "http://10.0.0.1:8080/v1",
+            "http://172.16.0.1/v1",
+            "http://192.168.0.1/v1",
+            "http://[fd00::1]/v1",
+            "http://localhost/v1",
+        ] {
+            assert!(super::endpoint(address).is_ok(), "{address}");
+        }
+        for address in [
+            "http://8.8.8.8/v1",
+            "http://example.com/v1",
+            "http://172.32.0.1/v1",
+            "http://10.0.0.1/v1?secret=fixture",
+            "http://user@10.0.0.1/v1",
+        ] {
+            assert!(super::endpoint(address).is_err(), "{address}");
+        }
+    }
 
     #[test]
     fn conversation_guidance_does_not_change_structured_requests() -> Result<(), serde_json::Error>

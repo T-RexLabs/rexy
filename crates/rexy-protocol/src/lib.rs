@@ -35,7 +35,7 @@ use std::io::{self, BufRead, Read, Write};
 /// JSON-RPC envelope version.
 pub const JSON_RPC: &str = "2.0";
 /// Rexy application protocol version.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
 /// Embedded startup can continue after the operator chooses a model provider.
@@ -53,13 +53,28 @@ pub struct ChatGptModel {
     pub label: String,
 }
 
-/// Models available to a local session under the configured provider.
+/// A model or manual entry associated with a configured connection.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ConnectionModel {
+    /// Exact model ID, or an empty string for manual entry.
+    pub id: String,
+    /// Display name.
+    pub label: String,
+    /// Opaque server-side connection identity.
+    pub connection: String,
+    /// Human-readable connection label.
+    pub provider: String,
+}
+
+/// Models available to a local session across configured connections.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ModelChoices {
     /// Currently selected model identifier.
     pub current: String,
     /// Available catalog entries.
-    pub models: Vec<ChatGptModel>,
+    pub models: Vec<ConnectionModel>,
+    /// The active connection identity.
+    pub current_connection: String,
     /// Whether the session permits a model change.
     pub selectable: bool,
     /// Additional information about availability.
@@ -249,6 +264,9 @@ pub enum Call {
         session: String,
         /// Exact provider model identifier.
         model: String,
+        /// Connection to use; omitted to retain the current connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<String>,
     },
     /// Select the access mode for a session between active turns.
     #[serde(rename = "session.mode")]
@@ -666,6 +684,9 @@ pub struct EventPage {
     /// Current model identifier for the session, when supplied by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Selected connection label, when supplied by the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<String>,
     /// Cursor to use on the next request.
     pub through: i64,
     /// Whether the client should request the next page immediately.

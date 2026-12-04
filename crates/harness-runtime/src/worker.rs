@@ -1099,7 +1099,15 @@ impl Run<'_, '_> {
         mut request: Request,
         selection: model::Selection,
     ) -> Result<Step, Error> {
-        if request.selection.provider != selection.provider {
+        // A provider change is never a fallback. The owner must have explicitly
+        // selected this connection; replacement below checks the exact saved input.
+        if request.selection.provider != selection.provider
+            && self
+                .store
+                .session_connection(self.lease.session())?
+                .as_deref()
+                != Some(&selection.provider)
+        {
             return Ok(Step::Stop("provider_selection_changed"));
         }
         request.selection = selection;

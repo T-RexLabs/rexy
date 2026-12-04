@@ -617,17 +617,11 @@ fn list_hint(total: usize, position: usize, rows: usize, action: &str) -> String
 fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
     let surface = &app.ui.theme.surface;
     let matches = picker.matches();
-    let provider = app
-        .info
+    let scope = picker
+        .manual_connection
         .as_ref()
-        .and_then(|info| info.provider.as_deref())
-        .unwrap_or("Configured provider");
-    let account = app.info.as_ref().and_then(|info| info.account.as_deref());
-    let scope = account.map_or_else(
-        || format!("{provider} · This session"),
-        |name| format!("{provider} · {name} · This session"),
-    );
-    let mut detail = vec![Line::styled(clean(&scope), muted(surface))];
+        .map_or("This session", |(_, provider)| provider.as_str());
+    let mut detail = vec![Line::styled(clean(scope), muted(surface))];
     if picker.saving {
         detail.push(Line::styled("Switching model…", muted(surface)));
     } else if let Some(error) = &picker.failure {
@@ -663,16 +657,15 @@ fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
         .saturating_sub(menu.search_rows() + detail.len());
     detail.extend(menu_entries(
         matches.iter().map(|entry| {
-            let active = picker
-                .choices
-                .as_ref()
-                .is_some_and(|choices| entry.id == choices.current);
+            let active = picker.choices.as_ref().is_some_and(|choices| {
+                entry.id == choices.current && entry.connection == choices.current_connection
+            });
             (
                 entry.label.clone(),
                 if active {
-                    "Current".into()
+                    format!("Current · {}", entry.provider)
                 } else {
-                    String::new()
+                    entry.provider.clone()
                 },
             )
         }),
@@ -1646,9 +1639,9 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
             muted(surface),
         ));
     }
-    if let Some(account) = &info.account {
+    if let Some(provider) = app.provider_label() {
         lines.push(Line::styled(
-            format!("Account  {}", clean(account)),
+            format!("Connection  {}", clean(provider)),
             muted(surface),
         ));
     }
@@ -1659,7 +1652,7 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
         ));
     }
     if let Phase::Stopped(reason) = &app.phase {
-        if let Some(problem) = sign_in_problem(info, reason) {
+        if let Some(problem) = sign_in_problem(app.provider_label(), reason) {
             lines.push(Line::raw(""));
             lines.push(Line::styled(
                 format!("Sign-in  {problem}"),
@@ -1697,24 +1690,27 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
 }
 
 /// Explains a sign-in stop using the provider the server reported.
-fn sign_in_problem(info: &rexy_protocol::ServerInfo, reason: &str) -> Option<String> {
+fn sign_in_problem(provider: Option<&str>, reason: &str) -> Option<String> {
     if !matches!(
         reason,
         "provider_unauthorized" | "chatgpt_account_needs_attention"
     ) {
         return None;
     }
-    let provider = info.provider.as_deref().map(clean);
-    let text = match provider.as_deref() {
+    let provider = provider.map(clean);
+    let text = match provider
+        .as_deref()
+        .map(|label| label.split_once(" · ").map_or(label, |(name, _)| name))
+    {
         Some("ChatGPT") => {
             "ChatGPT sign-in was rejected or has expired. Run `rexy login`, then press Ctrl+R."
                 .to_owned()
         }
-        Some("Anthropic") => {
+        Some("Anthropic" | "Anthropic API") => {
             "Anthropic rejected the API key (401). Check ANTHROPIC_API_KEY, then press Ctrl+R."
                 .to_owned()
         }
-        Some("OpenAI") => {
+        Some("OpenAI" | "OpenAI API") => {
             "OpenAI rejected the API key (401). Check OPENAI_API_KEY, then press Ctrl+R.".to_owned()
         }
         Some(other) => {
@@ -2281,7 +2277,7 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
         + 2 * usize::from(!action.is_empty())
         + mode.width()
         + 2 * usize::from(!mode.is_empty());
-    let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
+    let provider = app.provider_label();
     let identity = model_label(model, provider, width.saturating_sub(reserved), surface);
     let mut context = Line::styled(mode, Style::new().fg(surface.accent));
     if !action.is_empty() {
@@ -2417,7 +2413,7 @@ fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static str) {
         ),
         Phase::Ready => ("".into(), "", ""),
         Phase::Running => {
-            let provider = app.info.as_ref().and_then(|info| info.provider.as_deref());
+            let provider = app.provider_label();
             let label = app
                 .activity
                 .work_label(provider)
@@ -3953,13 +3949,18 @@ mod tests {
         let mut picker = ModelPicker::default();
         picker.load(rexy_protocol::ModelChoices {
             current: "first-id".into(),
+            current_connection: "first-connection".into(),
             models: vec![
-                rexy_protocol::ChatGptModel {
+                rexy_protocol::ConnectionModel {
                     id: "first-id".into(),
+                    connection: "first-connection".into(),
+                    provider: "ChatGPT".into(),
                     label: "First model".into(),
                 },
-                rexy_protocol::ChatGptModel {
+                rexy_protocol::ConnectionModel {
                     id: "second-id".into(),
+                    connection: "second-connection".into(),
+                    provider: "OpenAI API".into(),
                     label: "Second model".into(),
                 },
             ],

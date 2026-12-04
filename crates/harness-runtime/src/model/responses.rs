@@ -72,7 +72,7 @@ impl Responses {
     ///
     /// # Errors
     /// Rejects invalid model, credential, or endpoint configuration. Plain HTTP
-    /// is permitted only on loopback.
+    /// is permitted only on loopback or a private-network IP address.
     pub fn with_api_key_at(
         model: impl Into<String>,
         credential: impl Into<String>,

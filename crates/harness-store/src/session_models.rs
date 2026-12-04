@@ -17,6 +17,21 @@ impl Store {
             .optional()?)
     }
 
+    /// Reads the explicitly selected connection identity, if any.
+    ///
+    /// # Errors
+    /// Returns a database error if the selection cannot be read.
+    pub fn session_connection(&self, session: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT provider FROM session_connections WHERE session_id = ?1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Selects the model for the next call in an unleased session owned by the caller.
     ///
     /// Returns the unanswered request this choice authorizes the worker to replace, if any.
@@ -52,6 +67,16 @@ impl Store {
             )
             .optional()?;
         transaction.execute(
+            "INSERT INTO session_connections (session_id, provider) VALUES (?1, ?2)
+             ON CONFLICT (session_id) DO UPDATE SET provider = excluded.provider",
+            params![session, provider],
+        )?;
+        // Only the newest explicit selection can authorize a replacement.
+        transaction.execute(
+            "UPDATE session_models SET retry_input_sequence = NULL WHERE session_id = ?1",
+            [session],
+        )?;
+        transaction.execute(
             "INSERT INTO session_models (session_id, provider, model, retry_input_sequence)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (session_id, provider) DO UPDATE SET
@@ -82,7 +107,9 @@ impl Store {
         require_lease(&transaction, lease, now_ms)?;
         let authorized = transaction.execute(
             "UPDATE session_models SET retry_input_sequence = NULL
-             WHERE session_id = ?1 AND provider = ?2 AND model = ?3 AND retry_input_sequence = ?4",
+             WHERE session_id = ?1 AND provider = ?2 AND model = ?3 AND retry_input_sequence = ?4
+               AND NOT EXISTS (SELECT 1 FROM session_connections
+                   WHERE session_id = ?1 AND provider != ?2)",
             params![lease.session(), provider, model, input],
         )?;
         if authorized == 0 {

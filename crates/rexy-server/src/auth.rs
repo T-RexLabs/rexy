@@ -147,6 +147,25 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
     }
 }
 
+/// Returns locally signed-in account labels without making remote requests.
+pub(crate) fn signed_in_accounts() -> Result<Vec<String>, Failure> {
+    if !crate::config::default_state_dir()?
+        .join("credentials")
+        .is_dir()
+    {
+        return Ok(Vec::new());
+    }
+    let vault = vault::Vault::local()?;
+    let store = vault.lock(deadline())?;
+    Ok(store
+        .accounts
+        .entries
+        .iter()
+        .filter(|(_, account)| account.credential.is_some())
+        .map(|(label, _)| label.clone())
+        .collect())
+}
+
 pub(crate) fn setup_models() -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
     account_models(DEFAULT_ACCOUNT, oauth::HTTP_TIMEOUT * 2)
 }
