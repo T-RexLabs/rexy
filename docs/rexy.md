@@ -275,7 +275,9 @@ The `rexy` module requests client changes. Rexy applies them in order after the 
 | `rexy.composer.set(text)` / `rexy.composer.insert(text)` | Replace the draft or insert text at the cursor. |
 | `rexy.send(text)` | Submit text as if you typed it, including slash commands. Rexy keeps a different unsent draft and shows an error instead. |
 | `rexy.run(name, arguments)` | Run a built-in action. |
-| `rexy.log(...)` and `print(...)` | Add a line to the Lua messages log. |
+| `rexy.log(...)` and `print(...)` | Add a line to the Lua messages log. Tables are written as with `rexy.inspect`. |
+| `rexy.inspect(value)` | Return a readable description of a value. Nested tables are shortened after four levels and 50 entries. |
+| `rexy.api_version`, `rexy.version` | The `ui.lua` API version, currently `1`, and the Rexy version. Check `rexy.api_version` before using a newer feature. |
 
 ```lua
 commands = {

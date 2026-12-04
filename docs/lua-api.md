@@ -49,7 +49,9 @@ Unknown keys in `layout`, `transcript`, `composer`, `theme`, `on`, panel tables,
 | Function | Result |
 | --- | --- |
 | `rexy.notify(text, level)` | Status message, or error when `level` is `"error"`. |
-| `rexy.log(...)`, `print(...)` | Line in `/lua-messages`. |
+| `rexy.log(...)`, `print(...)` | Line in `/lua-messages`. Tables print as with `rexy.inspect`. |
+| `rexy.inspect(value)` | Readable description of a value. |
+| `rexy.api_version`, `rexy.version` | API version (`1`) and Rexy version. |
 | `rexy.composer.text()` | Current draft. |
 | `rexy.composer.set(text)`, `rexy.composer.insert(text)` | Replace the draft or insert at the cursor. |
 | `rexy.send(text)` | Submit text as typed. Keeps a different unsent draft. |
