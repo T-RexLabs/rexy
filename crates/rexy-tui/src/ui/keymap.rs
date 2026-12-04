@@ -114,6 +114,10 @@ impl Keymap {
         })
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
     /// Reports whether the script changed what a single key does.
     pub(crate) fn binds(&self, keys: &str) -> bool {
         self.bindings.contains_key(keys)

@@ -1,0 +1,150 @@
+---@meta rexy
+-- Type definitions for the Rexy terminal client's ui.lua.
+-- Add this directory to `workspace.library` in your Lua language server
+-- settings to get completion and type checks. Rexy never loads this file.
+
+---@alias rexy.Color string A hex color such as "#9aa8bc", a terminal color name, a palette index such as "214", or "reset".
+---@alias rexy.Role "working"|"success"|"warning"|"error"|"notice"|"muted"|"metadata"|"heading"|"link"|"code"
+---@alias rexy.Placement "top"|"bottom"|"left"|"right"|"replace"
+---@alias rexy.StoreValue string|number|boolean|table<string|integer, rexy.StoreValue>
+
+---@class rexy.State
+---@field workspace string?
+---@field session string?
+---@field model string?
+---@field mode ("work"|"plan")?
+---@field phase string
+---@field working boolean
+---@field transcript_lines integer
+---@field columns integer
+---@field rows integer
+
+---@class rexy.StyledSpan
+---@field text string
+---@field role rexy.Role?
+---@field fg rexy.Color?
+---@field bg rexy.Color?
+---@field bold boolean?
+---@field italic boolean?
+---@field dim boolean?
+
+---@alias rexy.Span string|rexy.StyledSpan
+---@alias rexy.Line string|rexy.Span[]
+
+---@class rexy.Panel
+---@field placement rexy.Placement
+---@field title string
+---@field lines rexy.Line[]
+
+---@class rexy.ActionRequest
+---@field action string A built-in action name.
+---@field arguments string?
+
+---@class rexy.Command
+---@field description string
+---@field takes_arguments boolean?
+---@field run fun(arguments: string, state: rexy.State?): rexy.ActionRequest?
+
+---@class rexy.ToolEvent
+---@field kind "tool"
+---@field name string
+---@field outcome "succeeded"|"failed"|"unknown"
+
+---@class rexy.EditEvent
+---@field kind "edit"
+---@field files string[]
+
+---@class rexy.Events
+---@field submit (fun(text: string, state: rexy.State?): string|false|nil)?
+---@field turn_start fun(state: rexy.State)?
+---@field turn_end fun(state: rexy.State)?
+---@field session fun(state: rexy.State, previous_session: string?)?
+---@field tool fun(event: rexy.ToolEvent, state: rexy.State?)?
+---@field edit fun(event: rexy.EditEvent, state: rexy.State?)?
+
+---@class rexy.Config
+---@field layout { max_width: integer|"full"|nil }?
+---@field transcript { user_alignment: ("left"|"right")?, tools: ("summary"|"expanded"|"hidden")?, activity_notices: boolean? }?
+---@field composer { model_alignment: ("left"|"right")? }?
+---@field theme table?
+---@field commands table<string, rexy.Command>?
+---@field keymaps table<string, string|false>?
+---@field on rexy.Events?
+---@field on_change fun(state: rexy.State, previous: rexy.State?)?
+---@field panel (fun(state: rexy.State): rexy.Panel?)?
+---@field panels table<string, fun(state: rexy.State): rexy.Panel?>?
+---@field status (fun(state: rexy.State): rexy.Line?)?
+
+---@class rexy.Composer
+local composer = {}
+
+---Returns the current draft.
+---@return string
+function composer.text() end
+
+---Replaces the draft.
+---@param text string
+function composer.set(text) end
+
+---Inserts text at the cursor.
+---@param text string
+function composer.insert(text) end
+
+---@class rexy.Store
+local store = {}
+
+---@param key string
+---@return rexy.StoreValue?
+function store.get(key) end
+
+---Sets a value. `nil` removes the key.
+---@param key string
+---@param value rexy.StoreValue?
+function store.set(key, value) end
+
+---@return string[]
+function store.keys() end
+
+---@class rexy
+---@field composer rexy.Composer
+---@field store rexy.Store
+rexy = {}
+
+---Shows a status message, or an error when `level` is "error".
+---@param text string
+---@param level ("info"|"error")?
+function rexy.notify(text, level) end
+
+---Adds a line to the Lua messages log. `print` does the same.
+---@param ... any
+function rexy.log(...) end
+
+---Submits text as if the user typed it.
+---@param text string
+function rexy.send(text) end
+
+---Runs a built-in action.
+---@param name string
+---@param arguments string?
+function rexy.run(name, arguments) end
+
+---Runs a callback once after a delay.
+---@param milliseconds integer
+---@param callback fun()
+---@return integer id
+function rexy.defer(milliseconds, callback) end
+
+---Runs a callback repeatedly. The interval is at least 100 ms.
+---@param milliseconds integer
+---@param callback fun()
+---@return integer id
+function rexy.every(milliseconds, callback) end
+
+---Cancels a timer.
+---@param id integer
+function rexy.cancel(id) end
+
+---Loads a module from the `lua` directory next to ui.lua.
+---@param name string
+---@return any
+function require(name) end
