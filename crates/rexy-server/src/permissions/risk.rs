@@ -181,6 +181,45 @@ fn credential_concern(simple: &Simple) -> Option<String> {
     None
 }
 
+/// Direct references to protected data are never eligible for automatic or
+/// manual command approval. Workspace file tools enforce their own path policy.
+#[must_use]
+pub fn protected_file(simple: &Simple) -> bool {
+    simple
+        .argv
+        .iter()
+        .skip(1)
+        .chain(simple.redirects.iter().map(|redirect| &redirect.target))
+        .any(|word| {
+            let path = word.split_once('=').map_or(word.as_str(), |(_, path)| path);
+            Path::new(path).components().any(|component| {
+                let Component::Normal(name) = component else {
+                    return false;
+                };
+                let lower = name.to_string_lossy().to_ascii_lowercase();
+                matches!(
+                    lower.as_str(),
+                    ".env"
+                        | ".envrc"
+                        | ".git-credentials"
+                        | ".netrc"
+                        | ".npmrc"
+                        | ".pypirc"
+                        | "credentials.json"
+                        | "secrets.json"
+                        | "secrets.yaml"
+                        | "secrets.yml"
+                        | "id_rsa"
+                        | "id_ed25519"
+                ) || lower.starts_with(".env.")
+                    || lower.starts_with(".env-")
+                    || [".env", ".pem", ".key", ".p12", ".pfx"]
+                        .iter()
+                        .any(|suffix| lower.ends_with(suffix))
+            })
+        })
+}
+
 fn write_concern(simple: &Simple, place: Place<'_>, moved: bool) -> Option<String> {
     let mut targets: Vec<&str> = simple
         .redirects
@@ -272,7 +311,22 @@ pub fn read_only(simple: &Simple) -> bool {
             && !redirect.target.starts_with('&')
             && !DEVICES.contains(&redirect.target.as_str())
     });
-    if writes || !READ_ONLY.contains(&program.as_str()) && program != "git" {
+    if writes {
+        return false;
+    }
+    // These exact inventory queries do not install tools or execute project code.
+    // Other arguments to these programs still require a permission decision.
+    if let [flag] = arguments {
+        if matches!(
+            (program.as_str(), flag.as_str()),
+            ("mise", "--version")
+                | ("dotnet", "--list-sdks" | "--list-runtimes")
+                | ("go", "version")
+        ) {
+            return true;
+        }
+    }
+    if !READ_ONLY.contains(&program.as_str()) && program != "git" {
         return false;
     }
     let banned: &[&str] = match program.as_str() {

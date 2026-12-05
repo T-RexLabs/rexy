@@ -6,6 +6,7 @@ const MODE: &str = "rexy.workspace_mode";
 pub(crate) fn get(store: &Store, session: &str) -> Result<WorkspaceMode, Error> {
     match store.session_preference(session, MODE)?.as_deref() {
         None | Some("work") => Ok(WorkspaceMode::Work),
+        Some("read_only") => Ok(WorkspaceMode::ReadOnly),
         Some("plan") => Ok(WorkspaceMode::Plan),
         Some(_) => Err(Error::InvalidInput("workspace mode")),
     }

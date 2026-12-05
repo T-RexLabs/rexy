@@ -2978,10 +2978,7 @@ impl App {
 
     fn switch_mode(&self, connection: &Connection) -> io::Result<()> {
         if let Some((session, mode)) = self.session.clone().zip(self.workspace_mode) {
-            let mode = match mode {
-                rexy_protocol::WorkspaceMode::Work => rexy_protocol::WorkspaceMode::Plan,
-                rexy_protocol::WorkspaceMode::Plan => rexy_protocol::WorkspaceMode::Work,
-            };
+            let mode = mode.next();
             connection.send(Call::SessionMode { session, mode })?;
         }
         Ok(())
@@ -3390,6 +3387,26 @@ impl App {
             .or_else(|| self.info.as_ref()?.provider.as_deref())
     }
 
+    /// Describes outstanding command reviews while the worker is idle.
+    pub(crate) fn command_approval_status(&self) -> Option<String> {
+        if self.phase != Phase::Ready {
+            return None;
+        }
+        let pending = self.commands.pending();
+        if pending != 0
+            && self
+                .workspace_mode
+                .is_some_and(|mode| mode != rexy_protocol::WorkspaceMode::Work)
+        {
+            return Some("Command reviews pending in Work mode".into());
+        }
+        match pending {
+            0 => None,
+            1 => Some("Waiting for command approval".into()),
+            count => Some(format!("Waiting for {count} command approvals")),
+        }
+    }
+
     fn session_info(&self) -> Option<String> {
         let session = self.session.as_deref()?;
         let info = self.info.as_ref()?;
@@ -3403,14 +3420,14 @@ impl App {
         let model = model
             .split_once(" (ChatGPT: ")
             .map_or(model, |(model, _)| model);
-        let mode = match self.workspace_mode {
-            Some(rexy_protocol::WorkspaceMode::Plan) => "Plan",
-            Some(rexy_protocol::WorkspaceMode::Work) => "Work",
-            None => "Unknown",
-        };
+        let mode = self
+            .workspace_mode
+            .map_or("Unknown", rexy_protocol::WorkspaceMode::label);
         let status = match &self.phase {
             Phase::Stopped(reason) => format!("Stopped ({})", one_line(reason)),
-            _ => self.phase.label().into(),
+            _ => self
+                .command_approval_status()
+                .unwrap_or_else(|| self.phase.label().into()),
         };
         Some(format!(
             "Rexy {} ({} {})\nProtocol: {}\nWorkspace: {}\nSession: {}\nProvider: {}\nModel: {}\nMode: {}\nStatus: {}\nLast event: {}",
@@ -3432,10 +3449,7 @@ impl App {
                 .current_model
                 .clone()
                 .or_else(|| self.info.as_ref().map(|info| info.model.clone())),
-            mode: self.workspace_mode.map(|mode| match mode {
-                rexy_protocol::WorkspaceMode::Work => "work",
-                rexy_protocol::WorkspaceMode::Plan => "plan",
-            }),
+            mode: self.workspace_mode.map(rexy_protocol::WorkspaceMode::name),
             phase: self.phase.label().into(),
             working: matches!(self.phase, Phase::Queued | Phase::Running | Phase::Pausing),
             transcript_lines: self.transcript.len() + self.tasks.len() + self.activity.tool_events,
@@ -3643,6 +3657,11 @@ impl App {
             return Ok(());
         }
         match key.code {
+            KeyCode::BackTab | KeyCode::Tab
+                if key.code == KeyCode::BackTab || key.modifiers == KeyModifiers::SHIFT =>
+            {
+                self.switch_mode(connection)?;
+            }
             KeyCode::F(1) if self.info.is_some() => self.show_workspace = true,
             KeyCode::F(2) if self.session.is_some() => self.commands.open(),
             KeyCode::F(3) if self.session.is_some() => self.edits.open(),
@@ -4198,6 +4217,50 @@ mod tests {
         ));
         assert_eq!(app.composer.text, "Context: hello");
         assert!(app.retrying_send());
+        Ok(())
+    }
+
+    #[test]
+    fn shift_tab_cycles_modes_and_lua_can_remap_it() -> io::Result<()> {
+        use rexy_protocol::WorkspaceMode;
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("main".into());
+        app.workspace_mode = Some(WorkspaceMode::Work);
+        let key = |app: &mut App, code, modifiers| {
+            app.input(Input::Key(KeyEvent::new(code, modifiers)), &connection)
+        };
+        for (from, to) in [
+            (WorkspaceMode::Work, WorkspaceMode::ReadOnly),
+            (WorkspaceMode::ReadOnly, WorkspaceMode::Plan),
+            (WorkspaceMode::Plan, WorkspaceMode::Work),
+        ] {
+            app.workspace_mode = Some(from);
+            key(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT)?;
+            assert!(matches!(
+                calls.try_recv().map_err(io::Error::other)?,
+                Call::SessionMode { mode, .. } if mode == to
+            ));
+        }
+        app.ui =
+            Ui::from_source("return { keymaps = { ['Shift+Tab'] = false, ['Alt+m'] = 'mode' } }")
+                .map_err(|error| io::Error::other(error.to_string()))?;
+        app.workspace_mode = Some(WorkspaceMode::Work);
+        key(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT)?;
+        assert!(calls.try_recv().is_err());
+        key(&mut app, KeyCode::Char('m'), KeyModifiers::ALT)?;
+        assert!(matches!(
+            calls.try_recv().map_err(io::Error::other)?,
+            Call::SessionMode {
+                mode: WorkspaceMode::ReadOnly,
+                ..
+            }
+        ));
+        let entries = app.ui.entries();
+        assert!(entries
+            .iter()
+            .any(|entry| entry.name == "mode" && entry.shortcut.as_deref() == Some("Alt+m")));
         Ok(())
     }
 
@@ -4994,6 +5057,64 @@ mod tests {
             &connection,
         )?;
         assert!(!draw(&mut app, &mut terminal)?.contains("Saved reply 01"));
+        Ok(())
+    }
+
+    #[test]
+    fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("main".into());
+        app.info = Some(ServerInfo {
+            provider: None,
+            account: None,
+            version: VERSION,
+            project_config: None,
+            workspace: "workspace".into(),
+            model: "fixture".into(),
+            commands_unavailable: None,
+            sandbox: rexy_protocol::SandboxInfo {
+                backend: "fixture".into(),
+                output_publication: false,
+                external_inputs: false,
+                https_grants: false,
+                unavailable: None,
+                startup: rexy_protocol::SandboxStartup::Finished,
+                development: None,
+            },
+        });
+        let mut command = rexy_protocol::CommandSummary {
+            id: 1,
+            argv: vec!["mise".into(), "--version".into()],
+            directory: ".".into(),
+            policy: "Host v1 · workspace write · network on".into(),
+            edit_id: None,
+            snapshot: "a".repeat(64),
+            state: rexy_protocol::CommandState::Pending,
+            permission: None,
+        };
+        app.commands.update(vec![command.clone()]);
+        let summary = app
+            .session_info()
+            .ok_or_else(|| io::Error::other("missing summary"))?;
+        assert!(
+            summary.contains("Status: Waiting for command approval\n"),
+            "{summary}"
+        );
+
+        app.phase = Phase::Running;
+        let summary = app
+            .session_info()
+            .ok_or_else(|| io::Error::other("missing summary"))?;
+        assert!(summary.contains("Status: Working\n"), "{summary}");
+
+        command.state = rexy_protocol::CommandState::Rejected;
+        app.commands.update(vec![command]);
+        app.phase = Phase::Ready;
+        let summary = app
+            .session_info()
+            .ok_or_else(|| io::Error::other("missing summary"))?;
+        assert!(summary.contains("Status: Ready\n"), "{summary}");
         Ok(())
     }
 

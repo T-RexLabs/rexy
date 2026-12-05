@@ -1,7 +1,7 @@
 //! Key maps from `ui.lua`, including multi-key sequences.
 //!
 //! A key is written as optional `Ctrl+` and `Alt+` prefixes followed by a
-//! lowercase letter, a digit, or `F1`–`F12`. A sequence separates keys with
+//! lowercase letter, a digit, or `F1`–`F12`. `Shift+Tab` is also supported. A sequence separates keys with
 //! spaces, such as `"Ctrl+x s"`. Its first key needs a modifier or a function
 //! key, so ordinary typing never starts a sequence.
 //!
@@ -230,6 +230,9 @@ fn normalize(keys: &str) -> mlua::Result<String> {
 }
 
 fn split_modifiers(token: &str) -> Option<(&'static str, &str)> {
+    if token == "Shift+Tab" {
+        return Some(("Shift+", "Tab"));
+    }
     let (modifiers, key) = if let Some(key) = token.strip_prefix("Ctrl+Alt+") {
         ("Ctrl+Alt+", key)
     } else if let Some(key) = token.strip_prefix("Ctrl+") {
@@ -266,6 +269,11 @@ fn check_prefixes(bindings: &Bindings) -> mlua::Result<()> {
 }
 
 fn key_token(key: KeyEvent) -> Option<String> {
+    if key.code == KeyCode::BackTab
+        || (key.code == KeyCode::Tab && key.modifiers == KeyModifiers::SHIFT)
+    {
+        return Some("Shift+Tab".into());
+    }
     let modifiers = match key.modifiers {
         KeyModifiers::NONE => "",
         KeyModifiers::CONTROL => "Ctrl+",

@@ -321,6 +321,13 @@ fn command_activity(result: &Value) -> (ToolOutcome, Option<String>) {
             (ToolOutcome::Failed, summary)
         }
         (Some(false), Some("cancelled")) => (ToolOutcome::Failed, Some("Command cancelled".into())),
+        (Some(false), Some("rejected")) => (
+            ToolOutcome::Failed,
+            result["reason"]
+                .as_str()
+                .map(short_text)
+                .or_else(|| Some("Command refused".into())),
+        ),
         (Some(false), Some("succeeded")) => (ToolOutcome::Succeeded, Some("Exit code 0".into())),
         _ => (ToolOutcome::Succeeded, None),
     }

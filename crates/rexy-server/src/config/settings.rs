@@ -264,6 +264,7 @@ impl Settings {
             host: self
                 .host()?
                 .filter(|_| crate::sandbox::host_unavailable().is_none()),
+            reviewer: None,
         })
     }
 

@@ -2,6 +2,7 @@
 
 mod automatic;
 mod output;
+mod review;
 mod store;
 mod tools;
 
@@ -100,6 +101,8 @@ pub(crate) struct Settings {
     pub(crate) checks: ProjectChecks,
     /// Host commands, or `None` when they are off or cannot be confined here.
     pub(crate) host: Option<Host>,
+    /// Independent reviewer uses the session's selected configured connection.
+    pub(crate) reviewer: Option<crate::models::State>,
 }
 
 pub(crate) fn validate_project_checks(checks: &ProjectChecks) -> Result<(), crate::Failure> {
@@ -483,6 +486,21 @@ fn execute_on_host(
             detail("The host command policy changed. Request a new approval."),
         );
     };
+    let directory = place.workspace.path().join(&command.directory);
+    let verdict = rexy_server::permissions::check(
+        &command.argv,
+        &host.rules,
+        rexy_server::permissions::risk::Place {
+            workspace: place.workspace.path(),
+            directory: &directory,
+        },
+    );
+    if verdict.decision == rexy_server::permissions::Decision::Deny {
+        return (
+            "stale",
+            detail("The current command policy refuses this command."),
+        );
+    }
     let cancelled = Cell::new(false);
     let next = Cell::new(Instant::now());
     let stopping = || {

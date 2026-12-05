@@ -302,7 +302,7 @@ impl TurnTool for FileTool {
     }
 
     fn available_for(&self, store: &harness_store::Store, session: &str) -> bool {
-        cfg!(unix) && (!self.write() || crate::mode::writable(store, session))
+        cfg!(unix) && crate::mode::writable(store, session)
     }
 
     fn description(&self) -> &'static str {

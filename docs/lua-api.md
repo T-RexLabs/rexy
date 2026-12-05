@@ -30,7 +30,7 @@ Unknown keys in `layout`, `transcript`, `composer`, `theme`, `on`, panel tables,
 | Field | Type |
 | --- | --- |
 | `workspace`, `session`, `model` | string or `nil` |
-| `mode` | `"work"`, `"plan"`, or `nil` |
+| `mode` | `"work"`, `"read_only"`, `"plan"`, or `nil` |
 | `phase` | string, such as `"Ready"` or `"Working"` |
 | `working` | boolean |
 | `transcript_lines`, `columns`, `rows` | integer |
@@ -72,7 +72,7 @@ A panel is `{ placement, title, lines }`. `placement` is `top`, `bottom`, `left`
 
 ## Key names
 
-A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit, or `F1`–`F12` without a modifier. A sequence has up to three keys separated by spaces. Its first key needs a modifier or is a function key. A sequence cannot also start a longer one. These keys are reserved: Ctrl+C, Ctrl+H, Ctrl+I, Ctrl+J, Ctrl+M, Ctrl+Q, Ctrl+R, Ctrl+W, Ctrl+Z, F1, F2, F3, F6, and F7.
+A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit, `F1`–`F12` without a modifier, or `Shift+Tab`. A sequence has up to three keys separated by spaces. Its first key needs a modifier or is a function key. A sequence cannot also start a longer one. These keys are reserved: Ctrl+C, Ctrl+H, Ctrl+I, Ctrl+J, Ctrl+M, Ctrl+Q, Ctrl+R, Ctrl+W, Ctrl+Z, F1, F2, F3, F6, and F7.
 
 ## API versions
 

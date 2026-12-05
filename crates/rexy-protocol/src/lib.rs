@@ -88,6 +88,8 @@ pub enum WorkspaceMode {
     /// Apply changes inside the workspace.
     #[default]
     Work,
+    /// Inspect project files without executing commands or changing the workspace.
+    ReadOnly,
     /// Inspect and plan with a read-only workspace.
     Plan,
 }
@@ -98,7 +100,28 @@ impl WorkspaceMode {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Work => "work",
+            Self::ReadOnly => "read_only",
             Self::Plan => "plan",
+        }
+    }
+
+    /// User-facing name of the mode.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Work => "Work",
+            Self::ReadOnly => "Read-only",
+            Self::Plan => "Plan",
+        }
+    }
+
+    /// Next mode in the operator's mode cycle.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Work => Self::ReadOnly,
+            Self::ReadOnly => Self::Plan,
+            Self::Plan => Self::Work,
         }
     }
 }

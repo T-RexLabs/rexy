@@ -3,7 +3,7 @@
 //! The order follows the "Host commands and command permissions" decision:
 //! a command Rexy cannot analyze asks; deny rules win over ask rules, which win
 //! over allow rules; fixed risk checks ask even when a rule allows the command;
-//! read-only commands need no rule; anything else asks.
+//! read-only commands need no rule; unresolved commands may be independently reviewed.
 
 pub mod risk;
 pub mod rules;
@@ -44,6 +44,8 @@ pub struct Verdict {
     pub reason: String,
     /// Allow rules that would let commands like this one run without asking.
     pub suggestions: Vec<String>,
+    /// True only for unclassified commands, never for a fixed risk or operator ask.
+    pub review_eligible: bool,
 }
 
 impl Verdict {
@@ -52,6 +54,7 @@ impl Verdict {
             decision,
             reason: reason.into(),
             suggestions: Vec::new(),
+            review_eligible: false,
         }
     }
 }
@@ -62,7 +65,7 @@ const MAX_SUGGESTIONS: usize = 5;
 /// Decides what happens to `argv` run from `place` under `rules`.
 #[must_use]
 pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
-    let commands = match scan::scan(argv) {
+    let mut commands = match scan::scan(argv) {
         Scan::Opaque(construct) => {
             return Verdict::new(Decision::Ask, format!("Rexy cannot analyze {construct}"))
         }
@@ -71,6 +74,9 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
     if commands.is_empty() {
         return Verdict::new(Decision::Ask, "the command is empty");
     }
+    // Keep the wrapper itself for operator rules, and include the forwarded
+    // command when its boundary is explicit.
+    let expansion = expand_mise(&mut commands);
     let simples: Vec<&Simple> = commands.iter().flatten().collect();
     if let Some((simple, rule)) = first(&simples, |simple| rules.denied(simple)) {
         return Verdict::new(
@@ -78,11 +84,20 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
             format!("{} matches deny rule \"{rule}\"", show(simple)),
         );
     }
+    if simples.iter().any(|simple| risk::protected_file(simple)) {
+        return Verdict::new(
+            Decision::Deny,
+            "The command names a protected file or directory",
+        );
+    }
     if let Some((simple, rule)) = first(&simples, |simple| rules.asked(simple)) {
         return Verdict::new(
             Decision::Ask,
             format!("{} matches ask rule \"{rule}\"", show(simple)),
         );
+    }
+    if let Err(reason) = expansion {
+        return Verdict::new(Decision::Ask, reason);
     }
     if let Some(reason) = concern(&commands, place) {
         return Verdict::new(Decision::Ask, reason);
@@ -107,7 +122,50 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
         decision: Decision::Ask,
         reason: format!("no allow rule covers {}", show(first)),
         suggestions,
+        review_eligible: true,
     }
+}
+
+/// Adds explicitly forwarded mise commands for the same permission checks.
+/// A task runner with an ambiguous forwarding boundary remains human-reviewed.
+fn expand_mise(commands: &mut Vec<Vec<Simple>>) -> Result<(), &'static str> {
+    let mut start = 0;
+    for _ in 0..4 {
+        let end = commands.len();
+        let mut nested = Vec::new();
+        for simple in commands[start..end].iter().flatten() {
+            if simple
+                .argv
+                .first()
+                .is_none_or(|program| file_name(program) != "mise")
+            {
+                continue;
+            }
+            let Some(subcommand) = simple.argv.get(1) else {
+                continue;
+            };
+            if !matches!(subcommand.as_str(), "exec" | "x") {
+                continue;
+            }
+            let (_, argv) = simple.argv.split_at(2);
+            let Some(index) = argv.iter().position(|word| word == "--") else {
+                return Err("Rexy cannot distinguish the forwarded mise command");
+            };
+            let Scan::Pipelines(pipelines) = scan::scan(&argv[index + 1..]) else {
+                return Err("Rexy cannot analyze the forwarded mise command");
+            };
+            if pipelines.is_empty() {
+                return Err("The forwarded mise command is empty");
+            }
+            nested.extend(pipelines);
+        }
+        if nested.is_empty() {
+            return Ok(());
+        }
+        start = end;
+        commands.extend(nested);
+    }
+    Err("Rexy cannot analyze more nested mise commands")
 }
 
 fn first<'a, T>(
@@ -152,9 +210,9 @@ const NO_PREFIX: [&str; 22] = [
     "eval", "exec", "source", ".", "node", "ruby", "perl", "php", "deno", "bun",
 ];
 /// Programs whose first argument names a subcommand worth keeping in a rule.
-const SUBCOMMANDS: [&str; 20] = [
+const SUBCOMMANDS: [&str; 21] = [
     "git", "cargo", "npm", "pnpm", "yarn", "bun", "go", "docker", "kubectl", "gh", "uv", "pip",
-    "poetry", "dotnet", "mvn", "gradle", "make", "just", "rustup", "brew",
+    "poetry", "dotnet", "mvn", "gradle", "make", "just", "rustup", "brew", "mise",
 ];
 
 /// The prefix rule an "always allow" choice saves for this command.
@@ -171,6 +229,11 @@ pub fn suggest(argv: &[String]) -> Option<String> {
         return Some(format!("{program} *"));
     }
     let subcommand = arguments.first()?;
+    // A task runner can execute an arbitrary command. Do not save broad permission
+    // for a wrapper from approval of one invocation.
+    if program == "mise" && matches!(subcommand.as_str(), "exec" | "run" | "x" | "r") {
+        return None;
+    }
     if subcommand.starts_with('-') || subcommand.contains(['*', '$']) {
         return None;
     }
@@ -227,6 +290,66 @@ mod tests {
         let verdict = decide(&["bash", "-c", "cargo test 2>&1 | tail -n 20"], &rules);
         assert_eq!(verdict.decision, Decision::Allow, "{verdict:?}");
         assert_eq!(decide(&["git", "status"], &rules).decision, Decision::Allow);
+    }
+
+    #[test]
+    fn development_tool_inventory_needs_no_allow_rule() {
+        let defaults = Rules::default();
+        for words in [
+            &["mise", "--version"][..],
+            &["dotnet", "--list-sdks"],
+            &["dotnet", "--list-runtimes"],
+            &["go", "version"],
+        ] {
+            assert_eq!(
+                decide(words, &defaults).decision,
+                Decision::Allow,
+                "{words:?}"
+            );
+        }
+        for words in [
+            &["mise", "install"][..],
+            &["mise", "exec", "--", "dotnet", "build"],
+            &["dotnet", "build"],
+            &["dotnet", "--list-sdks", "extra"],
+            &["./dotnet", "--list-sdks"],
+            &["bash", "-c", "mise --version > version.txt"],
+        ] {
+            assert_eq!(
+                decide(words, &defaults).decision,
+                Decision::Ask,
+                "{words:?}"
+            );
+        }
+
+        let ask = rules(&[], &["mise --version"], &[]);
+        assert_eq!(decide(&["mise", "--version"], &ask).decision, Decision::Ask);
+        let deny = rules(&[], &[], &["dotnet --list-sdks"]);
+        assert_eq!(
+            decide(&["dotnet", "--list-sdks"], &deny).decision,
+            Decision::Deny
+        );
+    }
+
+    #[test]
+    fn only_unclassified_commands_can_reach_the_reviewer() {
+        let defaults = Rules::default();
+        let unresolved = decide(&["touch", "fixture.txt"], &defaults);
+        assert_eq!(unresolved.decision, Decision::Ask);
+        assert!(unresolved.review_eligible);
+        assert!(!decide(&["go", "version"], &defaults).review_eligible);
+
+        let ask = rules(&[], &["touch *"], &[]);
+        let denied = rules(&[], &[], &["touch *"]);
+        assert!(!decide(&["touch", "fixture.txt"], &ask).review_eligible);
+        assert!(!decide(&["touch", "fixture.txt"], &denied).review_eligible);
+        let forwarded = decide(&["mise", "exec", "--", "touch", "fixture.txt"], &denied);
+        assert_eq!(forwarded.decision, Decision::Deny);
+        assert!(!forwarded.review_eligible);
+        let protected = decide(&["cat", ".env"], &defaults);
+        assert_eq!(protected.decision, Decision::Deny);
+        assert!(!protected.review_eligible);
+        assert!(suggest(&argv(&["mise", "exec", "--", "go", "run", "."])).is_none());
     }
 
     #[test]

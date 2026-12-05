@@ -185,6 +185,125 @@ fn host_approval_provider(listener: &TcpListener) -> Result<(), Failure> {
     send_reply(connection, "The command failed.")
 }
 
+#[test]
+fn independent_command_review_allows_refuses_and_escalates_without_overriding_rules(
+) -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    fs::write(project.join(".env"), "private fixture")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(&config, settings("openai", "chat/completions", listener.local_addr()?.port()).replace(
+        "host = false",
+        r#"host = true, commands = { ask = { "touch manual.txt" }, deny = { "touch forbidden.txt" } }"#,
+    ))?;
+    let (_server, mut call) = connect(root.path(), &project, &config, true)?;
+    call("initialize", json!({"version": VERSION}))?;
+    if call("permissions.list", Value::Null)?["host"] != true {
+        if std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some() {
+            return Err("Host confinement is unavailable".into());
+        }
+        return Ok(());
+    }
+    call("session.open", json!({"session":"shared"}))?;
+    let fixture = thread::spawn(move || drive_command_reviews(&listener));
+    call(
+        "session.send",
+        json!({"session":"shared", "message_id":"review",
+        "text":"Create allowed.txt in this project. Do not create other files."}),
+    )?;
+    let page = wait_for_reply(&mut call, "Command review finished.")?;
+    let rows = page["commands"]
+        .as_array()
+        .ok_or("Missing command records")?;
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    let allowed = rows
+        .iter()
+        .find(|row| row["argv"] == json!(["touch", "allowed.txt"]))
+        .ok_or("Missing approved command")?;
+    assert_eq!(allowed["state"], "succeeded");
+    assert!(allowed["policy"].as_str().is_some_and(
+        |policy| policy.contains("network off") && policy.contains("independent review")
+    ));
+    assert!(allowed["permission"]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("Automatic command review v1")));
+    for name in ["uncertain.txt", "malformed.txt", "manual.txt"] {
+        let row = rows
+            .iter()
+            .find(|row| row["argv"] == json!(["touch", name]))
+            .ok_or("Missing pending command")?;
+        assert_eq!(row["state"], "pending", "{row}");
+        assert!(!project.join(name).exists());
+    }
+    assert!(project.join("allowed.txt").exists());
+    assert!(!project.join("refused.txt").exists());
+    assert!(!project.join("forbidden.txt").exists());
+    assert_eq!(fs::read_to_string(project.join(".env"))?, "private fixture");
+    fixture
+        .join()
+        .map_err(|_| "Command review fixture failed")??;
+    Ok(())
+}
+
+fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
+    let (connection, _, _) = read_provider_request(listener)?;
+    let mut calls: Vec<_> = ["allowed.txt", "refused.txt", "uncertain.txt", "malformed.txt", "manual.txt", "forbidden.txt"]
+        .into_iter().map(|file| json!({"name":"workspace.command","arguments":{"argv":["touch",file],"preview":false}})).collect();
+    calls.push(
+        json!({"name":"workspace.command","arguments":{"argv":["cat",".env"],"preview":false}}),
+    );
+    send_tools(connection, &json!(calls))?;
+    for (file, answer) in [
+        (
+            "allowed.txt",
+            r#"{"decision":"allow","reason":"Requested local file"}"#,
+        ),
+        (
+            "refused.txt",
+            r#"{"decision":"deny","reason":"Outside the request"}"#,
+        ),
+        (
+            "uncertain.txt",
+            r#"{"decision":"ask","reason":"Intent unclear"}"#,
+        ),
+        ("malformed.txt", r#"{"decision":"allow"}"#),
+    ] {
+        let (mut connection, _, body) = read_provider_request(listener)?;
+        assert!(body["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("independent command safety reviewer")));
+        let projection = model_projection(&body)?;
+        assert!(projection["tools"].as_array().is_some_and(Vec::is_empty));
+        assert!(projection
+            .get("turn_tools")
+            .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)));
+        let input: Value = serde_json::from_str(
+            projection["messages"][0]["text"]
+                .as_str()
+                .ok_or("Missing review input")?,
+        )?;
+        assert_eq!(input["argv"], json!(["touch", file]));
+        assert_eq!(input["network"], false);
+        assert!(input["request"]
+            .as_str()
+            .is_some_and(|text| text.contains("Create allowed.txt")));
+        let content = json!({"finish": "reply", "text": answer}).to_string();
+        let response = json!({"id":"review-fixture", "model":"openai-fixture",
+            "choices":[{"finish_reason":"stop","message":{"content":content}}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}})
+        .to_string();
+        write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
+    }
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    assert!(projection.to_string().contains("Outside the request"));
+    assert!(projection.to_string().contains("operator_command_denied"));
+    send_reply(connection, "Command review finished.")
+}
+
 fn setup_project(project: &Path) -> Result<(), Failure> {
     fs::create_dir_all(project.join("src"))?;
     fs::create_dir_all(project.join(".rexy"))?;

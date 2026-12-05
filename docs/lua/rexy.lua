@@ -12,7 +12,7 @@
 ---@field workspace string?
 ---@field session string?
 ---@field model string?
----@field mode ("work"|"plan")?
+---@field mode ("work"|"read_only"|"plan")?
 ---@field phase string
 ---@field working boolean
 ---@field transcript_lines integer

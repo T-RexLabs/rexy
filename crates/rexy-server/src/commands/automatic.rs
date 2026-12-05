@@ -94,9 +94,13 @@ pub(super) fn run_on_host(
     host: &super::Host,
     workspace: &std::path::Path,
     access: &crate::access::Access,
+    review: Option<&str>,
 ) -> Result<Outcome, crate::Failure> {
     let git = crate::workspace_history::git::observe(workspace, &args.directory);
-    let policy = sandbox::host_policy(host.network, true);
+    let mut policy = sandbox::host_policy(host.network, true);
+    if review.is_some() {
+        policy.push_str(" · independent review");
+    }
     let id = ledger
         .request(
             context.action_id,
@@ -107,6 +111,9 @@ pub(super) fn run_on_host(
             &policy,
         )?
         .ok_or("Command request limit")?;
+    if let Some(reason) = review {
+        ledger.note_permission(id, reason, &[])?;
+    }
     let Some(command) = ledger.claim_automatic(id)? else {
         return result(ledger, context.session, id);
     };

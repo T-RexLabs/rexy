@@ -422,6 +422,10 @@ fn rule_format_diagnostic(error: &serde_json::Error) -> &'static str {
 }
 
 impl Finalizer for Tasks {
+    fn enabled_for(&self, store: &Store, session: &str) -> bool {
+        crate::mode::writable(store, session)
+    }
+
     fn task_rules_available(&self) -> bool {
         true
     }
