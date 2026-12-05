@@ -145,7 +145,6 @@ pub(crate) const OUTPUT_PUBLICATION_SUPPORTED: bool = cfg!(target_os = "linux");
 pub(crate) const AUTOMATIC_POLICY: &str = "Native sandbox v2 · isolated workspace · network off";
 pub(crate) const DEVELOPMENT_POLICY_PREFIX: &str = "Apple Virtualization Rust development v1 · ";
 pub(crate) const DEVELOPMENT_TIMEOUT_MS: u32 = 600_000;
-#[cfg(target_os = "macos")]
 pub(crate) const VERIFICATION_POLICY_PREFIX: &str = "Apple Virtualization Rust verification v1 · ";
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -190,6 +189,7 @@ pub(crate) fn automatic_policy() -> io::Result<String> {
 pub(crate) fn automatic(policy: &str) -> bool {
     policy == AUTOMATIC_POLICY
         || policy.starts_with(DEVELOPMENT_POLICY_PREFIX)
+        || policy.starts_with(VERIFICATION_POLICY_PREFIX)
         || policy.starts_with(HOST_AUTOMATIC_PREFIX)
 }
 

@@ -265,6 +265,7 @@ impl Settings {
                 .host()?
                 .filter(|_| crate::sandbox::host_unavailable().is_none()),
             reviewer: None,
+            bundled_probes: false,
         })
     }
 

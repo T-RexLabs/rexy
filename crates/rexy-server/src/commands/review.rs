@@ -80,6 +80,7 @@ fn input(context: &TurnContext<'_>, args: &Arguments) -> Option<serde_json::Valu
     Some(json!({
         "request": user, "context": recent, "argv": args.argv,
         "directory": args.directory, "network": false, "scope": "workspace",
+        "environment": if args.verification { "filtered verification snapshot" } else { "live workspace" },
     }))
 }
 

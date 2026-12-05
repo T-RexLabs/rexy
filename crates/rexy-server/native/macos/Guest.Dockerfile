@@ -11,6 +11,7 @@ RUN extras=''; \
 
 COPY guest-init /guest-init
 COPY provision-rust /provision-rust
+COPY provision-go /provision-go
 RUN --mount=type=bind,from=project,target=/source \
     --mount=type=tmpfs,target=/rootfs \
     set -eu; \
@@ -35,6 +36,7 @@ RUN --mount=type=bind,from=project,target=/source \
     if [ "$REXY_GUEST_PROFILE" = development ]; then \
         modules="$modules virtio_blk ext4 overlay"; \
         bash /provision-rust; \
+        bash /provision-go; \
         touch /rootfs/etc/rexy-development; \
     fi; \
     for module in $modules; do \

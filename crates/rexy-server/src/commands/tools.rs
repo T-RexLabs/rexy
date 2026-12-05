@@ -49,10 +49,12 @@ impl Propose {
             .as_object()
             .cloned()
             .ok_or("invalid_command_arguments")?;
-        if arguments
-            .keys()
-            .any(|key| !matches!(key.as_str(), "check" | "preview" | "edit_id" | "resume"))
-        {
+        if arguments.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "check" | "preview" | "edit_id" | "resume" | "verification"
+            )
+        }) {
             return Err("invalid_command_arguments");
         }
         arguments.remove("check");
@@ -76,11 +78,12 @@ impl Propose {
         let args = self.arguments(arguments)?;
         let work = crate::mode::writable(context.store(), context.session);
         self.admit(&args, work)?;
+        let review_reason = self.verification_permission(context, &args)?;
         if let Some(host) = self.host_route(&args, work) {
             return self.on_host(context, &args, &host);
         }
         let automatic = args.preview == Some(false);
-        let policy = self.command_policy(context, automatic)?;
+        let policy = self.command_policy(context, automatic, args.verification)?;
         let started = Instant::now();
         let next = Cell::new(started);
         let paused = Cell::new(false);
@@ -135,6 +138,7 @@ impl Propose {
                 &snapshot,
                 &self.access,
                 &policy,
+                review_reason.as_deref(),
             )
             .map_err(|error| {
                 eprintln!("Rexy automatic command: {error}");
@@ -195,18 +199,13 @@ impl Propose {
         let isolated = args.edit_id.is_some()
             || !args.outputs.is_empty()
             || args.external_input.is_some()
-            || args.https_origin.is_some();
+            || args.https_origin.is_some()
+            || args.verification;
         self.settings.host.clone().filter(|_| work && !isolated)
     }
 
-    /// Checks the command against the operator's permissions, then runs it,
-    /// records it for approval, or refuses it.
-    fn on_host(
-        &mut self,
-        context: &TurnContext<'_>,
-        args: &Arguments,
-        host: &Host,
-    ) -> Result<Outcome, &'static str> {
+    /// Evaluates the command against the configured and saved operator rules.
+    fn host_verdict(&self, args: &Arguments, host: &Host) -> Result<Verdict, &'static str> {
         let directory = self.workspace.path().join(&args.directory);
         if !directory.is_dir() {
             return Err("command_directory_unavailable");
@@ -217,7 +216,52 @@ impl Propose {
         };
         let mut rules = (*host.rules).clone();
         rules.allow.extend(self.saved_rules()?);
-        let mut verdict = permissions::check(&args.argv, &rules, place);
+        Ok(permissions::check(&args.argv, &rules, place))
+    }
+
+    /// A verification preflight is not an alternate way around a host veto.
+    fn verification_permission(
+        &self,
+        context: &TurnContext<'_>,
+        args: &Arguments,
+    ) -> Result<Option<String>, &'static str> {
+        if !args.verification {
+            return Ok(None);
+        }
+        let Some(host) = &self.settings.host else {
+            return Ok(None);
+        };
+        let verdict = self.host_verdict(args, host)?;
+        match verdict.decision {
+            Decision::Allow => return Ok(None),
+            Decision::Deny => return Err("operator_command_denied"),
+            Decision::Ask => {}
+        }
+        if verdict.review_eligible {
+            if let Some(models) = &self.settings.reviewer {
+                let reviewed = review::decide(models, context, args);
+                if context.pause_requested() || crate::now_ms() >= context.deadline_ms {
+                    return Err("command_review_interrupted");
+                }
+                match reviewed.decision {
+                    review::Decision::Allow => return Ok(Some(reviewed.reason)),
+                    review::Decision::Deny => return Err("operator_command_denied"),
+                    review::Decision::Ask => {}
+                }
+            }
+        }
+        Err("verification_preflight_requires_permission")
+    }
+
+    /// Checks the command against the operator's permissions, then runs it,
+    /// records it for approval, or refuses it.
+    fn on_host(
+        &mut self,
+        context: &TurnContext<'_>,
+        args: &Arguments,
+        host: &Host,
+    ) -> Result<Outcome, &'static str> {
+        let mut verdict = self.host_verdict(args, host)?;
         if verdict.review_eligible && args.preview != Some(true) {
             if let Some(models) = &self.settings.reviewer {
                 let reviewed = review::decide(models, context, args);
@@ -302,6 +346,7 @@ impl Propose {
         &self,
         context: &TurnContext<'_>,
         automatic: bool,
+        verification: bool,
     ) -> Result<String, &'static str> {
         let stopping = || {
             self.access.stopping()
@@ -309,6 +354,13 @@ impl Propose {
                 || context.pause_requested()
         };
         self.readiness.wait_standard(&stopping)?;
+        if verification {
+            let policy = self
+                .readiness
+                .task_probe_policy(self.settings.bundled_probes)?;
+            self.readiness.wait_bound_probe(Some(&policy), &stopping)?;
+            return Ok(policy);
+        }
         if !automatic {
             return Ok(super::POLICY.into());
         }
@@ -346,9 +398,9 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files, and .git is read-only. Read-only commands and those the operator allows run now; others wait for approval, which the result reports with approval_required and the reason. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files, and .git is read-only. Read-only commands and those the operator allows run now; eligible other commands receive independent review with network off. Host toolchains use disposable Go and mise state/cache directories. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS use this route for local TCP integration tests; the provisioned development guest has Go, Rust and private VM loopback but no host or external network access. Check tool availability in the guest first. Run builds that create workspace files on the host, or put guest build output in /tmp. Commands that need approval report approval_required and the reason. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
-            "Run a command in the configured Linux development guest with network off. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools and private Cargo cache. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
+            "Run a command in the configured Linux development guest with no host or external network access. Provisioned guests can run private loopback tests. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools and private Cargo cache. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
             "Run a command in a private native sandbox with network off. It uses the sandbox's executables and PATH. On macOS, the Linux guest cannot use host-installed development tools such as mise. Use workspace.read and workspace.search for source inspection. Pass an argv array and preview=false to run now. If the platform supports output publication, list workspace-relative text files in outputs to publish after a successful run in Work mode. Omit outputs for a read-only workspace. On supported platforms, set external_input to an absolute file or directory to request a read-only copy mounted at /workspace/.rexy-input for this command. Set preview=true and pass edit_id only to review a command against a pending edit."
         }
@@ -361,6 +413,7 @@ impl TurnTool for Propose {
                 "argv":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"}},
                 "directory":{"type":"string","description":"Workspace-relative directory, or . for the root."},
                 "preview":{"type":"boolean"},
+                "verification":{"type":"boolean","description":"With preview=false, run in the independent task-verification sandbox on a filtered snapshot, with no host or external network access. A provisioned development guest supports private loopback tests. Does not publish changes or grant permission. Use before proposing CLI task rules and for local TCP tests."},
                 "resume":{"type":"boolean","description":"Resume this session with the saved outcome if review is required. Defaults to true for an ordinary host command that needs approval, and false for explicit previews. Direct execution returns its result immediately."},
                 "outputs":{"type":"array","maxItems":8,"items":{"type":"string"}},
                 "external_input":{"type":"string"},
@@ -456,7 +509,7 @@ impl ResultTool {
             .transpose()?;
         Ok(json!({
             "command_id":id, "state":command.state, "snapshot":command.snapshot,
-            "edit_id":command.edit_id, "output":output,
+            "policy":command.policy, "edit_id":command.edit_id, "output":output,
         }))
     }
 }
@@ -467,7 +520,7 @@ impl TurnTool for ResultTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a command's saved state, snapshot, exit code, diagnostics, and output. To read more, pass stream=stdout or stderr and the next byte offset for that stream."
+        "Read a command's saved state, execution policy, snapshot, exit code, diagnostics, and output. To read more, pass stream=stdout or stderr and the next byte offset for that stream."
     }
 
     fn argument_schema(&self) -> Value {

@@ -78,19 +78,46 @@ impl Readiness {
             .is_some_and(|probe| probe.get().is_none_or(Result::is_ok))
     }
 
-    pub(crate) fn host_status(&self) -> serde_json::Value {
+    /// Selects the same policy used to admit a new CLI task probe.
+    pub(crate) fn task_probe_policy(&self, bundled: bool) -> Result<String, &'static str> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if bundled && (!super::development_enabled() || self.can_offer_development()) {
+            return super::verification_policy().map_err(|_| "task_probe_environment_unavailable");
+        }
+        let _ = bundled;
+        Ok(super::AUTOMATIC_POLICY.into())
+    }
+
+    pub(crate) fn host_status(&self, host_commands: bool) -> serde_json::Value {
         let info = self.info();
+        let verification = serde_json::json!({
+            "available": info.unavailable.is_none(),
+            "starting": info.startup == SandboxStartup::Starting,
+            "reason": info.unavailable,
+            "sandbox": info.backend,
+            "development_guest": info.development.as_ref().is_some_and(|guest| {
+                !guest.starting && guest.unavailable.is_none()
+            }),
+            "development": info.development,
+            "network": "off",
+            "workspace": "filtered snapshot",
+        });
+        let command = if host_commands {
+            let unavailable = super::host_unavailable();
+            serde_json::json!({
+                "available": unavailable.is_none(),
+                "starting": false,
+                "reason": unavailable,
+                "sandbox": "host",
+                "workspace": "live",
+                "automatic_review_network": "off",
+            })
+        } else {
+            verification.clone()
+        };
         serde_json::json!({
-            "command": {
-                "available": info.unavailable.is_none(),
-                "starting": info.startup == SandboxStartup::Starting,
-                "reason": info.unavailable,
-                "sandbox": info.backend,
-                "development_guest": info.development.as_ref().is_some_and(|guest| {
-                    !guest.starting && guest.unavailable.is_none()
-                }),
-                "development": info.development
-            }
+            "command": command,
+            "verification": verification,
         })
     }
 

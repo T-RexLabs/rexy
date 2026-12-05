@@ -103,6 +103,9 @@ pub(crate) struct Settings {
     pub(crate) host: Option<Host>,
     /// Independent reviewer uses the session's selected configured connection.
     pub(crate) reviewer: Option<crate::models::State>,
+    /// Use the provisioned verifier guest for bundled probes or isolated checks
+    /// when task verification is disabled.
+    pub(crate) bundled_probes: bool,
 }
 
 pub(crate) fn validate_project_checks(checks: &ProjectChecks) -> Result<(), crate::Failure> {
@@ -282,6 +285,8 @@ struct Arguments {
     edit_id: Option<i64>,
     preview: Option<bool>,
     #[serde(default)]
+    verification: bool,
+    #[serde(default)]
     outputs: Vec<String>,
     external_input: Option<String>,
     https_origin: Option<String>,
@@ -309,6 +314,12 @@ impl Arguments {
                 .chars()
                 .any(crate::review_character_is_hidden)
             || args.edit_id.is_some_and(|id| id <= 0)
+            || (args.verification
+                && (args.preview != Some(false)
+                    || args.edit_id.is_some()
+                    || !args.outputs.is_empty()
+                    || args.external_input.is_some()
+                    || args.https_origin.is_some()))
             || args.external_input.as_ref().is_some_and(|path| {
                 args.preview != Some(false)
                     || path.len() > 512

@@ -31,14 +31,20 @@ if [[ -f /etc/rexy-development ]]; then
     fi
     mkdir /cache
     mount -t ext4 -o nosuid,nodev /dev/vda /cache
-    mkdir -p /cache/target /tmp/cargo-upper /tmp/cargo-work /tmp/home/cargo
-    chown 65534:65534 /cache/target /tmp/cargo-upper
+    mkdir -p /cache/target /cache/go /cache/go-mod /cache/go-tmp /tmp/cargo-upper /tmp/cargo-work /tmp/home/cargo
+    chown 65534:65534 /cache/target /cache/go /cache/go-mod /cache/go-tmp /tmp/cargo-upper
     mount -t overlay -o lowerdir=/opt/rexy/cargo,upperdir=/tmp/cargo-upper,workdir=/tmp/cargo-work,nosuid,nodev \
         overlay /tmp/home/cargo
-    environment=(HOME=/tmp/home TMPDIR=/tmp LANG=C PATH=/tmp/home/cargo/bin:/usr/bin:/bin
+    # The development VM has no host-facing network device. Only its own
+    # loopback interface is enabled, before dropping all capabilities.
+    /bin/busybox ip link set lo up
+    environment=(HOME=/tmp/home TMPDIR=/tmp LANG=C PATH=/opt/rexy/go/bin:/tmp/home/cargo/bin:/usr/bin:/bin
         CARGO_HOME=/tmp/home/cargo RUSTUP_HOME=/opt/rexy/rustup CARGO_TARGET_DIR=/cache/target
         CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-        MISE_AUTO_INSTALL=0)
+        MISE_DATA_DIR=/opt/rexy/mise MISE_STATE_DIR=/tmp/home/mise-state
+        MISE_CACHE_DIR=/tmp/home/mise-cache MISE_AUTO_INSTALL=0 MISE_OFFLINE=1
+        GOCACHE=/cache/go GOMODCACHE=/cache/go-mod GOTMPDIR=/cache/go-tmp
+        GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local)
     limits=(--fsize=1073741824:1073741824 --nofile=1024:1024 --nproc=256:256 --cpu=480:480 --core=0:0)
 fi
 
