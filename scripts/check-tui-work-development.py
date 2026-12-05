@@ -200,6 +200,7 @@ class Provider(base.Provider):
             assert rules[0]["source_sequence"] == review["source_sequence"], rules
             self.server.task_reviews += 1
             if self.server.task_reviews == 1:
+                assert review["prior_draft"]["rejection"]["rejection_class"] == "structural", review
                 assert rules[0]["predicate"]["argv"] == ["go", "run", ".", "-h"]
                 return base.reply(json.dumps({"accepted": False, "rejection": "insufficient_coverage", "gaps": ["Uppercase command parsing"]}))
             assert self.server.task_reviews == 2, review
@@ -258,10 +259,30 @@ class Provider(base.Provider):
         if stage == 2:
             assert results[-2]["state"] == "succeeded"
             assert results[-1]["state"] == "succeeded" and "[no test files]" in results[-1]["output"]["stdout"], results[-1]
-            return proposal(sequence, weak=True)
+            malformed = proposal(sequence, weak=True)
+            malformed["rules"][0]["predicate"]["argv"] = ["python3", "-c", "x" * 1699]
+            return malformed
         if stage == 3:
             rejected = next(json.loads(m["text"]) for m in reversed(messages) if m["kind"] == "goal_proposal_rejected")
+            assert rejected["code"] == "invalid_task_predicate" and rejected["retrying"], rejected
+            assert rejected["rejection_class"] == "structural", rejected
+            assert "rules[0].predicate.argv" in rejected["detail"], rejected
+            assert "1708 bytes" in rejected["detail"] and "1600 bytes" in rejected["detail"], rejected
+            assert rejected["retry_budgets"] == {
+                "structural": {"rejections": 1, "limit": 2},
+                "qualification": {"rejections": 0, "limit": 2},
+            }, rejected
+            assert work["task_draft"]["sequence"] == rejected["proposal_sequence"], work
+            assert self.server.task_reviews == 0
+            return proposal(sequence, weak=True)
+        if stage == 4:
+            rejected = next(json.loads(m["text"]) for m in reversed(messages) if m["kind"] == "goal_proposal_rejected")
             assert rejected["code"] == "task_review_insufficient_coverage" and rejected["retrying"] is True, rejected
+            assert rejected["rejection_class"] == "qualification", rejected
+            assert rejected["retry_budgets"] == {
+                "structural": {"rejections": 1, "limit": 2},
+                "qualification": {"rejections": 1, "limit": 2},
+            }, rejected
             assert "not a request for scope confirmation" in rejected["detail"], rejected
             assert "Uppercase command parsing" in rejected["detail"], rejected
             draft = work["task_draft"]
@@ -271,40 +292,40 @@ class Provider(base.Provider):
             assert draft["rules"] == weak["rules"] and draft["coverage"] == weak["coverage"], draft
             assert draft["rejection"] == rejected, draft
             return base.calls(command("go", "run", ".", "PING :fixture", verification=True))
-        if stage == 4:
+        if stage == 5:
             assert work["task_draft"]["rules"] == proposal(sequence, weak=True)["rules"], work
             assert results[-1]["state"] == "succeeded" and results[-1]["output"]["stdout"] == "ping\n", results[-1]
             return proposal(sequence)
-        if stage == 5:
+        if stage == 6:
             assert not work.get("task_draft"), work
             assert self.server.task_reviews == 2
             assert "ready for verification" in json.dumps(messages)
             return base.calls(patch())
-        if stage == 6:
-            return base.calls(command("mise", "run", "fmt"))
         if stage == 7:
+            return base.calls(command("mise", "run", "fmt"))
+        if stage == 8:
             assert results[-1]["state"] == "succeeded", results[-1]
             # Counterexample: a reviewed host command still cannot bind TCP.
             return base.calls(command("mise", "run", "test"))
-        if stage == 8:
+        if stage == 9:
             assert results[-1]["state"] == "failed", results[-1]
             assert not results[-1]["approval_required"], results[-1]
             assert "operation not permitted" in results[-1]["output"]["stdout"] + results[-1]["output"]["stderr"], results[-1]
             return base.calls(command("mise", "run", "test", verification=True),
                               command("mise", "run", "build"))
-        if stage == 9:
+        if stage == 10:
             local, build = results[-2:]
             assert local["state"] == "succeeded" and build["state"] == "succeeded", results[-2:]
             assert "--- PASS: TestLocalTCP" in local["output"]["stdout"], local
             assert "--- PASS: TestParser" in local["output"]["stdout"], local
             assert local["policy"] == results[1]["policy"]
             return base.calls(call("workspace.command_result", id=local["command_id"]))
-        if stage == 10:
+        if stage == 11:
             assert results[-1]["policy"] == results[1]["policy"], results[-1]
             assert results[-1]["state"] == "succeeded", results[-1]
             return base.calls(command("touch", "forbidden", verification=True),
                               command("touch", "manual", verification=True))
-        if stage == 11:
+        if stage == 12:
             assert "operator_command_denied" in json.dumps(messages)
             assert "verification_preflight_requires_permission" in json.dumps(messages)
             return base.reply(DONE)
@@ -359,7 +380,7 @@ def run():
             fixture.wait(lambda: session_rows(fixture, "SELECT status FROM runs ORDER BY id DESC LIMIT 1") == [("succeeded",)], "scope reply finished")
             fixture.submit(CONFIRM)
             deadline = time.monotonic() + 900
-            while DONE not in fixture.capture().replace("\n", " ") and provider.stage < 12:
+            while DONE not in fixture.capture().replace("\n", " ") and provider.stage < 13:
                 if provider.errors:
                     raise RuntimeError(provider.errors)
                 if time.monotonic() >= deadline:
@@ -405,7 +426,7 @@ def run():
             assert independent.returncode == 0, (independent.stdout, independent.stderr)
             assert subprocess.check_output([str(fixture.project / "fixture")], text=True) == "PING\n"
             print("Independent local test:", independent.stdout.strip())
-            print("PASS: approved scope in reviewer context, weak-rule rejection and retry, no-tests counterexample, actual test creation/format/build, private TCP tests, held-out independent Bend verdict and permission checks.")
+            print("PASS: approved scope in reviewer context, independent structural and qualification retries, no-tests counterexample, actual test creation/format/build, private TCP tests, held-out independent Bend verdict and permission checks.")
         except Exception:
             print(fixture.capture(), flush=True)
             print("Provider errors:", provider.errors, flush=True)

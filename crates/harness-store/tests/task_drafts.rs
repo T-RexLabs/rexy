@@ -67,3 +67,51 @@ fn pending_draft_survives_reopen_and_is_retired_by_admission(
     assert!(store.pending_task_draft("workspace", source)?.is_none());
     Ok(())
 }
+
+#[test]
+fn rejection_categories_are_durable_and_legacy_rejections_remain_counted(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("budgets.sqlite3");
+    let mut store = Store::open(&path)?;
+    store.open_session("workspace", "owner")?;
+    store.enqueue_owned(
+        &Message {
+            session: "workspace",
+            actor: "owner",
+            id: "request",
+            payload: b"write notes",
+        },
+        1,
+    )?;
+    store.activate("workspace", 1)?;
+    let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+    store.import_inbox(&lease, 2)?;
+    let (source, _) = store
+        .latest_user_message("workspace")?
+        .ok_or("missing source")?;
+    let response = serde_json::to_vec(
+        &json!({"content":{"finish":"task_request","source_sequence":source,"rules":[]}}),
+    )?;
+    let records = [
+        json!({"task_rules":true,"source_sequence":source,"code":"invalid_task_predicate","rejection_class":"structural"}),
+        json!({"task_rules":true,"source_sequence":source,"code":"task_review_insufficient_coverage","rejection_class":"qualification"}),
+        json!({"task_rules":true,"source_sequence":source,"code":"invalid_task_rules"}),
+        json!({"task_rules":true,"source_sequence":source,"code":"task_already_accepted"}),
+        json!({"task_rules":false,"source_sequence":source,"code":"goal_proposals_disabled"}),
+    ];
+    let mut through = source;
+    for (index, record) in records.iter().enumerate() {
+        let now = 3 + i64::try_from(index)? * 3;
+        let input = store.begin_model_turn(&lease, through, b"{}", now)?;
+        let output = store.record_model_response(&lease, input, &response, false, now + 1)?;
+        store.record_goal_rejection(&lease, input, &serde_json::to_vec(record)?, true, now + 2)?;
+        through = output;
+    }
+    drop(store);
+    let store = Store::open(&path)?;
+    assert_eq!(store.task_rejection_counts("workspace", source)?, (1, 2));
+    assert_eq!(store.task_rejection_counts("workspace", through)?, (0, 0));
+    assert_eq!(store.task_rejection_counts("unrelated", source)?, (0, 0));
+    Ok(())
+}

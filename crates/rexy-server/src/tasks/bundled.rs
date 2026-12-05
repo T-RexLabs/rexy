@@ -174,6 +174,7 @@ fn rejection(reason: Option<ReviewRejection>) -> Rejection {
         ),
     };
     Rejection {
+        class: super::RejectionClass::Qualification,
         code,
         detail: Some(detail.into()),
     }
@@ -266,6 +267,7 @@ pub(super) fn evaluate(
     let text = String::from_utf8(input).map_err(|_| "invalid_task_rules")?;
     if text.len() > 65_536 {
         return Err(Rejection {
+            class: super::RejectionClass::Qualification,
             code: "task_coverage_context_limit",
             detail: Some("The review input exceeded the bounded context size. Shorten source excerpts and labels and group related requirement families without dropping required behavior or checks.".into()),
         });
@@ -349,6 +351,7 @@ pub(super) fn evaluate(
 
 fn review_failure(detail: &str) -> Rejection {
     Rejection {
+        class: super::RejectionClass::Qualification,
         code: "invalid_task_evaluation",
         detail: Some(detail.to_owned()),
     }

@@ -15,15 +15,15 @@ use harness_runtime::{
         task_profile::{CoverageItem, TaskProfile},
         Content, Response, TurnProposal,
     },
-    worker::{Error, Finalizer, Rejection, TaskProposal, TASK_ALREADY_ACCEPTED},
+    worker::{Error, Finalizer, Rejection, RejectionClass, TaskProposal, TASK_ALREADY_ACCEPTED},
 };
 use harness_store::{
     verification::{Coordinator, Registry},
     ContractPin, GoalStatus, Lease, Retry, Store, Submission, Verdict,
 };
 use rexy_server::task_rules::{
-    compile_output_pattern, output_pattern, Baseline, Measurements, Predicate, Rule, Task, Value,
-    CHECK, CONTRACT, SCHEMA,
+    compile_output_pattern, Baseline, Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT,
+    SCHEMA,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -40,10 +40,12 @@ const EVALUATOR: &str = "task-evaluator";
 const MAX_ATTEMPTS: i64 = 3;
 const MAX_RULES: usize = 8;
 const MAX_VALUE: usize = 4096;
+const MAX_RULE_ARG_BYTES: usize = 1600;
+const MAX_RULE_ARG_COUNT: usize = 32;
 const MAX_FRAGMENTS: usize = 8;
 /// Explains a rule set that could not be measured before the change.
 const BASELINE_UNAVAILABLE: &str = "Rexy could not measure every rule in the independent verification environment. A successful host command does not show that its executable or dependencies are available there. Use the tools provided by the verification sandbox, or report the verification limitation.";
-/// Task rejections after which the latest request may change files without verification.
+/// Qualification rejections after which work may continue unverified.
 pub(crate) const UNVERIFIED_AFTER_REJECTIONS: i64 = 2;
 
 pub(crate) struct Tasks {
@@ -240,14 +242,14 @@ impl Tasks {
         let proposal = draft.rules;
         let coverage = if self.bundled { draft.coverage } else { &[] };
         let proposed = decode_rules(proposal, sequence, self.bundled)?;
-        validate_rules(
+        validate_rules_detailed(
             &proposed,
             self.readiness.can_offer_commands(),
             !self.bundled,
-        )
-        .map_err(|code| proposal_rejection(code, &proposed))?;
+        )?;
         if coverage_required || !coverage.is_empty() {
-            admission::validate_coverage(coverage, proposed.len())?;
+            admission::validate_coverage(coverage, proposed.len())
+                .map_err(Rejection::structural)?;
         }
         let prior_draft = if self.bundled {
             prior_proposal(store, session, sequence)?
@@ -259,12 +261,10 @@ impl Tasks {
         for rule in &proposed {
             let key = rule.source_sequence.to_string();
             if let serde_json::map::Entry::Vacant(entry) = sources.entry(key) {
-                entry.insert(saved_source(
-                    store,
-                    session,
-                    sequence,
-                    rule.source_sequence,
-                )?);
+                entry.insert(
+                    saved_source(store, session, sequence, rule.source_sequence)
+                        .map_err(|code| Rejection::from(code).structural())?,
+                );
             }
         }
         let proposed = if self.bundled && coverage.is_empty() {
@@ -276,7 +276,8 @@ impl Tasks {
             proposed
         };
         let references =
-            admission::coverage_references(store, session, sequence, coverage, &sources)?;
+            admission::coverage_references(store, session, sequence, coverage, &sources)
+                .map_err(Rejection::structural)?;
         Ok(PreparedProposal {
             proposed,
             sources,
@@ -311,6 +312,7 @@ impl Tasks {
             deadline_ms,
         };
         collector.baseline(&task).map_err(|error| Rejection {
+            class: RejectionClass::Qualification,
             code: error.code,
             detail: Some(if public {
                 error.detail.map_or_else(
@@ -365,6 +367,7 @@ impl Tasks {
                 .any(|(rule, measured)| !holds_baseline(rule, measured))
         {
             return Err(Rejection {
+                class: RejectionClass::Qualification,
                 code: "task_review_probe_unavailable",
                 detail: Some("A new or changed reviewer check disagreed with its measured baseline. The full requirement mapping cannot be retained. Revise public behavior checks without guessing private probes.".into()),
             });
@@ -590,11 +593,12 @@ fn decode_rules(
         proposal.clone()
     };
     let drafts = value.as_array().ok_or_else(|| Rejection {
+        class: RejectionClass::Structural,
         code: "invalid_task_rules",
         detail: Some("rules must be an array of rule drafts.".into()),
     })?;
     if drafts.is_empty() || drafts.len() > MAX_RULES {
-        return Err(proposal_rejection("task_rule_count", &[]));
+        return Err(rule_count_rejection(drafts.len()));
     }
     drafts
         .iter()
@@ -606,6 +610,7 @@ fn decode_rules(
                 serde_json::from_value::<Rule>(draft.clone())
             };
             decoded.map_err(|error| Rejection {
+                class: RejectionClass::Structural,
                 code: rule_format_diagnostic(&error),
                 detail: Some(format!(
                     "rules[{index}]: {}",
@@ -628,36 +633,21 @@ fn rule_format_diagnostic(error: &serde_json::Error) -> &'static str {
     }
 }
 
-fn proposal_rejection(code: &'static str, rules: &[Rule]) -> Rejection {
-    if code == "task_rule_count" {
-        return Rejection {
-            code,
-            detail: Some(format!("Provide between one and {MAX_RULES} rules.")),
-        };
+fn rule_count_rejection(count: usize) -> Rejection {
+    Rejection {
+        class: RejectionClass::Structural,
+        code: "task_rule_count",
+        detail: Some(format!(
+            "Provide between one and {MAX_RULES} rules; got {count}."
+        )),
     }
-    if code == "invalid_task_predicate" {
-        for (index, rule) in rules.iter().enumerate() {
-            if let Predicate::CliMatches {
-                stdout_patterns, ..
-            } = &rule.predicate
-            {
-                if let Some(detail) = pattern_diagnostic(index, stdout_patterns) {
-                    return Rejection {
-                        code,
-                        detail: Some(detail),
-                    };
-                }
-            }
-        }
-    }
-    code.into()
 }
 
 /// Explains the first invalid pattern using its exact position and the bounded engine.
 fn pattern_diagnostic(rule_index: usize, patterns: &[String]) -> Option<String> {
     let path = format!("rules[{rule_index}].predicate.stdout_patterns");
     if patterns.is_empty() || patterns.len() > MAX_FRAGMENTS {
-        return Some(format!("{path}: cli_matches requires one to eight non-empty, valid regular expressions. an empty array is not a check."));
+        return Some(format!("{path}: cli_matches requires one to {MAX_FRAGMENTS} non-empty, valid regular expressions; got {}. an empty array is not a check.", patterns.len()));
     }
     if patterns.iter().map(String::len).sum::<usize>() > MAX_VALUE {
         return Some(format!(
@@ -902,6 +892,7 @@ fn proposed_baseline(rules: &[Rule], measured: &[collect::Measured]) -> Result<(
         Ok(())
     } else {
         Err(Rejection {
+            class: RejectionClass::Qualification,
             code: "task_baseline_mismatch",
             detail: Some(mismatches.join("\n")),
         })
@@ -1034,6 +1025,7 @@ struct Evaluation {
 /// and control at fault, but no values, since the reviewer's rules can be private.
 fn qualify_controls(evaluation: &Evaluation) -> Result<(), Rejection> {
     let failed = |detail: String| Rejection {
+        class: RejectionClass::Qualification,
         code: "task_rule_controls_failed",
         detail: Some(detail),
     };
@@ -1223,104 +1215,194 @@ fn occurs(source: &str, fragment: &str) -> bool {
             .is_ok_and(|quoted| source.contains(&quoted[1..quoted.len() - 1]))
 }
 
+/// Reviewer diagnostics must not disclose private predicates to the work model.
 fn validate_rules(
     rules: &[Rule],
     sandbox: bool,
     legacy_description: bool,
 ) -> Result<(), &'static str> {
+    validate_rules_detailed(rules, sandbox, legacy_description).map_err(|rejection| rejection.code)
+}
+
+/// Validates public draft fields without running a probe, returning the first exact error.
+fn validate_rules_detailed(
+    rules: &[Rule],
+    sandbox: bool,
+    legacy_description: bool,
+) -> Result<(), Rejection> {
     if rules.is_empty() || rules.len() > MAX_RULES {
-        return Err("task_rule_count");
+        return Err(rule_count_rejection(rules.len()));
     }
-    for rule in rules {
+    for (index, rule) in rules.iter().enumerate() {
         if legacy_description && !admission::valid_legacy_description(rule) {
-            return Err("task_condition_invalid");
+            return Err(Rejection {
+                class: RejectionClass::Structural,
+                code: "task_condition_invalid",
+                detail: Some(format!(
+                    "rules[{index}].condition: provide a nonblank bounded description."
+                )),
+            });
         }
-        match &rule.predicate {
-            Predicate::FileText { path, expected }
-                if workspace::valid_path(path) && expected.len() <= MAX_VALUE => {}
-            Predicate::Cli {
-                argv,
-                directory,
-                build,
-                exit_code,
-                stdout,
-                stderr,
-                stdin,
-            } if sandbox
-                && valid_argv(argv)
-                && (build.is_empty() || valid_argv(build))
-                && (directory == "." || workspace::valid_path(directory))
-                && (0..=255).contains(exit_code)
-                && !matches!(exit_code, 125..=127)
-                && stdout.len() <= MAX_VALUE
-                && stderr.as_ref().map_or(0, String::len) <= MAX_VALUE
-                && valid_input(stdin.as_deref()) => {}
-            Predicate::FileContains { path, fragments }
-                if workspace::valid_path(path)
-                    && !fragments.is_empty()
-                    && fragments.len() <= MAX_FRAGMENTS
-                    && fragments.iter().all(|fragment| !fragment.trim().is_empty())
-                    && fragments.iter().map(String::len).sum::<usize>() <= MAX_VALUE => {}
-            Predicate::CliStatus {
-                argv,
-                directory,
-                build,
-                exit_code,
-                stdin,
-            } if sandbox
-                && valid_argv(argv)
-                && (build.is_empty() || valid_argv(build))
-                && (directory == "." || workspace::valid_path(directory))
-                && (0..=255).contains(exit_code)
-                && !matches!(exit_code, 125..=127)
-                && valid_input(stdin.as_deref()) => {}
-            Predicate::CliMatches {
-                argv,
-                directory,
-                build,
-                exit_code,
-                stdout_patterns,
-                stdin,
-            } if sandbox
-                && valid_argv(argv)
-                && (build.is_empty() || valid_argv(build))
-                && (directory == "." || workspace::valid_path(directory))
-                && (0..=255).contains(exit_code)
-                && !matches!(exit_code, 125..=127)
-                && valid_patterns(stdout_patterns)
-                && valid_input(stdin.as_deref()) => {}
-            Predicate::Cli { .. } | Predicate::CliStatus { .. } | Predicate::CliMatches { .. }
-                if !sandbox =>
-            {
-                return Err("task_sandbox_unavailable")
-            }
-            _ => return Err("invalid_task_predicate"),
+        if !sandbox
+            && matches!(
+                rule.predicate,
+                Predicate::Cli { .. } | Predicate::CliStatus { .. } | Predicate::CliMatches { .. }
+            )
+        {
+            return Err(Rejection {
+                class: RejectionClass::Qualification,
+                code: "task_sandbox_unavailable",
+                detail: Some(format!("rules[{index}].predicate: CLI checks require the independent verification sandbox.")),
+            });
+        }
+        if let Some(detail) = predicate_diagnostic(index, &rule.predicate) {
+            return Err(Rejection {
+                class: RejectionClass::Structural,
+                code: "invalid_task_predicate",
+                detail: Some(detail),
+            });
         }
     }
     Ok(())
 }
 
-/// Output patterns must compile and stay within the fragment bounds.
-fn valid_patterns(patterns: &[String]) -> bool {
-    !patterns.is_empty()
-        && patterns.len() <= MAX_FRAGMENTS
-        && patterns.iter().map(String::len).sum::<usize>() <= MAX_VALUE
-        && patterns
-            .iter()
-            .all(|pattern| !pattern.is_empty() && output_pattern(pattern).is_some())
+fn predicate_diagnostic(index: usize, predicate: &Predicate) -> Option<String> {
+    let path = format!("rules[{index}].predicate");
+    match predicate {
+        Predicate::FileText {
+            path: file,
+            expected,
+        } => file_diagnostic(&path, file)
+            .or_else(|| size_diagnostic(&format!("{path}.expected"), expected)),
+        Predicate::FileContains {
+            path: file,
+            fragments,
+        } => file_diagnostic(&path, file).or_else(|| fragment_diagnostic(&path, fragments)),
+        Predicate::Cli {
+            argv,
+            directory,
+            build,
+            exit_code,
+            stdout,
+            stderr,
+            stdin,
+        } => command_diagnostic(&path, argv, directory, build, *exit_code, stdin.as_deref())
+            .or_else(|| size_diagnostic(&format!("{path}.stdout"), stdout))
+            .or_else(|| {
+                stderr
+                    .as_ref()
+                    .and_then(|text| size_diagnostic(&format!("{path}.stderr"), text))
+            }),
+        Predicate::CliStatus {
+            argv,
+            directory,
+            build,
+            exit_code,
+            stdin,
+        } => command_diagnostic(&path, argv, directory, build, *exit_code, stdin.as_deref()),
+        Predicate::CliMatches {
+            argv,
+            directory,
+            build,
+            exit_code,
+            stdout_patterns,
+            stdin,
+        } => command_diagnostic(&path, argv, directory, build, *exit_code, stdin.as_deref())
+            .or_else(|| pattern_diagnostic(index, stdout_patterns)),
+    }
+}
+
+fn file_diagnostic(path: &str, file: &str) -> Option<String> {
+    (!workspace::valid_path(file))
+        .then(|| format!("{path}.path: use a valid workspace-relative file path."))
+}
+
+fn fragment_diagnostic(path: &str, fragments: &[String]) -> Option<String> {
+    let path = format!("{path}.fragments");
+    if fragments.is_empty() || fragments.len() > MAX_FRAGMENTS {
+        return Some(format!(
+            "{path}: provide one to {MAX_FRAGMENTS} nonblank fragments; got {}.",
+            fragments.len()
+        ));
+    }
+    if let Some(index) = fragments
+        .iter()
+        .position(|fragment| fragment.trim().is_empty())
+    {
+        return Some(format!("{path}[{index}]: fragment must not be blank."));
+    }
+    let bytes: usize = fragments.iter().map(String::len).sum();
+    (bytes > MAX_VALUE)
+        .then(|| format!("{path}: combined text is {bytes} bytes; limit is {MAX_VALUE} bytes."))
+}
+
+fn size_diagnostic(path: &str, text: &str) -> Option<String> {
+    (text.len() > MAX_VALUE).then(|| {
+        format!(
+            "{path}: text is {} bytes; limit is {MAX_VALUE} bytes.",
+            text.len()
+        )
+    })
+}
+
+fn command_diagnostic(
+    path: &str,
+    argv: &[String],
+    directory: &str,
+    build: &[String],
+    exit_code: i32,
+    stdin: Option<&str>,
+) -> Option<String> {
+    if let Some(detail) = argv_diagnostic(&format!("{path}.argv"), argv) {
+        return Some(detail);
+    }
+    if !build.is_empty() {
+        if let Some(detail) = argv_diagnostic(&format!("{path}.build"), build) {
+            return Some(detail);
+        }
+    }
+    if directory != "." && !workspace::valid_path(directory) {
+        return Some(format!(
+            "{path}.directory: use . or a valid workspace-relative path."
+        ));
+    }
+    if !(0..=255).contains(&exit_code) || matches!(exit_code, 125..=127) {
+        return Some(format!(
+            "{path}.exit_code: {exit_code} is invalid; use 0–255 except reserved values 125–127."
+        ));
+    }
+    if !valid_input(stdin) {
+        let text = stdin.unwrap_or_default();
+        return size_diagnostic(&format!("{path}.stdin"), text)
+            .or_else(|| Some(format!("{path}.stdin: input must not contain a NUL byte.")));
+    }
+    None
+}
+
+fn argv_diagnostic(path: &str, argv: &[String]) -> Option<String> {
+    if argv.first().is_none_or(String::is_empty) {
+        return Some(format!(
+            "{path}: provide a nonempty executable as the first argument."
+        ));
+    }
+    if argv.len() > MAX_RULE_ARG_COUNT {
+        return Some(format!(
+            "{path}: {} arguments; limit is {MAX_RULE_ARG_COUNT}.",
+            argv.len()
+        ));
+    }
+    let bytes: usize = argv.iter().map(String::len).sum();
+    if bytes > MAX_RULE_ARG_BYTES {
+        return Some(format!("{path}: arguments total {bytes} bytes; limit is {MAX_RULE_ARG_BYTES} bytes. Shorten this check or split related behavior across bounded rules."));
+    }
+    argv.iter()
+        .position(|arg| arg.contains('\0'))
+        .map(|index| format!("{path}[{index}]: argument must not contain a NUL byte."))
 }
 
 /// Probe input travels as a process argument, so it must fit and contain no NUL.
 fn valid_input(stdin: Option<&str>) -> bool {
     stdin.is_none_or(|stdin| stdin.len() <= MAX_VALUE && !stdin.contains('\0'))
-}
-
-fn valid_argv(argv: &[String]) -> bool {
-    !argv.is_empty()
-        && !argv[0].is_empty()
-        && argv.len() <= 32
-        && argv.iter().map(String::len).sum::<usize>() <= 1600
-        && argv.iter().all(|arg| !arg.contains('\0'))
 }
 
 fn remaining(deadline: i64, max_seconds: u64) -> Result<Duration, &'static str> {
@@ -1399,7 +1481,7 @@ mod tests {
         };
         assert!(matches!(
             qualify_controls(&evaluation),
-            Err(Rejection { code: "task_rule_controls_failed", detail: Some(detail) })
+            Err(Rejection { code: "task_rule_controls_failed", detail: Some(detail), .. })
                 if detail == "Counterexample 1 satisfies every rule."
         ));
         evaluation.passing[0] = process("1450\n");
@@ -1499,7 +1581,9 @@ mod tests {
             validate_rules(&[blocks_rule(&["a"])], false, false),
             Err("task_sandbox_unavailable")
         );
-        let rejected = proposal_rejection("invalid_task_predicate", &[blocks_rule(&[])]);
+        let rejected = validate_rules_detailed(&[blocks_rule(&[])], true, false)
+            .err()
+            .unwrap_or_else(|| Rejection::from("unexpected_pass"));
         assert!(rejected
             .detail
             .is_some_and(|detail| detail.contains("empty array is not a check")));
@@ -1508,13 +1592,60 @@ mod tests {
     #[test]
     fn pattern_rejection_points_to_the_exact_invalid_rule_and_parser_error() {
         let rules = [blocks_rule(&["valid"]), blocks_rule(&[r"\A[^\s]+\s*\Z"])];
-        let rejected = proposal_rejection("invalid_task_predicate", &rules);
+        let rejected = validate_rules_detailed(&rules, true, false)
+            .err()
+            .unwrap_or_else(|| Rejection::from("unexpected_pass"));
         let detail = rejected.detail.unwrap_or_default();
         assert!(
             detail.contains("rules[1].predicate.stdout_patterns[0]"),
             "{detail}"
         );
         assert!(detail.contains("unrecognized escape sequence"), "{detail}");
+    }
+
+    #[test]
+    fn oversized_irc_argument_reports_rule_position_actual_bytes_and_bound(
+    ) -> Result<(), &'static str> {
+        let mut invalid = blocks_rule(&["valid"]);
+        let Predicate::CliMatches { argv, .. } = &mut invalid.predicate else {
+            return Err("test rule kind");
+        };
+        *argv = vec!["python3".into(), "-c".into(), "x".repeat(1699)];
+        let rules = [blocks_rule(&["valid"]), invalid];
+        let rejection = validate_rules_detailed(&rules, true, false).err();
+        assert!(matches!(rejection, Some(Rejection {
+            class: RejectionClass::Structural,
+            code: "invalid_task_predicate",
+            detail: Some(detail),
+        }) if detail.contains("rules[1].predicate.argv")
+            && detail.contains("1708 bytes") && detail.contains("1600 bytes")));
+        Ok(())
+    }
+
+    #[test]
+    fn predicate_diagnostics_preserve_existing_validation_bounds() {
+        let path = "rules[0].predicate";
+        assert!(argv_diagnostic("argv", &["p".into(), "x".repeat(1599)]).is_none());
+        assert!(argv_diagnostic("argv", &["p".into(), "é".repeat(800)]).is_some());
+        assert!(argv_diagnostic("argv", &[]).is_some());
+        assert!(argv_diagnostic("argv", &["p".into(), "x\0".into()]).is_some());
+        assert!(file_diagnostic(path, "../outside").is_some());
+        assert!(fragment_diagnostic(path, &[" ".into()]).is_some());
+        assert!(command_diagnostic(path, &["p".into()], ".", &[], 126, None)
+            .is_some_and(|detail| detail.contains("exit_code")));
+        assert!(command_diagnostic(
+            path,
+            &["p".into()],
+            ".",
+            &["p".into(), "x".repeat(1600)],
+            0,
+            None
+        )
+        .is_some_and(|detail| detail.contains(".build")));
+        assert!(
+            command_diagnostic(path, &["p".into()], ".", &[], 0, Some("x\0"))
+                .is_some_and(|detail| detail.contains(".stdin"))
+        );
     }
 
     #[test]
@@ -1668,7 +1799,7 @@ mod tests {
         // A heading that is already there cannot show the change.
         let present = proposed_baseline(&[heading()], &[measured(found(true), "")]);
         assert!(
-            matches!(&present, Err(Rejection { code: "task_baseline_mismatch", detail: Some(detail) })
+            matches!(&present, Err(Rejection { code: "task_baseline_mismatch", detail: Some(detail), .. })
                 if detail.contains("already passes")),
             "{present:?}"
         );
@@ -1685,7 +1816,7 @@ mod tests {
             ],
         );
         assert!(
-            matches!(&broken, Err(Rejection { code: "task_baseline_mismatch", detail: Some(detail) })
+            matches!(&broken, Err(Rejection { code: "task_baseline_mismatch", detail: Some(detail), .. })
                 if detail.contains("fails before the change") && detail.contains("ModuleNotFoundError")),
             "{broken:?}"
         );
