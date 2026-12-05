@@ -13,13 +13,16 @@ use crate::{app::ACTOR, now_ms, workspace, workspace::Workspace, Failure};
 use harness_runtime::{
     model::{
         task_profile::{CoverageItem, TaskProfile},
-        Content, Response, TurnProposal,
+        Content, Request, Response, TurnProposal,
     },
-    worker::{Error, Finalizer, Rejection, RejectionClass, TaskProposal, TASK_ALREADY_ACCEPTED},
+    worker::{
+        Error, Finalizer, Rejection, RejectionClass, TaskDisposition, TaskProposal,
+        TASK_ALREADY_ACCEPTED,
+    },
 };
 use harness_store::{
     verification::{Coordinator, Registry},
-    ContractPin, GoalStatus, Lease, Retry, Store, Submission, Verdict,
+    ContractPin, GoalStatus, Lease, Retry, Store, Submission, TaskQualification, Verdict,
 };
 use rexy_server::task_rules::{
     compile_output_pattern, Baseline, Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT,
@@ -28,11 +31,13 @@ use rexy_server::task_rules::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -49,12 +54,14 @@ const BASELINE_UNAVAILABLE: &str = "Rexy could not measure every rule in the ind
 pub(crate) const UNVERIFIED_AFTER_REJECTIONS: i64 = 2;
 
 pub(crate) struct Tasks {
-    registry: Registry,
+    registry: Arc<Registry>,
     workspace: Arc<Workspace>,
     readiness: Arc<crate::sandbox::Readiness>,
     bundled: bool,
     strict: bool,
+    host_owned: bool,
     stopping: Arc<AtomicBool>,
+    lanes: BTreeMap<String, QualificationLane>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     profile: Option<crate::config::ModelProfile>,
 }
@@ -94,12 +101,16 @@ impl Tasks {
             }
         };
         let tasks = Self {
-            registry,
+            registry: Arc::new(registry),
             workspace,
             readiness,
             bundled: configured.is_none(),
             strict: std::env::var_os("REXY_TASK_GATE").is_some_and(|value| value == "strict"),
+            host_owned: configured.is_none()
+                && !std::env::var_os("REXY_TASK_GATE")
+                    .is_some_and(|value| value == "strict" || value == "proposal"),
             stopping,
+            lanes: BTreeMap::new(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             profile: profile.filter(|_| configured.is_none()),
         };
@@ -127,13 +138,12 @@ impl Tasks {
         Ok((pin, &evaluator.digest))
     }
 
-    fn qualify(
+    fn prepare_qualification(
         &self,
         store: &Store,
         lease: &Lease,
         draft: &TaskProposal<'_>,
-        deadline_ms: i64,
-    ) -> Result<Result<Qualified, Rejection>, Error> {
+    ) -> Result<Result<QualificationInput, Rejection>, Error> {
         let sequence = draft.source_sequence;
         let Some((latest, request)) = store.latest_user_message(lease.session())? else {
             return Ok(Err("task_request_unavailable".into()));
@@ -162,15 +172,58 @@ impl Tasks {
             Err(rejection) => return Ok(Err(rejection)),
         };
         let context = if self.bundled { draft.messages } else { &[] };
+
+        let verification_environment = context
+            .iter()
+            .find(|message| message.kind == "work_state")
+            .and_then(|message| serde_json::from_str::<serde_json::Value>(&message.text).ok())
+            .and_then(|state| {
+                state
+                    .get("host")
+                    .and_then(|host| host.get("verification"))
+                    .cloned()
+            });
+        let conversation = self
+            .bundled
+            .then(|| admission::conversation(latest, context, &sources));
+        Ok(Ok(QualificationInput {
+            source_sequence: latest,
+            host_owned: false,
+            proposed,
+            sources,
+            references,
+            prior_draft,
+            profile,
+            coverage: coverage.to_vec(),
+            conversation,
+            verification_environment,
+        }))
+    }
+
+    /// Qualifies owned preparation data without access to the live session store.
+    fn qualify_prepared(
+        &self,
+        input: QualificationInput,
+        deadline_ms: i64,
+        mut baseline: Option<&mut collect::Baseline>,
+    ) -> Result<Qualified, Rejection> {
+        let QualificationInput {
+            source_sequence,
+            host_owned,
+            proposed,
+            sources,
+            references,
+            prior_draft,
+            profile,
+            coverage,
+            conversation,
+            verification_environment,
+        } = input;
         let baseline_observations = if self.bundled {
             // The model's own rules meet the workspace before the reviewer sees them.
-            let measured = match self.measure_before_change(&proposed, deadline_ms, true) {
-                Ok(measured) => measured,
-                Err(rejection) => return Ok(Err(rejection)),
-            };
-            if let Err(rejection) = proposed_baseline(&proposed, &measured) {
-                return Ok(Err(rejection));
-            }
+            let measured =
+                self.measure_before_change(&proposed, deadline_ms, true, baseline.as_deref_mut())?;
+            proposed_baseline(&proposed, &measured)?;
             measured
                 .iter()
                 .enumerate()
@@ -185,48 +238,63 @@ impl Tasks {
         } else {
             Vec::new()
         };
-        let verification_environment = context
-            .iter()
-            .find(|message| message.kind == "work_state")
-            .and_then(|message| serde_json::from_str::<serde_json::Value>(&message.text).ok())
-            .and_then(|state| {
-                state
-                    .get("host")
-                    .and_then(|host| host.get("verification"))
-                    .cloned()
-            });
-        let conversation = self
-            .bundled
-            .then(|| admission::conversation(latest, context, &sources));
-        let mut qualified = match self.evaluate(
-            latest,
-            &sources,
-            &ReviewContext {
-                conversation: conversation.as_deref(),
-                profile,
-                coverage,
-                references: &references,
-                prior_draft: prior_draft.as_ref(),
-                verification_environment: verification_environment.as_ref(),
-                baseline_observations: &baseline_observations,
-            },
-            &proposed,
-            deadline_ms,
-        ) {
-            Ok(qualified) => qualified,
-            Err(rejection) => return Ok(Err(rejection)),
+        let revision = baseline
+            .as_deref()
+            .map(collect::Baseline::revision)
+            .map(str::to_owned);
+        let mut context = ReviewContext {
+            host_owned,
+            conversation: conversation.as_deref(),
+            profile,
+            coverage: &coverage,
+            references: &references,
+            prior_draft: prior_draft.as_ref(),
+            verification_environment: verification_environment.as_ref(),
+            baseline_observations: &baseline_observations,
+            baseline_revision: revision.as_deref(),
+            host_retry: None,
         };
+        let mut qualified =
+            self.evaluate(source_sequence, &sources, &context, &proposed, deadline_ms)?;
         if self.bundled {
-            let held = if qualified.task.coverage.is_empty() {
-                self.hold_private_baseline(&mut qualified.task, deadline_ms)
+            if qualified.task.coverage.is_empty() && !host_owned {
+                self.hold_private_baseline(&mut qualified.task, deadline_ms, baseline)?;
             } else {
-                self.hold_mapped_baselines(&qualified.task, &proposed, deadline_ms)
-            };
-            if let Err(rejection) = held {
-                return Ok(Err(rejection));
+                let result = self.hold_mapped_baselines(
+                    &qualified.task,
+                    &proposed,
+                    deadline_ms,
+                    baseline.as_deref_mut(),
+                );
+                if let Err(rejection) = result {
+                    if !host_owned
+                        || !matches!(
+                            rejection.code,
+                            "task_review_probe_invalid"
+                                | "task_review_probe_unavailable"
+                                | "task_change_unchecked"
+                        )
+                    {
+                        return Err(rejection);
+                    }
+                    // One private repair attempt, against the same immutable baseline
+                    // and requirement identities. No implementation turn is required.
+                    let retry = json!({
+                        "code": rejection.code,
+                        "rules": qualified.task.rules,
+                        "coverage": qualified.task.coverage,
+                    });
+                    context.host_retry = Some(&retry);
+                    context.coverage = &qualified.task.coverage;
+                    let mut repaired =
+                        self.evaluate(source_sequence, &sources, &context, &proposed, deadline_ms)?;
+                    repaired.host_retry = Some(rejection.code);
+                    self.hold_mapped_baselines(&repaired.task, &proposed, deadline_ms, baseline)?;
+                    qualified = repaired;
+                }
             }
         }
-        Ok(Ok(qualified))
+        Ok(qualified)
     }
 
     /// Validates the supplied rule drafts, source references and coverage shape.
@@ -292,6 +360,7 @@ impl Tasks {
         rules: &[Rule],
         deadline_ms: i64,
         public: bool,
+        baseline: Option<&mut collect::Baseline>,
     ) -> Result<Vec<collect::Measured>, Rejection> {
         if rules.is_empty() {
             return Ok(Vec::new());
@@ -311,10 +380,20 @@ impl Tasks {
             stopping: &self.stopping,
             deadline_ms,
         };
-        collector.baseline(&task).map_err(|error| Rejection {
-            class: RejectionClass::Qualification,
-            code: error.code,
-            detail: Some(if public {
+        let measured = match baseline {
+            Some(baseline) => collector.baseline_on(&task, baseline),
+            None => collector.baseline(&task),
+        };
+        measured.map_err(|error| Rejection {
+            class: if public && error.code == "task_probe_invalid" {
+                RejectionClass::Structural
+            } else {
+                RejectionClass::Qualification
+            },
+            code: if !public && error.code == "task_probe_invalid" { "task_review_probe_invalid" } else { error.code },
+            detail: Some(if !public && error.code == "task_probe_invalid" {
+                "The independent reviewer returned an invalid inline probe, which could not be parsed before the build. This is a reviewer error, not an application failure. Retain the public checks and request qualification again.".into()
+            } else if public {
                 error.detail.map_or_else(
                     || BASELINE_UNAVAILABLE.to_owned(),
                     |detail| format!("{BASELINE_UNAVAILABLE}\n{detail}"),
@@ -330,13 +409,18 @@ impl Tasks {
     ///
     /// The model cannot see or repair a private rule, so a mismatch there is the
     /// reviewer's mistake and the rule goes rather than the proposal.
-    fn hold_private_baseline(&self, task: &mut Task, deadline_ms: i64) -> Result<(), Rejection> {
+    fn hold_private_baseline(
+        &self,
+        task: &mut Task,
+        deadline_ms: i64,
+        baseline: Option<&mut collect::Baseline>,
+    ) -> Result<(), Rejection> {
         let private: Vec<Rule> = task
             .private_rules
             .iter()
             .filter_map(|index| task.rules.get(*index).cloned())
             .collect();
-        let measured = self.measure_before_change(&private, deadline_ms, false)?;
+        let measured = self.measure_before_change(&private, deadline_ms, false, baseline)?;
         drop_private_mismatches(task, &measured);
         shows_change(&task.rules)
     }
@@ -348,6 +432,7 @@ impl Tasks {
         task: &Task,
         proposed: &[Rule],
         deadline_ms: i64,
+        baseline: Option<&mut collect::Baseline>,
     ) -> Result<(), Rejection> {
         let changed: Vec<Rule> = task
             .rules
@@ -359,7 +444,7 @@ impl Tasks {
             })
             .cloned()
             .collect();
-        let observed = self.measure_before_change(&changed, deadline_ms, false)?;
+        let observed = self.measure_before_change(&changed, deadline_ms, false, baseline)?;
         if changed.len() != observed.len()
             || changed
                 .iter()
@@ -384,30 +469,7 @@ impl Tasks {
         deadline_ms: i64,
     ) -> Result<Qualified, Rejection> {
         let (pin, evaluator_digest) = self.contract()?;
-        let mut input = json!({
-            "schema": 1,
-            "source_sequence": sequence,
-            "sources": sources,
-            "proposed": proposed,
-        });
-        if self.bundled {
-            input["task_rule_schema"] = admission::schema(true);
-            input["conversation"] = json!(context.conversation.unwrap_or_default());
-            if let Some(profile) = context.profile {
-                input["task_profile"] = json!(profile);
-            }
-            if let Some(environment) = context.verification_environment {
-                input["verification_environment"] = environment.clone();
-            }
-            input["baseline_observations"] = json!(context.baseline_observations);
-            if let Some(previous) = context.prior_draft {
-                input["prior_draft"] = json!(previous);
-            }
-            if !context.coverage.is_empty() {
-                input["coverage"] = json!(context.coverage);
-                input["reference_context"] = json!(context.references);
-            }
-        }
+        let input = context.input(sequence, sources, proposed, self.bundled);
         let input = serde_json::to_vec(&input).map_err(|_| "invalid_task_rules")?;
         let response = self.review_rules(pin, input, deadline_ms)?;
         if !response.accepted {
@@ -432,13 +494,7 @@ impl Tasks {
         if self.bundled {
             fragments_sourced(&response.rules, sources)?;
         }
-        if !context.coverage.is_empty() {
-            admission::reviewed_coverage(
-                context.coverage,
-                &response.coverage,
-                response.rules.len(),
-            )?;
-        }
+        context.validate_coverage(&response, sources)?;
         if let Some(previous) = context.prior_draft {
             admission::validate_reconciliation(
                 &previous.coverage,
@@ -456,13 +512,16 @@ impl Tasks {
             Vec::new()
         };
         Ok(Qualified {
+            public_rules: proposed.to_vec(),
+            host_owned: context.host_owned,
+            host_retry: None,
             task: Task {
                 source_sequence: sequence,
                 rules: response.rules,
                 evaluator_digest: evaluator_digest.into(),
                 probe_policy,
                 private_rules,
-                coverage: if context.coverage.is_empty() {
+                coverage: if context.coverage.is_empty() && !context.host_owned {
                     Vec::new()
                 } else {
                     response.coverage
@@ -502,6 +561,154 @@ impl Tasks {
             .registry
             .evaluate(pin, EVALUATOR, input, remaining(deadline_ms, 20)?)?;
         Ok(serde_json::from_slice(&output).map_err(|_| "invalid_task_evaluation")?)
+    }
+
+    fn submit_qualified(
+        store: &mut Store,
+        lease: &Lease,
+        source_sequence: i64,
+        qualified: &Qualified,
+    ) -> Result<(), Error> {
+        let key = task_key(lease.session(), source_sequence);
+        let conditions: Vec<_> = qualified
+            .task
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !qualified.task.private_rules.contains(index))
+            .map(|(_, rule)| &rule.condition)
+            .collect();
+        let mut brief = json!({
+            "task": "Make the change the user requested now, with workspace tools. Reply when it is ready for verification.",
+            "source_sequence": source_sequence,
+            "conditions": conditions,
+        });
+        if qualified.host_owned {
+            brief["qualification"] = json!({
+                "owner": "host",
+                "attempts": if qualified.host_retry.is_some() { 2 } else { 1 },
+                "first_failure": qualified.host_retry,
+            });
+        }
+        // Evaluator-only rules stay hidden, but the model must know they exist so an
+        // empty list does not read as nothing to do.
+        if !qualified.task.coverage.is_empty() {
+            brief["requirements"] = json!(qualified
+                .task
+                .coverage
+                .iter()
+                .map(|item| &item.requirement)
+                .collect::<Vec<_>>());
+        }
+        // The model authored these checks; retaining them never reveals reviewer inputs.
+        let public = serde_json::to_value(&qualified.public_rules)?;
+        if public.to_string().len() <= 12_000 {
+            brief["public_checks"] = public;
+        } else {
+            brief["public_checks"] = json!(qualified
+                .public_rules
+                .iter()
+                .map(|rule| &rule.condition)
+                .collect::<Vec<_>>());
+        }
+        let private_checks = qualified.task.private_rules.len();
+        if private_checks > 0 {
+            brief["private_checks"] = private_checks.into();
+        }
+        let brief = serde_json::to_vec(&brief)?;
+        let payload = serde_json::to_vec(&qualified.task)?;
+        let request = Submission {
+            actor: ACTOR,
+            session: lease.session(),
+            source: "rexy-task",
+            idempotency_key: &key,
+            kind: harness_store::GoalKind::new(CONTRACT),
+            contract: ContractPin {
+                id: CONTRACT,
+                digest: &qualified.contract_digest,
+            },
+            payload: &payload,
+        };
+        store.submit_with_brief(lease, &request, &brief, now_ms())?;
+        Ok(())
+    }
+
+    /// Captures the baseline before authorizing any implementation edits and starts
+    /// an isolated qualification job with no session/database access.
+    fn start_background(
+        &mut self,
+        session: &str,
+        source: i64,
+        proposal_sequence: i64,
+        previous: Option<&TaskQualification>,
+        input: QualificationInput,
+        deadline_ms: i64,
+    ) -> Result<TaskDisposition, Rejection> {
+        if self
+            .lanes
+            .get(session)
+            .is_some_and(|lane| lane.source_sequence != source)
+        {
+            self.lanes.remove(session);
+        }
+        if let Some(pending) = previous {
+            if self.lanes.get(session).is_none_or(|lane| {
+                lane.revision != pending.baseline_revision || lane.source_sequence != source
+            }) {
+                return Err(lost_baseline());
+            }
+        }
+        if !self.lanes.contains_key(session) {
+            if self.lanes.len() >= 4 {
+                return Err("task_qualification_busy".into());
+            }
+            let baseline = collect::Baseline::capture(&self.workspace, &|| {
+                self.stopping.load(Ordering::Relaxed) || now_ms() >= deadline_ms
+            })?;
+            let revision = baseline.revision().to_owned();
+            self.lanes.insert(
+                session.to_owned(),
+                QualificationLane {
+                    source_sequence: source,
+                    revision,
+                    baseline: Arc::new(Mutex::new(baseline)),
+                    job: None,
+                },
+            );
+        }
+        let lane = self.lanes.get_mut(session).ok_or("task_baseline_lost")?;
+        if lane.job.is_some() {
+            return Err("task_qualification_pending".into());
+        }
+        let baseline = lane.baseline.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let engine = Self {
+            registry: self.registry.clone(),
+            workspace: self.workspace.clone(),
+            readiness: self.readiness.clone(),
+            bundled: self.bundled,
+            strict: self.strict,
+            host_owned: self.host_owned,
+            stopping: stop.clone(),
+            lanes: BTreeMap::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            profile: self.profile.clone(),
+        };
+        let handle = thread::Builder::new()
+            .name("rexy-task-qualification".into())
+            .spawn(move || {
+                let mut baseline = baseline.lock().map_err(|_| lost_baseline())?;
+                engine.qualify_prepared(input, deadline_ms, Some(&mut baseline))
+            })
+            .map_err(|_| "task_qualification_unavailable")?;
+        lane.job = Some(QualificationJob {
+            proposal_sequence,
+            stop,
+            handle,
+        });
+        Ok(TaskDisposition::Pending {
+            baseline_revision: lane.revision.clone(),
+        })
     }
 
     fn finish_tasks(
@@ -672,88 +879,219 @@ impl Finalizer for Tasks {
     }
 
     fn task_rules_available(&self) -> bool {
-        true
+        !self.host_owned
+    }
+
+    fn host_owned_verification(&self) -> bool {
+        self.host_owned
+    }
+
+    fn start_work_qualification(
+        &mut self,
+        store: &Store,
+        lease: &Lease,
+        request: &Request,
+        proposal: &TurnProposal,
+        output_sequence: i64,
+        deadline_ms: i64,
+    ) -> Result<Option<Result<TaskDisposition, Rejection>>, Error> {
+        if !self.host_owned || !potential_mutation(proposal, self.workspace.path()) {
+            return Ok(None);
+        }
+        let Some((source, message)) = store.latest_user_message(lease.session())? else {
+            return Ok(None);
+        };
+        if store
+            .goal_for_key(ACTOR, &task_key(lease.session(), source))?
+            .is_some()
+            || store
+                .task_admission_decision(lease.session(), source)?
+                .is_some()
+            || store
+                .latest_task_qualification(lease.session(), source)?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        let sources = admission::sources(source, &message, &request.messages);
+        let conversation = admission::conversation(source, &request.messages, &sources);
+        // Only successful saved reads before the first potential write are evidence.
+        // Do not pass the worker's plans or arbitrary tool output to the reviewer.
+        let references = request
+            .messages
+            .iter()
+            .rev()
+            .filter(|message| message.sequence > source && !message.truncated)
+            .filter_map(|message| {
+                let page = store
+                    .tool_result_page(
+                        lease.session(),
+                        "session.tool_result",
+                        message.sequence,
+                        0,
+                        4096,
+                    )
+                    .ok()
+                    .flatten()?;
+                if page.state != "succeeded"
+                    || !matches!(page.tool.as_str(), "workspace.read" | "web.fetch")
+                {
+                    return None;
+                }
+                let value: serde_json::Value = serde_json::from_slice(&page.bytes).ok()?;
+                Some(json!({"sequence":message.sequence,"tool":page.tool,
+                    "text":value["text"].as_str()?,
+                    "truncated":value["truncated"] == true || !value["next"].is_null()}))
+            })
+            .take(4)
+            .collect();
+        let input = QualificationInput {
+            source_sequence: source,
+            host_owned: true,
+            proposed: Vec::new(),
+            sources,
+            references,
+            prior_draft: None,
+            profile: None,
+            coverage: Vec::new(),
+            conversation: Some(conversation),
+            verification_environment: Some(
+                self.readiness.host_status(false)["verification"].clone(),
+            ),
+        };
+        Ok(Some(self.start_background(
+            lease.session(),
+            source,
+            output_sequence,
+            None,
+            input,
+            deadline_ms,
+        )))
     }
 
     fn task_rule_schema(&self) -> Option<serde_json::Value> {
-        Some(admission::schema(self.bundled))
+        (!self.host_owned).then(|| admission::schema(self.bundled))
     }
 
     fn unverified_after_rejections(&self) -> Option<i64> {
         (!self.strict).then_some(UNVERIFIED_AFTER_REJECTIONS)
     }
 
-    fn propose_task_with_coverage(
+    fn start_task_qualification(
         &mut self,
         store: &mut Store,
         lease: &Lease,
         proposal: &TaskProposal<'_>,
+        proposal_sequence: i64,
         deadline_ms: i64,
-    ) -> Result<Result<(), Rejection>, Error> {
-        let source_sequence = proposal.source_sequence;
-        let key = task_key(lease.session(), source_sequence);
+    ) -> Result<Result<TaskDisposition, Rejection>, Error> {
+        let source = proposal.source_sequence;
+        let key = task_key(lease.session(), source);
         if let Some(id) = store.goal_for_key(ACTOR, &key)? {
-            // A proposal replayed after a crash finds its brief still undelivered.
-            // Once the model has seen the brief, a proposal repeats an accepted task.
             return Ok(if store.goal_brief_delivered(id)? {
                 Err(TASK_ALREADY_ACCEPTED.into())
             } else {
-                Ok(())
+                Ok(TaskDisposition::Admitted)
             });
         }
         if store
-            .task_admission_decision(lease.session(), source_sequence)?
+            .task_admission_decision(lease.session(), source)?
             .is_some()
         {
             return Ok(Err("task_already_unverified".into()));
         }
-        let qualified = match self.qualify(store, lease, proposal, deadline_ms)? {
+        let input = match self.prepare_qualification(store, lease, proposal)? {
+            Ok(input) => input,
+            Err(rejection) => return Ok(Err(rejection)),
+        };
+        let previous = store.latest_task_qualification(lease.session(), source)?;
+        if previous.is_some() && (self.strict || !self.bundled) {
+            return Ok(Err(lost_baseline()));
+        }
+        let probes = input
+            .proposed
+            .iter()
+            .any(|rule| rule.predicate.needs_probe());
+        if self.bundled && !self.strict && (probes || previous.is_some()) {
+            return Ok(self.start_background(
+                lease.session(),
+                source,
+                proposal_sequence,
+                previous.as_ref(),
+                input,
+                deadline_ms,
+            ));
+        }
+
+        // Strict and inexpensive file-only qualification retain the synchronous gate.
+        let mut baseline = if probes && self.bundled {
+            match collect::Baseline::capture(&self.workspace, &|| {
+                self.stopping.load(Ordering::Relaxed) || now_ms() >= deadline_ms
+            }) {
+                Ok(baseline) => Some(baseline),
+                Err(code) => return Ok(Err(code.into())),
+            }
+        } else {
+            None
+        };
+        let qualified = match self.qualify_prepared(input, deadline_ms, baseline.as_mut()) {
             Ok(qualified) => qualified,
             Err(rejection) => return Ok(Err(rejection)),
         };
-        let conditions: Vec<_> = qualified
-            .task
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !qualified.task.private_rules.contains(index))
-            .map(|(_, rule)| &rule.condition)
-            .collect();
-        let mut brief = json!({
-            "task": "Make the change the user requested now, with workspace tools. Reply when it is ready for verification.",
-            "source_sequence": source_sequence,
-            "conditions": conditions,
-        });
-        // Evaluator-only rules stay hidden, but the model must know they exist so an
-        // empty list does not read as nothing to do.
-        if !qualified.task.coverage.is_empty() {
-            brief["requirements"] = json!(qualified
-                .task
-                .coverage
-                .iter()
-                .map(|item| &item.requirement)
-                .collect::<Vec<_>>());
-        }
-        let private_checks = qualified.task.private_rules.len();
-        if private_checks > 0 {
-            brief["private_checks"] = private_checks.into();
-        }
-        let brief = serde_json::to_vec(&brief)?;
-        let payload = serde_json::to_vec(&qualified.task)?;
-        let request = Submission {
-            actor: ACTOR,
-            session: lease.session(),
-            source: "rexy-task",
-            idempotency_key: &key,
-            kind: harness_store::GoalKind::new(CONTRACT),
-            contract: ContractPin {
-                id: CONTRACT,
-                digest: &qualified.contract_digest,
-            },
-            payload: &payload,
+        Self::submit_qualified(store, lease, source, &qualified)?;
+        Ok(Ok(TaskDisposition::Admitted))
+    }
+
+    fn poll_task_qualification(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        pending: &TaskQualification,
+        wait: bool,
+        deadline_ms: i64,
+    ) -> Result<Option<Result<(), Rejection>>, Error> {
+        let Some(lane) = self.lanes.get_mut(lease.session()) else {
+            return Ok(Some(Err(lost_baseline())));
         };
-        store.submit_with_brief(lease, &request, &brief, now_ms())?;
-        Ok(Ok(()))
+        if lane.source_sequence != pending.source_sequence
+            || lane.revision != pending.baseline_revision
+        {
+            return Ok(Some(Err(lost_baseline())));
+        }
+        let Some(job) = lane
+            .job
+            .as_ref()
+            .filter(|job| job.proposal_sequence == pending.proposal_sequence)
+        else {
+            return Ok(Some(Err(lost_baseline())));
+        };
+        while wait
+            && !job.handle.is_finished()
+            && !self.stopping.load(Ordering::Relaxed)
+            && now_ms() < deadline_ms
+        {
+            if store.worker_pause_requested(lease.session())?
+                || store.user_message_pending(lease.session())?
+            {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        if !job.handle.is_finished() {
+            return Ok(None);
+        }
+        let Some(job) = lane.job.take() else {
+            return Ok(Some(Err(lost_baseline())));
+        };
+        let decision = job.handle.join().unwrap_or_else(|_| Err(lost_baseline()));
+        match decision {
+            Ok(qualified) => {
+                Self::submit_qualified(store, lease, pending.source_sequence, &qualified)?;
+                self.lanes.remove(lease.session());
+                Ok(Some(Ok(())))
+            }
+            Err(rejection) => Ok(Some(Err(rejection))),
+        }
     }
 
     fn allow_turn_tool(
@@ -762,16 +1100,20 @@ impl Finalizer for Tasks {
         session: &str,
         proposal: &TurnProposal,
     ) -> Result<bool, Error> {
-        let writes = match proposal.name.as_str() {
-            "workspace.edit" | "workspace.replace" | "workspace.apply_patch" => {
-                proposal.arguments["preview"] != true
+        let writes = if self.host_owned {
+            potential_mutation(proposal, self.workspace.path())
+        } else {
+            match proposal.name.as_str() {
+                "workspace.edit" | "workspace.replace" | "workspace.apply_patch" => {
+                    proposal.arguments["preview"] != true
+                }
+                "external.replace" => true,
+                "workspace.command" => proposal
+                    .arguments
+                    .get("outputs")
+                    .is_some_and(|outputs| !outputs.as_array().is_some_and(Vec::is_empty)),
+                _ => false,
             }
-            "external.replace" => true,
-            "workspace.command" => proposal
-                .arguments
-                .get("outputs")
-                .is_some_and(|outputs| !outputs.as_array().is_some_and(Vec::is_empty)),
-            _ => false,
         };
         if !writes {
             return Ok(true);
@@ -782,7 +1124,11 @@ impl Finalizer for Tasks {
         let Some(id) = store.goal_for_key(ACTOR, &task_key(session, sequence))? else {
             // When the checks could not be qualified, the request proceeds as unverified
             // work instead of blocking every change. The rejection events record why.
-            return Ok(!self.strict && store.task_admission_decision(session, sequence)?.is_some());
+            return Ok(!self.strict
+                && (store.task_admission_decision(session, sequence)?.is_some()
+                    || store
+                        .latest_task_qualification(session, sequence)?
+                        .is_some()));
         };
         Ok(store
             .goal(id)?
@@ -796,12 +1142,97 @@ impl Finalizer for Tasks {
         clock: &dyn Fn() -> i64,
         deadline_ms: i64,
     ) -> Result<bool, Error> {
-        self.finish_tasks(store, lease, clock, deadline_ms, false)
+        let result = self.finish_tasks(store, lease, clock, deadline_ms, false);
+        self.lanes.remove(lease.session());
+        result
     }
 
     fn review_uncertain(&mut self, store: &mut Store, lease: &Lease) -> Result<(), Error> {
         self.finish_tasks(store, lease, &now_ms, now_ms() + 1000, true)?;
         Ok(())
+    }
+}
+
+/// Conservative so a live command cannot change the baseline before it is captured.
+/// This is a verification trigger, not a command authorization decision.
+fn potential_mutation(proposal: &TurnProposal, workspace: &Path) -> bool {
+    match proposal.name.as_str() {
+        "workspace.edit" | "workspace.replace" | "workspace.apply_patch" | "external.replace" => {
+            true
+        }
+        "workspace.command" => {
+            if proposal.arguments["verification"] == true && proposal.arguments["preview"] != true {
+                return false;
+            }
+            if proposal.arguments["outputs"]
+                .as_array()
+                .is_some_and(|outputs| !outputs.is_empty())
+            {
+                return true;
+            }
+            // Known direct inventory commands do not start an acceptance plan.
+            // Opaque, wrapped, named-check and other commands remain conservative.
+            let Some(argv) = proposal.arguments["argv"].as_array().and_then(|argv| {
+                argv.iter()
+                    .map(|word| word.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            }) else {
+                return true;
+            };
+            let simple = rexy_server::permissions::scan::Simple {
+                argv,
+                redirects: Vec::new(),
+            };
+            let place = rexy_server::permissions::risk::Place {
+                workspace,
+                directory: workspace,
+            };
+            !(rexy_server::permissions::risk::read_only(&simple)
+                && rexy_server::permissions::risk::concern(&simple, place, false).is_none())
+        }
+        _ => false,
+    }
+}
+
+struct QualificationInput {
+    source_sequence: i64,
+    host_owned: bool,
+    proposed: Vec<Rule>,
+    sources: serde_json::Map<String, serde_json::Value>,
+    references: Vec<serde_json::Value>,
+    prior_draft: Option<PriorDraft>,
+    profile: Option<TaskProfile>,
+    coverage: Vec<CoverageItem>,
+    conversation: Option<Vec<serde_json::Value>>,
+    verification_environment: Option<serde_json::Value>,
+}
+
+struct QualificationLane {
+    source_sequence: i64,
+    revision: String,
+    baseline: Arc<Mutex<collect::Baseline>>,
+    job: Option<QualificationJob>,
+}
+
+struct QualificationJob {
+    proposal_sequence: i64,
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<Result<Qualified, Rejection>>,
+}
+
+impl Drop for QualificationLane {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn lost_baseline() -> Rejection {
+    Rejection {
+        code: "task_baseline_lost",
+        class: RejectionClass::Qualification,
+        detail: Some("The original pre-change baseline is no longer available. Rexy cannot qualify this request against the modified workspace. Continue without an independent verdict; a new request can establish a new baseline.".into()),
     }
 }
 
@@ -854,6 +1285,7 @@ fn prior_proposal(
 }
 
 struct ReviewContext<'a> {
+    host_owned: bool,
     conversation: Option<&'a [serde_json::Value]>,
     profile: Option<TaskProfile>,
     coverage: &'a [CoverageItem],
@@ -861,9 +1293,102 @@ struct ReviewContext<'a> {
     prior_draft: Option<&'a PriorDraft>,
     verification_environment: Option<&'a serde_json::Value>,
     baseline_observations: &'a [serde_json::Value],
+    baseline_revision: Option<&'a str>,
+    host_retry: Option<&'a serde_json::Value>,
+}
+
+impl ReviewContext<'_> {
+    fn input(
+        &self,
+        sequence: i64,
+        sources: &serde_json::Map<String, serde_json::Value>,
+        proposed: &[Rule],
+        bundled: bool,
+    ) -> serde_json::Value {
+        let mut input = json!({
+            "schema": 1,
+            "source_sequence": sequence,
+            "sources": sources,
+            "proposed": proposed,
+        });
+        if bundled {
+            input["task_rule_schema"] = admission::schema(true);
+            input["host_owned"] = json!(self.host_owned);
+            input["conversation"] = json!(self.conversation.unwrap_or_default());
+            if let Some(profile) = self.profile {
+                input["task_profile"] = json!(profile);
+            }
+            if let Some(environment) = self.verification_environment {
+                input["verification_environment"] = environment.clone();
+            }
+            input["baseline_observations"] = json!(self.baseline_observations);
+            if let Some(revision) = self.baseline_revision {
+                input["baseline_revision"] = json!(revision);
+            }
+            if let Some(previous) = self.prior_draft {
+                input["prior_draft"] = json!(previous);
+            }
+            if let Some(retry) = self.host_retry {
+                input["host_retry"] = retry.clone();
+            }
+            if self.host_owned {
+                input["reference_context"] = json!(self.references);
+            }
+            if !self.coverage.is_empty() {
+                input["coverage"] = json!(self.coverage);
+                input["reference_context"] = json!(self.references);
+            }
+        }
+        input
+    }
+
+    fn validate_coverage(
+        &self,
+        response: &Evaluation,
+        sources: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), Rejection> {
+        if self.host_owned {
+            if self.coverage.is_empty() {
+                admission::validate_coverage(&response.coverage, response.rules.len())?;
+            } else {
+                admission::reviewed_coverage(
+                    self.coverage,
+                    &response.coverage,
+                    response.rules.len(),
+                )?;
+            }
+            for item in &response.coverage {
+                let user = sources
+                    .get(&item.reference_sequence.to_string())
+                    .and_then(|value| value.as_str().or_else(|| value["excerpt"].as_str()));
+                let reference = self
+                    .references
+                    .iter()
+                    .find(|value| value["sequence"] == item.reference_sequence)
+                    .and_then(|value| value["text"].as_str());
+                if !user.is_some_and(|text| {
+                    item.excerpt
+                        .as_ref()
+                        .is_none_or(|excerpt| text.contains(excerpt))
+                }) && !reference.is_some_and(|text| {
+                    item.excerpt
+                        .as_ref()
+                        .is_some_and(|excerpt| text.contains(excerpt))
+                }) {
+                    return Err("task_coverage_source_unavailable".into());
+                }
+            }
+        } else if !self.coverage.is_empty() {
+            admission::reviewed_coverage(self.coverage, &response.coverage, response.rules.len())?;
+        }
+        Ok(())
+    }
 }
 
 struct Qualified {
+    public_rules: Vec<Rule>,
+    host_owned: bool,
+    host_retry: Option<&'static str>,
     task: Task,
     contract_digest: String,
 }
@@ -1450,6 +1975,40 @@ fn repair(store: &mut Store, lease: &Lease, id: i64, attempt: i64, now: i64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_qualification_triggers_only_on_potential_mutation() {
+        let mutation = |name: &str, arguments| {
+            potential_mutation(
+                &TurnProposal {
+                    name: name.into(),
+                    arguments,
+                },
+                Path::new("/workspace"),
+            )
+        };
+        assert!(!mutation("workspace.read", json!({"path":"note.txt"})));
+        assert!(!mutation(
+            "workspace.command",
+            json!({"argv":["go","version"],"preview":false})
+        ));
+        assert!(!mutation(
+            "workspace.command",
+            json!({"argv":["go","test","./..."],"verification":true,"preview":false})
+        ));
+        assert!(mutation(
+            "workspace.command",
+            json!({"argv":["go","fmt","./..."],"preview":false})
+        ));
+        assert!(mutation(
+            "workspace.command",
+            json!({"argv":["cat","note.txt"],"outputs":["copy.txt"],"preview":false})
+        ));
+        assert!(mutation(
+            "workspace.edit",
+            json!({"path":"note.txt","preview":true})
+        ));
+    }
 
     #[test]
     fn qualification_rejects_a_counterexample_that_the_rule_would_pass() {

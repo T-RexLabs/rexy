@@ -8,7 +8,10 @@ use rexy_server::task_rules::{
     fragments_found, patterns_matched, Measurements, Predicate, Task, Value, SCHEMA,
 };
 use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 pub(super) struct TaskCollector<'a> {
     pub workspace: &'a Workspace,
@@ -16,6 +19,33 @@ pub(super) struct TaskCollector<'a> {
     pub review: Option<&'static str>,
     pub stopping: &'a AtomicBool,
     pub deadline_ms: i64,
+}
+
+/// One immutable pre-change snapshot and the failed build observations that belong to it.
+pub(super) struct Baseline {
+    snapshot: Snapshot,
+    failed_builds: BTreeMap<BuildKey, Measured>,
+}
+
+type BuildKey = (String, Vec<String>, String);
+
+impl Baseline {
+    pub(super) fn capture(
+        workspace: &Workspace,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Self, &'static str> {
+        let snapshot = workspace
+            .stage(stop)
+            .map_err(|_| "task_snapshot_unavailable")?;
+        Ok(Self {
+            snapshot,
+            failed_builds: BTreeMap::new(),
+        })
+    }
+
+    pub(super) fn revision(&self) -> &str {
+        self.snapshot.stamp()
+    }
 }
 
 impl TaskCollector<'_> {
@@ -52,6 +82,31 @@ impl TaskCollector<'_> {
             .ok_or("task_sandbox_unavailable")?
             .wait_bound_probe(task.probe_policy.as_deref(), &|| self.stopped())?;
         let snapshot = self.snapshot()?;
+        self.measure_snapshot(task, &snapshot, None)
+    }
+
+    /// Measures all draft checks against a single frozen pre-change workspace.
+    pub(super) fn baseline_on(
+        &self,
+        task: &Task,
+        baseline: &mut Baseline,
+    ) -> Result<Vec<Measured>, ProbeFailure> {
+        if task.rules.iter().any(|rule| rule.predicate.needs_probe()) {
+            self.readiness
+                .ok_or("task_sandbox_unavailable")?
+                .wait_bound_probe(task.probe_policy.as_deref(), &|| self.stopped())?;
+        }
+        self.measure_snapshot(task, &baseline.snapshot, Some(&mut baseline.failed_builds))
+            .map(|(_, measured)| measured)
+    }
+
+    fn measure_snapshot(
+        &self,
+        task: &Task,
+        snapshot: &Snapshot,
+        mut failed_builds: Option<&mut BTreeMap<BuildKey, Measured>>,
+    ) -> Result<(String, Vec<Measured>), ProbeFailure> {
+        self.validate_inline_probes(task, snapshot)?;
         let staged = Workspace::open(snapshot.path()).map_err(|_| "task_snapshot_unavailable")?;
         let values = task
             .rules
@@ -69,8 +124,8 @@ impl TaskCollector<'_> {
                     stderr,
                     stdin,
                     ..
-                } => self.run_probe(
-                    &snapshot,
+                } => self.run_cached_probe(
+                    snapshot,
                     directory,
                     &Probe {
                         argv,
@@ -80,6 +135,7 @@ impl TaskCollector<'_> {
                         stderr: stderr.is_some(),
                     },
                     task.probe_policy.as_deref(),
+                    failed_builds.as_deref_mut(),
                 ),
                 Predicate::CliStatus {
                     argv,
@@ -87,8 +143,8 @@ impl TaskCollector<'_> {
                     build,
                     stdin,
                     ..
-                } => self.run_probe(
-                    &snapshot,
+                } => self.run_cached_probe(
+                    snapshot,
                     directory,
                     &Probe {
                         argv,
@@ -98,6 +154,7 @@ impl TaskCollector<'_> {
                         stderr: false,
                     },
                     task.probe_policy.as_deref(),
+                    failed_builds.as_deref_mut(),
                 ),
                 Predicate::CliMatches {
                     argv,
@@ -107,8 +164,8 @@ impl TaskCollector<'_> {
                     stdin,
                     ..
                 } => self
-                    .run_probe(
-                        &snapshot,
+                    .run_cached_probe(
+                        snapshot,
                         directory,
                         &Probe {
                             argv,
@@ -118,11 +175,71 @@ impl TaskCollector<'_> {
                             stderr: false,
                         },
                         task.probe_policy.as_deref(),
+                        failed_builds.as_deref_mut(),
                     )
                     .map(|measured| measured.matching(stdout_patterns)),
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok((snapshot.stamp().into(), values))
+    }
+
+    /// Parses recognized inline scripts as data before any build can mask a syntax error.
+    fn validate_inline_probes(&self, task: &Task, snapshot: &Snapshot) -> Result<(), ProbeFailure> {
+        let Some(argv) = syntax_command(task) else {
+            return Ok(());
+        };
+        let command = CommandSummary {
+            id: 0,
+            argv,
+            directory: ".".into(),
+            snapshot: snapshot.stamp().into(),
+            policy: task
+                .probe_policy
+                .as_deref()
+                .unwrap_or(sandbox::AUTOMATIC_POLICY)
+                .into(),
+            edit_id: None,
+            state: CommandState::Approved,
+            permission: None,
+        };
+        let (_, output) = sandbox::run_approved(snapshot, &command, false, &|| self.stopped())
+            .map_err(|_| "task_probe_unavailable")?;
+        if output.detail != "Command completed." && output.detail != sandbox::COMMAND_EXIT_ERROR {
+            return Err(ProbeFailure::inconclusive(output.detail));
+        }
+        match output.exit_code {
+            Some(0) => Ok(()),
+            Some(126) => Err(ProbeFailure {
+                code: "task_probe_invalid",
+                detail: Some(tail(&output.stderr, DIAGNOSTIC_TAIL).to_owned()),
+            }),
+            _ => Err(ProbeFailure::inconclusive(
+                "The inline probe syntax check did not complete.",
+            )),
+        }
+    }
+
+    /// Shares only a failed build prerequisite inside one immutable baseline and environment.
+    /// Successful builds and all actual behavior observations remain independent invocations.
+    fn run_cached_probe(
+        &self,
+        snapshot: &Snapshot,
+        directory: &str,
+        probe: &Probe<'_>,
+        policy: Option<&str>,
+        failed_builds: Option<&mut BTreeMap<BuildKey, Measured>>,
+    ) -> Result<Measured, ProbeFailure> {
+        let Some(cache) = failed_builds.filter(|_| !probe.build.is_empty()) else {
+            return self.run_probe(snapshot, directory, probe, policy);
+        };
+        let key = (
+            directory.to_owned(),
+            probe.build.to_vec(),
+            policy.unwrap_or(sandbox::AUTOMATIC_POLICY).to_owned(),
+        );
+        cached_failed_build(cache, key, || {
+            self.run_probe(snapshot, directory, probe, policy)
+        })
     }
 
     /// Reads every file rule and binds the result to the exact file revisions observed.
@@ -206,6 +323,21 @@ impl TaskCollector<'_> {
     }
 }
 
+fn cached_failed_build(
+    cache: &mut BTreeMap<BuildKey, Measured>,
+    key: BuildKey,
+    run: impl FnOnce() -> Result<Measured, ProbeFailure>,
+) -> Result<Measured, ProbeFailure> {
+    if let Some(failed) = cache.get(&key) {
+        return Ok(failed.clone());
+    }
+    let measured = run()?;
+    if matches!(measured.value, Value::BuildFailed { .. }) {
+        cache.insert(key, measured.clone());
+    }
+    Ok(measured)
+}
+
 /// An observation failure, with a bounded diagnostic for public admission rules.
 pub(super) struct ProbeFailure {
     pub code: &'static str,
@@ -272,6 +404,7 @@ impl Collector for TaskCollector<'_> {
 }
 
 /// A rule's measured value and the probe output that explains it.
+#[derive(Clone)]
 pub(super) struct Measured {
     /// The value the rule compares.
     pub value: Value,
@@ -362,6 +495,53 @@ struct Probe<'a> {
     stderr: bool,
 }
 
+/// Only explicitly recognized inline interpreter forms are parsed; we never execute the
+/// target script during this check. The trusted parser runs in the same isolated guest.
+fn syntax_command(task: &Task) -> Option<Vec<String>> {
+    let mut arguments = Vec::new();
+    for (index, rule) in task.rules.iter().enumerate() {
+        let (Predicate::Cli { argv, build, .. }
+        | Predicate::CliStatus { argv, build, .. }
+        | Predicate::CliMatches { argv, build, .. }) = &rule.predicate
+        else {
+            continue;
+        };
+        for (field, command) in [("argv", argv), ("build", build)] {
+            if let [interpreter, flag, script, ..] = command.as_slice() {
+                if flag == "-c"
+                    && matches!(
+                        interpreter.as_str(),
+                        "python3"
+                            | "python"
+                            | "/usr/bin/python3"
+                            | "sh"
+                            | "bash"
+                            | "/bin/sh"
+                            | "/bin/bash"
+                    )
+                {
+                    arguments.extend([
+                        format!("rules[{index}].predicate.{field}"),
+                        interpreter.clone(),
+                        script.clone(),
+                    ]);
+                }
+            }
+        }
+    }
+    if arguments.is_empty() {
+        return None;
+    }
+    let mut argv = vec![
+        "/bin/sh".into(), "-c".into(),
+        r#"while [ "$#" -gt 0 ]; do label=$1; interpreter=$2; source=$3; shift 3; command -v "$interpreter" >/dev/null || exit 127; case "$interpreter" in python*|/usr/bin/python3) "$interpreter" -I -c 'import sys; compile(sys.argv[1], "<rexy-probe>", "exec")' "$source" >&2 ;; *) "$interpreter" -n -c "$source" >&2 ;; esac; if [ "$?" -ne 0 ]; then printf 'Invalid or unavailable inline probe: %s
+' "$label" >&2; exit 126; fi; done"#.into(),
+        "rexy-probe-syntax".into(),
+    ];
+    argv.extend(arguments);
+    Some(argv)
+}
+
 /// Tail of captured output kept on standard error for a status-only probe.
 const STATUS_OUTPUT_TAIL: usize = 2048;
 
@@ -426,6 +606,85 @@ fn status_script(build: &str, run: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_build_is_reused_only_for_the_same_preparation_key() -> Result<(), &'static str> {
+        let mut cache = BTreeMap::new();
+        let key = (
+            ".".into(),
+            vec!["go".into(), "build".into()],
+            "guest".into(),
+        );
+        let failed = || {
+            Ok(Measured {
+                value: Value::BuildFailed {
+                    diagnostic: "missing module".into(),
+                },
+                diagnostic: String::new(),
+            })
+        };
+        let first = cached_failed_build(&mut cache, key.clone(), failed).map_err(|e| e.code)?;
+        let second =
+            cached_failed_build(&mut cache, key.clone(), || Err("should not rerun".into()))
+                .map_err(|e| e.code)?;
+        assert_eq!(first.value, second.value);
+        let mut other = key;
+        other.2 = "different guest".into();
+        let success = || {
+            Ok(Measured {
+                value: Value::Status { exit_code: 0 },
+                diagnostic: String::new(),
+            })
+        };
+        cached_failed_build(&mut cache, other.clone(), success).map_err(|e| e.code)?;
+        assert!(cached_failed_build(&mut cache, other, || Err("should rerun".into())).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recognized_inline_probe_syntax_is_checked_without_executing_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let task = |script: &str| Task {
+            source_sequence: 2,
+            evaluator_digest: String::new(),
+            probe_policy: None,
+            private_rules: vec![0],
+            coverage: Vec::new(),
+            rules: vec![rexy_server::task_rules::Rule {
+                condition: "A bounded local check".into(),
+                source_sequence: 2,
+                predicate: Predicate::CliStatus {
+                    argv: vec!["python3".into(), "-c".into(), script.into()],
+                    directory: ".".into(),
+                    build: vec!["false".into()],
+                    exit_code: 0,
+                    stdin: None,
+                },
+                baseline: Some(rexy_server::task_rules::Baseline::Fails),
+            }],
+        };
+        // An actual application build would fail for both drafts, so it cannot
+        // establish that either script is valid.
+        let valid = syntax_command(&task("raise RuntimeError('must not execute')"))
+            .ok_or("missing parser")?;
+        let invalid =
+            syntax_command(&task("assert 'hello\r\n' == 'hello'")).ok_or("missing parser")?;
+        assert_eq!(
+            std::process::Command::new(&valid[0])
+                .args(&valid[1..])
+                .output()?
+                .status
+                .code(),
+            Some(0)
+        );
+        let observed = std::process::Command::new(&invalid[0])
+            .args(&invalid[1..])
+            .output()?;
+        assert_eq!(observed.status.code(), Some(126));
+        assert!(String::from_utf8_lossy(&observed.stderr).contains("rules[0].predicate.argv"));
+        Ok(())
+    }
 
     fn argv(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()

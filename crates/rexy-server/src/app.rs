@@ -1450,6 +1450,7 @@ impl Server {
         let mut edit_diff = None;
         let item = match event.kind {
             EventKind::Request
+            | EventKind::TaskQualificationStarted
             | EventKind::GoalRetry
             | EventKind::GoalProposalRejected
             | EventKind::EvidenceCollected

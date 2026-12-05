@@ -2817,11 +2817,176 @@ fn bundled_note_server(
         command
             .env_remove("REXY_TASK_VERIFICATION")
             .env_remove("REXY_TASK_REGISTRY")
-            .env_remove("REXY_TASK_GATE");
+            .env("REXY_TASK_GATE", "proposal");
     })?;
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
     Ok((server, call, listener, workspace))
+}
+
+/// The ordinary Work path does not require a proposal or an acceptance round trip.
+/// Use a file rule so the test is independent of the native command guest.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ordinary_work_edits_before_host_review_and_never_accepts_unmapped_checks() -> Result<(), Failure>
+{
+    for (valid, wrong_first) in [(true, false), (false, false), (true, true)] {
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("project");
+        fs::create_dir(&workspace)?;
+        fs::write(workspace.join("note.txt"), "Pending\n")?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let config = root.path().join("user.lua");
+        fs::write(
+            &config,
+            settings("openai", "chat/completions", listener.local_addr()?.port()),
+        )?;
+        let (_server, mut call) =
+            connect_configured(root.path(), &workspace, &config, false, |command| {
+                command
+                    .env_remove("REXY_TASK_VERIFICATION")
+                    .env_remove("REXY_TASK_REGISTRY")
+                    .env_remove("REXY_TASK_GATE");
+            })?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", json!({"session":"shared"}))?;
+        let project = workspace.clone();
+        let fixture =
+            thread::spawn(move || serve_host_owned_note(&listener, &project, valid, wrong_first));
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"task","text":TASK_NOTE_REQUEST}),
+        )?;
+        fixture
+            .join()
+            .map_err(|_| "Work-first provider stopped")??;
+        let states = task_updates(
+            &mut call,
+            if valid {
+                TaskCase::BundledContains
+            } else {
+                TaskCase::InvalidReview
+            },
+        )?;
+        assert_eq!(
+            states.last().ok_or("Missing task result")?["state"],
+            if valid { "verified" } else { "unverified" }
+        );
+        if wrong_first {
+            let failed = states
+                .iter()
+                .find(|state| state["state"] == "failed")
+                .ok_or("Missing independent product failure")?;
+            let passed = states.last().ok_or("Missing repaired result")?;
+            assert_eq!(failed["contract_digest"], passed["contract_digest"]);
+            assert_ne!(failed["observation_digest"], passed["observation_digest"]);
+            assert_eq!(passed["attempt"], 2);
+        }
+        assert_eq!(
+            fs::read_to_string(workspace.join("note.txt"))?,
+            "Approved\n"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn serve_host_owned_note(
+    listener: &TcpListener,
+    project: &Path,
+    valid: bool,
+    wrong_first: bool,
+) -> Result<(), Failure> {
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let state = work_state(&projection)?;
+    assert_eq!(state["host_owned_verification"], true);
+    assert_eq!(state["task_rules_available"], false);
+    assert!(state.get("task_profile_source").is_none());
+    let mut edit = note_edit();
+    if wrong_first {
+        edit["calls"][0]["arguments"]["content"] = json!("Wrong\n");
+    }
+    write_openai_stream(connection, "openai-fixture", &edit.to_string())?;
+    // The reviewer and next implementation request may arrive in either order.
+    let mut reviewed = false;
+    let mut finished_work = false;
+    while !reviewed || !finished_work {
+        let (connection, _, body) = read_provider_request(listener)?;
+        let projection = model_projection(&body)?;
+        if projection["session"] == "task-rule-review" {
+            let review: Value = serde_json::from_str(
+                projection["messages"][0]["text"]
+                    .as_str()
+                    .ok_or("Missing reviewer input")?,
+            )?;
+            assert_eq!(review["host_owned"], true);
+            assert_eq!(review["proposed"], json!([]));
+            let until = Instant::now() + Duration::from_secs(5);
+            while fs::read_to_string(project.join("note.txt"))? == "Pending\n" {
+                assert!(Instant::now() < until, "Work was blocked by the reviewer");
+                thread::sleep(Duration::from_millis(10));
+            }
+            let source = &review["source_sequence"];
+            let coverage = if valid {
+                json!([{"requirement_id":"note","requirement":"Note contents", "reference_sequence":source,"reference":"User request","rule_indices":[0]}])
+            } else {
+                json!([])
+            };
+            let result = json!({"accepted":true,
+                "rules":[{"source_sequence":source,"predicate":{"kind":"file_text","path":"note.txt","expected":"Approved\n"},"baseline":"fails"}],
+                "coverage":coverage,
+                "passing":[{"kind":"file","text":"Approved\n"}],
+                "counterexamples":[[{"kind":"file","text":"Pending\n"}]]});
+            write_fixture_reply(
+                connection,
+                &body,
+                &json!({"finish":"reply","text":result.to_string()}),
+            )?;
+            reviewed = true;
+        } else {
+            assert_eq!(projection["session"], "shared");
+            let state = work_state(&projection)?;
+            assert_eq!(state["host_owned_verification"], true);
+            assert!(state.get("task_draft").is_none());
+            assert!(projection["turn_tools"]
+                .as_array()
+                .is_some_and(|tools| tools
+                    .iter()
+                    .all(|tool| tool["name"] != "session.task_draft")));
+            write_openai_stream(
+                connection,
+                "openai-fixture",
+                r#"{"finish":"reply","text":"Work ready."}"#,
+            )?;
+            if state.get("task_qualification").is_none() {
+                finished_work = true;
+                if !valid {
+                    assert_eq!(state["task_admission"]["unverified"], true);
+                    assert_eq!(state["task_admission"]["retrying"], false);
+                }
+            }
+        }
+    }
+    if wrong_first {
+        use sha2::{Digest, Sha256};
+        let (connection, _, body) = read_provider_request(listener)?;
+        assert!(model_projection(&body)?
+            .to_string()
+            .contains("Repair the failed conditions"));
+        let mut edit = note_edit();
+        edit["calls"][0]["arguments"]["revision"] =
+            json!(format!("{:x}", Sha256::digest(b"Wrong\n")));
+        write_fixture_reply(connection, &body, &edit)?;
+        let (connection, _, body) = read_provider_request(listener)?;
+        write_fixture_reply(
+            connection,
+            &body,
+            &json!({"finish":"reply","text":"Repaired."}),
+        )?;
+    }
+    Ok(())
 }
 
 /// Proposes the `note.txt` rule, serves the review that accepts it, and returns the proposal.
@@ -3421,8 +3586,8 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
                 command
                     .env_remove("REXY_TASK_VERIFICATION")
                     .env_remove("REXY_TASK_REGISTRY")
-                    .env_remove("REXY_TASK_GATE");
-                if case == TaskCase::Rejected {
+                    .env("REXY_TASK_GATE", "proposal");
+                if case == TaskCase::Rejected || case.rust() {
                     command.env("REXY_TASK_GATE", "strict");
                 }
             } else {

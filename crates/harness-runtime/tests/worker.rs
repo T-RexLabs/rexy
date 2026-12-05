@@ -963,3 +963,103 @@ fn a_retry_that_reaches_the_output_limit_again_suspends() -> TestResult {
     assert_eq!(seen.len(), 2);
     Ok(())
 }
+
+#[test]
+fn recovered_pending_qualification_without_baseline_cannot_recapture_live_work() -> TestResult {
+    use harness_runtime::worker::Finalizer;
+    use harness_store::TaskQualification;
+
+    struct LostBaseline;
+    impl Finalizer for LostBaseline {
+        fn task_rules_available(&self) -> bool {
+            true
+        }
+        fn unverified_after_rejections(&self) -> Option<i64> {
+            Some(2)
+        }
+
+        fn finish(
+            &mut self,
+            _store: &mut Store,
+            _lease: &harness_store::Lease,
+            _clock: &dyn Fn() -> i64,
+            _deadline_ms: i64,
+        ) -> Result<bool, harness_runtime::worker::Error> {
+            Ok(true)
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pending.sqlite3");
+    let mut store = Store::open(&path)?;
+    store.open_session(SESSION, "owner")?;
+    enqueue(&mut store, "request", b"implement greeting")?;
+    let lease = store.claim_next(2, 9)?.ok_or("missing lease")?;
+    store.import_inbox(&lease, 3)?;
+    let (source, _) = store
+        .latest_user_message(SESSION)?
+        .ok_or("missing source")?;
+    let input = store.begin_model_turn(&lease, source, b"{}", 4)?;
+    let draft = response(
+        Content::TaskRequest {
+            source_sequence: source,
+            rules: json!([]),
+            coverage: vec![],
+        },
+        "proposal",
+    );
+    let proposal_sequence =
+        store.record_model_response(&lease, input, &serde_json::to_vec(&draft)?, false, 5)?;
+    store.start_task_qualification(
+        &lease,
+        input,
+        &TaskQualification {
+            source_sequence: source,
+            proposal_sequence,
+            baseline_revision: "original".into(),
+            host_owned: false,
+        },
+        6,
+    )?;
+    drop(store);
+
+    let mut store = Store::open(&path)?;
+    let mut finalizer = LostBaseline;
+    let mut model = Probe(|request: &Request| {
+        let state: Value = serde_json::from_str(
+            &request
+                .messages
+                .iter()
+                .find(|m| m.kind == "work_state")
+                .ok_or(model::Error {
+                    code: "missing_work_state",
+                })?
+                .text,
+        )
+        .map_err(|_| model::Error {
+            code: "invalid_work_state",
+        })?;
+        assert!(state["task_qualification"].is_null());
+        assert_eq!(state["task_admission"]["code"], "task_baseline_lost");
+        assert_eq!(state["task_admission"]["retrying"], false);
+        assert_eq!(state["task_admission"]["unverified"], true);
+        assert_eq!(state["task_rules_available"], false);
+        Ok(reply(
+            "The original baseline was lost; the result is unverified.",
+        ))
+    });
+    let outcome = Worker::new(Limits::default())?
+        .with_continuous_context()
+        .run_next_with(
+            &mut store,
+            &mut model,
+            &mut Gateway::new(),
+            &|| 12,
+            Some(&mut finalizer),
+        )?;
+    assert_eq!(outcome, Outcome::Finished);
+    assert!(store.session_goals(SESSION)?.is_empty());
+    assert!(store.pending_task_qualification(SESSION, source)?.is_none());
+    assert!(store.task_admission_decision(SESSION, source)?.is_some());
+    Ok(())
+}

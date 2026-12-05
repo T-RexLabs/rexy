@@ -16,6 +16,9 @@ pub(crate) fn project(
     session: &str,
     event: &Event,
 ) -> Result<Option<EventItem>, RemoteError> {
+    if event.kind == EventKind::TaskQualificationStarted {
+        return qualification_started(store, event);
+    }
     if event.kind == EventKind::GoalProposalRejected {
         return rejected(store, event);
     }
@@ -130,6 +133,28 @@ fn public_coverage(task: &Task) -> Vec<TaskRequirement> {
         .collect()
 }
 
+fn qualification_started(store: &Store, event: &Event) -> Result<Option<EventItem>, RemoteError> {
+    let value: serde_json::Value = decode(store, &event.payload_digest)?;
+    let Some(source_sequence) = value["source_sequence"].as_i64() else {
+        return Ok(None);
+    };
+    Ok(Some(EventItem::Task {
+        update: Box::new(TaskUpdate {
+            goal_id: None,
+            source_sequence,
+            attempt: None,
+            state: TaskState::Working,
+            conditions: Vec::new(),
+            source_revision: value["baseline_revision"].as_str().map(str::to_owned),
+            observation_digest: None,
+            contract_digest: None,
+            diagnostic: Some("task_qualification_pending".into()),
+            diagnostic_detail: None,
+            coverage: Vec::new(),
+        }),
+    }))
+}
+
 fn rejected(store: &Store, event: &Event) -> Result<Option<EventItem>, RemoteError> {
     let value: serde_json::Value = decode(store, &event.payload_digest)?;
     if value["task_rules"] != true {
@@ -185,11 +210,11 @@ pub(super) fn repair_reason(store: &Store, certificate: &Certificate) -> Result<
     if let EvidenceBody::Observed { observation } = observation.body {
         let values: Measurements =
             serde_json::from_value(serde_json::Value::Object(observation.observations))?;
-        let mut private_failed = false;
+        let mut private_failed = Vec::new();
         for (index, (rule, actual)) in task.rules.iter().zip(&values.observed).enumerate() {
             if rule.predicate.expected() != *actual {
                 if task.private_rules.contains(&index) {
-                    private_failed = true;
+                    private_failed.push(index);
                     continue;
                 }
                 let condition = safe_text(&rule.condition);
@@ -197,8 +222,25 @@ pub(super) fn repair_reason(store: &Store, certificate: &Certificate) -> Result<
                 let _ = write!(report, "\n{condition}. Observed: {observed}");
             }
         }
-        if private_failed {
+        if !private_failed.is_empty() {
             report.push_str("\nAn independent check failed. Check whether the implementation generalizes beyond the examples in the request.");
+            let families: Vec<_> = task
+                .coverage
+                .iter()
+                .filter(|item| {
+                    item.rule_indices
+                        .iter()
+                        .any(|index| private_failed.contains(index))
+                })
+                .map(|item| safe_text(&item.requirement))
+                .collect();
+            if !families.is_empty() {
+                let _ = write!(
+                    report,
+                    "\nAffected requirement families: {}.",
+                    families.join("; ")
+                );
+            }
         }
     }
     Ok(truncate(&report, 1500).into())

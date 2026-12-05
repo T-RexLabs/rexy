@@ -1,7 +1,7 @@
-//! Read-only retrieval of the current model-authored proposal during a retry.
+//! Read-only retrieval of the current model-authored proposal while qualifying or retrying.
 
 use super::{Capability, Outcome, TurnContext, TurnTool};
-use harness_store::{PendingTaskDraft, Store};
+use harness_store::Store;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -33,11 +33,22 @@ fn parse(arguments: &Value) -> Result<Input, &'static str> {
     Ok(input)
 }
 
-fn pending(store: &Store, session: &str) -> Result<Option<PendingTaskDraft>, harness_store::Error> {
+fn pending(store: &Store, session: &str) -> Result<Option<(i64, Vec<u8>)>, harness_store::Error> {
     let Some((source, _)) = store.latest_user_message(session)? else {
         return Ok(None);
     };
-    store.pending_task_draft(session, source)
+    if let Some(qualification) = store.pending_task_qualification(session, source)? {
+        if qualification.host_owned {
+            return Ok(None);
+        }
+        return Ok(Some((
+            qualification.proposal_sequence,
+            store.event_payload(session, qualification.proposal_sequence)?,
+        )));
+    }
+    Ok(store
+        .pending_task_draft(session, source)?
+        .map(|draft| (draft.sequence, draft.response)))
 }
 
 impl TurnTool for SavedTaskDraft {
@@ -50,7 +61,7 @@ impl TurnTool for SavedTaskDraft {
     }
 
     fn description(&self) -> &'static str {
-        "Read the current rejected model-authored task draft by its advertised response sequence and byte offset. Continue with next_offset. This is the exact saved proposal, not an accepted contract or an executable action."
+        "Read the current pending or rejected model-authored task draft by its advertised response sequence and byte offset. Continue with next_offset. This is the exact saved proposal, not an accepted contract or an executable action."
     }
 
     fn argument_schema(&self) -> Value {
@@ -80,9 +91,9 @@ fn read(store: &Store, session: &str, arguments: &Value) -> Result<Value, &'stat
     let input = parse(arguments)?;
     let draft = pending(store, session)
         .map_err(|_| "task_draft_unavailable")?
-        .filter(|draft| draft.sequence == input.sequence)
+        .filter(|(sequence, _)| *sequence == input.sequence)
         .ok_or("task_draft_unavailable")?;
-    page(&draft.response, input.sequence, input.offset)
+    page(&draft.1, input.sequence, input.offset)
 }
 
 fn page(bytes: &[u8], sequence: i64, offset: usize) -> Result<Value, &'static str> {

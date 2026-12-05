@@ -50,7 +50,7 @@ pub use timers::{GoalTimer, Timer};
 pub use tool_history::{SavedToolObservation, ToolObservation, ToolResultPage};
 pub use triage::TriageRecord;
 pub use turn_actions::{TurnAction, TurnActionIntent, TurnActionStart};
-pub use turns::{ContextRecord, ModelContext, ModelTurn, PendingTaskDraft};
+pub use turns::{ContextRecord, ModelContext, ModelTurn, PendingTaskDraft, TaskQualification};
 
 /// A file-backed store. Open a separate connection for each worker.
 pub struct Store {

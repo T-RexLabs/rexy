@@ -132,6 +132,9 @@ pub(crate) fn transcript_text(update: &TaskUpdate) -> String {
 }
 
 fn label(update: &TaskUpdate) -> String {
+    if update.diagnostic.as_deref() == Some("task_qualification_pending") {
+        return "Preparing independent checks".into();
+    }
     if stopped_before_verification(update) {
         return "Stopped before verification".into();
     }
@@ -197,6 +200,10 @@ fn stop_reason(diagnostic: Option<&str>) -> &'static str {
         Some("task_already_unverified") => {
             "The request had already continued without verification."
         }
+        Some("task_probe_invalid" | "task_review_probe_invalid") => {
+            "An inline verification probe could not be parsed."
+        }
+        Some("task_baseline_lost") => "The original pre-change baseline is unavailable.",
         Some("task_review_probe_unavailable") => {
             "The reviewer could not measure the requested outcome with the available checks."
         }

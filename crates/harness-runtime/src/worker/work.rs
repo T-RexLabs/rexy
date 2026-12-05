@@ -14,6 +14,7 @@ pub(super) const WORK_STATE: &str = "work_state";
 struct State {
     goal_proposals_available: bool,
     task_rules_available: bool,
+    host_owned_verification: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_rule_schema: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -25,6 +26,8 @@ struct State {
     #[serde(skip_serializing_if = "Option::is_none")]
     task_draft: Option<TaskDraft>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    task_qualification: Option<QualificationProjection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     progress: Option<WorkProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<Waiting>,
@@ -32,6 +35,50 @@ struct State {
     repeated_results: Vec<RepeatedResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct QualificationProjection {
+    #[serde(flatten)]
+    pending: harness_store::TaskQualification,
+    rules: Option<serde_json::Value>,
+    coverage: Vec<CoverageItem>,
+    bytes: usize,
+    inline: bool,
+}
+
+impl QualificationProjection {
+    fn project(
+        store: &harness_store::Store,
+        session: &str,
+        pending: harness_store::TaskQualification,
+        cap: usize,
+    ) -> Result<Self, Error> {
+        if pending.host_owned {
+            return Ok(Self {
+                pending,
+                rules: None,
+                coverage: Vec::new(),
+                bytes: 0,
+                inline: true,
+            });
+        }
+        let bytes = store.event_payload(session, pending.proposal_sequence)?;
+        let response: Response = serde_json::from_slice(&bytes)?;
+        let Content::TaskRequest {
+            rules, coverage, ..
+        } = response.content
+        else {
+            return Err(Error::Protocol);
+        };
+        Ok(Self {
+            pending,
+            rules: (bytes.len() <= cap).then_some(rules),
+            coverage,
+            bytes: bytes.len(),
+            inline: bytes.len() <= cap,
+        })
+    }
 }
 
 /// An unapproved prior proposal. Large drafts have an exact saved-result reference.
@@ -124,10 +171,15 @@ impl Run<'_, '_> {
             .store
             .latest_user_message(self.lease.session())?
             .map(|(sequence, _)| sequence);
-        let task_profile_source = if request
-            .turn_tools
-            .iter()
-            .any(|tool| tool.name.starts_with("workspace."))
+        let host_owned_verification = self
+            .finalizer
+            .as_deref()
+            .is_some_and(super::Finalizer::host_owned_verification);
+        let task_profile_source = if !host_owned_verification
+            && request
+                .turn_tools
+                .iter()
+                .any(|tool| tool.name.starts_with("workspace."))
         {
             current
         } else {
@@ -145,7 +197,23 @@ impl Run<'_, '_> {
                 .transpose()?,
             None => None,
         };
+        let task_qualification = match current {
+            Some(source) => self
+                .store
+                .pending_task_qualification(self.lease.session(), source)?
+                .map(|pending| {
+                    QualificationProjection::project(
+                        self.store,
+                        self.lease.session(),
+                        pending,
+                        (self.context_window() as usize / 2).min(12_000),
+                    )
+                })
+                .transpose()?,
+            None => None,
+        };
         let task_rules_available = task_admission.is_none()
+            && task_qualification.is_none()
             && self
                 .finalizer
                 .as_deref()
@@ -163,6 +231,7 @@ impl Run<'_, '_> {
         let state = State {
             goal_proposals_available: self.finalizer.is_some(),
             task_rules_available,
+            host_owned_verification,
             task_rule_schema: self
                 .finalizer
                 .as_deref()
@@ -171,6 +240,7 @@ impl Run<'_, '_> {
             task_profile,
             task_admission,
             task_draft,
+            task_qualification,
             progress,
             waiting,
             repeated_results,
