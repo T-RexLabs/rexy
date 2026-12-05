@@ -31,6 +31,19 @@ pub struct PendingTaskDraft {
     pub rejection: Vec<u8>,
 }
 
+/// Identity of a deferred qualification against the captured pre-change workspace.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct TaskQualification {
+    /// User request that authorizes work.
+    pub source_sequence: i64,
+    /// Model response that triggered qualification (proposal or first work action).
+    pub proposal_sequence: i64,
+    /// Identity of the immutable workspace baseline.
+    pub baseline_revision: String,
+    /// True when the host, rather than the work model, owns the plan.
+    pub host_owned: bool,
+}
+
 /// One bounded context record from the durable event log.
 #[derive(Debug)]
 pub struct ContextRecord {
@@ -450,7 +463,7 @@ impl Store {
                  SELECT 1 FROM model_turns later JOIN events result
                    ON result.session_id = later.session_id AND result.sequence = later.output_sequence
                  JOIN payloads contents ON contents.digest = result.payload_digest
-                 WHERE later.session_id = ?1 AND later.output_sequence > d.sequence
+                 WHERE later.session_id = ?1 AND later.output_sequence > e.sequence
                    AND later.handled = 1 AND later.followup = 0 AND later.suppressed = 0
                    AND CASE WHEN json_valid(CAST(contents.bytes AS TEXT)) THEN
                      json_extract(CAST(contents.bytes AS TEXT), '$.content.finish') IN ('reply','waiting')
@@ -464,6 +477,164 @@ impl Store {
                  rejection: row.get(2)?,
              }),
         ).optional()?)
+    }
+
+    /// Returns the most recent qualification baseline for the current request, including settled drafts.
+    ///
+    /// # Errors
+    /// Returns an error if the event history cannot be read.
+    pub fn latest_task_qualification(
+        &self,
+        session: &str,
+        source: i64,
+    ) -> Result<Option<TaskQualification>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT json_extract(CAST(p.bytes AS TEXT), '$.proposal_sequence'),
+                    json_extract(CAST(p.bytes AS TEXT), '$.baseline_revision'),
+                    COALESCE(json_extract(CAST(p.bytes AS TEXT), '$.host_owned'), 0)
+             FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.kind = 'task_qualification_started'
+             AND json_extract(CAST(p.bytes AS TEXT), '$.source_sequence') = ?2
+             ORDER BY e.sequence DESC LIMIT 1",
+                params![session, source],
+                |row| {
+                    Ok(TaskQualification {
+                        source_sequence: source,
+                        proposal_sequence: row.get(0)?,
+                        baseline_revision: row.get(1)?,
+                        host_owned: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Returns a qualification whose proposal has not been admitted or rejected.
+    ///
+    /// # Errors
+    /// Returns an error if the event history cannot be read.
+    pub fn pending_task_qualification(
+        &self,
+        session: &str,
+        source: i64,
+    ) -> Result<Option<TaskQualification>, Error> {
+        let Some(pending) = self.latest_task_qualification(session, source)? else {
+            return Ok(None);
+        };
+        let settled: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?3
+             AND CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN
+                 json_extract(CAST(p.bytes AS TEXT), '$.source_sequence') = ?2
+                 AND (e.kind = 'request' OR (e.kind = 'goal_proposal_rejected'
+                     AND json_extract(CAST(p.bytes AS TEXT), '$.proposal_sequence') = ?3))
+                 ELSE 0 END)",
+            params![session, source, pending.proposal_sequence],
+            |row| row.get(0),
+        )?;
+        Ok((!settled).then_some(pending))
+    }
+
+    /// Records the baseline before work can run. A worker-authored proposal closes its turn;
+    /// a host-owned plan leaves the triggering work response open for tool dispatch.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease, invalid turn, or storage failure.
+    pub fn start_task_qualification(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        qualification: &TaskQualification,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let matches: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM model_turns WHERE session_id = ?1
+             AND input_sequence = ?2 AND output_sequence = ?3 AND handled = 0 AND suppressed = 0)",
+            params![
+                lease.session(),
+                input_sequence,
+                qualification.proposal_sequence
+            ],
+            |row| row.get(0),
+        )?;
+        if !matches
+            || qualification.source_sequence <= 0
+            || qualification.source_sequence >= qualification.proposal_sequence
+            || qualification.baseline_revision.is_empty()
+        {
+            return Err(Error::TurnState);
+        }
+        if !qualification.host_owned {
+            close_turn(&transaction, lease, input_sequence, true)?;
+        }
+        let payload = serde_json::json!(qualification).to_string();
+        append_worker_record(
+            &transaction,
+            lease,
+            "task_qualification_started",
+            payload.as_bytes(),
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Suppresses a repeated task response while its original proposal is still pending.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease or invalid turn.
+    pub fn suppress_repeated_task_proposal(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        close_turn(&transaction, lease, input_sequence, true)?;
+        transaction.execute(
+            "UPDATE model_turns SET suppressed = 1 WHERE session_id = ?1 AND input_sequence = ?2",
+            params![lease.session(), input_sequence],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Records an asynchronous rejection after the proposing turn has already closed.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease or storage failure.
+    pub fn record_deferred_goal_rejection(
+        &mut self,
+        lease: &Lease,
+        payload: &[u8],
+        followup: bool,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        append_worker_record(
+            &transaction,
+            lease,
+            "goal_proposal_rejected",
+            payload,
+            now_ms,
+        )?;
+        if followup {
+            transaction.execute(
+                "UPDATE model_turns SET followup = 1
+                 WHERE session_id = ?1 AND handled = 1 AND input_sequence = (
+                     SELECT max(input_sequence) FROM model_turns WHERE session_id = ?1
+                 )",
+                [lease.session()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Checks for unprojected inbox events below a prospective checkpoint.

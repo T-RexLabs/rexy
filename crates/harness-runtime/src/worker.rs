@@ -163,6 +163,17 @@ pub struct TaskProposal<'a> {
     pub messages: &'a [model::Message],
 }
 
+/// Disposition of a task draft before the model can continue.
+pub enum TaskDisposition {
+    /// The host admitted the task synchronously.
+    Admitted,
+    /// Qualification continues against the captured baseline.
+    Pending {
+        /// Pinned pre-change workspace identity.
+        baseline_revision: String,
+    },
+}
+
 /// A trusted host callback for goals whose model and tool work reached a safe boundary.
 pub trait Finalizer {
     /// Whether this session may admit or finish checkable tasks during this run.
@@ -240,6 +251,61 @@ pub trait Finalizer {
             proposal.messages,
             deadline_ms,
         )
+    }
+
+    /// Starts qualification, allowing hosts to keep expensive checks off the work path.
+    ///
+    /// # Errors
+    /// Returns an error if the host cannot record or prepare the proposal.
+    fn start_task_qualification(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        proposal: &TaskProposal<'_>,
+        proposal_sequence: i64,
+        deadline_ms: i64,
+    ) -> Result<Result<TaskDisposition, Rejection>, Error> {
+        let _ = proposal_sequence;
+        Ok(self
+            .propose_task_with_coverage(store, lease, proposal, deadline_ms)?
+            .map(|()| TaskDisposition::Admitted))
+    }
+
+    /// Reports whether the host plans independent checks without a worker proposal.
+    fn host_owned_verification(&self) -> bool {
+        false
+    }
+
+    /// Starts independent work qualification before the first potential mutation.
+    /// Returns a disposition only when a new qualification was attempted.
+    ///
+    /// # Errors
+    /// Returns an error if the baseline or request identity cannot be recorded.
+    fn start_work_qualification(
+        &mut self,
+        _store: &Store,
+        _lease: &Lease,
+        _request: &Request,
+        _proposal: &TurnProposal,
+        _output_sequence: i64,
+        _deadline_ms: i64,
+    ) -> Result<Option<Result<TaskDisposition, Rejection>>, Error> {
+        Ok(None)
+    }
+
+    /// Polls a previously saved qualification. A waiting poll is bounded by the operation deadline.
+    ///
+    /// # Errors
+    /// Returns an error if the host cannot record the admitted goal.
+    fn poll_task_qualification(
+        &mut self,
+        _store: &mut Store,
+        _lease: &Lease,
+        _qualification: &harness_store::TaskQualification,
+        _wait: bool,
+        _deadline_ms: i64,
+    ) -> Result<Option<Result<(), Rejection>>, Error> {
+        Ok(Some(Err("task_baseline_lost".into())))
     }
 
     /// Reports whether this host qualifies task-specific rules.
@@ -704,12 +770,44 @@ impl AdmissionBudgets {
 }
 
 impl RejectionOutcome {
+    const UNVERIFIED: Self = Self {
+        retrying: false,
+        unverified: true,
+        followup: true,
+        budgets: None,
+    };
+
     const RETRY: Self = Self {
         retrying: true,
         unverified: false,
         followup: true,
         budgets: None,
     };
+}
+
+fn rejection_payload(
+    source_sequence: i64,
+    proposal_sequence: Option<i64>,
+    rules: bool,
+    rejection: &Rejection,
+    outcome: &RejectionOutcome,
+) -> Result<Vec<u8>, Error> {
+    let mut payload = json!({
+        "source_sequence": source_sequence,
+        "proposal_sequence": proposal_sequence,
+        "code": rejection.code,
+        "task_rules": rules,
+        "retrying": outcome.retrying,
+        "unverified": outcome.unverified,
+    });
+    if let Some(budgets) = outcome.budgets {
+        payload["rejection_class"] = json!(rejection.class);
+        payload["retry_budgets"] = json!(budgets);
+    }
+    if let Some(detail) = &rejection.detail {
+        payload["detail"] = json!(detail);
+    }
+    Ok(serde_json::to_vec(&payload)?)
 }
 
 struct TurnRequest {
@@ -745,6 +843,9 @@ impl Run<'_, '_> {
                 return self.suspend(PINNED_TOOL_UNAVAILABLE);
             };
             let latest = self.store.latest_model_turn(self.lease.session())?;
+            if latest.as_ref().is_none_or(|turn| turn.handled) && self.poll_qualification(false)? {
+                continue;
+            }
             let step = if let Some(turn) = latest.as_ref().filter(|turn| !turn.handled) {
                 self.resume_turn(turn)?
             } else {
@@ -776,7 +877,20 @@ impl Run<'_, '_> {
                 };
                 let request = match request {
                     Ok(Some(request)) => request,
-                    Ok(None) => return self.finish(),
+                    Ok(None) => {
+                        if self.poll_qualification(true)? {
+                            continue;
+                        }
+                        if self.pending_qualification()?.is_some() {
+                            self.store.defer_worker(
+                                &self.lease,
+                                "task_qualification_pending",
+                                (self.clock)(),
+                            )?;
+                            return Ok(Outcome::Suspended("task_qualification_pending"));
+                        }
+                        return self.finish();
+                    }
                     Err(reason) => return self.suspend(reason),
                 };
                 self.start_turn(request)?
@@ -790,6 +904,50 @@ impl Run<'_, '_> {
                 return self.suspend(reason);
             }
         }
+    }
+
+    fn pending_qualification(&self) -> Result<Option<harness_store::TaskQualification>, Error> {
+        let Some((source, _)) = self.store.latest_user_message(self.lease.session())? else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .pending_task_qualification(self.lease.session(), source)?)
+    }
+
+    fn poll_qualification(&mut self, wait: bool) -> Result<bool, Error> {
+        let Some(pending) = self.pending_qualification()? else {
+            return Ok(false);
+        };
+        let Some(host) = self.finalizer.as_deref_mut() else {
+            return Ok(false);
+        };
+        let Some(decision) =
+            host.poll_task_qualification(self.store, &self.lease, &pending, wait, self.deadline)?
+        else {
+            return Ok(false);
+        };
+        if let Err(rejection) = decision {
+            let outcome = if pending.host_owned || host.host_owned_verification() {
+                RejectionOutcome::UNVERIFIED
+            } else {
+                self.task_rejection_outcome(pending.source_sequence, &rejection)?
+            };
+            let payload = rejection_payload(
+                pending.source_sequence,
+                Some(pending.proposal_sequence),
+                true,
+                &rejection,
+                &outcome,
+            )?;
+            self.store.record_deferred_goal_rejection(
+                &self.lease,
+                &payload,
+                outcome.followup,
+                (self.clock)(),
+            )?;
+        }
+        Ok(true)
     }
 
     fn renew_operation(&mut self, millis: u32) -> Result<(), Error> {
@@ -1441,7 +1599,7 @@ impl Run<'_, '_> {
             }
             Content::TurnTools { calls } | Content::Work { calls, .. } => {
                 let stopped = self.dispatch_proposals(output, calls, |run, id, proposal| {
-                    run.dispatch_turn_proposal(id, request, turn.input_sequence, proposal)
+                    run.dispatch_turn_proposal(id, request, turn, proposal)
                 })?;
                 return self.finish_proposals(turn, stopped);
             }
@@ -1516,9 +1674,16 @@ impl Run<'_, '_> {
         let visible = request.messages.iter().any(|message| {
             message.sequence == sequence && message.kind == "message" && !message.truncated
         });
+        // A model can continue ordinary work while qualification is pending,
+        // but cannot start a second job for the same request.
+        if rules.is_some() && self.pending_qualification()?.is_some() {
+            self.store
+                .suppress_repeated_task_proposal(&self.lease, turn.input_sequence, now)?;
+            return Ok(Step::Continue);
+        }
         let decision = match (visible, self.finalizer.as_deref_mut()) {
             (true, Some(host)) => match rules {
-                Some((rules, coverage)) => host.propose_task_with_coverage(
+                Some((rules, coverage)) => host.start_task_qualification(
                     self.store,
                     &self.lease,
                     &TaskProposal {
@@ -1527,47 +1692,55 @@ impl Run<'_, '_> {
                         coverage,
                         messages: &request.messages,
                     },
+                    turn.output_sequence.ok_or(Error::Protocol)?,
                     self.deadline,
                 )?,
                 None => host
                     .propose_goal(self.store, &self.lease, sequence, now)?
+                    .map(|()| TaskDisposition::Admitted)
                     .map_err(Rejection::from),
             },
             (true, None) => Err("goal_proposals_disabled".into()),
             (false, _) => Err("goal_source_not_visible".into()),
         };
         match decision {
-            Ok(()) => self
-                .store
-                .finish_model_turn(&self.lease, turn.input_sequence, false, now)?,
+            Ok(TaskDisposition::Admitted) => {
+                self.store
+                    .finish_model_turn(&self.lease, turn.input_sequence, false, now)?;
+            }
+            Ok(TaskDisposition::Pending { baseline_revision }) => {
+                let pending = harness_store::TaskQualification {
+                    source_sequence: sequence,
+                    proposal_sequence: turn.output_sequence.ok_or(Error::Protocol)?,
+                    baseline_revision,
+                    host_owned: false,
+                };
+                self.store.start_task_qualification(
+                    &self.lease,
+                    turn.input_sequence,
+                    &pending,
+                    (self.clock)(),
+                )?;
+            }
             Err(rejection) => {
                 let outcome = if rules.is_some() {
                     self.task_rejection_outcome(sequence, &rejection)?
                 } else {
                     RejectionOutcome::RETRY
                 };
-                let mut payload = json!({
-                    "source_sequence": sequence,
-                    "proposal_sequence": turn.output_sequence,
-                    "code": rejection.code,
-                    "task_rules": rules.is_some(),
-                    "retrying": outcome.retrying,
-                    "unverified": outcome.unverified,
-                });
-                if let Some(budgets) = outcome.budgets {
-                    payload["rejection_class"] = json!(rejection.class);
-                    payload["retry_budgets"] = json!(budgets);
-                }
-                if let Some(detail) = rejection.detail {
-                    payload["detail"] = detail.into();
-                }
-                let payload = serde_json::to_vec(&payload)?;
+                let payload = rejection_payload(
+                    sequence,
+                    turn.output_sequence,
+                    rules.is_some(),
+                    &rejection,
+                    &outcome,
+                )?;
                 self.store.record_goal_rejection(
                     &self.lease,
                     turn.input_sequence,
                     &payload,
                     outcome.followup,
-                    now,
+                    (self.clock)(),
                 )?;
             }
         }
@@ -1621,7 +1794,8 @@ impl Run<'_, '_> {
                 .task_admission_decision(self.lease.session(), current)?
                 .is_some();
         budgets.reject(rejection.class);
-        let exhausted = already_exhausted || budgets.exhausted();
+        let exhausted =
+            already_exhausted || budgets.exhausted() || rejection.code == "task_baseline_lost";
         let retrying = !exhausted;
         let unverified = threshold.is_some() && exhausted;
         // Terminal fallback can only be offered once, even if the next code belongs
@@ -1729,7 +1903,7 @@ impl Run<'_, '_> {
         &mut self,
         id: &str,
         request: &Request,
-        input_sequence: i64,
+        turn: &ModelTurn,
         proposal: &TurnProposal,
     ) -> Result<bool, Error> {
         let Some(tool) = request
@@ -1740,6 +1914,54 @@ impl Run<'_, '_> {
             self.reject(id, "tool_not_advertised")?;
             return Ok(false);
         };
+        let input_sequence = turn.input_sequence;
+        let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
+        if let Some(host) = self.finalizer.as_deref_mut() {
+            if let Some(decision) = host.start_work_qualification(
+                self.store,
+                &self.lease,
+                request,
+                proposal,
+                output_sequence,
+                self.deadline,
+            )? {
+                let (source_sequence, _) = self
+                    .store
+                    .latest_user_message(self.lease.session())?
+                    .ok_or(Error::Protocol)?;
+                match decision {
+                    Ok(TaskDisposition::Pending { baseline_revision }) => {
+                        self.store.start_task_qualification(
+                            &self.lease,
+                            input_sequence,
+                            &harness_store::TaskQualification {
+                                source_sequence,
+                                proposal_sequence: output_sequence,
+                                baseline_revision,
+                                host_owned: true,
+                            },
+                            (self.clock)(),
+                        )?;
+                    }
+                    Ok(TaskDisposition::Admitted) => {}
+                    Err(rejection) => {
+                        let payload = rejection_payload(
+                            source_sequence,
+                            Some(output_sequence),
+                            true,
+                            &rejection,
+                            &RejectionOutcome::UNVERIFIED,
+                        )?;
+                        self.store.record_deferred_goal_rejection(
+                            &self.lease,
+                            &payload,
+                            true,
+                            (self.clock)(),
+                        )?;
+                    }
+                }
+            }
+        }
         if let Some(host) = self.finalizer.as_deref() {
             if !host.allow_turn_tool(self.store, self.lease.session(), proposal)? {
                 self.reject(id, "qualified_task_required")?;

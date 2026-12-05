@@ -115,3 +115,135 @@ fn rejection_categories_are_durable_and_legacy_rejections_remain_counted(
     assert_eq!(store.task_rejection_counts("unrelated", source)?, (0, 0));
     Ok(())
 }
+
+#[test]
+fn deferred_qualification_is_durable_and_rejection_survives_a_work_reply(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("qualification.sqlite3");
+    let mut store = Store::open(&path)?;
+    store.open_session("workspace", "owner")?;
+    store.enqueue_owned(
+        &Message {
+            session: "workspace",
+            actor: "owner",
+            id: "request",
+            payload: b"write notes",
+        },
+        1,
+    )?;
+    store.activate("workspace", 1)?;
+    let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+    store.import_inbox(&lease, 2)?;
+    let (source, _) = store
+        .latest_user_message("workspace")?
+        .ok_or("missing source")?;
+    let input = store.begin_model_turn(&lease, source, b"{}", 3)?;
+    let response = serde_json::to_vec(
+        &json!({"content":{"finish":"task_request","source_sequence":source,"rules":[]}}),
+    )?;
+    let proposal_sequence = store.record_model_response(&lease, input, &response, false, 4)?;
+    let pending = harness_store::TaskQualification {
+        source_sequence: source,
+        proposal_sequence,
+        baseline_revision: "immutable-baseline".into(),
+        host_owned: false,
+    };
+    let wrong = harness_store::TaskQualification {
+        proposal_sequence: proposal_sequence + 1,
+        ..pending.clone()
+    };
+    assert!(store
+        .start_task_qualification(&lease, input, &wrong, 5)
+        .is_err());
+    store.start_task_qualification(&lease, input, &pending, 5)?;
+    let duplicate = store.begin_model_turn(&lease, source, b"{}", 6)?;
+    store.record_model_response(&lease, duplicate, &response, false, 7)?;
+    store.suppress_repeated_task_proposal(&lease, duplicate, 8)?;
+    let work = store.begin_model_turn(&lease, source, b"{}", 9)?;
+    store.record_model_response(
+        &lease,
+        work,
+        br#"{"content":{"finish":"reply","text":"Work done"}}"#,
+        false,
+        7,
+    )?;
+    store.finish_model_turn(&lease, work, false, 8)?;
+    drop(store);
+    let mut store = Store::open(&path)?;
+    assert_eq!(
+        store.pending_task_qualification("workspace", source)?,
+        Some(pending.clone())
+    );
+    let rejection = serde_json::to_vec(&json!({"task_rules":true,"source_sequence":source,
+        "proposal_sequence":proposal_sequence,"code":"task_review_probe_invalid","retrying":true,"unverified":false}))?;
+    store.record_deferred_goal_rejection(&lease, &rejection, true, 12)?;
+    assert!(store
+        .pending_task_qualification("workspace", source)?
+        .is_none());
+    assert_eq!(
+        store.latest_task_qualification("workspace", source)?,
+        Some(pending)
+    );
+    assert!(store
+        .latest_model_turn("workspace")?
+        .is_some_and(|turn| turn.followup));
+    assert_eq!(
+        store
+            .pending_task_draft("workspace", source)?
+            .ok_or("missing rejected draft")?
+            .response,
+        response
+    );
+    Ok(())
+}
+
+#[test]
+fn host_plan_marker_survives_reopen_without_consuming_the_work_response(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("host-plan.db");
+    let mut store = Store::open(&path)?;
+    store.open_session("workspace", "owner")?;
+    store.enqueue_owned(
+        &Message {
+            session: "workspace",
+            actor: "owner",
+            id: "request",
+            payload: b"write notes",
+        },
+        1,
+    )?;
+    store.activate("workspace", 1)?;
+    let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+    store.import_inbox(&lease, 2)?;
+    let (source, _) = store
+        .latest_user_message("workspace")?
+        .ok_or("missing request")?;
+    let input = store.begin_model_turn(&lease, source, b"{}", 3)?;
+    let output = store.record_model_response(
+        &lease,
+        input,
+        br#"{"content":{"finish":"turn_tools","calls":[]}}"#,
+        false,
+        4,
+    )?;
+    let pending = harness_store::TaskQualification {
+        source_sequence: source,
+        proposal_sequence: output,
+        baseline_revision: "frozen".into(),
+        host_owned: true,
+    };
+    store.start_task_qualification(&lease, input, &pending, 5)?;
+    drop(store);
+    let store = Store::open(&path)?;
+    assert_eq!(
+        store.pending_task_qualification("workspace", source)?,
+        Some(pending)
+    );
+    assert!(store
+        .latest_model_turn("workspace")?
+        .is_some_and(|turn| !turn.handled && turn.output_sequence == Some(output)));
+    assert!(store.pending_task_draft("workspace", source)?.is_none());
+    Ok(())
+}

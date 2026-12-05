@@ -367,6 +367,7 @@ def run():
                            REXY_MACOS_DEV_CACHE_DIR=str(root / "guest-cache"))
         for name in ("REXY_TASK_VERIFICATION", "REXY_TASK_REGISTRY", "REXY_TASK_GATE", "REXY_GOAL_REGISTRY"):
             fixture.env.pop(name, None)
+        fixture.env["REXY_TASK_GATE"] = "strict"
         fixture.client = [str(fixture.program), "--server", str(fixture.server), "--standalone",
                           "--workspace", str(fixture.project), "--state-dir", str(fixture.state),
                           "--session", "work-development", "--ui-config", str(root / "ui.lua"), "--config", str(config)]
@@ -411,7 +412,7 @@ def run():
             assert task["coverage"][0]["rule_indices"] == [0, 1], task
             registry = json.loads(next(fixture.state.glob("workspace-*.task-contracts/registry.json")).read_text())
             revision = registry["active"][0]["revision"]
-            assert revision.startswith("10-"), revision
+            assert revision.startswith("12-"), revision
             pinned = next(c for c in registry["contracts"] if c["revision"] == revision)
             evaluator = next(a for a in pinned["artifacts"] if a["runtime_name"] == "task-evaluator")
             assert task["evaluator_digest"] == evaluator["digest"], task
