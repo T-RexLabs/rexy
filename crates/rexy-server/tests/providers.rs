@@ -2906,7 +2906,7 @@ fn serve_broad_coverage(listener: &TcpListener, missing_map: bool) -> Result<(),
         .and_then(|messages| messages.iter().rfind(|item| item["kind"] == "tool_result"))
         .ok_or("Missing source read")?["sequence"]
         .clone();
-    let coverage = json!([{"requirement":"Required note content","reference_sequence":reference,
+    let coverage = json!([{"requirement_id":"note-content","requirement":"Required note content","reference_sequence":reference,
         "reference":"spec.txt","excerpt":"Required content is Approved.","rule_indices":[0]}]);
     let mut proposal = json!({"finish":"task_request","source_sequence":source,"rules":[
         {"source_sequence":source,"predicate":{"kind":"file_text","path":"note.txt","expected":"Approved\n"},"baseline":"fails"}
@@ -2914,6 +2914,7 @@ fn serve_broad_coverage(listener: &TcpListener, missing_map: bool) -> Result<(),
     if !missing_map {
         proposal["coverage"] = coverage.clone();
         proposal["coverage"][0]["excerpt"] = json!("A fabricated excerpt");
+        proposal["coverage"][0]["requirement"] = json!("Note content");
     }
     write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
     let (connection, _, body) = read_provider_request(listener)?;
@@ -2931,6 +2932,8 @@ fn serve_broad_coverage(listener: &TcpListener, missing_map: bool) -> Result<(),
         }
     );
     assert_pending_task_draft(&projection, &proposal)?;
+    let prior = proposal.clone();
+    let prior_sequence = latest_rejection(&projection)?["proposal_sequence"].clone();
     proposal["coverage"] = coverage.clone();
     write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
     let (connection, _, body) = read_provider_request(listener)?;
@@ -2945,15 +2948,20 @@ fn serve_broad_coverage(listener: &TcpListener, missing_map: bool) -> Result<(),
     assert_eq!(review["baseline_observations"][0]["baseline_matched"], true);
     assert_eq!(review["baseline_observations"][0]["build_failed"], false);
     assert_eq!(review["coverage"], coverage);
+    assert_reviewed_prior_draft(&review, &prior, &prior_sequence);
     assert_eq!(review["reference_context"][0]["sequence"], reference);
     assert_eq!(review["reference_context"][0]["tool"], "workspace.read");
     assert!(
         review["sources"].get(reference.to_string()).is_none(),
         "A reference read became an authority source"
     );
-    let accepted = json!({"accepted":true,"rules":proposal["rules"],"coverage":coverage,
+    let mut accepted = json!({"accepted":true,"rules":proposal["rules"],"coverage":coverage,
         "passing":[{"kind":"file","text":"Approved\n"}],
         "counterexamples":[[{"kind":"file","text":"Pending\n"}]]});
+    if !missing_map {
+        accepted["reconciliation"] = json!([{"prior_index":0,"current_indices":[0],
+            "reason":"The same requirement was renamed and its source excerpt repaired."}]);
+    }
     write_fixture_reply(
         connection,
         &body,
@@ -2974,6 +2982,20 @@ fn serve_broad_coverage(listener: &TcpListener, missing_map: bool) -> Result<(),
         "openai-fixture",
         &json!({"finish":"reply","text":"Ready for verification."}).to_string(),
     )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_reviewed_prior_draft(review: &Value, prior: &Value, sequence: &Value) {
+    assert_eq!(&review["prior_draft"]["sequence"], sequence);
+    assert_eq!(review["prior_draft"]["rules"], prior["rules"]);
+    assert_eq!(
+        review["prior_draft"]["coverage"],
+        if prior["coverage"].is_null() {
+            json!([])
+        } else {
+            prior["coverage"].clone()
+        }
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3012,33 +3034,40 @@ fn assert_no_task_draft(projection: &Value) -> Result<(), Failure> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn task_revision_cannot_silently_drop_a_provisional_requirement() -> Result<(), Failure> {
-    let root = tempfile::tempdir()?;
-    let (_server, mut call, listener, workspace) = bundled_note_server(root.path())?;
-    fs::write(workspace.join("second.txt"), "Pending\n")?;
-    let fixture = thread::spawn(move || serve_narrowed_revision(&listener));
-    call(
-        "session.send",
-        json!({"session":"shared","message_id":"task",
+    for accept_without_reconciliation in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (_server, mut call, listener, workspace) = bundled_note_server(root.path())?;
+        fs::write(workspace.join("second.txt"), "Pending\n")?;
+        let fixture = thread::spawn(move || {
+            serve_narrowed_revision(&listener, accept_without_reconciliation)
+        });
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"task",
         "text":"Write Approved and a trailing newline to note.txt and Ready and a trailing newline to second.txt."}),
-    )?;
-    fixture.join().map_err(|_| "Draft provider stopped")??;
-    let states = task_updates(&mut call, TaskCase::InvalidReview)?;
-    assert_eq!(
-        states.last().ok_or("Missing fallback")?["state"],
-        "unverified"
-    );
-    assert!(states.iter().all(|state| state["goal_id"].is_null()));
-    wait_for_reply(&mut call, "The result is unverified.")?;
-    assert_eq!(fs::read_to_string(workspace.join("note.txt"))?, "Pending\n");
-    assert_eq!(
-        fs::read_to_string(workspace.join("second.txt"))?,
-        "Pending\n"
-    );
+        )?;
+        fixture.join().map_err(|_| "Draft provider stopped")??;
+        let states = task_updates(&mut call, TaskCase::InvalidReview)?;
+        assert_eq!(
+            states.last().ok_or("Missing fallback")?["state"],
+            "unverified"
+        );
+        assert!(states.iter().all(|state| state["goal_id"].is_null()));
+        wait_for_reply(&mut call, "The result is unverified.")?;
+        assert_eq!(fs::read_to_string(workspace.join("note.txt"))?, "Pending\n");
+        assert_eq!(
+            fs::read_to_string(workspace.join("second.txt"))?,
+            "Pending\n"
+        );
+    }
     Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn serve_narrowed_revision(listener: &TcpListener) -> Result<(), Failure> {
+fn serve_narrowed_revision(
+    listener: &TcpListener,
+    accept_without_reconciliation: bool,
+) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let source = work_state(&model_projection(&body)?)?["task_profile_source"].clone();
     write_openai_stream(
@@ -3072,14 +3101,53 @@ fn serve_narrowed_revision(listener: &TcpListener) -> Result<(), Failure> {
         .pop();
     write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
     let (connection, _, body) = read_provider_request(listener)?;
+    let request = model_projection(&body)?;
+    assert_eq!(request["session"], "task-rule-review");
+    let review: Value = serde_json::from_str(
+        request["messages"][0]["text"]
+            .as_str()
+            .ok_or("Missing review context")?,
+    )?;
+    assert_eq!(
+        review["prior_draft"]["coverage"]
+            .as_array()
+            .ok_or("Missing prior coverage")?
+            .len(),
+        2
+    );
+    assert_eq!(
+        review["coverage"]
+            .as_array()
+            .ok_or("Missing revised coverage")?
+            .len(),
+        1
+    );
+    let evaluation = if accept_without_reconciliation {
+        // Even an accepting reviewer must explicitly reconcile all prior families.
+        json!({"accepted":true,"rules":proposal["rules"],"coverage":proposal["coverage"],
+            "passing":[{"kind":"file","text":"Approved\n"}],
+            "counterexamples":[[{"kind":"file","text":"Pending\n"}]]})
+    } else {
+        json!({"accepted":false,"rejection":"insufficient_coverage","gaps":["Second note"]})
+    };
+    write_fixture_reply(
+        connection,
+        &body,
+        &json!({"finish":"reply","text":evaluation.to_string()}),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?;
     assert_eq!(projection["session"], "shared");
     let rejection = latest_rejection(&projection)?;
-    assert_eq!(rejection["code"], "task_coverage_scope_changed");
+    assert_eq!(rejection["code"], "task_review_insufficient_coverage");
     assert_eq!(rejection["unverified"], true);
     assert!(rejection["detail"]
         .as_str()
-        .is_some_and(|detail| detail.contains("Second note")));
+        .is_some_and(|detail| detail.contains(if accept_without_reconciliation {
+            "did not reconcile every prior requirement"
+        } else {
+            "Second note"
+        })));
     assert_no_task_draft(&projection)?;
     assert_eq!(work_state(&projection)?["task_admission"], rejection);
     write_openai_stream(
@@ -3709,7 +3777,7 @@ fn task_provider_review(
     let source = &proposal["source_sequence"];
     assert_eq!(&request["source_sequence"], source);
     assert_eq!(&request["task_rule_schema"], schema);
-    assert_eq!(schema["version"], 4);
+    assert_eq!(schema["version"], 5);
     assert_eq!(schema["examples"][5]["predicate"]["kind"], "cli_matches");
     assert_eq!(schema["examples"][2]["predicate"]["stdout"], "sample\n");
     assert_eq!(schema["examples"][1]["predicate"]["kind"], "file_contains");

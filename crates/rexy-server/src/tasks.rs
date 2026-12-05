@@ -25,7 +25,7 @@ use rexy_server::task_rules::{
     compile_output_pattern, output_pattern, Baseline, Measurements, Predicate, Rule, Task, Value,
     CHECK, CONTRACT, SCHEMA,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     path::Path,
@@ -153,6 +153,7 @@ impl Tasks {
             proposed,
             sources,
             references,
+            prior_draft,
         } = match self.prepare_proposal(store, lease.session(), draft, &request, coverage_required)
         {
             Ok(prepared) => prepared,
@@ -203,6 +204,7 @@ impl Tasks {
                 profile,
                 coverage,
                 references: &references,
+                prior_draft: prior_draft.as_ref(),
                 verification_environment: verification_environment.as_ref(),
                 baseline_observations: &baseline_observations,
             },
@@ -247,21 +249,11 @@ impl Tasks {
         if coverage_required || !coverage.is_empty() {
             admission::validate_coverage(coverage, proposed.len())?;
         }
-        if self.bundled {
-            if let Some(previous) = store
-                .pending_task_draft(session, sequence)
-                .map_err(|_| "task_draft_unavailable")?
-            {
-                let response: Response = serde_json::from_slice(&previous.response)
-                    .map_err(|_| "task_draft_unavailable")?;
-                if let Content::TaskRequest {
-                    coverage: prior, ..
-                } = response.content
-                {
-                    admission::retain_requirements(&prior, coverage)?;
-                }
-            }
-        }
+        let prior_draft = if self.bundled {
+            prior_proposal(store, session, sequence)?
+        } else {
+            None
+        };
         let context = if self.bundled { draft.messages } else { &[] };
         let mut sources = admission::sources(sequence, request, context);
         for rule in &proposed {
@@ -289,6 +281,7 @@ impl Tasks {
             proposed,
             sources,
             references,
+            prior_draft,
         })
     }
 
@@ -404,6 +397,9 @@ impl Tasks {
                 input["verification_environment"] = environment.clone();
             }
             input["baseline_observations"] = json!(context.baseline_observations);
+            if let Some(previous) = context.prior_draft {
+                input["prior_draft"] = json!(previous);
+            }
             if !context.coverage.is_empty() {
                 input["coverage"] = json!(context.coverage);
                 input["reference_context"] = json!(context.references);
@@ -439,6 +435,15 @@ impl Tasks {
                 &response.coverage,
                 response.rules.len(),
             )?;
+        }
+        if let Some(previous) = context.prior_draft {
+            admission::validate_reconciliation(
+                &previous.coverage,
+                context.coverage,
+                &response.reconciliation,
+            )?;
+        } else if !response.reconciliation.is_empty() {
+            return Err("task_review_invalid_rules".into());
         }
         qualify_controls(&response)?;
         let probe_policy = self.probe_policy(&response.rules)?;
@@ -814,6 +819,48 @@ struct PreparedProposal {
     proposed: Vec<Rule>,
     sources: serde_json::Map<String, serde_json::Value>,
     references: Vec<serde_json::Value>,
+    prior_draft: Option<PriorDraft>,
+}
+
+/// A saved, unapproved proposal. Its descriptions and references are context, not authority.
+#[derive(Serialize)]
+struct PriorDraft {
+    sequence: i64,
+    coverage: Vec<CoverageItem>,
+    rules: Option<serde_json::Value>,
+    rules_omitted: bool,
+    rejection: serde_json::Value,
+}
+
+fn prior_proposal(
+    store: &Store,
+    session: &str,
+    source: i64,
+) -> Result<Option<PriorDraft>, Rejection> {
+    let Some(saved) = store
+        .pending_task_draft(session, source)
+        .map_err(|_| "task_draft_unavailable")?
+    else {
+        return Ok(None);
+    };
+    let response: Response =
+        serde_json::from_slice(&saved.response).map_err(|_| "task_draft_unavailable")?;
+    let Content::TaskRequest {
+        rules, coverage, ..
+    } = response.content
+    else {
+        return Err("task_draft_unavailable".into());
+    };
+    let rules_omitted = saved.response.len() > 12_000;
+    let rejection =
+        serde_json::from_slice(&saved.rejection).map_err(|_| "task_draft_unavailable")?;
+    Ok(Some(PriorDraft {
+        sequence: saved.sequence,
+        coverage,
+        rules: (!rules_omitted).then_some(rules),
+        rules_omitted,
+        rejection,
+    }))
 }
 
 struct ReviewContext<'a> {
@@ -821,6 +868,7 @@ struct ReviewContext<'a> {
     profile: Option<TaskProfile>,
     coverage: &'a [CoverageItem],
     references: &'a [serde_json::Value],
+    prior_draft: Option<&'a PriorDraft>,
     verification_environment: Option<&'a serde_json::Value>,
     baseline_observations: &'a [serde_json::Value],
 }
@@ -978,6 +1026,8 @@ struct Evaluation {
     counterexamples: Vec<Vec<Value>>,
     #[serde(default)]
     coverage: Vec<CoverageItem>,
+    #[serde(default)]
+    reconciliation: Vec<admission::Reconciliation>,
 }
 
 /// Checks the reviewer's synthetic controls. A failure names the first rule
@@ -1345,6 +1395,7 @@ mod tests {
             passing: vec![process("1200\n")],
             counterexamples: vec![vec![process("1200\n")]],
             coverage: Vec::new(),
+            reconciliation: Vec::new(),
         };
         assert!(matches!(
             qualify_controls(&evaluation),
@@ -1779,6 +1830,7 @@ mod tests {
                 Value::Status { exit_code: 101 },
             ]],
             coverage: Vec::new(),
+            reconciliation: Vec::new(),
         };
         assert_eq!(qualify_controls(&evaluation), Ok(()));
         let mismatched = Measurements {
