@@ -5,7 +5,9 @@ use harness_store::{
     verification::{Certificate, Evidence, EvidenceBody},
     Event, EventKind, Store, Verdict,
 };
-use rexy_protocol::{EventItem, RemoteError, TaskCondition, TaskState, TaskUpdate};
+use rexy_protocol::{
+    EventItem, RemoteError, TaskCondition, TaskRequirement, TaskState, TaskUpdate,
+};
 use rexy_server::task_rules::{Baseline, Measurements, Rule, Task, Value, CONTRACT};
 use std::fmt::Write as _;
 
@@ -51,6 +53,8 @@ pub(crate) fn project(
         observation_digest: None,
         contract_digest: Some(goal.contract_digest),
         diagnostic: None,
+        diagnostic_detail: None,
+        coverage: public_coverage(&task),
     };
 
     let mut measurements = None;
@@ -113,6 +117,18 @@ pub(crate) fn project(
     }))
 }
 
+fn public_coverage(task: &Task) -> Vec<TaskRequirement> {
+    task.coverage
+        .iter()
+        .map(|item| TaskRequirement {
+            requirement: safe_text(&item.requirement),
+            reference_sequence: item.reference_sequence,
+            reference: safe_text(&item.reference),
+            rule_indices: item.rule_indices.clone(),
+        })
+        .collect()
+}
+
 fn rejected(store: &Store, event: &Event) -> Result<Option<EventItem>, RemoteError> {
     let value: serde_json::Value = decode(store, &event.payload_digest)?;
     if value["task_rules"] != true {
@@ -137,6 +153,10 @@ fn rejected(store: &Store, event: &Event) -> Result<Option<EventItem>, RemoteErr
         observation_digest: None,
         contract_digest: None,
         diagnostic: value["code"].as_str().map(safe_text),
+        diagnostic_detail: value["detail"]
+            .as_str()
+            .map(|detail| safe_text(truncate(detail, 1600))),
+        coverage: Vec::new(),
     };
     Ok(Some(EventItem::Task {
         update: Box::new(update),

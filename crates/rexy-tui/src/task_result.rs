@@ -43,7 +43,23 @@ impl History {
             if let Some(diagnostic) = &update.diagnostic {
                 let _ = writeln!(text, "{}", diagnostic.replace('_', " "));
             }
-            for condition in &update.conditions {
+            if let Some(detail) = &update.diagnostic_detail {
+                let _ = writeln!(text, "{detail}");
+            }
+            for requirement in &update.coverage {
+                let checks = requirement
+                    .rule_indices
+                    .iter()
+                    .map(|index| index.saturating_add(1).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(
+                    text,
+                    "Requirement · {} · source #{} ({}) · checks {checks}",
+                    requirement.requirement, requirement.reference_sequence, requirement.reference
+                );
+            }
+            for (index, condition) in update.conditions.iter().enumerate() {
                 let verdict = match condition.matched {
                     Some(true) => "Pass",
                     Some(false) => "Fail",
@@ -51,8 +67,11 @@ impl History {
                 };
                 let _ = writeln!(
                     text,
-                    "{verdict} · {} · source #{}\n  Expected {}",
-                    condition.condition, condition.source_sequence, condition.expected
+                    "Check {} · {verdict} · {} · source #{}\n  Expected {}",
+                    index + 1,
+                    condition.condition,
+                    condition.source_sequence,
+                    condition.expected
                 );
                 if let Some(observed) = &condition.observed {
                     let _ = writeln!(text, "  Observed {observed}");
@@ -146,6 +165,9 @@ fn stop_reason(diagnostic: Option<&str>) -> &'static str {
         Some("task_rule_missing_stdout") => {
             "The proposed command check was missing its expected output."
         }
+        Some("task_rule_missing_stdout_patterns") => {
+            "The proposed command check was missing its output patterns."
+        }
         Some("task_rule_missing_baseline") => {
             "A proposed check did not say whether it should pass before the change."
         }
@@ -159,6 +181,24 @@ fn stop_reason(diagnostic: Option<&str>) -> &'static str {
         }
         Some("task_requirements_need_review") => {
             "The task reviewer could not establish checks for the requested outcome."
+        }
+        Some("task_review_insufficient_coverage") => {
+            "The proposed checks did not demonstrate the requested outcome."
+        }
+        Some("task_coverage_scope_changed") => {
+            "The revised proposal omitted requirement families from the previous draft."
+        }
+        Some("task_coverage_source_unavailable") => {
+            "A coverage reference did not match a saved source."
+        }
+        Some("task_coverage_context_limit") => {
+            "The review plan exceeded its supported context limit."
+        }
+        Some("task_already_unverified") => {
+            "The request had already continued without verification."
+        }
+        Some("task_review_probe_unavailable") => {
+            "The reviewer could not measure the requested outcome with the available checks."
         }
         Some("task_rule_controls_failed") => {
             "The reviewed checks did not distinguish a passing result from a failing result."
@@ -176,6 +216,26 @@ fn stop_reason(diagnostic: Option<&str>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_show_requirement_mapping_and_review_gap() -> serde_json::Result<()> {
+        let mut history = History::default();
+        let unverified: TaskUpdate = serde_json::from_value(serde_json::json!({
+            "goal_id":null,"source_sequence":2,"state":"unverified","conditions":[],
+            "diagnostic":"task_review_probe_unavailable",
+            "diagnostic_detail":"Missing capability: local fixture."
+        }))?;
+        history.record(3, unverified);
+        let verified: TaskUpdate = serde_json::from_value(serde_json::json!({
+            "goal_id":4,"source_sequence":5,"state":"verified","attempt":1,"conditions":[],
+            "coverage":[{"requirement":"Read a record","reference_sequence":7,"reference":"Spec §1","rule_indices":[0,1]}]
+        }))?;
+        history.record(8, verified);
+        let details = history.details();
+        assert!(details.contains("Missing capability: local fixture."));
+        assert!(details.contains("Requirement · Read a record · source #7 (Spec §1) · checks 1, 2"));
+        Ok(())
+    }
 
     #[test]
     fn an_unconfirmed_action_reports_why_verification_stopped() -> serde_json::Result<()> {

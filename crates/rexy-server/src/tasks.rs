@@ -11,15 +11,19 @@ pub(crate) use report::project;
 
 use crate::{app::ACTOR, now_ms, workspace, workspace::Workspace, Failure};
 use harness_runtime::{
-    model::{Message, TurnProposal},
-    worker::{Error, Finalizer, Rejection, TASK_ALREADY_ACCEPTED},
+    model::{
+        task_profile::{CoverageItem, TaskProfile},
+        Content, Response, TurnProposal,
+    },
+    worker::{Error, Finalizer, Rejection, TaskProposal, TASK_ALREADY_ACCEPTED},
 };
 use harness_store::{
     verification::{Coordinator, Registry},
     ContractPin, GoalStatus, Lease, Retry, Store, Submission, Verdict,
 };
 use rexy_server::task_rules::{
-    output_pattern, Baseline, Measurements, Predicate, Rule, Task, Value, CHECK, CONTRACT, SCHEMA,
+    compile_output_pattern, output_pattern, Baseline, Measurements, Predicate, Rule, Task, Value,
+    CHECK, CONTRACT, SCHEMA,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -125,58 +129,37 @@ impl Tasks {
         &self,
         store: &Store,
         lease: &Lease,
-        sequence: i64,
-        proposal: &serde_json::Value,
-        messages: &[Message],
+        draft: &TaskProposal<'_>,
         deadline_ms: i64,
     ) -> Result<Result<Qualified, Rejection>, Error> {
+        let sequence = draft.source_sequence;
         let Some((latest, request)) = store.latest_user_message(lease.session())? else {
             return Ok(Err("task_request_unavailable".into()));
         };
         if sequence != latest {
             return Ok(Err("task_request_superseded".into()));
         }
-        let proposed = if self.bundled {
-            serde_json::from_value::<Vec<admission::RuleDraft>>(admission::with_defaults(
-                proposal, sequence,
-            ))
-            .map(|drafts| drafts.into_iter().map(Rule::from).collect())
-        } else {
-            serde_json::from_value::<Vec<Rule>>(proposal.clone())
+        let profile = store
+            .model_task_profile(lease.session(), sequence)?
+            .map(|bytes| serde_json::from_slice::<Response>(&bytes))
+            .transpose()?
+            .and_then(|response| match response.content {
+                Content::TaskProfile { profile, .. } => Some(profile),
+                _ => None,
+            });
+        let coverage_required = self.bundled && profile.is_some_and(TaskProfile::requires_coverage);
+        let coverage = if self.bundled { draft.coverage } else { &[] };
+        let PreparedProposal {
+            proposed,
+            sources,
+            references,
+        } = match self.prepare_proposal(store, lease.session(), draft, &request, coverage_required)
+        {
+            Ok(prepared) => prepared,
+            Err(rejection) => return Ok(Err(rejection)),
         };
-        let proposed = match proposed {
-            Ok(proposed) => proposed,
-            Err(error) => return Ok(Err(rule_format_diagnostic(&error).into())),
-        };
-        if let Err(code) = validate_rules(
-            &proposed,
-            self.readiness.can_offer_commands(),
-            !self.bundled,
-        ) {
-            return Ok(Err(code.into()));
-        }
-        let context = if self.bundled { messages } else { &[] };
-        let mut sources = admission::sources(latest, &request, context);
-        for rule in &proposed {
-            let key = rule.source_sequence.to_string();
-            if let serde_json::map::Entry::Vacant(entry) = sources.entry(key) {
-                match saved_source(store, lease.session(), latest, rule.source_sequence) {
-                    Ok(source) => {
-                        entry.insert(source);
-                    }
-                    Err(code) => return Ok(Err(code.into())),
-                }
-            }
-        }
-        let proposed = if self.bundled {
-            match keep_sourced(proposed, &sources) {
-                Ok(kept) => kept,
-                Err(code) => return Ok(Err(code.into())),
-            }
-        } else {
-            proposed
-        };
-        if self.bundled {
+        let context = if self.bundled { draft.messages } else { &[] };
+        let baseline_observations = if self.bundled {
             // The model's own rules meet the workspace before the reviewer sees them.
             let measured = match self.measure_before_change(&proposed, deadline_ms, true) {
                 Ok(measured) => measured,
@@ -185,17 +168,128 @@ impl Tasks {
             if let Err(rejection) = proposed_baseline(&proposed, &measured) {
                 return Ok(Err(rejection));
             }
-        }
-        let mut qualified = match self.evaluate(latest, &sources, &proposed, deadline_ms) {
+            measured
+                .iter()
+                .enumerate()
+                .map(|(index, now)| {
+                    json!({
+                        "rule_index": index,
+                        "baseline_matched": true,
+                        "build_failed": matches!(now.value, Value::BuildFailed { .. }),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let verification_environment = context
+            .iter()
+            .find(|message| message.kind == "work_state")
+            .and_then(|message| serde_json::from_str::<serde_json::Value>(&message.text).ok())
+            .and_then(|state| {
+                state
+                    .get("host")
+                    .and_then(|host| host.get("verification"))
+                    .cloned()
+            });
+        let conversation = self
+            .bundled
+            .then(|| admission::conversation(latest, context, &sources));
+        let mut qualified = match self.evaluate(
+            latest,
+            &sources,
+            &ReviewContext {
+                conversation: conversation.as_deref(),
+                profile,
+                coverage,
+                references: &references,
+                verification_environment: verification_environment.as_ref(),
+                baseline_observations: &baseline_observations,
+            },
+            &proposed,
+            deadline_ms,
+        ) {
             Ok(qualified) => qualified,
             Err(rejection) => return Ok(Err(rejection)),
         };
         if self.bundled {
-            if let Err(rejection) = self.hold_private_baseline(&mut qualified.task, deadline_ms) {
+            let held = if qualified.task.coverage.is_empty() {
+                self.hold_private_baseline(&mut qualified.task, deadline_ms)
+            } else {
+                self.hold_mapped_baselines(&qualified.task, &proposed, deadline_ms)
+            };
+            if let Err(rejection) = held {
                 return Ok(Err(rejection));
             }
         }
         Ok(Ok(qualified))
+    }
+
+    /// Validates the supplied rule drafts, source references and coverage shape.
+    fn prepare_proposal(
+        &self,
+        store: &Store,
+        session: &str,
+        draft: &TaskProposal<'_>,
+        request: &[u8],
+        coverage_required: bool,
+    ) -> Result<PreparedProposal, Rejection> {
+        let sequence = draft.source_sequence;
+        let proposal = draft.rules;
+        let coverage = if self.bundled { draft.coverage } else { &[] };
+        let proposed = decode_rules(proposal, sequence, self.bundled)?;
+        validate_rules(
+            &proposed,
+            self.readiness.can_offer_commands(),
+            !self.bundled,
+        )
+        .map_err(|code| proposal_rejection(code, &proposed))?;
+        if coverage_required || !coverage.is_empty() {
+            admission::validate_coverage(coverage, proposed.len())?;
+        }
+        if self.bundled {
+            if let Some(previous) = store
+                .pending_task_draft(session, sequence)
+                .map_err(|_| "task_draft_unavailable")?
+            {
+                let response: Response = serde_json::from_slice(&previous.response)
+                    .map_err(|_| "task_draft_unavailable")?;
+                if let Content::TaskRequest {
+                    coverage: prior, ..
+                } = response.content
+                {
+                    admission::retain_requirements(&prior, coverage)?;
+                }
+            }
+        }
+        let context = if self.bundled { draft.messages } else { &[] };
+        let mut sources = admission::sources(sequence, request, context);
+        for rule in &proposed {
+            let key = rule.source_sequence.to_string();
+            if let serde_json::map::Entry::Vacant(entry) = sources.entry(key) {
+                entry.insert(saved_source(
+                    store,
+                    session,
+                    sequence,
+                    rule.source_sequence,
+                )?);
+            }
+        }
+        let proposed = if self.bundled && coverage.is_empty() {
+            keep_sourced(proposed, &sources)?
+        } else {
+            if self.bundled {
+                fragments_sourced(&proposed, &sources)?;
+            }
+            proposed
+        };
+        let references =
+            admission::coverage_references(store, session, sequence, coverage, &sources)?;
+        Ok(PreparedProposal {
+            proposed,
+            sources,
+            references,
+        })
     }
 
     /// Measures `rules` on the unchanged workspace, one value per rule.
@@ -214,6 +308,7 @@ impl Tasks {
             evaluator_digest: String::new(),
             probe_policy: self.probe_policy(rules)?,
             private_rules: Vec::new(),
+            coverage: Vec::new(),
         };
         let collector = collect::TaskCollector {
             workspace: &self.workspace,
@@ -251,10 +346,44 @@ impl Tasks {
         shows_change(&task.rules)
     }
 
+    /// Re-measures new or changed reviewer checks for a mapped task without silently
+    /// dropping any coverage. Exact checks already measured on the proposal are reused.
+    fn hold_mapped_baselines(
+        &self,
+        task: &Task,
+        proposed: &[Rule],
+        deadline_ms: i64,
+    ) -> Result<(), Rejection> {
+        let changed: Vec<Rule> = task
+            .rules
+            .iter()
+            .filter(|rule| {
+                !proposed.iter().any(|original| {
+                    original.predicate == rule.predicate && original.baseline == rule.baseline
+                })
+            })
+            .cloned()
+            .collect();
+        let observed = self.measure_before_change(&changed, deadline_ms, false)?;
+        if changed.len() != observed.len()
+            || changed
+                .iter()
+                .zip(&observed)
+                .any(|(rule, measured)| !holds_baseline(rule, measured))
+        {
+            return Err(Rejection {
+                code: "task_review_probe_unavailable",
+                detail: Some("A new or changed reviewer check disagreed with its measured baseline. The full requirement mapping cannot be retained. Revise public behavior checks without guessing private probes.".into()),
+            });
+        }
+        shows_change(&task.rules)
+    }
+
     fn evaluate(
         &self,
         sequence: i64,
         sources: &serde_json::Map<String, serde_json::Value>,
+        context: &ReviewContext<'_>,
         proposed: &[Rule],
         deadline_ms: i64,
     ) -> Result<Qualified, Rejection> {
@@ -267,6 +396,18 @@ impl Tasks {
         });
         if self.bundled {
             input["task_rule_schema"] = admission::schema(true);
+            input["conversation"] = json!(context.conversation.unwrap_or_default());
+            if let Some(profile) = context.profile {
+                input["task_profile"] = json!(profile);
+            }
+            if let Some(environment) = context.verification_environment {
+                input["verification_environment"] = environment.clone();
+            }
+            input["baseline_observations"] = json!(context.baseline_observations);
+            if !context.coverage.is_empty() {
+                input["coverage"] = json!(context.coverage);
+                input["reference_context"] = json!(context.references);
+            }
         }
         let input = serde_json::to_vec(&input).map_err(|_| "invalid_task_rules")?;
         let response = self.review_rules(pin, input, deadline_ms)?;
@@ -292,6 +433,13 @@ impl Tasks {
         if self.bundled {
             fragments_sourced(&response.rules, sources)?;
         }
+        if !context.coverage.is_empty() {
+            admission::reviewed_coverage(
+                context.coverage,
+                &response.coverage,
+                response.rules.len(),
+            )?;
+        }
         qualify_controls(&response)?;
         let probe_policy = self.probe_policy(&response.rules)?;
         let private_rules = if self.bundled {
@@ -306,6 +454,11 @@ impl Tasks {
                 evaluator_digest: evaluator_digest.into(),
                 probe_policy,
                 private_rules,
+                coverage: if context.coverage.is_empty() {
+                    Vec::new()
+                } else {
+                    response.coverage
+                },
             },
             contract_digest: pin.digest.into(),
         })
@@ -420,15 +573,102 @@ impl Tasks {
     }
 }
 
+/// Decodes each draft independently so an invalid field identifies its rule position.
+fn decode_rules(
+    proposal: &serde_json::Value,
+    source: i64,
+    bundled: bool,
+) -> Result<Vec<Rule>, Rejection> {
+    let value = if bundled {
+        admission::with_defaults(proposal, source)
+    } else {
+        proposal.clone()
+    };
+    let drafts = value.as_array().ok_or_else(|| Rejection {
+        code: "invalid_task_rules",
+        detail: Some("rules must be an array of rule drafts.".into()),
+    })?;
+    if drafts.is_empty() || drafts.len() > MAX_RULES {
+        return Err(proposal_rejection("task_rule_count", &[]));
+    }
+    drafts
+        .iter()
+        .enumerate()
+        .map(|(index, draft)| {
+            let decoded = if bundled {
+                serde_json::from_value::<admission::RuleDraft>(draft.clone()).map(Rule::from)
+            } else {
+                serde_json::from_value::<Rule>(draft.clone())
+            };
+            decoded.map_err(|error| Rejection {
+                code: rule_format_diagnostic(&error),
+                detail: Some(format!(
+                    "rules[{index}]: {}",
+                    error.to_string().chars().take(480).collect::<String>()
+                )),
+            })
+        })
+        .collect()
+}
+
 fn rule_format_diagnostic(error: &serde_json::Error) -> &'static str {
     match error.to_string().as_str() {
         "missing field `argv`" => "task_rule_missing_argv",
         "missing field `directory`" => "task_rule_missing_directory",
         "missing field `exit_code`" => "task_rule_missing_exit_code",
         "missing field `stdout`" => "task_rule_missing_stdout",
+        "missing field `stdout_patterns`" => "task_rule_missing_stdout_patterns",
         "missing field `baseline`" => "task_rule_missing_baseline",
         _ => "invalid_task_rules",
     }
+}
+
+fn proposal_rejection(code: &'static str, rules: &[Rule]) -> Rejection {
+    if code == "task_rule_count" {
+        return Rejection {
+            code,
+            detail: Some(format!("Provide between one and {MAX_RULES} rules.")),
+        };
+    }
+    if code == "invalid_task_predicate" {
+        for (index, rule) in rules.iter().enumerate() {
+            if let Predicate::CliMatches {
+                stdout_patterns, ..
+            } = &rule.predicate
+            {
+                if let Some(detail) = pattern_diagnostic(index, stdout_patterns) {
+                    return Rejection {
+                        code,
+                        detail: Some(detail),
+                    };
+                }
+            }
+        }
+    }
+    code.into()
+}
+
+/// Explains the first invalid pattern using its exact position and the bounded engine.
+fn pattern_diagnostic(rule_index: usize, patterns: &[String]) -> Option<String> {
+    let path = format!("rules[{rule_index}].predicate.stdout_patterns");
+    if patterns.is_empty() || patterns.len() > MAX_FRAGMENTS {
+        return Some(format!("{path}: cli_matches requires one to eight non-empty, valid regular expressions. an empty array is not a check."));
+    }
+    if patterns.iter().map(String::len).sum::<usize>() > MAX_VALUE {
+        return Some(format!(
+            "{path}: the combined pattern text exceeds {MAX_VALUE} bytes."
+        ));
+    }
+    for (index, pattern) in patterns.iter().enumerate() {
+        if pattern.is_empty() {
+            return Some(format!("{path}[{index}]: an empty pattern is not a check."));
+        }
+        if let Err(error) = compile_output_pattern(pattern) {
+            let diagnostic: String = error.to_string().chars().take(640).collect();
+            return Some(format!("{path}[{index}]: {diagnostic}"));
+        }
+    }
+    None
 }
 
 impl Finalizer for Tasks {
@@ -448,15 +688,14 @@ impl Finalizer for Tasks {
         (!self.strict).then_some(UNVERIFIED_AFTER_REJECTIONS)
     }
 
-    fn propose_task_with_context(
+    fn propose_task_with_coverage(
         &mut self,
         store: &mut Store,
         lease: &Lease,
-        source_sequence: i64,
-        proposal: &serde_json::Value,
-        messages: &[Message],
+        proposal: &TaskProposal<'_>,
         deadline_ms: i64,
     ) -> Result<Result<(), Rejection>, Error> {
+        let source_sequence = proposal.source_sequence;
         let key = task_key(lease.session(), source_sequence);
         if let Some(id) = store.goal_for_key(ACTOR, &key)? {
             // A proposal replayed after a crash finds its brief still undelivered.
@@ -467,14 +706,13 @@ impl Finalizer for Tasks {
                 Ok(())
             });
         }
-        let qualified = match self.qualify(
-            store,
-            lease,
-            source_sequence,
-            proposal,
-            messages,
-            deadline_ms,
-        )? {
+        if store
+            .task_admission_decision(lease.session(), source_sequence)?
+            .is_some()
+        {
+            return Ok(Err("task_already_unverified".into()));
+        }
+        let qualified = match self.qualify(store, lease, proposal, deadline_ms)? {
             Ok(qualified) => qualified,
             Err(rejection) => return Ok(Err(rejection)),
         };
@@ -493,6 +731,14 @@ impl Finalizer for Tasks {
         });
         // Evaluator-only rules stay hidden, but the model must know they exist so an
         // empty list does not read as nothing to do.
+        if !qualified.task.coverage.is_empty() {
+            brief["requirements"] = json!(qualified
+                .task
+                .coverage
+                .iter()
+                .map(|item| &item.requirement)
+                .collect::<Vec<_>>());
+        }
         let private_checks = qualified.task.private_rules.len();
         if private_checks > 0 {
             brief["private_checks"] = private_checks.into();
@@ -541,8 +787,7 @@ impl Finalizer for Tasks {
         let Some(id) = store.goal_for_key(ACTOR, &task_key(session, sequence))? else {
             // When the checks could not be qualified, the request proceeds as unverified
             // work instead of blocking every change. The rejection events record why.
-            return Ok(!self.strict
-                && store.task_rejections(session, sequence)? >= UNVERIFIED_AFTER_REJECTIONS);
+            return Ok(!self.strict && store.task_admission_decision(session, sequence)?.is_some());
         };
         Ok(store
             .goal(id)?
@@ -563,6 +808,21 @@ impl Finalizer for Tasks {
         self.finish_tasks(store, lease, &now_ms, now_ms() + 1000, true)?;
         Ok(())
     }
+}
+
+struct PreparedProposal {
+    proposed: Vec<Rule>,
+    sources: serde_json::Map<String, serde_json::Value>,
+    references: Vec<serde_json::Value>,
+}
+
+struct ReviewContext<'a> {
+    conversation: Option<&'a [serde_json::Value]>,
+    profile: Option<TaskProfile>,
+    coverage: &'a [CoverageItem],
+    references: &'a [serde_json::Value],
+    verification_environment: Option<&'a serde_json::Value>,
+    baseline_observations: &'a [serde_json::Value],
 }
 
 struct Qualified {
@@ -716,6 +976,8 @@ struct Evaluation {
     passing: Vec<Value>,
     #[serde(default)]
     counterexamples: Vec<Vec<Value>>,
+    #[serde(default)]
+    coverage: Vec<CoverageItem>,
 }
 
 /// Checks the reviewer's synthetic controls. A failure names the first rule
@@ -1082,6 +1344,7 @@ mod tests {
             }],
             passing: vec![process("1200\n")],
             counterexamples: vec![vec![process("1200\n")]],
+            coverage: Vec::new(),
         };
         assert!(matches!(
             qualify_controls(&evaluation),
@@ -1185,6 +1448,22 @@ mod tests {
             validate_rules(&[blocks_rule(&["a"])], false, false),
             Err("task_sandbox_unavailable")
         );
+        let rejected = proposal_rejection("invalid_task_predicate", &[blocks_rule(&[])]);
+        assert!(rejected
+            .detail
+            .is_some_and(|detail| detail.contains("empty array is not a check")));
+    }
+
+    #[test]
+    fn pattern_rejection_points_to_the_exact_invalid_rule_and_parser_error() {
+        let rules = [blocks_rule(&["valid"]), blocks_rule(&[r"\A[^\s]+\s*\Z"])];
+        let rejected = proposal_rejection("invalid_task_predicate", &rules);
+        let detail = rejected.detail.unwrap_or_default();
+        assert!(
+            detail.contains("rules[1].predicate.stdout_patterns[0]"),
+            "{detail}"
+        );
+        assert!(detail.contains("unrecognized escape sequence"), "{detail}");
     }
 
     #[test]
@@ -1306,6 +1585,7 @@ mod tests {
             evaluator_digest: String::new(),
             probe_policy: None,
             private_rules,
+            coverage: Vec::new(),
         }
     }
 
@@ -1498,6 +1778,7 @@ mod tests {
                 },
                 Value::Status { exit_code: 101 },
             ]],
+            coverage: Vec::new(),
         };
         assert_eq!(qualify_controls(&evaluation), Ok(()));
         let mismatched = Measurements {

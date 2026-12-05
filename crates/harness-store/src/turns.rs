@@ -21,6 +21,16 @@ pub struct ModelTurn {
     pub followup: bool,
 }
 
+/// A model-authored proposal that the host has asked the model to revise.
+pub struct PendingTaskDraft {
+    /// Saved response event sequence, used as the revision identity.
+    pub sequence: i64,
+    /// Exact saved model response; never contains reviewer-only probes.
+    pub response: Vec<u8>,
+    /// Saved rejection that permits the proposal to be revised.
+    pub rejection: Vec<u8>,
+}
+
 /// One bounded context record from the durable event log.
 #[derive(Debug)]
 pub struct ContextRecord {
@@ -375,6 +385,85 @@ impl Store {
         Ok(row
             .filter(|(_, _, kind)| kind == finish)
             .map(|(sequence, bytes, _)| (sequence, bytes)))
+    }
+
+    /// Reads the accepted profile selection for a user message, including after a repair.
+    ///
+    /// # Errors
+    /// Returns an error if the saved model response cannot be read.
+    pub fn model_task_profile(&self, session: &str, source: i64) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT p.bytes
+             FROM model_turns t JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
+             JOIN payloads p ON p.digest = e.payload_digest
+             WHERE t.session_id = ?1 AND t.handled = 1 AND t.followup = 1 AND t.suppressed = 0
+             AND e.kind = 'model_output'
+             AND CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN
+                 json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'task_profile'
+                 AND json_extract(CAST(p.bytes AS TEXT), '$.content.source_sequence') = ?2
+                 ELSE 0 END
+             ORDER BY t.input_sequence DESC LIMIT 1",
+            params![session, source],
+            |row| row.get(0),
+        ).optional()?)
+    }
+
+    /// Reads the current request's latest proposal only when it is still eligible for revision.
+    ///
+    /// Select the latest handled proposal before testing its rejection, so an
+    /// admitted or terminated draft never exposes an earlier rejected version.
+    ///
+    /// # Errors
+    /// Returns an error when the saved response or rejection cannot be read.
+    pub fn pending_task_draft(
+        &self,
+        session: &str,
+        source: i64,
+    ) -> Result<Option<PendingTaskDraft>, Error> {
+        Ok(self.connection.query_row(
+            "WITH draft AS (
+                 SELECT t.output_sequence AS sequence, t.followup, p.bytes
+                 FROM model_turns t
+                 JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
+                 JOIN payloads p ON p.digest = e.payload_digest
+                 WHERE t.session_id = ?1 AND t.handled = 1 AND t.suppressed = 0
+                 AND e.kind = 'model_output'
+                 AND CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN
+                     json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'task_request'
+                     AND json_extract(CAST(p.bytes AS TEXT), '$.content.source_sequence') = ?2
+                     ELSE 0 END
+                 ORDER BY t.input_sequence DESC LIMIT 1
+             )
+             SELECT d.sequence, d.bytes, p.bytes
+             FROM draft d JOIN events e ON e.session_id = ?1 AND e.sequence > d.sequence
+             JOIN payloads p ON p.digest = e.payload_digest
+             WHERE d.followup = 1 AND e.kind = 'goal_proposal_rejected'
+             AND CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN
+                 json_extract(CAST(p.bytes AS TEXT), '$.task_rules') = 1
+                 AND json_extract(CAST(p.bytes AS TEXT), '$.source_sequence') = ?2
+                 AND (json_extract(CAST(p.bytes AS TEXT), '$.proposal_sequence') IS NULL
+                      OR json_extract(CAST(p.bytes AS TEXT), '$.proposal_sequence') = d.sequence)
+                 AND json_extract(CAST(p.bytes AS TEXT), '$.retrying') = 1
+                 AND json_extract(CAST(p.bytes AS TEXT), '$.unverified') = 0
+                 ELSE 0 END
+             AND NOT EXISTS (
+                 SELECT 1 FROM model_turns later JOIN events result
+                   ON result.session_id = later.session_id AND result.sequence = later.output_sequence
+                 JOIN payloads contents ON contents.digest = result.payload_digest
+                 WHERE later.session_id = ?1 AND later.output_sequence > d.sequence
+                   AND later.handled = 1 AND later.followup = 0 AND later.suppressed = 0
+                   AND CASE WHEN json_valid(CAST(contents.bytes AS TEXT)) THEN
+                     json_extract(CAST(contents.bytes AS TEXT), '$.content.finish') IN ('reply','waiting')
+                     ELSE 0 END
+             )
+             ORDER BY e.sequence LIMIT 1",
+             params![session, source],
+             |row| Ok(PendingTaskDraft {
+                 sequence: row.get(0)?,
+                 response: row.get(1)?,
+                 rejection: row.get(2)?,
+             }),
+        ).optional()?)
     }
 
     /// Checks for unprojected inbox events below a prospective checkpoint.

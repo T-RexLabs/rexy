@@ -147,7 +147,16 @@ impl Tool {
         if result["isError"] == true {
             return Err("web_service_error");
         }
-        let value = text_result(&result)?;
+        // The upstream service may already have clipped the page at maxCharacters.
+        // Its text block also contains a title and URL, so reaching that limit
+        // is conservatively reported as incomplete, not evidence of a full page.
+        let requested_limit = match self.kind {
+            Kind::Search => None,
+            Kind::Fetch => arguments["maxCharacters"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok()),
+        };
+        let value = text_result(&result, requested_limit)?;
         if matches!(self.kind, Kind::Fetch)
             && value["text"]
                 .as_str()
@@ -189,7 +198,7 @@ fn public_url(address: &str) -> bool {
             .any(|suffix| domain.ends_with(suffix))
 }
 
-fn text_result(result: &Value) -> Result<Value, &'static str> {
+fn text_result(result: &Value, requested_limit: Option<usize>) -> Result<Value, &'static str> {
     let content = result["content"].as_array().ok_or("web_invalid_response")?;
     let mut text = String::new();
     let mut clipped = false;
@@ -200,6 +209,12 @@ fn text_result(result: &Value) -> Result<Value, &'static str> {
         let Some(part) = block["text"].as_str() else {
             continue;
         };
+        if requested_limit.is_some_and(|limit| part.chars().count() >= limit)
+            || block["truncated"] == true
+            || result["truncated"] == true
+        {
+            clipped = true;
+        }
         if !text.is_empty() && text.len() + 2 <= MAX_TEXT_BYTES {
             text.push_str("\n\n");
         }
@@ -349,8 +364,23 @@ mod tests {
     }
 
     #[test]
+    fn upstream_fetch_at_character_limit_is_incomplete() -> Result<(), &'static str> {
+        let result = json!({"content":[{"type":"text","text":format!("# Title\nURL: https://docs.example.org/\n\n{}", "a".repeat(8_000))}]});
+        assert_eq!(text_result(&result, Some(8_000))?["truncated"], true);
+        assert_eq!(text_result(&result, None)?["truncated"], false);
+        let short = json!({"content":[{"type":"text","text":"Complete short page."}]});
+        assert_eq!(text_result(&short, Some(8_000))?["truncated"], false);
+        let declared = json!({"content":[{"type":"text","text":"Partial","truncated":true}]});
+        assert_eq!(text_result(&declared, Some(8_000))?["truncated"], true);
+        Ok(())
+    }
+
+    #[test]
     fn large_web_result_keeps_text_bounded_and_reports_clipping() -> Result<(), &'static str> {
-        let value = text_result(&json!({"content":[{"type":"text","text":"é".repeat(30_000)}]}))?;
+        let value = text_result(
+            &json!({"content":[{"type":"text","text":"é".repeat(30_000)}]}),
+            None,
+        )?;
         assert_eq!(value["truncated"], true);
         assert!(value.to_string().len() <= MAX_PAYLOAD_BYTES);
         assert!(value["text"].as_str().is_some_and(|text| !text.is_empty()));

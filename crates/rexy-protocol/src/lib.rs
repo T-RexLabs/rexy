@@ -17,7 +17,8 @@ pub use command::{
 };
 pub use edit::{EditState, EditSummary};
 pub use goal::{
-    FileExpectation, FileGoal, GoalCall, GoalReply, TaskCondition, TaskState, TaskUpdate,
+    FileExpectation, FileGoal, GoalCall, GoalReply, TaskCondition, TaskRequirement, TaskState,
+    TaskUpdate,
 };
 pub use improvement::{Guidance, ImprovementCall, ImprovementSuggestion};
 pub use training::{TrainingCase, TrainingCases, TrainingProfile};

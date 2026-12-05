@@ -97,6 +97,25 @@ pub struct TaskUpdate {
     pub contract_digest: Option<String>,
     /// Reason the result needs attention.
     pub diagnostic: Option<String>,
+    /// Bounded explanation for a rejected task plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_detail: Option<String>,
+    /// Reviewed requirement families and the positions of their accepted checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<TaskRequirement>,
+}
+
+/// Public description of a requirement family in the accepted rule set.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct TaskRequirement {
+    /// Requirement description.
+    pub requirement: String,
+    /// Saved source reference sequence.
+    pub reference_sequence: i64,
+    /// Section or source description.
+    pub reference: String,
+    /// Zero-based rule positions.
+    pub rule_indices: Vec<usize>,
 }
 
 /// User-visible task stages.

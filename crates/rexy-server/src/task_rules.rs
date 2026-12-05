@@ -24,6 +24,9 @@ pub struct Task {
     /// Positions of evaluator-only rules kept out of model requests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private_rules: Vec<usize>,
+    /// Reviewed requirement-to-rule mapping, present for broad tasks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<harness_runtime::model::task_profile::CoverageItem>,
 }
 
 /// One required condition with a durable reference to its source.
@@ -138,11 +141,18 @@ const PATTERN_SIZE_LIMIT: usize = 256 * 1024;
 /// Compiles an output pattern, or returns `None` when it is invalid or too large.
 #[must_use]
 pub fn output_pattern(pattern: &str) -> Option<regex::Regex> {
+    compile_output_pattern(pattern).ok()
+}
+
+/// Compiles the pattern under the same bounds as verification, retaining the parser diagnostic.
+///
+/// # Errors
+/// Returns the regex error for an unsupported or oversized pattern.
+pub fn compile_output_pattern(pattern: &str) -> Result<regex::Regex, regex::Error> {
     regex::RegexBuilder::new(pattern)
         .size_limit(PATTERN_SIZE_LIMIT)
         .dfa_size_limit(PATTERN_SIZE_LIMIT)
         .build()
-        .ok()
 }
 
 /// Reports the exit code and which patterns match `stdout`, in order.

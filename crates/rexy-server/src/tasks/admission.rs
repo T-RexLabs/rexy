@@ -1,4 +1,5 @@
-use harness_runtime::model::Message;
+use harness_runtime::model::{task_profile::CoverageItem, Content, Message, Response};
+use harness_store::Store;
 use rexy_server::task_rules::{Baseline, Predicate, Rule};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -219,16 +220,22 @@ pub(super) fn schema(bundled: bool) -> Value {
     json!({
         "version": 4,
         "max_rules": super::MAX_RULES,
+        "coverage": {
+            "required_for_profiles": ["new_application", "standards_implementation"],
+            "max_requirements": MAX_REQUIREMENTS,
+            "example": {"requirement":"Requested behavior family","reference_sequence":1,"reference":"User request","rule_indices":[0]},
+            "source_read_excerpt": "For a saved workspace.read or web.fetch, include excerpt with exact source text."
+        },
         "examples": examples,
         "instructions": [
-            "Each rule is one observable example of the requested result: what a user would see after the change. Do not describe code, tests, or prose you plan to write.",
+            "Each rule is one observable example of the requested result: what a user would see after the change. Do not describe code, tests, or prose you plan to write. For a greenfield service, prove requested behavior with a bounded local client probe in the independent guest, not just a successful build, help output, or empty test suite. A build failure on the unchanged workspace can establish a failing baseline when the requested program does not yet exist.",
             "Prefer CLI rules: run the program as a user would, with an input from the request and a varied input of your own. Give input through stdin or files that already exist in the workspace; a rule must not depend on a file you plan to create. Build is optional; keep build products in /tmp.",
-            "Choose the CLI rule kind by asking whether the request determines every character of the output. Use cli with the exact stdout only when it does, for example a count, a value the request gives, or output the request quotes; add stderr when the request specifies an error message. Otherwise use cli_matches: the request states a property, such as items on separate lines, an order, or a value that must appear, and leaves spacing, punctuation, blank lines, or wording open. Give regular expressions that must each match somewhere in stdout and allow what the request leaves open, for example \\s* between items. Do not guess formatting the program has not printed yet.",
+            "Choose the CLI rule kind by asking whether the request determines every character of the output. Use cli with the exact stdout only when it does, for example a count, a value the request gives, or output the request quotes; add stderr when the request specifies an error message. Otherwise use cli_matches: the request states a property, such as items on separate lines, an order, or a value that must appear, and leaves spacing, punctuation, blank lines, or wording open. Give one to eight non-empty valid regular expressions that must each match somewhere in stdout and allow what the request leaves open, for example \\s* between items. Do not guess formatting the program has not printed yet.",
             "Use cli_status with baseline passes to keep the project's existing test suite passing. Use the exact command that already exited 0 with workspace.command in the verification environment (verification=true), including any environment it needs, for example env PYTHONPATH=src.",
             "Use file_contains only for text the user asked to appear in a file, such as a heading; each fragment must appear verbatim in the rule's source. Use file_text only for a short file whose entire contents the request determines.",
             "Set baseline on every rule. Use fails when the rule checks the requested change, which is missing now. Use passes for behavior that already works and must keep working, including behavior the request says to keep unchanged, such as a default. Rexy runs every rule on the current workspace before accepting it and rejects a rule whose result differs from its baseline. At least one rule must use fails.",
             "CLI checks need the independent verification sandbox. When work_state.host.verification.available is false, report the limitation. Use file rules only for requested file contents. Run a CLI rule's program with workspace.command, verification=true and preview=false first, so you know whether it is available in the independent verification environment; keep the user request as the rule's source_sequence.",
-            "Use the latest user message, an earlier user message that explains the current request, or a successful workspace read from this turn as the source. Use the latest user request to decide which work is authorized."
+            "Use the latest user message, an earlier user message that explains the current request, or a successful workspace read from this turn as the source. Use the latest user request to decide which work is authorized. If it confirms an earlier assistant scope, cite that user confirmation and use the approved scope; never cite an assistant reply as an authority source."
         ]
     })
 }
@@ -260,12 +267,224 @@ pub(super) fn sources(sequence: i64, request: &[u8], messages: &[Message]) -> Ma
     sources
 }
 
+/// Provides the reviewer with the ordered dialogue that explains a request.
+/// Assistant replies are context, not eligible sources for any rule.
+pub(super) fn conversation(
+    sequence: i64,
+    messages: &[Message],
+    sources: &Map<String, Value>,
+) -> Vec<Value> {
+    let mut turns: Vec<_> = messages
+        .iter()
+        .rev()
+        .filter(|message| !message.truncated && (1..sequence).contains(&message.sequence))
+        .filter_map(|message| match message.kind.as_str() {
+            "message" if sources.contains_key(&message.sequence.to_string()) => {
+                Some(user_turn(message.sequence))
+            }
+            "model_output" => assistant_turn(message),
+            _ => None,
+        })
+        .take(MAX_PRIOR_MESSAGES)
+        .collect();
+    turns.reverse();
+    turns.push(user_turn(sequence));
+    turns
+}
+
+fn user_turn(sequence: i64) -> Value {
+    json!({"role": "user", "source_sequence": sequence})
+}
+
+fn assistant_turn(message: &Message) -> Option<Value> {
+    let response: Response = serde_json::from_str(&message.text).ok()?;
+    let (Content::Reply { text } | Content::Waiting { text, .. }) = response.content else {
+        return None;
+    };
+    let excerpt = bounded(&text, MAX_PRIOR_BYTES);
+    Some(json!({
+        "role": "assistant",
+        "sequence": message.sequence,
+        "text": excerpt,
+        "truncated": excerpt.len() < text.len(),
+    }))
+}
+
 fn bounded(text: &str, bytes: usize) -> &str {
     let mut end = text.len().min(bytes);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     &text[..end]
+}
+
+const MAX_REQUIREMENTS: usize = 24;
+const MAX_EXCERPT: usize = 512;
+
+/// Verifies the shape of a coverage matrix, not the semantic adequacy of a check.
+pub(super) fn validate_coverage(
+    items: &[CoverageItem],
+    rules: usize,
+) -> Result<(), super::Rejection> {
+    let reject = |detail: &str| super::Rejection {
+        code: "task_review_insufficient_coverage",
+        detail: Some(detail.into()),
+    };
+    if items.is_empty() || items.len() > MAX_REQUIREMENTS {
+        return Err(reject("Broad tasks need a coverage array with one to 24 material requirement families before rule qualification."));
+    }
+    let mut names = std::collections::HashSet::new();
+    let mut covered = std::collections::HashSet::new();
+    for item in items {
+        if item.requirement.trim().is_empty()
+            || item.requirement.len() > MAX_DESCRIPTION_BYTES
+            || item.requirement.chars().any(char::is_control)
+            || !names.insert(item.requirement.trim())
+            || item.reference.trim().is_empty()
+            || item.reference.len() > MAX_DESCRIPTION_BYTES
+            || item.reference.chars().any(char::is_control)
+            || item.reference_sequence <= 0
+            || item
+                .excerpt
+                .as_ref()
+                .is_some_and(|excerpt| excerpt.is_empty() || excerpt.len() > MAX_EXCERPT)
+            || item.rule_indices.is_empty()
+            || item.rule_indices.len() > rules
+            || item
+                .rule_indices
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != item.rule_indices.len()
+            || item.rule_indices.iter().any(|index| *index >= rules)
+        {
+            return Err(reject("Each distinct requirement needs a saved source reference and at least one valid zero-based rule position. Keep labels and exact excerpts bounded."));
+        }
+        covered.extend(item.rule_indices.iter().copied());
+    }
+    if covered.len() != rules {
+        return Err(reject(
+            "Map every proposed rule to at least one material requirement family.",
+        ));
+    }
+    Ok(())
+}
+
+/// Obtains reference metadata from actual saved reads; it never makes a web page a rule authority.
+pub(super) fn coverage_references(
+    store: &Store,
+    session: &str,
+    source: i64,
+    items: &[CoverageItem],
+    sources: &Map<String, Value>,
+) -> Result<Vec<Value>, super::Rejection> {
+    let mut references = Vec::new();
+    for item in items {
+        let sequence = item.reference_sequence;
+        if sequence <= source {
+            if let Some(value) = sources.get(&sequence.to_string()) {
+                let text = value.as_str().or_else(|| value["excerpt"].as_str());
+                if item
+                    .excerpt
+                    .as_ref()
+                    .is_some_and(|excerpt| !text.is_some_and(|text| text.contains(excerpt)))
+                {
+                    return Err("task_coverage_source_unavailable".into());
+                }
+                continue;
+            }
+        }
+        let page = store
+            .tool_result_page(session, "session.tool_result", sequence, 0, 65_536)
+            .map_err(|_| "task_coverage_source_unavailable")?
+            .filter(|page| {
+                page.state == "succeeded"
+                    && matches!(page.tool.as_str(), "web.fetch" | "workspace.read")
+            })
+            .ok_or("task_coverage_source_unavailable")?;
+        let value: Value =
+            serde_json::from_slice(&page.bytes).map_err(|_| "task_coverage_source_unavailable")?;
+        let text = value["text"]
+            .as_str()
+            .ok_or("task_coverage_source_unavailable")?;
+        if !item
+            .excerpt
+            .as_ref()
+            .is_some_and(|excerpt| text.contains(excerpt))
+        {
+            return Err(super::Rejection {
+                code: "task_coverage_source_unavailable",
+                detail: Some("For non-user references, cite an exact short excerpt from the successful saved web.fetch or workspace.read result. The reference is not an authority source.".into()),
+            });
+        }
+        if references
+            .iter()
+            .any(|reference: &Value| reference["sequence"] == sequence)
+        {
+            continue;
+        }
+        references.push(json!({
+            "sequence": sequence,
+            "tool": page.tool,
+            "header": bounded(text, 512),
+            "truncated": value["truncated"] == true || !value["next"].is_null() || usize::try_from(page.size).is_ok_and(|size| size > page.bytes.len()),
+        }));
+    }
+    Ok(references)
+}
+
+/// Keeps provisional requirement families visible on a revision of the same request.
+/// References and rule positions can be repaired; the draft itself grants no authority.
+pub(super) fn retain_requirements(
+    prior: &[CoverageItem],
+    current: &[CoverageItem],
+) -> Result<(), super::Rejection> {
+    let missing: Vec<_> = prior
+        .iter()
+        .filter(|item| {
+            let name = item.requirement.trim();
+            !name.is_empty()
+                && name.len() <= MAX_DESCRIPTION_BYTES
+                && !name.chars().any(char::is_control)
+                && !current.iter().any(|other| other.requirement.trim() == name)
+        })
+        .map(|item| item.requirement.as_str())
+        .take(6)
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(super::Rejection {
+            code: "task_coverage_scope_changed",
+            detail: Some(format!("The revised draft omitted provisional requirement families: {}. Retain their names, repair their references or checks, and add any missing requirements. They remain provisional until independent review.", missing.join("; "))),
+        })
+    }
+}
+
+/// The reviewer may refine rules, but it must retain all proposed requirement identities.
+pub(super) fn reviewed_coverage(
+    proposed: &[CoverageItem],
+    reviewed: &[CoverageItem],
+    rules: usize,
+) -> Result<(), super::Rejection> {
+    validate_coverage(reviewed, rules)?;
+    let same = |item: &CoverageItem, other: &CoverageItem| {
+        item.requirement == other.requirement
+            && item.reference_sequence == other.reference_sequence
+            && item.reference == other.reference
+            && item.excerpt == other.excerpt
+    };
+    if proposed.len() != reviewed.len()
+        || proposed
+            .iter()
+            .any(|item| !reviewed.iter().any(|other| same(item, other)))
+    {
+        return Err(super::Rejection {
+            code: "task_review_insufficient_coverage",
+            detail: Some("The reviewer changed or omitted a requirement family. Reconcile the full scope and propose mapped checks; partial coverage cannot be accepted.".into()),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn valid_legacy_description(rule: &Rule) -> bool {
@@ -275,6 +494,117 @@ pub(super) fn valid_legacy_description(rule: &Rule) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn coverage_item(name: &str, rule: usize) -> CoverageItem {
+        CoverageItem {
+            requirement: name.into(),
+            reference_sequence: 2,
+            reference: "User request".into(),
+            excerpt: None,
+            rule_indices: vec![rule],
+        }
+    }
+
+    #[test]
+    fn broad_scope_requires_valid_mapping_and_cannot_drop_a_requirement() {
+        let proposed = [
+            coverage_item("Read records", 0),
+            coverage_item("Write records", 1),
+        ];
+        assert!(validate_coverage(&proposed, 2).is_ok());
+        assert!(validate_coverage(&[], 2).is_err());
+        assert!(validate_coverage(&proposed, 3).is_err());
+        assert!(validate_coverage(&[coverage_item("Read records", 2)], 2).is_err());
+        assert!(reviewed_coverage(&proposed, &[coverage_item("Read records", 0)], 1).is_err());
+        assert!(retain_requirements(&proposed, &[coverage_item("Read records", 0)]).is_err());
+        let repaired = [
+            coverage_item("Read records", 1),
+            coverage_item("Write records", 0),
+            coverage_item("Additional behavior", 2),
+        ];
+        assert!(retain_requirements(&proposed, &repaired).is_ok());
+        let reviewed = [
+            CoverageItem {
+                rule_indices: vec![0, 2],
+                ..proposed[0].clone()
+            },
+            proposed[1].clone(),
+        ];
+        assert!(reviewed_coverage(&proposed, &reviewed, 3).is_ok());
+    }
+
+    fn message(sequence: i64, kind: &str, text: String) -> Message {
+        Message {
+            sequence,
+            kind: kind.into(),
+            goal_id: None,
+            text,
+            truncated: false,
+            action_id: None,
+            action_state: None,
+        }
+    }
+
+    fn reply(sequence: i64, text: &str) -> Message {
+        message(
+            sequence,
+            "model_output",
+            json!({
+                "schema": 1, "request_id": "fixture", "model": "fixture",
+                "content": {"finish": "reply", "text": text},
+                "usage": {"input_tokens": 1, "output_tokens": 1}
+            })
+            .to_string(),
+        )
+    }
+
+    #[test]
+    fn reviewer_sees_confirmed_scope_without_granting_authority_to_assistant_text() {
+        let messages = [
+            message(2, "message", "Build a local service".into()),
+            reply(3, "Should we include a local client test and a build?"),
+            message(4, "tool_result", "not conversation".into()),
+            message(5, "message", "Yes, build it".into()),
+            reply(6, "Unconfirmed future scope"),
+        ];
+        let sources = sources(5, b"Yes, build it", &messages);
+        assert_eq!(
+            sources,
+            json!({"2": "Build a local service", "5": "Yes, build it"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+        );
+        assert_eq!(
+            conversation(5, &messages, &sources),
+            vec![
+                json!({"role":"user","source_sequence":2}),
+                json!({"role":"assistant","sequence":3,"text":"Should we include a local client test and a build?","truncated":false}),
+                json!({"role":"user","source_sequence":5}),
+            ]
+        );
+    }
+
+    #[test]
+    fn reviewer_context_is_bounded_and_skips_truncated_or_nonreply_messages() {
+        let mut truncated = reply(1, "Do not expose this incomplete reply");
+        truncated.truncated = true;
+        let text = "é".repeat(MAX_PRIOR_BYTES);
+        let messages = [
+            truncated,
+            message(2, "model_output", "invalid response".into()),
+            reply(3, &text),
+        ];
+        let sources = sources(4, b"Continue", &messages);
+        let context = conversation(4, &messages, &sources);
+        assert_eq!(context.len(), 2);
+        assert_eq!(context[0]["truncated"], true);
+        assert_eq!(
+            context[0]["text"].as_str().map(str::len),
+            Some(MAX_PRIOR_BYTES)
+        );
+        assert!(!sources.contains_key("3"));
+    }
 
     #[test]
     fn a_proposal_without_a_rule_source_or_exit_code_gets_the_request_and_success() {

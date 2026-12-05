@@ -2850,6 +2850,246 @@ fn accept_note_task(listener: &TcpListener) -> Result<Value, Failure> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn broad_task_requires_a_sourced_coverage_map_and_verifies_the_mapped_rules() -> Result<(), Failure>
+{
+    for missing_map in [true, false] {
+        let root = tempfile::tempdir()?;
+        let (_server, mut call, listener, workspace) = bundled_note_server(root.path())?;
+        fs::write(
+            workspace.join("spec.txt"),
+            "Required content is Approved.\n",
+        )?;
+        let fixture = thread::spawn(move || serve_broad_coverage(&listener, missing_map));
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"task","text":"Write Approved and a trailing newline to note.txt according to spec.txt."}),
+        )?;
+        fixture.join().map_err(|_| "Coverage provider stopped")??;
+        let states = task_updates(&mut call, TaskCase::BundledContains)?;
+        let verdict = states.last().ok_or("Missing verdict")?;
+        assert_eq!(verdict["state"], "verified");
+        assert_eq!(
+            verdict["coverage"][0]["requirement"],
+            "Required note content"
+        );
+        assert_eq!(verdict["coverage"][0]["rule_indices"], json!([0]));
+        assert_eq!(
+            fs::read_to_string(workspace.join("note.txt"))?,
+            "Approved\n"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn serve_broad_coverage(listener: &TcpListener, missing_map: bool) -> Result<(), Failure> {
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let source = work_state(&projection)?["task_profile_source"].clone();
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({
+            "finish":"task_profile","source_sequence":source,"profile":"standards_implementation"
+        })
+        .to_string(),
+    )?;
+    let (connection, _, _) = read_provider_request(listener)?;
+    write_openai_stream(connection, "openai-fixture", &json!({
+        "finish":"turn_tools","calls":[{"name":"workspace.read","arguments":{"path":"spec.txt"}}]
+    }).to_string())?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let reference = projection["messages"]
+        .as_array()
+        .and_then(|messages| messages.iter().rfind(|item| item["kind"] == "tool_result"))
+        .ok_or("Missing source read")?["sequence"]
+        .clone();
+    let coverage = json!([{"requirement":"Required note content","reference_sequence":reference,
+        "reference":"spec.txt","excerpt":"Required content is Approved.","rule_indices":[0]}]);
+    let mut proposal = json!({"finish":"task_request","source_sequence":source,"rules":[
+        {"source_sequence":source,"predicate":{"kind":"file_text","path":"note.txt","expected":"Approved\n"},"baseline":"fails"}
+    ]});
+    if !missing_map {
+        proposal["coverage"] = coverage.clone();
+        proposal["coverage"][0]["excerpt"] = json!("A fabricated excerpt");
+    }
+    write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    assert_eq!(
+        projection["session"], "shared",
+        "Invalid coverage reached the independent reviewer"
+    );
+    assert_eq!(
+        latest_rejection(&projection)?["code"],
+        if missing_map {
+            "task_review_insufficient_coverage"
+        } else {
+            "task_coverage_source_unavailable"
+        }
+    );
+    assert_pending_task_draft(&projection, &proposal)?;
+    proposal["coverage"] = coverage.clone();
+    write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let request = model_projection(&body)?;
+    assert_eq!(request["session"], "task-rule-review");
+    let review: Value = serde_json::from_str(
+        request["messages"][0]["text"]
+            .as_str()
+            .ok_or("Missing review context")?,
+    )?;
+    assert_eq!(review["task_profile"], "standards_implementation");
+    assert_eq!(review["baseline_observations"][0]["baseline_matched"], true);
+    assert_eq!(review["baseline_observations"][0]["build_failed"], false);
+    assert_eq!(review["coverage"], coverage);
+    assert_eq!(review["reference_context"][0]["sequence"], reference);
+    assert_eq!(review["reference_context"][0]["tool"], "workspace.read");
+    assert!(
+        review["sources"].get(reference.to_string()).is_none(),
+        "A reference read became an authority source"
+    );
+    let accepted = json!({"accepted":true,"rules":proposal["rules"],"coverage":coverage,
+        "passing":[{"kind":"file","text":"Approved\n"}],
+        "counterexamples":[[{"kind":"file","text":"Pending\n"}]]});
+    write_fixture_reply(
+        connection,
+        &body,
+        &json!({"finish":"reply","text":accepted.to_string()}),
+    )?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    assert_no_task_draft(&projection)?;
+    assert!(
+        projection.to_string().contains("Required note content"),
+        "{}",
+        projection
+    );
+    write_openai_stream(connection, "openai-fixture", &note_edit().to_string())?;
+    let (connection, _, _) = read_provider_request(listener)?;
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Ready for verification."}).to_string(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_pending_task_draft(projection: &Value, proposal: &Value) -> Result<(), Failure> {
+    let state = work_state(projection)?;
+    let draft = &state["task_draft"];
+    let rejection = latest_rejection(projection)?;
+    assert_eq!(draft["sequence"], rejection["proposal_sequence"]);
+    assert_eq!(draft["source_sequence"], proposal["source_sequence"]);
+    assert_eq!(draft["inline"], true);
+    assert_eq!(draft["rules"], proposal["rules"]);
+    assert_eq!(
+        draft["coverage"],
+        if proposal["coverage"].is_null() {
+            json!([])
+        } else {
+            proposal["coverage"].clone()
+        }
+    );
+    assert_eq!(draft["rejection"], rejection);
+    assert!(projection["turn_tools"]
+        .to_string()
+        .contains("session.task_draft"));
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_no_task_draft(projection: &Value) -> Result<(), Failure> {
+    assert!(work_state(projection)?["task_draft"].is_null());
+    assert!(!projection["turn_tools"]
+        .to_string()
+        .contains("session.task_draft"));
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn task_revision_cannot_silently_drop_a_provisional_requirement() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let (_server, mut call, listener, workspace) = bundled_note_server(root.path())?;
+    fs::write(workspace.join("second.txt"), "Pending\n")?;
+    let fixture = thread::spawn(move || serve_narrowed_revision(&listener));
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"task",
+        "text":"Write Approved and a trailing newline to note.txt and Ready and a trailing newline to second.txt."}),
+    )?;
+    fixture.join().map_err(|_| "Draft provider stopped")??;
+    let states = task_updates(&mut call, TaskCase::InvalidReview)?;
+    assert_eq!(
+        states.last().ok_or("Missing fallback")?["state"],
+        "unverified"
+    );
+    assert!(states.iter().all(|state| state["goal_id"].is_null()));
+    wait_for_reply(&mut call, "The result is unverified.")?;
+    assert_eq!(fs::read_to_string(workspace.join("note.txt"))?, "Pending\n");
+    assert_eq!(
+        fs::read_to_string(workspace.join("second.txt"))?,
+        "Pending\n"
+    );
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn serve_narrowed_revision(listener: &TcpListener) -> Result<(), Failure> {
+    let (connection, _, body) = read_provider_request(listener)?;
+    let source = work_state(&model_projection(&body)?)?["task_profile_source"].clone();
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({
+            "finish":"task_profile","source_sequence":source,"profile":"new_application"
+        })
+        .to_string(),
+    )?;
+    let (connection, _, _) = read_provider_request(listener)?;
+    let mut proposal = json!({"finish":"task_request","source_sequence":source,"rules":[
+        {"source_sequence":source,"predicate":{"kind":"file_text","path":"note.txt"},"baseline":"fails"},
+        {"source_sequence":source,"predicate":{"kind":"file_text","path":"second.txt","expected":"Ready\n"},"baseline":"fails"}
+    ],"coverage":[
+        {"requirement":"First note","reference_sequence":source,"reference":"User request","rule_indices":[0]},
+        {"requirement":"Second note","reference_sequence":source,"reference":"User request","rule_indices":[1]}
+    ]});
+    write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    assert_pending_task_draft(&projection, &proposal)?;
+    proposal["rules"][0]["predicate"]["expected"] = json!("Approved\n");
+    proposal["rules"]
+        .as_array_mut()
+        .ok_or("Missing rules")?
+        .pop();
+    proposal["coverage"]
+        .as_array_mut()
+        .ok_or("Missing coverage")?
+        .pop();
+    write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    assert_eq!(projection["session"], "shared");
+    let rejection = latest_rejection(&projection)?;
+    assert_eq!(rejection["code"], "task_coverage_scope_changed");
+    assert_eq!(rejection["unverified"], true);
+    assert!(rejection["detail"]
+        .as_str()
+        .is_some_and(|detail| detail.contains("Second note")));
+    assert_no_task_draft(&projection)?;
+    assert_eq!(work_state(&projection)?["task_admission"], rejection);
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"The result is unverified."}).to_string(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn note_edit() -> Value {
     use sha2::{Digest, Sha256};
     json!({"finish":"turn_tools","calls":[
@@ -2998,10 +3238,16 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let config = root.path().join("user.lua");
-    fs::write(
-        &config,
-        settings("openai", "chat/completions", listener.local_addr()?.port()),
-    )?;
+    let mut lua = settings("openai", "chat/completions", listener.local_addr()?.port());
+    if case == TaskCase::InvalidReview {
+        fs::write(
+            workspace.join("context.txt"),
+            format!("{}\n", "fixture context ".repeat(16)).repeat(20),
+        )?;
+        assert_eq!(lua.pop(), Some('}'));
+        lua.push_str(", worker = { context_tokens = 24000 } }");
+    }
+    fs::write(&config, lua)?;
     let start = || {
         connect_configured(root.path(), &workspace, &config, false, |command| {
             if case.bundled() {
@@ -3423,6 +3669,10 @@ fn submit_task_proposal(
         let diagnostic: Value = serde_json::from_str(message)?;
         assert_eq!(diagnostic["code"], "task_rule_missing_stdout");
         assert_eq!(diagnostic["retrying"], true);
+        assert!(diagnostic["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("rules[0]")));
+        assert_pending_task_draft(&projection, &malformed)?;
         connection = retry;
         if case == TaskCase::Rejected {
             submitted = malformed;
@@ -3476,6 +3726,20 @@ fn task_provider_review(
             request["sources"][source.to_string()],
             "Go ahead and make that change."
         );
+        let conversation = request["conversation"]
+            .as_array()
+            .ok_or("Missing reviewer conversation")?;
+        let reply = conversation
+            .iter()
+            .find(|turn| turn["role"] == "assistant" && turn["text"] == "I can make that change.")
+            .ok_or("Missing assistant reply before user confirmation")?;
+        assert!(request["sources"]
+            .get(reply["sequence"].to_string())
+            .is_none());
+        assert_eq!(
+            conversation.last(),
+            Some(&json!({"role": "user", "source_sequence": source}))
+        );
     }
     let mut review = if case.rust() {
         let observation =
@@ -3524,6 +3788,15 @@ fn continue_unverified(
     let rejection: Value = serde_json::from_str(rejection)?;
     assert_eq!(rejection["unverified"], true);
     assert_eq!(rejection["retrying"], false);
+    assert_eq!(work_state(&projection)?["task_admission"], rejection);
+    assert_eq!(work_state(&projection)?["task_rules_available"], false);
+    let instructions = body["messages"][0]["content"]
+        .as_str()
+        .ok_or("Missing unverified-work instructions")?;
+    assert!(instructions.contains(
+        "unverified means no independent verdict, not permission to omit ordinary validation"
+    ));
+    assert!(instructions.contains("If the test command reports no tests, no tests passed"));
     write_openai_stream(
         connection,
         "openai-fixture",
@@ -3533,18 +3806,36 @@ fn continue_unverified(
         }}]})
         .to_string(),
     )?;
-    let (connection, _, body) = read_provider_request(listener)?;
-    let projection = model_projection(&body)?.to_string();
-    assert!(
-        !projection.contains("qualified_task_required"),
-        "The unverified edit was blocked"
-    );
-    write_openai_stream(
-        connection,
-        "openai-fixture",
-        &json!({"finish":"reply","text":"Updated the note. This change was not verified."})
-            .to_string(),
-    )
+    let read = json!({"name":"workspace.read","arguments":{"path":"context.txt"}});
+    let calls = json!({"finish":"turn_tools","calls":vec![read;6]}).to_string();
+    for _ in 0..14 {
+        let (connection, _, body) = read_provider_request(listener)?;
+        let projection = model_projection(&body)?;
+        assert!(
+            !projection.to_string().contains("qualified_task_required"),
+            "The unverified edit was blocked"
+        );
+        assert_eq!(work_state(&projection)?["task_admission"], rejection);
+        let messages = projection["messages"]
+            .as_array()
+            .ok_or("Missing messages")?;
+        if messages
+            .iter()
+            .any(|message| message["kind"] == "context_summary")
+            && !messages
+                .iter()
+                .any(|message| message["kind"] == "goal_proposal_rejected")
+        {
+            return write_openai_stream(
+                connection,
+                "openai-fixture",
+                &json!({"finish":"reply","text":"Updated the note. This change was not verified."})
+                    .to_string(),
+            );
+        }
+        write_openai_stream(connection, "openai-fixture", &calls)?;
+    }
+    Err("The fixture did not compact away the original unverified rejection".into())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
