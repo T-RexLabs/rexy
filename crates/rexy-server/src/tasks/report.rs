@@ -121,6 +121,7 @@ fn public_coverage(task: &Task) -> Vec<TaskRequirement> {
     task.coverage
         .iter()
         .map(|item| TaskRequirement {
+            requirement_id: item.requirement_id.clone(),
             requirement: safe_text(&item.requirement),
             reference_sequence: item.reference_sequence,
             reference: safe_text(&item.reference),

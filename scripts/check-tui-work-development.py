@@ -109,7 +109,7 @@ def proposal(sequence, *, weak=False, sample="PING :fixture", expected="PING"):
     return {
         "finish": "task_request",
         "source_sequence": sequence,
-        "coverage": [{"requirement": "Preserve uppercase command names", "reference_sequence": sequence,
+        "coverage": [{"requirement_id": "uppercase", "requirement": "Preserve uppercase command names" if weak else "Retain uppercase command names during parsing", "reference_sequence": sequence,
                       "reference": "User-confirmed parser scope", "rule_indices": [0]}],
         "rules": [{
             "source_sequence": sequence,
@@ -188,7 +188,7 @@ class Provider(base.Provider):
             rules = review["proposed"]
             coverage = review["coverage"]
             assert review["task_profile"] == "new_application"
-            assert coverage == [{"requirement": "Preserve uppercase command names",
+            assert coverage == [{"requirement_id": "uppercase", "requirement": "Preserve uppercase command names" if self.server.task_reviews == 0 else "Retain uppercase command names during parsing",
                                  "reference_sequence": review["source_sequence"],
                                  "reference": "User-confirmed parser scope", "rule_indices": [0]}]
             conversation = review["conversation"]
@@ -203,12 +203,17 @@ class Provider(base.Provider):
                 assert rules[0]["predicate"]["argv"] == ["go", "run", ".", "-h"]
                 return base.reply(json.dumps({"accepted": False, "rejection": "insufficient_coverage", "gaps": ["Uppercase command parsing"]}))
             assert self.server.task_reviews == 2, review
+            prior = review["prior_draft"]
+            assert prior["coverage"] == proposal(review["source_sequence"], weak=True)["coverage"], prior
+            assert prior["rules"] == proposal(review["source_sequence"], weak=True)["rules"], prior
+            assert prior["rejection"]["code"] == "task_review_insufficient_coverage", prior
             assert rules[0]["predicate"]["argv"] == ["go", "run", ".", "PING :fixture"], review
             # Observe a different input instead of trusting tests added by the worker.
             held_out = proposal(review["source_sequence"], sample="NICK fixture", expected="NICK")["rules"][0]
             return base.reply(json.dumps({
                 "accepted": True, "rules": rules + [held_out],
                 "coverage": [{**coverage[0], "rule_indices": [0, 1]}],
+                "reconciliation": [{"prior_index": 0, "current_indices": [0], "reason": "The renamed requirement retains the same scope and now has a behavioral check."}],
                 "passing": [{"kind": "process", "exit_code": 0, "stdout": value + "\n"} for value in ("PING", "NICK")],
                 "counterexamples": [[{"kind": "process", "exit_code": 0, "stdout": value + "\n"} for value in ("ping", "nick")]],
             }))
@@ -381,10 +386,11 @@ def run():
             assert goal_contract == verdict_contract, records
             task = json.loads(task)
             assert task["probe_policy"] == rows[1][2], task
+            assert task["coverage"][0]["requirement_id"] == "uppercase", task
             assert task["coverage"][0]["rule_indices"] == [0, 1], task
             registry = json.loads(next(fixture.state.glob("workspace-*.task-contracts/registry.json")).read_text())
             revision = registry["active"][0]["revision"]
-            assert revision.startswith("9-"), revision
+            assert revision.startswith("10-"), revision
             pinned = next(c for c in registry["contracts"] if c["revision"] == revision)
             evaluator = next(a for a in pinned["artifacts"] if a["runtime_name"] == "task-evaluator")
             assert task["evaluator_digest"] == evaluator["digest"], task

@@ -108,6 +108,9 @@ pub struct TaskUpdate {
 /// Public description of a requirement family in the accepted rule set.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct TaskRequirement {
+    /// Stable requirement identity when supplied by the work model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirement_id: Option<String>,
     /// Requirement description.
     pub requirement: String,
     /// Saved source reference sequence.

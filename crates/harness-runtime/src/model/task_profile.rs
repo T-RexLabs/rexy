@@ -76,7 +76,10 @@ impl TaskProfileSelection {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoverageItem {
-    /// Unique short description of the requirement family.
+    /// Stable identity within the request; older drafts may omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirement_id: Option<String>,
+    /// Editable short description of the requirement family.
     pub requirement: String,
     /// Saved user message or successful source-reading result.
     pub reference_sequence: i64,

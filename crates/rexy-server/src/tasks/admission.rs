@@ -218,12 +218,13 @@ pub(super) fn schema(bundled: bool) -> Value {
         });
     }
     json!({
-        "version": 4,
+        "version": 5,
         "max_rules": super::MAX_RULES,
         "coverage": {
             "required_for_profiles": ["new_application", "standards_implementation"],
             "max_requirements": MAX_REQUIREMENTS,
-            "example": {"requirement":"Requested behavior family","reference_sequence":1,"reference":"User request","rule_indices":[0]},
+            "example": {"requirement_id":"r1","requirement":"Requested behavior family","reference_sequence":1,"reference":"User request","rule_indices":[0]},
+            "requirement_identity": "Use a unique short requirement_id (ASCII letters, digits, underscores and hyphens, at most 48 bytes). Preserve IDs when descriptions change.",
             "source_read_excerpt": "For a saved workspace.read or web.fetch, include excerpt with exact source text."
         },
         "examples": examples,
@@ -334,9 +335,17 @@ pub(super) fn validate_coverage(
         return Err(reject("Broad tasks need a coverage array with one to 24 material requirement families before rule qualification."));
     }
     let mut names = std::collections::HashSet::new();
+    let mut identities = std::collections::HashSet::new();
     let mut covered = std::collections::HashSet::new();
     for item in items {
-        if item.requirement.trim().is_empty()
+        if item.requirement_id.as_ref().is_some_and(|id| {
+            id.is_empty()
+                || id.len() > 48
+                || !id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                || !identities.insert(id)
+        }) || item.requirement.trim().is_empty()
             || item.requirement.len() > MAX_DESCRIPTION_BYTES
             || item.requirement.chars().any(char::is_control)
             || !names.insert(item.requirement.trim())
@@ -358,7 +367,7 @@ pub(super) fn validate_coverage(
                 != item.rule_indices.len()
             || item.rule_indices.iter().any(|index| *index >= rules)
         {
-            return Err(reject("Each distinct requirement needs a saved source reference and at least one valid zero-based rule position. Keep labels and exact excerpts bounded."));
+            return Err(reject("Each distinct requirement needs a saved source reference and at least one valid zero-based rule position. Keep labels and exact excerpts bounded. Supplied requirement IDs must be unique, at most 48 ASCII letters, digits, underscores or hyphens."));
         }
         covered.extend(item.rule_indices.iter().copied());
     }
@@ -433,32 +442,67 @@ pub(super) fn coverage_references(
     Ok(references)
 }
 
-/// Keeps provisional requirement families visible on a revision of the same request.
-/// References and rule positions can be repaired; the draft itself grants no authority.
-pub(super) fn retain_requirements(
+/// One independent reviewer's explanation of how a prior family maps to the revision.
+/// Empty targets mean the reviewer determined that the old family is redundant or outside scope.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Reconciliation {
+    prior_index: usize,
+    current_indices: Vec<usize>,
+    reason: String,
+}
+
+/// Checks the complete reconciliation of the immutable prior and current proposal arrays.
+/// The reviewer, not this structural check, judges whether a semantic change is justified.
+pub(super) fn validate_reconciliation(
     prior: &[CoverageItem],
     current: &[CoverageItem],
+    reconciliation: &[Reconciliation],
 ) -> Result<(), super::Rejection> {
-    let missing: Vec<_> = prior
-        .iter()
-        .filter(|item| {
-            let name = item.requirement.trim();
-            !name.is_empty()
-                && name.len() <= MAX_DESCRIPTION_BYTES
-                && !name.chars().any(char::is_control)
-                && !current.iter().any(|other| other.requirement.trim() == name)
-        })
-        .map(|item| item.requirement.as_str())
-        .take(6)
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(super::Rejection {
-            code: "task_coverage_scope_changed",
-            detail: Some(format!("The revised draft omitted provisional requirement families: {}. Retain their names, repair their references or checks, and add any missing requirements. They remain provisional until independent review.", missing.join("; "))),
-        })
+    let reject = || {
+        super::Rejection {
+        code: "task_review_insufficient_coverage",
+        detail: Some("The independent review did not reconcile every prior requirement with the revised coverage. Explain each retained, split, merged or removed family before accepting the task.".into()),
     }
+    };
+    if reconciliation.len() != prior.len() {
+        return Err(reject());
+    }
+    let mut covered = std::collections::HashSet::new();
+    for entry in reconciliation {
+        let Some(previous) = prior.get(entry.prior_index) else {
+            return Err(reject());
+        };
+        if !covered.insert(entry.prior_index)
+            || entry.reason.trim().is_empty()
+            || entry.reason.len() > 480
+            || entry.reason.chars().any(char::is_control)
+            || entry
+                .current_indices
+                .iter()
+                .any(|index| *index >= current.len())
+            || entry
+                .current_indices
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != entry.current_indices.len()
+        {
+            return Err(reject());
+        }
+        // An existing stable ID cannot silently be assigned to another lineage.
+        if let Some(id) = &previous.requirement_id {
+            if let Some(index) = current
+                .iter()
+                .position(|item| item.requirement_id.as_ref() == Some(id))
+            {
+                if !entry.current_indices.contains(&index) {
+                    return Err(reject());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The reviewer may refine rules, but it must retain all proposed requirement identities.
@@ -469,7 +513,8 @@ pub(super) fn reviewed_coverage(
 ) -> Result<(), super::Rejection> {
     validate_coverage(reviewed, rules)?;
     let same = |item: &CoverageItem, other: &CoverageItem| {
-        item.requirement == other.requirement
+        item.requirement_id == other.requirement_id
+            && item.requirement == other.requirement
             && item.reference_sequence == other.reference_sequence
             && item.reference == other.reference
             && item.excerpt == other.excerpt
@@ -497,6 +542,7 @@ mod tests {
 
     fn coverage_item(name: &str, rule: usize) -> CoverageItem {
         CoverageItem {
+            requirement_id: None,
             requirement: name.into(),
             reference_sequence: 2,
             reference: "User request".into(),
@@ -516,13 +562,6 @@ mod tests {
         assert!(validate_coverage(&proposed, 3).is_err());
         assert!(validate_coverage(&[coverage_item("Read records", 2)], 2).is_err());
         assert!(reviewed_coverage(&proposed, &[coverage_item("Read records", 0)], 1).is_err());
-        assert!(retain_requirements(&proposed, &[coverage_item("Read records", 0)]).is_err());
-        let repaired = [
-            coverage_item("Read records", 1),
-            coverage_item("Write records", 0),
-            coverage_item("Additional behavior", 2),
-        ];
-        assert!(retain_requirements(&proposed, &repaired).is_ok());
         let reviewed = [
             CoverageItem {
                 rule_indices: vec![0, 2],
@@ -531,6 +570,104 @@ mod tests {
             proposed[1].clone(),
         ];
         assert!(reviewed_coverage(&proposed, &reviewed, 3).is_ok());
+    }
+
+    #[test]
+    fn live_irc_revision_reconciles_renamed_families_without_name_equality() {
+        let prior = [
+            "TCP service, client registration, welcome numerics and connection liveness",
+            "Nickname uniqueness and protocol error responses",
+            "Multi-client channel membership, names, topics and departure",
+            "Private and channel message routing",
+            "Go executable using the standard library, managed with mise",
+        ]
+        .map(|name| coverage_item(name, 0));
+        let current = [
+            "Mise-managed Go toolchain and build, run and test tasks; standard-library-only dependency graph",
+            "TCP service, registration, welcome numerics and connection liveness",
+            "Registration state restrictions, duplicate and invalid nicknames, nickname changes, QUIT, unexpected disconnects and nickname reuse",
+            "Channel creation, joining, membership, NAMES, topic setting and retrieval, departure and empty-channel cleanup",
+            "Private and channel message routing with case-insensitive identifiers",
+            "Channel modes, user modes, invitations, operator privileges, kicking and access controls",
+            "Core IRC discovery and information commands including WHO, WHOIS, LIST and MOTD",
+            "Protocol parsing including fragmented and combined CRLF lines, mixed-case commands and trailing parameters; command validation and numeric error replies",
+        ].map(|name| coverage_item(name, 0));
+
+        // The old equality guard would reject every original family.
+        assert!(prior
+            .iter()
+            .all(|old| current.iter().all(|new| new.requirement != old.requirement)));
+        let mapping = [vec![1], vec![2, 7], vec![3], vec![4], vec![0]];
+        let reconciliation: Vec<_> = mapping
+            .into_iter()
+            .enumerate()
+            .map(|(prior_index, current_indices)| Reconciliation {
+                prior_index,
+                current_indices,
+                reason: "Expanded behavior family with equivalent scope.".into(),
+            })
+            .collect();
+        assert!(validate_reconciliation(&prior, &current, &reconciliation).is_ok());
+        assert!(validate_reconciliation(&prior, &current, &reconciliation[..4]).is_err());
+    }
+
+    #[test]
+    fn stable_id_is_not_a_description_or_a_verdict() {
+        let mut old = coverage_item("Read records", 0);
+        old.requirement_id = Some("read".into());
+        let mut renamed = coverage_item("Retrieve records by identifier", 0);
+        renamed.requirement_id = old.requirement_id.clone();
+        let other = coverage_item("Write records", 1);
+        let prior = [old];
+        let current = [renamed, other];
+        let mut entry = Reconciliation {
+            prior_index: 0,
+            current_indices: vec![0],
+            reason: "Same read requirement with a clearer description.".into(),
+        };
+        assert!(validate_coverage(&current, 2).is_ok());
+        assert!(validate_reconciliation(&prior, &current, &[entry.clone()]).is_ok());
+        entry.current_indices = vec![1];
+        assert!(validate_reconciliation(&prior, &current, &[entry.clone()]).is_err());
+        entry.current_indices = vec![2];
+        assert!(validate_reconciliation(&prior, &current, &[entry.clone()]).is_err());
+        entry.current_indices = vec![0, 0];
+        assert!(validate_reconciliation(&prior, &current, &[entry.clone()]).is_err());
+        let mut duplicate = current[1].clone();
+        duplicate.requirement_id = Some("read".into());
+        assert!(validate_coverage(&[current[0].clone(), duplicate], 2).is_err());
+        // A stable ID alone is insufficient: the reviewer must actually reconcile the prior draft.
+        assert!(validate_reconciliation(&prior, &current, &[]).is_err());
+    }
+
+    #[test]
+    fn reconciliation_allows_a_reviewed_merge_and_justified_removal() {
+        let prior = [
+            coverage_item("Read records", 0),
+            coverage_item("List records", 1),
+            coverage_item("An out-of-scope export", 2),
+        ];
+        let current = [coverage_item("Read and list records", 0)];
+        let mut entries = [
+            Reconciliation {
+                prior_index: 0,
+                current_indices: vec![0],
+                reason: "Merged with listing.".into(),
+            },
+            Reconciliation {
+                prior_index: 1,
+                current_indices: vec![0],
+                reason: "Merged with reading.".into(),
+            },
+            Reconciliation {
+                prior_index: 2,
+                current_indices: vec![],
+                reason: "Export was never authorized.".into(),
+            },
+        ];
+        assert!(validate_reconciliation(&prior, &current, &entries).is_ok());
+        entries[2].reason.clear();
+        assert!(validate_reconciliation(&prior, &current, &entries).is_err());
     }
 
     fn message(sequence: i64, kind: &str, text: String) -> Message {
