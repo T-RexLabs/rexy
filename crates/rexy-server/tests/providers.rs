@@ -3033,6 +3033,61 @@ fn assert_no_task_draft(projection: &Value) -> Result<(), Failure> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn structural_retry_exhaustion_never_spends_a_qualification_attempt() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let (_server, mut call, listener, workspace) = bundled_note_server(root.path())?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        let source = work_state(&projection)?["task_profile_source"].clone();
+        let malformed = json!({"finish":"task_request","source_sequence":source,"rules":[
+            {"source_sequence":source,"predicate":{"kind":"file_text","path":"note.txt","expected":"x".repeat(4097)},"baseline":"fails"}
+        ]});
+        write_openai_stream(connection, "openai-fixture", &malformed.to_string())?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        assert_eq!(projection["session"], "shared");
+        let rejection = latest_rejection(&projection)?;
+        assert_rejection_budgets(&rejection, "structural", 1, 0);
+        assert_eq!(rejection["retrying"], true);
+        assert!(rejection["detail"]
+            .as_str()
+            .is_some_and(|value| value.contains("rules[0].predicate.expected")
+                && value.contains("4097 bytes")));
+        assert_pending_task_draft(&projection, &malformed)?;
+        write_openai_stream(connection, "openai-fixture", &malformed.to_string())?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        assert_eq!(projection["session"], "shared");
+        let rejection = latest_rejection(&projection)?;
+        assert_rejection_budgets(&rejection, "structural", 2, 0);
+        assert_eq!(rejection["retrying"], false);
+        assert_eq!(rejection["unverified"], true);
+        assert_no_task_draft(&projection)?;
+        write_openai_stream(
+            connection,
+            "openai-fixture",
+            &json!({"finish":"reply","text":"No independent task verdict."}).to_string(),
+        )
+    });
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"task","text":TASK_NOTE_REQUEST}),
+    )?;
+    fixture
+        .join()
+        .map_err(|_| "Structural retry fixture stopped")??;
+    let states = task_updates(&mut call, TaskCase::InvalidReview)?;
+    assert_eq!(states.len(), 2);
+    assert_eq!(states[0]["state"], "repairing");
+    assert_eq!(states[1]["state"], "unverified");
+    wait_for_reply(&mut call, "No independent task verdict.")?;
+    assert_eq!(fs::read_to_string(workspace.join("note.txt"))?, "Pending\n");
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn task_revision_cannot_silently_drop_a_provisional_requirement() -> Result<(), Failure> {
     for accept_without_reconciliation in [false, true] {
         let root = tempfile::tempdir()?;
@@ -3100,6 +3155,39 @@ fn serve_narrowed_revision(
         .ok_or("Missing coverage")?
         .pop();
     write_openai_stream(connection, "openai-fixture", &proposal.to_string())?;
+    review_narrowed_proposal(listener, &proposal, accept_without_reconciliation, 2)?;
+    retry_qualification(listener, &proposal, "task_review_insufficient_coverage")?;
+    review_narrowed_proposal(listener, &proposal, accept_without_reconciliation, 1)?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    assert_eq!(projection["session"], "shared");
+    let rejection = latest_rejection(&projection)?;
+    assert_eq!(rejection["code"], "task_review_insufficient_coverage");
+    assert_rejection_budgets(&rejection, "qualification", 1, 2);
+    assert_eq!(rejection["unverified"], true);
+    assert!(rejection["detail"]
+        .as_str()
+        .is_some_and(|detail| detail.contains(if accept_without_reconciliation {
+            "did not reconcile every prior requirement"
+        } else {
+            "Second note"
+        })));
+    assert_no_task_draft(&projection)?;
+    assert_eq!(work_state(&projection)?["task_admission"], rejection);
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"The result is unverified."}).to_string(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn review_narrowed_proposal(
+    listener: &TcpListener,
+    proposal: &Value,
+    accept_without_reconciliation: bool,
+    prior_len: usize,
+) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let request = model_projection(&body)?;
     assert_eq!(request["session"], "task-rule-review");
@@ -3113,7 +3201,7 @@ fn serve_narrowed_revision(
             .as_array()
             .ok_or("Missing prior coverage")?
             .len(),
-        2
+        prior_len
     );
     assert_eq!(
         review["coverage"]
@@ -3135,26 +3223,37 @@ fn serve_narrowed_revision(
         &body,
         &json!({"finish":"reply","text":evaluation.to_string()}),
     )?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_rejection_budgets(rejection: &Value, class: &str, structural: i64, qualification: i64) {
+    assert_eq!(rejection["rejection_class"], class);
+    assert_eq!(
+        rejection["retry_budgets"],
+        json!({
+            "structural":{"rejections":structural,"limit":2},
+            "qualification":{"rejections":qualification,"limit":2}
+        })
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn retry_qualification(
+    listener: &TcpListener,
+    proposal: &Value,
+    code: &str,
+) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?;
     assert_eq!(projection["session"], "shared");
     let rejection = latest_rejection(&projection)?;
-    assert_eq!(rejection["code"], "task_review_insufficient_coverage");
-    assert_eq!(rejection["unverified"], true);
-    assert!(rejection["detail"]
-        .as_str()
-        .is_some_and(|detail| detail.contains(if accept_without_reconciliation {
-            "did not reconcile every prior requirement"
-        } else {
-            "Second note"
-        })));
-    assert_no_task_draft(&projection)?;
-    assert_eq!(work_state(&projection)?["task_admission"], rejection);
-    write_openai_stream(
-        connection,
-        "openai-fixture",
-        &json!({"finish":"reply","text":"The result is unverified."}).to_string(),
-    )
+    assert_eq!(rejection["code"], code);
+    assert_eq!(rejection["retrying"], true);
+    assert_eq!(rejection["unverified"], false);
+    assert_rejection_budgets(&rejection, "qualification", 1, 1);
+    assert_pending_task_draft(&projection, proposal)?;
+    write_openai_stream(connection, "openai-fixture", &proposal.to_string())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3449,11 +3548,16 @@ fn assert_task_outcome(
 ) -> Result<(), Failure> {
     match case {
         TaskCase::Rejected | TaskCase::InvalidReview => {
-            assert_eq!(states.len(), 2);
+            let terminal = if case == TaskCase::InvalidReview {
+                2
+            } else {
+                1
+            };
+            assert_eq!(states.len(), terminal + 1);
             assert_eq!(states[0]["state"], "repairing");
             assert_eq!(states[0]["diagnostic"], "task_rule_missing_stdout");
             assert_eq!(
-                states[1]["state"],
+                states[terminal]["state"],
                 if case == TaskCase::InvalidReview {
                     "unverified"
                 } else {
@@ -3461,13 +3565,17 @@ fn assert_task_outcome(
                 }
             );
             assert_eq!(
-                states[1]["diagnostic"],
+                states[terminal]["diagnostic"],
                 if case == TaskCase::InvalidReview {
                     "task_rule_controls_failed"
                 } else {
                     "task_rule_missing_stdout"
                 }
             );
+            if case == TaskCase::InvalidReview {
+                assert_eq!(states[1]["state"], "repairing");
+                assert_eq!(states[1]["diagnostic"], "task_rule_controls_failed");
+            }
             for state in states {
                 assert_eq!(state["goal_id"], Value::Null);
                 assert_eq!(state["contract_digest"], Value::Null);
@@ -3597,6 +3705,15 @@ fn task_provider(
         )?;
     }
     if case == TaskCase::InvalidReview {
+        retry_qualification(listener, &proposal, "task_rule_controls_failed")?;
+        task_provider_review(
+            listener,
+            case,
+            &proposal,
+            &work["task_rule_schema"],
+            before,
+            after,
+        )?;
         return continue_unverified(listener, path, before, after);
     }
 
@@ -3737,6 +3854,7 @@ fn submit_task_proposal(
         let diagnostic: Value = serde_json::from_str(message)?;
         assert_eq!(diagnostic["code"], "task_rule_missing_stdout");
         assert_eq!(diagnostic["retrying"], true);
+        assert_rejection_budgets(&diagnostic, "structural", 1, 0);
         assert!(diagnostic["detail"]
             .as_str()
             .is_some_and(|detail| detail.contains("rules[0]")));
@@ -3856,6 +3974,7 @@ fn continue_unverified(
     let rejection: Value = serde_json::from_str(rejection)?;
     assert_eq!(rejection["unverified"], true);
     assert_eq!(rejection["retrying"], false);
+    assert_rejection_budgets(&rejection, "qualification", 1, 2);
     assert_eq!(work_state(&projection)?["task_admission"], rejection);
     assert_eq!(work_state(&projection)?["task_rules_available"], false);
     let instructions = body["messages"][0]["content"]

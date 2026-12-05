@@ -207,9 +207,17 @@ pub(super) fn schema(bundled: bool) -> Value {
         return json!({
             "version": 2,
             "max_rules": super::MAX_RULES,
+            "limits": {
+                "argv_arguments": super::MAX_RULE_ARG_COUNT,
+                "argv_bytes": super::MAX_RULE_ARG_BYTES,
+                "build_arguments": super::MAX_RULE_ARG_COUNT,
+                "build_bytes": super::MAX_RULE_ARG_BYTES,
+                "value_bytes": super::MAX_VALUE,
+                "max_fragments_or_patterns": super::MAX_FRAGMENTS
+            },
             "examples": &examples[..4],
             "instructions": [
-                "Use the fields in the relevant example for each rule. Only CLI build is optional.",
+                "Use the fields in the relevant example for each rule. Only CLI build is optional. Follow limits: argv and build each allow at most 32 arguments and 1600 total UTF-8 bytes.",
                 "Use file_text only for a short file whose entire final contents you can state exactly. For a change inside a larger file, use file_contains with up to eight short exact fragments that must appear after the change.",
                 "Use cli when the exact stdout is the requested behavior; it requires the exact stdout, including newlines. Use cli_status to require an exit status, for example that a test suite passes.",
                 "CLI checks need the independent verification sandbox. When work_state.host.verification.available is false, report the limitation. Use file rules only for requested file contents.",
@@ -220,6 +228,14 @@ pub(super) fn schema(bundled: bool) -> Value {
     json!({
         "version": 5,
         "max_rules": super::MAX_RULES,
+            "limits": {
+                "argv_arguments": super::MAX_RULE_ARG_COUNT,
+                "argv_bytes": super::MAX_RULE_ARG_BYTES,
+                "build_arguments": super::MAX_RULE_ARG_COUNT,
+                "build_bytes": super::MAX_RULE_ARG_BYTES,
+                "value_bytes": super::MAX_VALUE,
+                "max_fragments_or_patterns": super::MAX_FRAGMENTS
+            },
         "coverage": {
             "required_for_profiles": ["new_application", "standards_implementation"],
             "max_requirements": MAX_REQUIREMENTS,
@@ -230,6 +246,7 @@ pub(super) fn schema(bundled: bool) -> Value {
         "examples": examples,
         "instructions": [
             "Each rule is one observable example of the requested result: what a user would see after the change. Do not describe code, tests, or prose you plan to write. For a greenfield service, prove requested behavior with a bounded local client probe in the independent guest, not just a successful build, help output, or empty test suite. A build failure on the unchanged workspace can establish a failing baseline when the requested program does not yet exist.",
+            "Respect limits for every rule, including at most 32 arguments and 1600 combined UTF-8 bytes for argv and build separately. Split long checks into bounded rules without dropping requirements.",
             "Prefer CLI rules: run the program as a user would, with an input from the request and a varied input of your own. Give input through stdin or files that already exist in the workspace; a rule must not depend on a file you plan to create. Build is optional; keep build products in /tmp.",
             "Choose the CLI rule kind by asking whether the request determines every character of the output. Use cli with the exact stdout only when it does, for example a count, a value the request gives, or output the request quotes; add stderr when the request specifies an error message. Otherwise use cli_matches: the request states a property, such as items on separate lines, an order, or a value that must appear, and leaves spacing, punctuation, blank lines, or wording open. Give one to eight non-empty valid regular expressions that must each match somewhere in stdout and allow what the request leaves open, for example \\s* between items. Do not guess formatting the program has not printed yet.",
             "Use cli_status with baseline passes to keep the project's existing test suite passing. Use the exact command that already exited 0 with workspace.command in the verification environment (verification=true), including any environment it needs, for example env PYTHONPATH=src.",
@@ -328,6 +345,7 @@ pub(super) fn validate_coverage(
     rules: usize,
 ) -> Result<(), super::Rejection> {
     let reject = |detail: &str| super::Rejection {
+        class: super::RejectionClass::Qualification,
         code: "task_review_insufficient_coverage",
         detail: Some(detail.into()),
     };
@@ -422,6 +440,7 @@ pub(super) fn coverage_references(
             .is_some_and(|excerpt| text.contains(excerpt))
         {
             return Err(super::Rejection {
+                class: super::RejectionClass::Qualification,
                 code: "task_coverage_source_unavailable",
                 detail: Some("For non-user references, cite an exact short excerpt from the successful saved web.fetch or workspace.read result. The reference is not an authority source.".into()),
             });
@@ -461,6 +480,7 @@ pub(super) fn validate_reconciliation(
 ) -> Result<(), super::Rejection> {
     let reject = || {
         super::Rejection {
+        class: super::RejectionClass::Qualification,
         code: "task_review_insufficient_coverage",
         detail: Some("The independent review did not reconcile every prior requirement with the revised coverage. Explain each retained, split, merged or removed family before accepting the task.".into()),
     }
@@ -525,6 +545,7 @@ pub(super) fn reviewed_coverage(
             .any(|item| !reviewed.iter().any(|other| same(item, other)))
     {
         return Err(super::Rejection {
+            class: super::RejectionClass::Qualification,
             code: "task_review_insufficient_coverage",
             detail: Some("The reviewer changed or omitted a requirement family. Reconcile the full scope and propose mapped checks; partial coverage cannot be accepted.".into()),
         });

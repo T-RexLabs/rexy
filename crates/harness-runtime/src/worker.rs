@@ -108,18 +108,43 @@ impl Error {
     }
 }
 
+/// The stage that rejected a task proposal. Only a trusted host sets this value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RejectionClass {
+    /// A deterministic draft-format or reference error before qualification.
+    Structural,
+    /// A measured baseline, capability or independent review failure.
+    Qualification,
+}
+
 /// Why a host declined a task proposal.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Rejection {
     /// Stable diagnostic code explained to the model.
     pub code: &'static str,
+    /// Stage that declined the proposal.
+    pub class: RejectionClass,
     /// Bounded observation that shows the proposing model what to change.
     pub detail: Option<String>,
 }
 
 impl From<&'static str> for Rejection {
     fn from(code: &'static str) -> Self {
-        Self { code, detail: None }
+        Self {
+            code,
+            class: RejectionClass::Qualification,
+            detail: None,
+        }
+    }
+}
+
+impl Rejection {
+    /// Classifies a local deterministic draft validation error.
+    #[must_use]
+    pub fn structural(mut self) -> Self {
+        self.class = RejectionClass::Structural;
+        self
     }
 }
 
@@ -227,8 +252,9 @@ pub trait Finalizer {
         None
     }
 
-    /// Number of task proposal rejections after which the host lets the request
-    /// continue as unverified work. `None` keeps the request blocked.
+    /// Number of qualification rejections after which the host lets the request
+    /// continue as unverified work. Structural failures have a separate bound.
+    /// `None` keeps the request blocked when either bound is exhausted.
     fn unverified_after_rejections(&self) -> Option<i64> {
         None
     }
@@ -644,6 +670,37 @@ struct RejectionOutcome {
     unverified: bool,
     /// The model receives another turn.
     followup: bool,
+    /// Counts at the current rejection boundary, omitted for non-task reminders.
+    budgets: Option<AdmissionBudgets>,
+}
+
+const STRUCTURAL_REJECTION_LIMIT: i64 = 2;
+const DEFAULT_QUALIFICATION_LIMIT: i64 = 2;
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+struct RejectionBudget {
+    rejections: i64,
+    limit: i64,
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+struct AdmissionBudgets {
+    structural: RejectionBudget,
+    qualification: RejectionBudget,
+}
+
+impl AdmissionBudgets {
+    fn exhausted(self) -> bool {
+        self.structural.rejections >= self.structural.limit
+            || self.qualification.rejections >= self.qualification.limit
+    }
+
+    fn reject(&mut self, class: RejectionClass) {
+        match class {
+            RejectionClass::Structural => self.structural.rejections += 1,
+            RejectionClass::Qualification => self.qualification.rejections += 1,
+        }
+    }
 }
 
 impl RejectionOutcome {
@@ -651,6 +708,7 @@ impl RejectionOutcome {
         retrying: true,
         unverified: false,
         followup: true,
+        budgets: None,
     };
 }
 
@@ -1484,7 +1542,7 @@ impl Run<'_, '_> {
                 .finish_model_turn(&self.lease, turn.input_sequence, false, now)?,
             Err(rejection) => {
                 let outcome = if rules.is_some() {
-                    self.task_rejection_outcome(sequence, rejection.code)?
+                    self.task_rejection_outcome(sequence, &rejection)?
                 } else {
                     RejectionOutcome::RETRY
                 };
@@ -1496,6 +1554,10 @@ impl Run<'_, '_> {
                     "retrying": outcome.retrying,
                     "unverified": outcome.unverified,
                 });
+                if let Some(budgets) = outcome.budgets {
+                    payload["rejection_class"] = json!(rejection.class);
+                    payload["retry_budgets"] = json!(budgets);
+                }
                 if let Some(detail) = rejection.detail {
                     payload["detail"] = detail.into();
                 }
@@ -1513,12 +1575,16 @@ impl Run<'_, '_> {
     }
 
     /// Decides how a rejected task proposal continues for the current request.
-    fn task_rejection_outcome(&self, sequence: i64, code: &str) -> Result<RejectionOutcome, Error> {
+    fn task_rejection_outcome(
+        &self,
+        sequence: i64,
+        rejection: &Rejection,
+    ) -> Result<RejectionOutcome, Error> {
         let current = self
             .store
             .latest_user_message(self.lease.session())?
             .map_or(sequence, |(sequence, _)| sequence);
-        if code == TASK_ALREADY_ACCEPTED {
+        if rejection.code == TASK_ALREADY_ACCEPTED {
             // The model gets one reminder to edit; a second repeat ends the turn,
             // which asks the host to check the result as before.
             let repeats = self
@@ -1529,21 +1595,42 @@ impl Run<'_, '_> {
                 retrying: repeats == 1,
                 unverified: false,
                 followup: repeats == 1,
+                budgets: None,
             });
         }
-        let rejections = self.store.task_rejections(self.lease.session(), current)? + 1;
-
+        let (structural, qualification) = self
+            .store
+            .task_rejection_counts(self.lease.session(), current)?;
         let threshold = self
             .finalizer
             .as_deref()
             .and_then(Finalizer::unverified_after_rejections);
-        let retrying = rejections == 1;
-        // Offer the unverified continuation once, so a model cannot loop on proposals.
-        let continues_unverified = threshold == Some(rejections);
+        let mut budgets = AdmissionBudgets {
+            structural: RejectionBudget {
+                rejections: structural,
+                limit: STRUCTURAL_REJECTION_LIMIT,
+            },
+            qualification: RejectionBudget {
+                rejections: qualification,
+                limit: threshold.unwrap_or(DEFAULT_QUALIFICATION_LIMIT).max(1),
+            },
+        };
+        let already_exhausted = budgets.exhausted()
+            || self
+                .store
+                .task_admission_decision(self.lease.session(), current)?
+                .is_some();
+        budgets.reject(rejection.class);
+        let exhausted = already_exhausted || budgets.exhausted();
+        let retrying = !exhausted;
+        let unverified = threshold.is_some() && exhausted;
+        // Terminal fallback can only be offered once, even if the next code belongs
+        // to the other budget. Strict hosts never permit unverified continuation.
         Ok(RejectionOutcome {
             retrying,
-            unverified: threshold.is_some_and(|limit| rejections >= limit),
-            followup: retrying || continues_unverified,
+            unverified,
+            followup: retrying || (unverified && !already_exhausted),
+            budgets: Some(budgets),
         })
     }
 

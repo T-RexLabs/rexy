@@ -249,6 +249,30 @@ impl Store {
         self.rejections(session, after, "code IS NOT 'task_already_accepted'")
     }
 
+    /// Counts structural and qualification rejections since the current request.
+    ///
+    /// Records made before rejection classes existed count toward qualification;
+    /// this preserves the limit on an already exhausted historical request.
+    ///
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn task_rejection_counts(&self, session: &str, after: i64) -> Result<(i64, i64), Error> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FILTER (WHERE class = 'structural'),
+                    count(*) FILTER (WHERE class IS NOT 'structural')
+             FROM (
+                 SELECT json_extract(CAST(p.bytes AS TEXT), '$.rejection_class') AS class,
+                        json_extract(CAST(p.bytes AS TEXT), '$.code') AS code
+                 FROM events e JOIN payloads p ON p.digest = e.payload_digest
+                 WHERE e.session_id = ?1 AND e.sequence > ?2
+                 AND e.kind = 'goal_proposal_rejected'
+                 AND json_extract(CAST(p.bytes AS TEXT), '$.task_rules') = 1
+             ) WHERE code IS NOT 'task_already_accepted'",
+            params![session, after],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     /// Counts proposals for an already accepted task since its latest brief or repair.
     ///
     /// # Errors

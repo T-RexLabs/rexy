@@ -79,6 +79,10 @@ struct AdmissionDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proposal_sequence: Option<i64>,
     code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rejection_class: Option<super::RejectionClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_budgets: Option<super::AdmissionBudgets>,
     task_rules: bool,
     retrying: bool,
     unverified: bool,
