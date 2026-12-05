@@ -5,9 +5,11 @@ use serde_json::{json, Value};
 use std::fmt;
 
 mod history;
+mod task_draft;
 mod turn;
 
 pub use history::{SavedToolResult, SAVED_TOOL_RESULT};
+pub use task_draft::{SavedTaskDraft, SAVED_TASK_DRAFT};
 pub(crate) use turn::TurnGrant;
 pub use turn::{TurnContext, TurnTool};
 

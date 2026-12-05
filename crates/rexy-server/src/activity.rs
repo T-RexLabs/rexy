@@ -189,6 +189,7 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
             | "workspace.command"
             | "workspace.command_result"
             | "session.tool_result"
+            | "session.task_draft"
     ) {
         return Ok(None);
     }
@@ -231,6 +232,9 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
         "workspace.command_result" => args["id"]
             .as_i64()
             .map(|id| format!("Read command #{id} result")),
+        "session.task_draft" => args["sequence"]
+            .as_i64()
+            .map(|sequence| format!("Read task proposal #{sequence}")),
         "session.tool_result" => args["sequence"]
             .as_i64()
             .map(|sequence| format!("Retrieve saved result #{sequence}"))

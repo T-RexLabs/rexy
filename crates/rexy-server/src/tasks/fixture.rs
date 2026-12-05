@@ -56,6 +56,7 @@ pub(crate) fn verify(
         evaluator_digest: String::new(),
         probe_policy: None,
         private_rules: Vec::new(),
+        coverage: Vec::new(),
     })?;
     let mut store = Store::open(database.with_extension("checks.sqlite"))?;
     let request = Submission {

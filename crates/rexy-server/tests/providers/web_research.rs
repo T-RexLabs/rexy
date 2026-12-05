@@ -113,7 +113,7 @@ fn serve_comparison(listener: &TcpListener, simulated: bool) -> Result<(), Failu
         assert!(text.contains(PAGE), "wrong search reference: {text}");
     }
     write_openai_stream(connection, "openai-fixture", &json!({
-        "finish":"turn_tools","calls":[{"name":"web.fetch","arguments":{"url":PAGE,"max_characters":8000}}]
+        "finish":"turn_tools","calls":[{"name":"web.fetch","arguments":{"url":PAGE,"max_characters":if simulated {1000} else {8000}}}]
     }).to_string())?;
     let (connection, _, body) = read_provider_request_within(listener, Duration::from_secs(30))?;
     let input = model_projection(&body)?;
@@ -132,6 +132,11 @@ fn serve_comparison(listener: &TcpListener, simulated: bool) -> Result<(), Failu
     );
     if simulated {
         assert!(text.contains("fixture documented capability"));
+        let fetched: Value = serde_json::from_str(text)?;
+        assert_eq!(
+            fetched["truncated"], true,
+            "A clipped upstream page was marked complete"
+        );
     }
     write_openai_stream(connection, "openai-fixture", &json!({
         "finish":"reply","text":"Hermes documentation was opened; comparison sources are available."
@@ -160,7 +165,12 @@ fn serve_web(listener: &TcpListener) -> Result<(), Failure> {
                     json!({"content":[{"type":"text","text":format!("Title: Hermes TUI\nURL: {PAGE}\nHighlights: official documentation")}]})
                 } else {
                     assert_eq!(body["params"]["arguments"]["urls"], json!([PAGE]));
-                    json!({"content":[{"type":"text","text":format!("# Hermes TUI\nURL: {PAGE}\nfixture documented capability")}]})
+                    assert_eq!(body["params"]["arguments"]["maxCharacters"], 1000);
+                    let page = format!(
+                        "# Hermes TUI\nURL: {PAGE}\nfixture documented capability\n{}",
+                        "a".repeat(1000)
+                    );
+                    json!({"content":[{"type":"text","text":page}]})
                 }
             };
             let response = json!({"jsonrpc":"2.0","id":body["id"],"result":result}).to_string();

@@ -211,6 +211,32 @@ impl Store {
         )?)
     }
 
+    /// Retrieves the terminal unverified-admission decision for exactly one user request.
+    ///
+    /// # Errors
+    /// Returns an error when the event history cannot be read.
+    pub fn task_admission_decision(
+        &self,
+        session: &str,
+        source: i64,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT p.bytes FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'goal_proposal_rejected'
+             AND CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN
+                 json_extract(CAST(p.bytes AS TEXT), '$.task_rules') = 1
+                 AND json_extract(CAST(p.bytes AS TEXT), '$.source_sequence') = ?2
+                 AND json_extract(CAST(p.bytes AS TEXT), '$.unverified') = 1
+                 ELSE 0 END
+             ORDER BY e.sequence DESC LIMIT 1",
+                params![session, source],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Counts saved task proposal rejections since the current request.
     ///
     /// A proposal for a request whose task was already accepted is not a failed

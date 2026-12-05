@@ -445,6 +445,7 @@ fn worker_gateway(
     gateway.register_turn_tool(workspace_git::Git(workspace.clone()))?;
     access::register(&mut gateway, access)?;
     gateway.register_turn_tool(harness_runtime::gateway::SavedToolResult)?;
+    gateway.register_turn_tool(harness_runtime::gateway::SavedTaskDraft)?;
     extensions.register(&mut gateway, workspace)?;
     Ok(gateway)
 }
@@ -508,6 +509,7 @@ fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     pins.push(workspace_git::PIN);
     pins.extend([workspace_history::PIN, workspace_history::READ_PIN]);
     pins.push(harness_runtime::gateway::SAVED_TOOL_RESULT);
+    pins.push(harness_runtime::gateway::SAVED_TASK_DRAFT);
     pins.extend(commands::PINS);
     pins.extend(edits::PINS);
     pins.extend(access::PINS);

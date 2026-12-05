@@ -126,6 +126,18 @@ impl From<&'static str> for Rejection {
 /// Code for a proposal sent after the request's task was already accepted.
 pub const TASK_ALREADY_ACCEPTED: &str = "task_already_accepted";
 
+/// Task proposal and context supplied to the host for independent review.
+pub struct TaskProposal<'a> {
+    /// The user message that authorizes the task.
+    pub source_sequence: i64,
+    /// The proposed independent checks.
+    pub rules: &'a serde_json::Value,
+    /// Proposed mapping of material requirements to checks.
+    pub coverage: &'a [model::task_profile::CoverageItem],
+    /// The records visible to the proposing model.
+    pub messages: &'a [model::Message],
+}
+
 /// A trusted host callback for goals whose model and tool work reached a safe boundary.
 pub trait Finalizer {
     /// Whether this session may admit or finish checkable tasks during this run.
@@ -182,6 +194,27 @@ pub trait Finalizer {
         Ok(self
             .propose_task(store, lease, source_sequence, rules, deadline_ms)?
             .map_err(Rejection::from))
+    }
+
+    /// Qualifies a task with its proposed requirement coverage.
+    ///
+    /// # Errors
+    /// Returns an error if the host cannot record the transition.
+    fn propose_task_with_coverage(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        proposal: &TaskProposal<'_>,
+        deadline_ms: i64,
+    ) -> Result<Result<(), Rejection>, Error> {
+        self.propose_task_with_context(
+            store,
+            lease,
+            proposal.source_sequence,
+            proposal.rules,
+            proposal.messages,
+            deadline_ms,
+        )
     }
 
     /// Reports whether this host qualifies task-specific rules.
@@ -1313,11 +1346,22 @@ impl Run<'_, '_> {
             Content::GoalRequest { source_sequence } => {
                 return self.handle_goal_proposal(turn, request, *source_sequence, None);
             }
+            Content::TaskProfile {
+                source_sequence, ..
+            } => {
+                return self.handle_task_profile(turn, request, *source_sequence);
+            }
             Content::TaskRequest {
                 source_sequence,
                 rules,
+                coverage,
             } => {
-                return self.handle_goal_proposal(turn, request, *source_sequence, Some(rules));
+                return self.handle_goal_proposal(
+                    turn,
+                    request,
+                    *source_sequence,
+                    Some((rules, coverage)),
+                );
             }
             // A reply cut off at its output limit is retried once with more room.
             Content::Limit
@@ -1349,6 +1393,40 @@ impl Run<'_, '_> {
         Ok(step)
     }
 
+    /// Accepts one profile selection for the advertised current request.
+    /// The selection only supplies instructions; it grants no tools or goal.
+    fn handle_task_profile(
+        &mut self,
+        turn: &ModelTurn,
+        request: &Request,
+        source: i64,
+    ) -> Result<Step, Error> {
+        let advertised = request
+            .messages
+            .iter()
+            .find(|message| message.kind == work::WORK_STATE)
+            .and_then(|message| serde_json::from_str::<serde_json::Value>(&message.text).ok())
+            .and_then(|state| {
+                state
+                    .get("task_profile_source")
+                    .and_then(serde_json::Value::as_i64)
+            });
+        let current = self
+            .store
+            .latest_user_message(self.lease.session())?
+            .map(|(sequence, _)| sequence);
+        let valid = advertised == Some(source)
+            && current == Some(source)
+            && self.saved_task_profile(source)?.is_none();
+        self.store
+            .finish_model_turn(&self.lease, turn.input_sequence, valid, (self.clock)())?;
+        if valid {
+            Ok(Step::Continue)
+        } else {
+            Ok(Step::Stop("invalid_task_profile"))
+        }
+    }
+
     fn finish_proposals(
         &mut self,
         turn: &ModelTurn,
@@ -1371,7 +1449,7 @@ impl Run<'_, '_> {
         turn: &ModelTurn,
         request: &Request,
         sequence: i64,
-        rules: Option<&serde_json::Value>,
+        rules: Option<(&serde_json::Value, &[model::task_profile::CoverageItem])>,
     ) -> Result<Step, Error> {
         if (self.clock)() >= self.deadline {
             return Ok(Step::Stop("time_limit"));
@@ -1382,12 +1460,15 @@ impl Run<'_, '_> {
         });
         let decision = match (visible, self.finalizer.as_deref_mut()) {
             (true, Some(host)) => match rules {
-                Some(rules) => host.propose_task_with_context(
+                Some((rules, coverage)) => host.propose_task_with_coverage(
                     self.store,
                     &self.lease,
-                    sequence,
-                    rules,
-                    &request.messages,
+                    &TaskProposal {
+                        source_sequence: sequence,
+                        rules,
+                        coverage,
+                        messages: &request.messages,
+                    },
                     self.deadline,
                 )?,
                 None => host
@@ -1409,6 +1490,7 @@ impl Run<'_, '_> {
                 };
                 let mut payload = json!({
                     "source_sequence": sequence,
+                    "proposal_sequence": turn.output_sequence,
                     "code": rejection.code,
                     "task_rules": rules.is_some(),
                     "retrying": outcome.retrying,

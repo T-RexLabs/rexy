@@ -19,12 +19,15 @@ spec = importlib.util.spec_from_file_location("fixture_provider", ROOT / "script
 base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 
-REQUEST = "Fix the standard-library Go line parser. Run TestParser and TestLocalTCP through mise run test, format and build."
+REQUEST = "Fix the standard-library Go line parser."
+SCOPE = "Proposed scope: preserve uppercase PING and NICK commands, add TestParser and TestLocalTCP, then format, run the race tests through mise, and build the executable. Shall I proceed?"
+CONFIRM = "sounds good, lets build it"
 DONE = "Build complete. Parser and private TCP tests passed."
 MAIN = """package main
 
 import (
     "fmt"
+    "os"
     "strings"
 )
 
@@ -32,7 +35,11 @@ func parse(line string) string {
     return strings.Fields(line)[0]
 }
 
-func main() { fmt.Println(parse("PING :fixture")) }
+func main() {
+    input := "PING :fixture"
+    if len(os.Args) > 1 { input = os.Args[1] }
+    fmt.Println(parse(input))
+}
 """
 BASELINE = MAIN.replace("return strings.Fields(line)[0]", "return strings.ToLower(strings.Fields(line)[0])")
 TEST = """package main
@@ -89,15 +96,25 @@ def command_results(messages):
     return results
 
 
-def proposal(sequence):
+def proposal(sequence, *, weak=False, sample="PING :fixture", expected="PING"):
+    predicate = {
+        "kind": "cli", "argv": ["go", "run", ".", sample], "directory": ".",
+        "exit_code": 0, "stdout": expected + "\n",
+    }
+    if weak:
+        predicate = {
+            "kind": "cli_matches", "argv": ["go", "run", ".", "-h"], "directory": ".",
+            "exit_code": 0, "stdout_patterns": ["IRC"],
+        }
     return {
         "finish": "task_request",
         "source_sequence": sequence,
+        "coverage": [{"requirement": "Preserve uppercase command names", "reference_sequence": sequence,
+                      "reference": "User-confirmed parser scope", "rule_indices": [0]}],
         "rules": [{
             "source_sequence": sequence,
             "baseline": "fails",
-            "predicate": {"kind": "cli_matches", "argv": ["mise", "run", "test"], "directory": ".", "exit_code": 0,
-                          "stdout_patterns": ["--- PASS: TestParser", "--- PASS: TestLocalTCP"]},
+            "predicate": predicate,
         }],
     }
 
@@ -106,7 +123,6 @@ def setup_project(project, version):
     files = {
         "go.mod": "module example.invalid/fixture\n\ngo 1.22\n",
         "main.go": BASELINE,
-        "main_test.go": TEST,
         "mise.toml": f'''[tools]
 go = "{version}"
 
@@ -127,26 +143,32 @@ run = "go build -o fixture ."
 def patch():
     lines = ["*** Begin Patch", "*** Update File: main.go", "@@",
              "-    return strings.ToLower(strings.Fields(line)[0])",
-             "+    return strings.Fields(line)[0]", "*** End Patch", ""]
+             "+    return strings.Fields(line)[0]", "*** Add File: main_test.go"]
+    lines.extend("+" + line for line in TEST.splitlines())
+    lines.extend(["*** End Patch", ""])
     rev = hashlib.sha256(BASELINE.encode()).hexdigest()
     return call("workspace.apply_patch", patch="\n".join(lines), revisions={"main.go": rev}, preview=False)
 
 
-def task_records(fixture):
+def session_rows(fixture, query):
     databases = [p for p in fixture.state.glob("workspace-*.sqlite3")
                  if len(p.stem.removeprefix("workspace-")) == 64]
     if not databases:
         return []
     with closing(sqlite3.connect(f"{databases[0].as_uri()}?mode=ro", uri=True)) as db:
-        return db.execute("""
-            SELECT g.status, v.verdict, p.bytes, x.status_json
+        return db.execute(query).fetchall()
+
+
+def task_records(fixture):
+    return session_rows(fixture, """
+            SELECT g.status, v.verdict, p.bytes, x.status_json, g.contract_digest, v.contract_digest
               FROM goals g JOIN requests r ON r.id=g.request_id
               JOIN payloads p ON p.digest=r.payload_digest
               LEFT JOIN verifications v ON v.goal_id=g.id
               LEFT JOIN verification_executions x ON x.verification_id=v.id
              WHERE r.source='rexy-task'
              ORDER BY v.id
-        """).fetchall()
+        """)
 
 
 class Provider(base.Provider):
@@ -162,26 +184,61 @@ class Provider(base.Provider):
             return base.reply(json.dumps({"decision": "allow", "reason": "Requested local fixture check"}))
         if data["session"] == "task-rule-review":
             review = json.loads(messages[0]["text"])
+            assert "coverage by requirement family" in request["messages"][0]["content"]
             rules = review["proposed"]
-            assert rules[0]["predicate"]["argv"] == ["mise", "run", "test"], review
+            coverage = review["coverage"]
+            assert review["task_profile"] == "new_application"
+            assert coverage == [{"requirement": "Preserve uppercase command names",
+                                 "reference_sequence": review["source_sequence"],
+                                 "reference": "User-confirmed parser scope", "rule_indices": [0]}]
+            conversation = review["conversation"]
+            accepted_scope = next(turn for turn in conversation if turn["role"] == "assistant")
+            assert accepted_scope["text"] == SCOPE and not accepted_scope["truncated"], conversation
+            assert str(accepted_scope["sequence"]) not in review["sources"], review
+            assert review["sources"][str(review["source_sequence"])] == CONFIRM, review
+            assert conversation[-1] == {"role": "user", "source_sequence": review["source_sequence"]}
+            assert rules[0]["source_sequence"] == review["source_sequence"], rules
             self.server.task_reviews += 1
+            if self.server.task_reviews == 1:
+                assert rules[0]["predicate"]["argv"] == ["go", "run", ".", "-h"]
+                return base.reply(json.dumps({"accepted": False, "rejection": "insufficient_coverage", "gaps": ["Uppercase command parsing"]}))
+            assert self.server.task_reviews == 2, review
+            assert rules[0]["predicate"]["argv"] == ["go", "run", ".", "PING :fixture"], review
+            # Observe a different input instead of trusting tests added by the worker.
+            held_out = proposal(review["source_sequence"], sample="NICK fixture", expected="NICK")["rules"][0]
             return base.reply(json.dumps({
-                "accepted": True, "rules": rules,
-                "passing": [{"kind": "process", "exit_code": 0,
-                             "stdout": "--- PASS: TestParser\n--- PASS: TestLocalTCP\n"}],
-                "counterexamples": [[{"kind": "process", "exit_code": 1,
-                                      "stdout": "--- FAIL: TestParser\n--- PASS: TestLocalTCP\n"}]],
+                "accepted": True, "rules": rules + [held_out],
+                "coverage": [{**coverage[0], "rule_indices": [0, 1]}],
+                "passing": [{"kind": "process", "exit_code": 0, "stdout": value + "\n"} for value in ("PING", "NICK")],
+                "counterexamples": [[{"kind": "process", "exit_code": 0, "stdout": value + "\n"} for value in ("ping", "nick")]],
             }))
         assert data["session"] == "work-development", data["session"]
         work = json.loads(next(m["text"] for m in messages if m["kind"] == "work_state"))
         assert work["host"]["command"]["sandbox"] == "host", work
         assert work["host"]["verification"]["workspace"] == "filtered snapshot", work
         assert work["host"]["verification"]["network"] == "off", work
+        latest = next(m for m in reversed(messages) if m["kind"] == "message")
+        if latest["text"] == REQUEST:
+            assert not self.server.scope_sent
+            self.server.scope_sent = True
+            return base.reply(SCOPE)
+        assert latest["text"] == CONFIRM, latest
+        if not work.get("task_profile"):
+            assert self.server.stage == 0, work
+            assert work["task_profile_source"] == latest["sequence"], work
+            return {"finish": "task_profile", "source_sequence": latest["sequence"], "profile": "new_application"}
+        selected = work["task_profile"]
+        assert selected["profile"] == "new_application" and selected["source_sequence"] == latest["sequence"], selected
+        assert "material capabilities" in selected["instructions"], selected
+        assert selected["instructions"] in request["messages"][0]["content"]
         stage = self.server.stage
         self.server.stage += 1
         print(f"Work fixture stage {stage}", flush=True)
-        sequence = next(m["sequence"] for m in messages if m["kind"] == "message" and m["text"] == REQUEST)
+        sequence = latest["sequence"]
         results = command_results(messages)
+        system = request["messages"][0]["content"]
+        assert "task_review_insufficient_coverage" in system
+        assert "If the test command reports no tests, no tests passed" in system
         if stage == 0:
             return base.calls(command("go", "version"), command("go", "version", verification=True),
                               command("cat", "public.txt", verification=True))
@@ -191,42 +248,58 @@ class Provider(base.Provider):
             assert "Rust verification" in results[-2]["policy"], results
             assert results[-1]["policy"] == results[-2]["policy"], results
             assert results[-1]["output"]["stdout"] == "Public fixture\n", results
-            return base.calls(command("mise", "run", "test", verification=True))
+            return base.calls(command("go", "run", ".", "-h", verification=True),
+                              command("mise", "run", "test", verification=True))
         if stage == 2:
-            baseline = results[-1]
-            assert baseline["state"] == "failed", baseline
-            assert "--- FAIL: TestParser" in baseline["output"]["stdout"], baseline
-            assert "--- PASS: TestLocalTCP" in baseline["output"]["stdout"], baseline
-            return proposal(sequence)
+            assert results[-2]["state"] == "succeeded"
+            assert results[-1]["state"] == "succeeded" and "[no test files]" in results[-1]["output"]["stdout"], results[-1]
+            return proposal(sequence, weak=True)
         if stage == 3:
-            assert self.server.task_reviews == 1
+            rejected = next(json.loads(m["text"]) for m in reversed(messages) if m["kind"] == "goal_proposal_rejected")
+            assert rejected["code"] == "task_review_insufficient_coverage" and rejected["retrying"] is True, rejected
+            assert "not a request for scope confirmation" in rejected["detail"], rejected
+            assert "Uppercase command parsing" in rejected["detail"], rejected
+            draft = work["task_draft"]
+            weak = proposal(sequence, weak=True)
+            assert draft["sequence"] == rejected["proposal_sequence"], draft
+            assert draft["source_sequence"] == sequence and draft["inline"], draft
+            assert draft["rules"] == weak["rules"] and draft["coverage"] == weak["coverage"], draft
+            assert draft["rejection"] == rejected, draft
+            return base.calls(command("go", "run", ".", "PING :fixture", verification=True))
+        if stage == 4:
+            assert work["task_draft"]["rules"] == proposal(sequence, weak=True)["rules"], work
+            assert results[-1]["state"] == "succeeded" and results[-1]["output"]["stdout"] == "ping\n", results[-1]
+            return proposal(sequence)
+        if stage == 5:
+            assert not work.get("task_draft"), work
+            assert self.server.task_reviews == 2
             assert "ready for verification" in json.dumps(messages)
             return base.calls(patch())
-        if stage == 4:
+        if stage == 6:
             return base.calls(command("mise", "run", "fmt"))
-        if stage == 5:
+        if stage == 7:
             assert results[-1]["state"] == "succeeded", results[-1]
             # Counterexample: a reviewed host command still cannot bind TCP.
             return base.calls(command("mise", "run", "test"))
-        if stage == 6:
+        if stage == 8:
             assert results[-1]["state"] == "failed", results[-1]
             assert not results[-1]["approval_required"], results[-1]
             assert "operation not permitted" in results[-1]["output"]["stdout"] + results[-1]["output"]["stderr"], results[-1]
             return base.calls(command("mise", "run", "test", verification=True),
                               command("mise", "run", "build"))
-        if stage == 7:
+        if stage == 9:
             local, build = results[-2:]
             assert local["state"] == "succeeded" and build["state"] == "succeeded", results[-2:]
             assert "--- PASS: TestLocalTCP" in local["output"]["stdout"], local
             assert "--- PASS: TestParser" in local["output"]["stdout"], local
             assert local["policy"] == results[1]["policy"]
             return base.calls(call("workspace.command_result", id=local["command_id"]))
-        if stage == 8:
+        if stage == 10:
             assert results[-1]["policy"] == results[1]["policy"], results[-1]
             assert results[-1]["state"] == "succeeded", results[-1]
             return base.calls(command("touch", "forbidden", verification=True),
                               command("touch", "manual", verification=True))
-        if stage == 9:
+        if stage == 11:
             assert "operator_command_denied" in json.dumps(messages)
             assert "verification_preflight_requires_permission" in json.dumps(messages)
             return base.reply(DONE)
@@ -248,11 +321,14 @@ def run():
         provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
         provider.errors = []
         provider.stage = 0
+        provider.scope_sent = False
         provider.version = "1.27.3"
         provider.task_reviews = 0
         setup_project(fixture.project, provider.version)
         provider.reviews = []
-        provider.reviewable = [["mise", "run", name] for name in ("fmt", "test", "build")]
+        provider.reviewable = [["mise", "run", name] for name in ("fmt", "test", "build")] + [
+            ["go", "run", ".", "-h"], ["go", "run", ".", "PING :fixture"],
+        ]
         config = root / "user.lua"
         config.write_text(
             f'return {{ conversation = {{provider="openai",model="research-fixture",'
@@ -274,8 +350,11 @@ def run():
             fixture.start()
             fixture.screen("Write a prompt")
             fixture.submit(REQUEST)
+            fixture.screen("Proposed scope:")
+            fixture.wait(lambda: session_rows(fixture, "SELECT status FROM runs ORDER BY id DESC LIMIT 1") == [("succeeded",)], "scope reply finished")
+            fixture.submit(CONFIRM)
             deadline = time.monotonic() + 900
-            while DONE not in fixture.capture().replace("\n", " ") and provider.stage < 10:
+            while DONE not in fixture.capture().replace("\n", " ") and provider.stage < 12:
                 if provider.errors:
                     raise RuntimeError(provider.errors)
                 if time.monotonic() >= deadline:
@@ -285,7 +364,7 @@ def run():
             assert not provider.errors, provider.errors
             rows = fixture.rows("*.sqlite3-commands", "SELECT argv, state, policy FROM commands ORDER BY id")
             print("Saved commands:", rows, flush=True)
-            assert len(rows) == 8, rows
+            assert len(rows) == 10, rows
             assert all(state in ("succeeded", "failed") for _, state, _ in rows), rows
             assert not (fixture.project / "forbidden").exists()
             assert not (fixture.project / "manual").exists()
@@ -297,9 +376,18 @@ def run():
                     raise RuntimeError(f"Task did not complete: {records}; {provider.errors}")
                 time.sleep(0.2)
             assert len(records) == 1, records
-            status, verdict, task, execution = records[0]
+            status, verdict, task, execution, goal_contract, verdict_contract = records[0]
             assert verdict == "pass" and execution, records
-            assert json.loads(task)["probe_policy"] == rows[1][2], task
+            assert goal_contract == verdict_contract, records
+            task = json.loads(task)
+            assert task["probe_policy"] == rows[1][2], task
+            assert task["coverage"][0]["rule_indices"] == [0, 1], task
+            registry = json.loads(next(fixture.state.glob("workspace-*.task-contracts/registry.json")).read_text())
+            revision = registry["active"][0]["revision"]
+            assert revision.startswith("9-"), revision
+            pinned = next(c for c in registry["contracts"] if c["revision"] == revision)
+            evaluator = next(a for a in pinned["artifacts"] if a["runtime_name"] == "task-evaluator")
+            assert task["evaluator_digest"] == evaluator["digest"], task
             executed = json.loads(execution)
             assert executed["state"] == "reported" and executed["checker"]["engine"] == "bend" and executed["checker"]["verdict"] == "pass", executed
             print("Saved verified goal:", status, verdict, executed, flush=True)
@@ -311,7 +399,7 @@ def run():
             assert independent.returncode == 0, (independent.stdout, independent.stderr)
             assert subprocess.check_output([str(fixture.project / "fixture")], text=True) == "PING\n"
             print("Independent local test:", independent.stdout.strip())
-            print("PASS: TUI, measured failing baseline, autonomous mise format/build and private TCP tests, pinned independent Bend verdict, operator rules and independent host race test.")
+            print("PASS: approved scope in reviewer context, weak-rule rejection and retry, no-tests counterexample, actual test creation/format/build, private TCP tests, held-out independent Bend verdict and permission checks.")
         except Exception:
             print(fixture.capture(), flush=True)
             print("Provider errors:", provider.errors, flush=True)

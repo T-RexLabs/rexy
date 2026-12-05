@@ -8,6 +8,7 @@ mod anthropic;
 pub mod catalog;
 mod openai;
 mod responses;
+pub mod task_profile;
 pub mod triage;
 mod wire;
 
@@ -188,12 +189,22 @@ pub enum Content {
         /// Sequence of the user message that authorizes the request.
         source_sequence: i64,
     },
+    /// The model selects a built-in instruction profile without requesting authority.
+    TaskProfile {
+        /// Sequence of the user message being classified.
+        source_sequence: i64,
+        /// Task-specific guidance selected from the host catalog.
+        profile: task_profile::TaskProfile,
+    },
     /// The model supplies a proposed task-specific rule set.
     TaskRequest {
         /// Sequence of the user message that authorizes the task.
         source_sequence: i64,
         /// Rules to qualify under the host's evaluator policy.
         rules: serde_json::Value,
+        /// Requirement-to-rule mapping for broad tasks.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        coverage: Vec<task_profile::CoverageItem>,
     },
     /// The provider exhausted its token limit.
     Limit,
