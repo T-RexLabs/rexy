@@ -133,6 +133,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+P | Open the command palette from the composer. Press Esc to close it. |
 | Ctrl+N or Ctrl+P | Move to the next or previous item in the active list. The arrow keys also work. |
 | Ctrl+L | Open the model picker. |
+| Shift+Tab | Cycle Work, Read-only, and Plan modes. |
 | Ctrl+T | Open activity for the current session. |
 | Alt+T | Expand or collapse the last visible tool group in the transcript. |
 | Alt+D | Open the full diff for the last visible diff link. You can also click any diff link to open that edit. |
@@ -363,7 +364,7 @@ local clock = 0
 rexy.every(1000, function() clock = clock + 1 end)
 ```
 
-Use `keymaps` to bind a key to a built-in action or script command that takes no arguments. A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit, or a function key such as `F4`. Separate up to three keys with spaces to make a sequence, such as `"Ctrl+x s"`. The first key of a sequence needs a modifier or is a function key, so later keys can be plain letters. While a sequence is in progress, Rexy shows it in the status line. Press Esc or another key to cancel.
+Use `keymaps` to bind a key to a built-in action or script command that takes no arguments. A key is `Ctrl+`, `Alt+`, or `Ctrl+Alt+` followed by a lowercase letter or digit, a function key such as `F4`, or `Shift+Tab`. Separate up to three keys with spaces to make a sequence, such as `"Ctrl+x s"`. The first key of a sequence needs a modifier or is a function key, so later keys can be plain letters. While a sequence is in progress, Rexy shows it in the status line. Press Esc or another key to cancel.
 
 Key maps take precedence over built-in keys in the conversation view. Map a key to `false` to turn off its built-in action. The command palette shows the mapped shortcuts. Ctrl+C, Ctrl+Q, Ctrl+Z, Ctrl+R, F1–F3, F6, and F7 keep their built-in meaning. Ctrl+H, Ctrl+I, Ctrl+J, Ctrl+M, and Ctrl+W also stay reserved because terminals use them for Backspace, Tab, line breaks, Enter, and word deletion.
 
@@ -626,7 +627,19 @@ On installed Windows, run `powershell -NoProfile -File ./scripts/check-windows-s
 
 ## Workspace modes
 
-New sessions start in **Work**. Rexy applies ordinary workspace edits and displays the diff in the conversation. Type `/mode` or select **Switch mode** in the command palette to switch between Work and **Plan**. Plan allows inspection and read-only sandboxed commands. Switch back to Work to make changes.
+New sessions start in **Work**. The mode belongs to the session and remains selected after reopening. Press Shift+Tab, type `/mode`, or select **Switch mode** in the command palette to cycle Work → Read-only → Plan → Work.
+
+- **Work** applies ordinary workspace edits, evaluates commands before running them, and verifies checkable work.
+- **Read-only** provides protected-path-filtered workspace inspection without commands, edits, external file access or task verification.
+- **Plan** uses the same read-only boundary but investigates and proposes implementation steps for the operator to review. It does not execute the plan.
+
+Only the operator changes the mode. Finish or pause the current turn and settle approved commands before switching into a restricted mode. Pending reviews remain saved; they cannot be approved in Read-only or Plan. After reviewing a plan, switch to Work and ask Rexy to implement it.
+
+To remap the default shortcut in `ui.lua`:
+
+```lua
+keymaps = { ["Shift+Tab"] = false, ["Alt+m"] = "mode" }
+```
 
 Long diffs show a partial preview. Click **Open full diff** in the transcript to inspect the whole patch, or press Alt+D for the last visible diff link. Press Esc to return to the transcript.
 
@@ -660,12 +673,12 @@ Before a host command runs, Rexy checks it against your rules:
 
 1. A deny rule that matches any part of the command refuses it.
 2. An ask rule that matches any part makes it wait for approval.
-3. High-risk commands wait for approval even when an allow rule matches: `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `python -c`, `eval`, `xargs`, `find -exec`, redirects outside the workspace, and arguments that name credential files.
-4. Read-only commands such as `ls`, `cat`, `rg`, `git status`, and `git diff` run without a rule.
+3. High-risk commands wait for approval even when an allow rule matches: `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `python -c`, `eval`, `xargs`, `find -exec`, redirects outside the workspace, and other credential access. Direct protected file arguments are refused before review.
+4. Read-only commands such as `ls`, `cat`, `rg`, `git status`, and `git diff` run without a rule. The exact inventory queries `mise --version`, `dotnet --list-sdks`, `dotnet --list-runtimes`, and `go version` also run without a rule. Other invocations of mise and dotnet require a permission decision.
 5. A command whose every part matches an allow rule runs now.
-6. Anything else waits for approval. The result tells the agent why and suggests allow rules.
+6. An unresolved, analyzable command in Work mode goes to an independent model review using the session's configured connection. The reviewer receives the exact command, working directory and bounded conversation context; it cannot run tools. A positive decision authorizes that invocation only, with network access disabled. A refusal does not run the command. An uncertain, unavailable, or invalid review falls back to human approval. Explicit ask and deny rules, fixed risks, protected path restrictions and explicit previews never become automatically approved by the reviewer.
 
-Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. A script that uses `$(...)`, backticks, subshells, `if`, loops, or here-documents waits for approval. Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
+Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. It checks both mise and an explicitly forwarded command in `mise exec -- COMMAND`. A script that uses `$(...)`, backticks, subshells, `if`, loops, or here-documents waits for approval. Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
 
 Configure host commands in `init.lua`:
 
@@ -686,9 +699,11 @@ A rule is a list of words. `*` as a word matches any remaining arguments, includ
 
 A workspace's `.rexy/config.lua` can add `ask` and `deny` rules and set `network = false` or `host = false`. It cannot add `allow` rules or turn the network or host commands on, so a cloned repository cannot approve its own commands. Set `host = false` in `init.lua` to keep every command in the native sandbox. Requests that review a pending edit, publish outputs, mount an external input, or use an HTTPS grant always use the native sandbox.
 
-When a host command waits, its review in F2 shows why Rexy asks and the allow rules it suggests, such as `cargo build *`. Press A to approve once, or W to approve and save the suggested rules for this workspace so matching commands run without asking. Rexy never suggests a rule that would allow any shell or interpreter script, and high-risk commands still ask. Enter `/permissions` to see where commands run, the network setting, your configured rules, and the rules saved here. `/permissions forget cargo build *` removes a saved rule.
+When a host command waits, its review in F2 shows why Rexy asks and the allow rules it suggests, such as `cargo build *`. Press A to approve once, or W to approve and save the suggested rules for this workspace so matching commands run without asking. Rexy does not suggest broad rules for shells, interpreters, or mise command forwarding. A reviewer decision does not save an allow rule. High-risk commands still ask. Enter `/permissions` to see where commands run, the network setting, your configured rules, and the rules saved here. `/permissions forget cargo build *` removes a saved rule.
 
 An ordinary host command that needs approval resumes the same session when it settles, unless the request sets `resume = false`. The agent can read the saved outcome after approval, rejection, or failure. Explicit previews still require `resume = true` to resume the session. Approving a host command covers that exact command under the current policy. Changing `network` changes the policy, so earlier pending approvals report **stale** and need a new request.
+
+When the worker is idle and command reviews are pending, the activity status and copied session information show that approval is required in Work mode. Press F2 to review the commands.
 
 ## Command approvals
 

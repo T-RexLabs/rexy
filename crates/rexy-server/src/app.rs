@@ -344,6 +344,22 @@ impl Server {
                 }
             }
             Call::SessionMode { session, mode } => {
+                self.require_owner(&session)?;
+                if mode != rexy_protocol::WorkspaceMode::Work {
+                    let commands = self
+                        .commands
+                        .list(&session)
+                        .map_err(|error| command_error(&error))?;
+                    if commands.iter().any(|command| {
+                        matches!(
+                            command.state,
+                            rexy_protocol::CommandState::Approved
+                                | rexy_protocol::CommandState::Running
+                        )
+                    }) {
+                        return Err(rpc_error(-32006, "Cancel or finish approved commands before switching to a read-only mode."));
+                    }
+                }
                 crate::mode::set(&mut self.store, &session, mode).map_err(|error| match error {
                     Error::RetryBusy => rpc_error(
                         -32006,
@@ -371,6 +387,38 @@ impl Server {
         }
     }
 
+    fn decide_command(
+        &mut self,
+        session: &str,
+        id: i64,
+        snapshot: &str,
+        decision: rexy_protocol::CommandDecision,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        if matches!(
+            decision,
+            rexy_protocol::CommandDecision::Approve | rexy_protocol::CommandDecision::AlwaysApprove
+        ) && !crate::mode::writable(&self.store, session)
+        {
+            return Err(rpc_error(
+                -32006,
+                "Switch to Work mode to approve a command.",
+            ));
+        }
+        let accepted = self
+            .commands
+            .decide(session, id, snapshot, decision)
+            .map_err(|error| command_error(&error))?;
+        if accepted {
+            Ok(json!({"accepted": true}))
+        } else {
+            Err(rpc_error(
+                -32004,
+                "The command or snapshot is unavailable for that decision.",
+            ))
+        }
+    }
+
     fn review(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
             Call::CommandDecide {
@@ -378,21 +426,7 @@ impl Server {
                 id,
                 snapshot,
                 decision,
-            } => {
-                self.require_owner(&session)?;
-                let accepted = self
-                    .commands
-                    .decide(&session, id, &snapshot, decision)
-                    .map_err(|error| command_error(&error))?;
-                if accepted {
-                    Ok(json!({ "accepted": true }))
-                } else {
-                    Err(rpc_error(
-                        -32004,
-                        "The command or snapshot is unavailable for that decision.",
-                    ))
-                }
-            }
+            } => self.decide_command(&session, id, &snapshot, decision),
             Call::CommandOutput { session, id } => {
                 self.require_owner(&session)?;
                 encode(

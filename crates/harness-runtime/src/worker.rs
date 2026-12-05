@@ -128,6 +128,10 @@ pub const TASK_ALREADY_ACCEPTED: &str = "task_already_accepted";
 
 /// A trusted host callback for goals whose model and tool work reached a safe boundary.
 pub trait Finalizer {
+    /// Whether this session may admit or finish checkable tasks during this run.
+    fn enabled_for(&self, _store: &Store, _session: &str) -> bool {
+        true
+    }
     /// Checks a model proposal against the user's stored request before admitting a goal.
     ///
     /// Returns a diagnostic when the host must decline the request.
@@ -519,12 +523,15 @@ impl Worker {
                 return Err(error);
             }
         };
+        let finalizer = options
+            .finalizer
+            .filter(|finalizer| finalizer.enabled_for(store, lease.session()));
         let mut run = Run {
             store,
             lease,
             provider,
             gateway,
-            finalizer: options.finalizer,
+            finalizer,
             clock,
             stopping: options.stopping,
             on_draft: options.on_draft,

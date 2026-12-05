@@ -2147,6 +2147,13 @@ fn command_shortcuts(app: &App, width: u16) -> &'static str {
             .is_some_and(|permission| !permission.suggested_rules.is_empty())
     });
     match state {
+        Some(CommandState::Pending)
+            if app
+                .workspace_mode
+                .is_some_and(|mode| mode != rexy_protocol::WorkspaceMode::Work) =>
+        {
+            "R Reject   Esc Back · Approve in Work mode"
+        }
         Some(CommandState::Pending) if saves_rule && width >= 72 => {
             "A Approve   W Always allow   R Reject   ↑↓ Scroll   Esc Back"
         }
@@ -2268,11 +2275,9 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     } else {
         ""
     };
-    let mode = match app.workspace_mode {
-        Some(rexy_protocol::WorkspaceMode::Work) => "Work",
-        Some(rexy_protocol::WorkspaceMode::Plan) => "Plan",
-        None => "",
-    };
+    let mode = app
+        .workspace_mode
+        .map_or("", rexy_protocol::WorkspaceMode::label);
     let reserved = action.width()
         + 2 * usize::from(!action.is_empty())
         + mode.width()
@@ -2390,6 +2395,9 @@ fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static str) {
     }
     if app.replaying {
         return ("Restoring history…".into(), "", "");
+    }
+    if let Some(label) = app.command_approval_status() {
+        return (label.into(), "F2", "F2 Review commands");
     }
     match app.phase {
         Phase::Ready if app.edits.applying() => ("Applying edit".into(), "", ""),
@@ -4043,6 +4051,46 @@ mod tests {
         let display = screen(&app, 44, 15)?;
         assert!(
             display.contains("- old") && display.contains("+ new") && display.contains("A Apply"),
+            "{display}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_command_approvals_are_visible_when_the_worker_is_idle() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Ready;
+        let pending = |id| rexy_protocol::CommandSummary {
+            id,
+            argv: vec!["dotnet".into(), "--list-sdks".into()],
+            directory: ".".into(),
+            policy: "Host v1 · workspace write · network on".into(),
+            edit_id: None,
+            snapshot: "a".repeat(64),
+            state: CommandState::Pending,
+            permission: None,
+        };
+        app.commands.update(vec![pending(1), pending(2)]);
+        let display = screen(&app, 100, 24)?;
+        assert!(
+            display.contains("Waiting for 2 command approvals"),
+            "{display}"
+        );
+        assert!(display.contains("F2 Review commands"), "{display}");
+
+        app.commands.update(vec![pending(2)]);
+        let display = screen(&app, 100, 24)?;
+        assert!(
+            display.contains("Waiting for command approval"),
+            "{display}"
+        );
+
+        let mut settled = pending(2);
+        settled.state = CommandState::Succeeded;
+        app.commands.update(vec![settled]);
+        let display = screen(&app, 100, 24)?;
+        assert!(
+            !display.contains("Waiting for command approval"),
             "{display}"
         );
         Ok(())

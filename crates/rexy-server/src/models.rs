@@ -76,6 +76,23 @@ impl State {
             .find(|connection| connection.identity == identity)
     }
 
+    /// Opens a separate provider request using host-owned instructions, not the
+    /// work model's project or personal instructions.
+    pub(crate) fn reviewer(
+        &self,
+        store: &Store,
+        session: &str,
+        instructions: &str,
+    ) -> Option<Box<dyn Provider + Send>> {
+        let identity = self.identity(store, session).ok()?;
+        let profile = &self.connection(&identity)?.profile;
+        let model = self.current(store, session).ok()?;
+        profile
+            .with_instructions(instructions.into())
+            .connect(Some(&model))
+            .ok()
+    }
+
     /// Captures the source session's model and connection for a new session.
     pub(crate) fn inherited_selection(
         &self,

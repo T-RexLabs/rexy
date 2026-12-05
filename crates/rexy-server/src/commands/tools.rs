@@ -1,4 +1,4 @@
-use super::{automatic, output, Arguments, Host, Ledger, Settings, PINS};
+use super::{automatic, output, review, Arguments, Host, Ledger, Settings, PINS};
 use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
 use rexy_server::permissions::{self, risk::Place, rules::Pattern, Decision, Verdict};
@@ -177,8 +177,8 @@ impl Propose {
 
     /// Refuses requests the session mode or platform cannot serve.
     fn admit(&self, args: &Arguments, work: bool) -> Result<(), &'static str> {
-        if !work && (args.edit_id.is_some() || !args.outputs.is_empty()) {
-            return Err("workspace_write_requires_work");
+        if !work {
+            return Err("workspace_command_requires_work");
         }
         if args.https_origin.is_some() && !self.access.https_grants {
             return Err("workspace_https_unavailable");
@@ -217,7 +217,46 @@ impl Propose {
         };
         let mut rules = (*host.rules).clone();
         rules.allow.extend(self.saved_rules()?);
-        let verdict = permissions::check(&args.argv, &rules, place);
+        let mut verdict = permissions::check(&args.argv, &rules, place);
+        if verdict.review_eligible && args.preview != Some(true) {
+            if let Some(models) = &self.settings.reviewer {
+                let reviewed = review::decide(models, context, args);
+                if context.pause_requested() || crate::now_ms() >= context.deadline_ms {
+                    return Err("command_review_interrupted");
+                }
+                match reviewed.decision {
+                    review::Decision::Allow => {
+                        // Independent review cannot grant network access. A user
+                        // allow rule or explicit approval retains the host's policy.
+                        let mut confined = host.clone();
+                        confined.network = false;
+                        return automatic::run_on_host(
+                            &mut self.ledger,
+                            context,
+                            args,
+                            &confined,
+                            self.workspace.path(),
+                            &self.access,
+                            Some(&reviewed.reason),
+                        )
+                        .map_err(|error| {
+                            eprintln!("Rexy host command: {error}");
+                            "host_command_unavailable"
+                        });
+                    }
+                    review::Decision::Deny => {
+                        return Ok(Outcome::Succeeded(json!({
+                            "state": "rejected", "approval_required": false,
+                            "decision": "deny", "reason": reviewed.reason, "executed": false,
+                        })))
+                    }
+                    review::Decision::Ask => {
+                        verdict.reason = reviewed.reason;
+                        verdict.suggestions.clear();
+                    }
+                }
+            }
+        }
         match verdict.decision {
             Decision::Deny => Err("operator_command_denied"),
             Decision::Allow if args.preview != Some(true) => {
@@ -229,6 +268,7 @@ impl Propose {
                     host,
                     workspace,
                     &self.access,
+                    None,
                 )
                 .map_err(|error| {
                     eprintln!("Rexy host command: {error}");
@@ -298,6 +338,10 @@ impl TurnTool for Propose {
 
     fn available(&self) -> bool {
         self.settings.host.is_some() || self.readiness.can_offer_commands()
+    }
+
+    fn available_for(&self, store: &harness_store::Store, session: &str) -> bool {
+        crate::mode::writable(store, session) && self.available()
     }
 
     fn description(&self) -> &'static str {

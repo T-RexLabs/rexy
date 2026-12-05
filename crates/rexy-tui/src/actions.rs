@@ -106,7 +106,7 @@ pub(crate) const BUILTINS: &[Builtin] = &[
     Builtin {
         action: Action::Mode,
         name: "mode",
-        description: "Switch between Work and Plan",
+        description: "Cycle Work, Read-only and Plan",
         arguments: None,
     },
     Builtin {
@@ -379,7 +379,7 @@ pub(crate) struct Entry {
 impl From<&Builtin> for Entry {
     fn from(builtin: &Builtin) -> Self {
         let (title, group, shortcut) = match builtin.action {
-            Action::Mode => ("Switch mode", "Session", None),
+            Action::Mode => ("Switch mode", "Session", Some("Shift+Tab")),
             Action::Models => ("Switch model", "Session", Some("Ctrl+L")),
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
             Action::DraftImprovement => ("Draft improvement", "Review", None),

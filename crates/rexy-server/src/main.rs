@@ -155,6 +155,9 @@ fn serve_workspace(
         config.model_profile,
         &config.workspace_path,
     );
+    if !config.offline {
+        config.commands.reviewer = Some(models.clone());
+    }
     let mut providers = models::Pool::new(models.clone(), config.provider);
     let mut triage = config.triage;
     let workspace = Arc::new(config.workspace);
@@ -205,6 +208,12 @@ fn serve_workspace(
             .map_err(|error| error.to_string())?;
             gateway.set_session_host_status_source(move |store, session| {
                 let mut status = worker_readiness.host_status();
+                let mode = crate::mode::get(store, session).ok();
+                status["workspace_mode"] = serde_json::json!(mode);
+                if mode != Some(rexy_protocol::WorkspaceMode::Work) {
+                    status["command"]["available"] = false.into();
+                    status["command"]["reason"] = "Commands require Work mode.".into();
+                }
                 if let Some(changes) = workspace_changes::observe(&workspace, store, session) {
                     status["workspace_changes"] = serde_json::json!(changes);
                 }

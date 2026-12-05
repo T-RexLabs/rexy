@@ -1755,6 +1755,49 @@ mod native_commands {
         Ok(server.history(SESSION, 0)?.commands)
     }
 
+    fn check_inventory_queries(server: &mut Server) -> Result<()> {
+        // Tool inventory queries must reach the confined runner with no review.
+        // An SDK or tool can be absent on this host; that is an execution failure,
+        // not a permission request.
+        for (message, argv) in [
+            ("mise-version", ["mise", "--version"]),
+            ("dotnet-sdks", ["dotnet", "--list-sdks"]),
+        ] {
+            let commands = exec(server, message, &argv)?;
+            let query = commands
+                .iter()
+                .find(|row| row.argv.iter().map(String::as_str).eq(argv))
+                .ok_or("missing inventory command")?;
+            assert!(query.policy.starts_with("Host v1"), "{query:?}");
+            assert!(
+                matches!(query.state, CommandState::Succeeded | CommandState::Failed),
+                "{query:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    fn check_restricted_approval(server: &mut Server, asked: &CommandSummary) -> Result<()> {
+        server.call(&Call::SessionMode {
+            session: SESSION.into(),
+            mode: rexy_protocol::WorkspaceMode::ReadOnly,
+        })?;
+        assert!(server
+            .call(&Call::CommandDecide {
+                session: SESSION.into(),
+                id: asked.id,
+                snapshot: asked.snapshot.clone(),
+                decision: CommandDecision::Approve,
+            })
+            .is_err());
+        server.call(&Call::SessionMode {
+            session: SESSION.into(),
+            mode: rexy_protocol::WorkspaceMode::Work,
+        })?;
+        Ok(())
+    }
+
     #[test]
     fn host_commands_follow_the_operators_permissions() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1789,6 +1832,8 @@ mod native_commands {
         let listing = output(&mut server, listed.id)?.ok_or("missing ls output")?;
         assert!(listing.stdout.contains("notes.txt"), "{listing:?}");
 
+        check_inventory_queries(&mut server)?;
+
         // An allow rule lets a writing command run without asking.
         let commands = exec(&mut server, "allowed", &["touch", "allowed.txt"])?;
         assert_eq!(
@@ -1804,6 +1849,8 @@ mod native_commands {
             r#":exec {"argv":["touch","asked.txt"]}"#,
         )?;
         assert_eq!(asked.policy, "Host v1 · workspace write · network off");
+        assert!(!project.join("asked.txt").exists());
+        check_restricted_approval(&mut server, &asked)?;
         assert!(!project.join("asked.txt").exists());
         approve_and_wait_for_reply(&mut server, &asked, CommandDecision::Approve)?;
         assert!(project.join("asked.txt").exists());
@@ -2175,6 +2222,51 @@ fn workspace_file_goals_record_and_reopen_independent_verdicts() -> Result<()> {
         matches!(goal_call(&mut reopened, "checks", GoalCall::Status { id })?, GoalReply::Status { goal } if goal.status == "completed")
     );
     assert!(goal_call(&mut reopened, "other", GoalCall::Status { id }).is_err());
+    Ok(())
+}
+
+#[test]
+fn read_only_and_plan_modes_refuse_commands_edits_and_protected_reads() -> Result<()> {
+    use rexy_protocol::WorkspaceMode;
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    let mut server = Server::start(root.path(), 0)?;
+    std::fs::write(project.join(".env"), "private-fixture-canary")?;
+    std::fs::write(project.join("visible.txt"), "visible-fixture-canary")?;
+    server.open("restricted")?;
+    let mut cursor = 0;
+    for mode in [WorkspaceMode::ReadOnly, WorkspaceMode::Plan] {
+        server.call(&Call::SessionMode {
+            session: "restricted".into(),
+            mode,
+        })?;
+        for (index, request) in [
+            ":read visible.txt",
+            ":read .env",
+            r#":edit {"path":"new.txt","content":"should not exist"}"#,
+            r#":exec {"argv":["touch","command.txt"]}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            server.send("restricted", &format!("{}-{index}", mode.name()), request)?;
+            let (through, _) = server.until("restricted", cursor, |_, events| ended(events))?;
+            cursor = through;
+        }
+        let page = server.history("restricted", 0)?;
+        assert_eq!(page.mode, Some(mode));
+        let history = serde_json::to_string(&page)?;
+        assert!(history.contains("visible-fixture-canary"), "{history}");
+        assert!(!history.contains("private-fixture-canary"));
+        assert!(page.commands.is_empty());
+        assert!(page.edits.is_empty());
+        assert!(!project.join("new.txt").exists());
+        assert!(!project.join("command.txt").exists());
+        drop(server);
+        server = Server::start(root.path(), 0)?;
+        server.open("restricted")?;
+        assert_eq!(server.history("restricted", cursor)?.mode, Some(mode));
+    }
     Ok(())
 }
 
