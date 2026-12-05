@@ -30,7 +30,7 @@ impl TaskCollector<'_> {
     }
 
     fn measure(&self, task: &Task) -> Result<(String, Vec<Value>), &'static str> {
-        let (revision, measured) = self.measure_rules(task)?;
+        let (revision, measured) = self.measure_rules(task).map_err(|error| error.code)?;
         Ok((
             revision,
             measured.into_iter().map(|rule| rule.value).collect(),
@@ -38,11 +38,11 @@ impl TaskCollector<'_> {
     }
 
     /// Measures every rule on the current workspace, before the requested change.
-    pub(super) fn baseline(&self, task: &Task) -> Result<Vec<Measured>, &'static str> {
+    pub(super) fn baseline(&self, task: &Task) -> Result<Vec<Measured>, ProbeFailure> {
         self.measure_rules(task).map(|(_, measured)| measured)
     }
 
-    fn measure_rules(&self, task: &Task) -> Result<(String, Vec<Measured>), &'static str> {
+    fn measure_rules(&self, task: &Task) -> Result<(String, Vec<Measured>), ProbeFailure> {
         if !task.rules.iter().any(|rule| rule.predicate.needs_probe()) {
             let (revision, values) = self.read_files(task)?;
             return Ok((revision, values.into_iter().map(Measured::file).collect()));
@@ -60,6 +60,7 @@ impl TaskCollector<'_> {
                 Predicate::FileText { .. } | Predicate::FileContains { .. } => {
                     read_rule(&staged, &rule.predicate)
                         .map(|observed| Measured::file(observed.value))
+                        .map_err(ProbeFailure::from)
                 }
                 Predicate::Cli {
                     argv,
@@ -144,9 +145,9 @@ impl TaskCollector<'_> {
         directory: &str,
         probe: &Probe<'_>,
         policy: Option<&str>,
-    ) -> Result<Measured, &'static str> {
+    ) -> Result<Measured, ProbeFailure> {
         if self.stopped() {
-            return Err("task_time_limit");
+            return Err("task_time_limit".into());
         }
         let command = CommandSummary {
             id: 0,
@@ -161,9 +162,11 @@ impl TaskCollector<'_> {
         let (_, output) = sandbox::run_approved(snapshot, &command, false, &|| self.stopped())
             .map_err(|_| "task_probe_unavailable")?;
         if output.detail != "Command completed." && output.detail != sandbox::COMMAND_EXIT_ERROR {
-            return Err("task_probe_inconclusive");
+            return Err(ProbeFailure::inconclusive(output.detail));
         }
-        let exit_code = output.exit_code.ok_or("task_probe_inconclusive")?;
+        let exit_code = output.exit_code.ok_or_else(|| {
+            ProbeFailure::inconclusive("The process did not return an exit status.")
+        })?;
         let diagnostic = tail(&output.stderr, DIAGNOSTIC_TAIL).to_owned();
         let measured = |value| Measured {
             value,
@@ -174,7 +177,9 @@ impl TaskCollector<'_> {
             return Ok(measured(Value::BuildFailed { diagnostic }));
         }
         if matches!(exit_code, 125..=127) {
-            return Err("task_probe_inconclusive");
+            return Err(ProbeFailure::inconclusive(format!(
+                "The probe exited with status {exit_code} in the verification sandbox. stderr: {diagnostic}"
+            )));
         }
         if probe.status_only {
             return Ok(measured(Value::Status { exit_code }));
@@ -189,13 +194,36 @@ impl TaskCollector<'_> {
                 .as_ref()
                 .is_some_and(|stderr| stderr.contains('\u{fffd}'))
         {
-            return Err("task_probe_inconclusive");
+            return Err(ProbeFailure::inconclusive(
+                "The probe output exceeded the evidence limit or was not valid text.",
+            ));
         }
         Ok(measured(Value::Process {
             exit_code,
             stdout: output.stdout,
             stderr,
         }))
+    }
+}
+
+/// An observation failure, with a bounded diagnostic for public admission rules.
+pub(super) struct ProbeFailure {
+    pub code: &'static str,
+    pub detail: Option<String>,
+}
+
+impl ProbeFailure {
+    fn inconclusive(detail: impl Into<String>) -> Self {
+        Self {
+            code: "task_probe_inconclusive",
+            detail: Some(detail.into()),
+        }
+    }
+}
+
+impl From<&'static str> for ProbeFailure {
+    fn from(code: &'static str) -> Self {
+        Self { code, detail: None }
     }
 }
 

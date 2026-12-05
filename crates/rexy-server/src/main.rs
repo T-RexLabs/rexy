@@ -178,6 +178,9 @@ fn serve_workspace(
         &config.database,
         task_profile,
     )?;
+    // Even without task verification, isolated development checks can use the
+    // provisioned guest. An explicit task registry keeps its own probe policy.
+    config.commands.bundled_probes = tasks.as_ref().is_none_or(tasks::Tasks::bundled_probes);
     let access = Arc::new(access::Access::new(
         stop.clone(),
         config.workspace_path.clone(),
@@ -190,6 +193,7 @@ fn serve_workspace(
     let command_worker = commands.worker(workspace.clone(), stop.clone(), history.clone())?;
     let worker_stop = stop.clone();
     let worker_readiness = readiness.clone();
+    let host_commands = config.commands.host.is_some();
     let watch = broker::Watch::new(&config.supervision);
     let report_ready = config.supervision.startup_report;
     let worker_activity = watch.activity();
@@ -207,7 +211,7 @@ fn serve_workspace(
             )
             .map_err(|error| error.to_string())?;
             gateway.set_session_host_status_source(move |store, session| {
-                let mut status = worker_readiness.host_status();
+                let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
                 status["workspace_mode"] = serde_json::json!(mode);
                 if mode != Some(rexy_protocol::WorkspaceMode::Work) {

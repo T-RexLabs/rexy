@@ -31,6 +31,8 @@ boot.commandLine = "rdinit=/init quiet loglevel=0 panic=1"
 
 let configuration = VZVirtualMachineConfiguration()
 configuration.bootLoader = boot
+// Loopback in the development guest is private to the VM. Never attach a NIC.
+configuration.networkDevices = []
 let development = CommandLine.arguments.count == 4
 configuration.cpuCount = development ? 4 : 2
 configuration.memorySize = UInt64(development ? 6_144 : 1_536) * 1024 * 1024

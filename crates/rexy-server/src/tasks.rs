@@ -38,7 +38,7 @@ const MAX_RULES: usize = 8;
 const MAX_VALUE: usize = 4096;
 const MAX_FRAGMENTS: usize = 8;
 /// Explains a rule set that could not be measured before the change.
-const BASELINE_UNAVAILABLE: &str = "Rexy could not run every rule on the current workspace. Start each CLI rule's command with workspace.command first and use the exact form that ran.";
+const BASELINE_UNAVAILABLE: &str = "Rexy could not measure every rule in the independent verification environment. A successful host command does not show that its executable or dependencies are available there. Use the tools provided by the verification sandbox, or report the verification limitation.";
 /// Task rejections after which the latest request may change files without verification.
 pub(crate) const UNVERIFIED_AFTER_REJECTIONS: i64 = 2;
 
@@ -178,7 +178,7 @@ impl Tasks {
         };
         if self.bundled {
             // The model's own rules meet the workspace before the reviewer sees them.
-            let measured = match self.measure_before_change(&proposed, deadline_ms) {
+            let measured = match self.measure_before_change(&proposed, deadline_ms, true) {
                 Ok(measured) => measured,
                 Err(rejection) => return Ok(Err(rejection)),
             };
@@ -203,6 +203,7 @@ impl Tasks {
         &self,
         rules: &[Rule],
         deadline_ms: i64,
+        public: bool,
     ) -> Result<Vec<collect::Measured>, Rejection> {
         if rules.is_empty() {
             return Ok(Vec::new());
@@ -221,9 +222,16 @@ impl Tasks {
             stopping: &self.stopping,
             deadline_ms,
         };
-        collector.baseline(&task).map_err(|code| Rejection {
-            code,
-            detail: Some(BASELINE_UNAVAILABLE.into()),
+        collector.baseline(&task).map_err(|error| Rejection {
+            code: error.code,
+            detail: Some(if public {
+                error.detail.map_or_else(
+                    || BASELINE_UNAVAILABLE.to_owned(),
+                    |detail| format!("{BASELINE_UNAVAILABLE}\n{detail}"),
+                )
+            } else {
+                BASELINE_UNAVAILABLE.into()
+            }),
         })
     }
 
@@ -238,7 +246,7 @@ impl Tasks {
             .iter()
             .filter_map(|index| task.rules.get(*index).cloned())
             .collect();
-        let measured = self.measure_before_change(&private, deadline_ms)?;
+        let measured = self.measure_before_change(&private, deadline_ms, false)?;
         drop_private_mismatches(task, &measured);
         shows_change(&task.rules)
     }
@@ -306,15 +314,17 @@ impl Tasks {
     fn probe_policy(&self, rules: &[Rule]) -> Result<Option<String>, &'static str> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.profile.is_some() && rules.iter().any(|rule| rule.predicate.needs_probe()) {
-            if crate::sandbox::development_enabled() && !self.readiness.can_offer_development() {
-                return Ok(Some(crate::sandbox::AUTOMATIC_POLICY.into()));
-            }
-            return crate::sandbox::verification_policy()
-                .map(Some)
-                .map_err(|_| "task_probe_environment_unavailable");
+            return self.readiness.task_probe_policy(true).map(Some);
         }
         let _ = rules;
         Ok(None)
+    }
+
+    pub(crate) fn bundled_probes(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.profile.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        false
     }
 
     fn review_rules(

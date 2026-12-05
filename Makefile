@@ -26,7 +26,7 @@ help:
 		'  make platform-doctor  Check local platform configuration and state.' \
 		'  make doctor  Check the local harness database.' \
 		'  make macos-sandbox  Build the native macOS command runner.' \
-		'  make macos-dev-sandbox  Build the opt-in macOS Rust development guest.' \
+		'  make macos-dev-sandbox  Build the opt-in macOS development guest (Rust and Go).' \
 		'  make windows-sandbox  Build the native Windows command runner.' \
 		'  make check   Run formatting, lint, test, and documentation checks.'
 

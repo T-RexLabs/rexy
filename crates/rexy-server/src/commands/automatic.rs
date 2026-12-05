@@ -26,6 +26,7 @@ pub(super) fn run(
     snapshot: &Snapshot,
     access: &crate::access::Access,
     policy: &str,
+    review: Option<&str>,
 ) -> Result<Outcome, crate::Failure> {
     let mut publication = Publication::prepare(workspace, snapshot, &args.outputs)?;
     let git = crate::workspace_history::git::observe(workspace.path(), &args.directory);
@@ -39,6 +40,9 @@ pub(super) fn run(
             policy,
         )?
         .ok_or("Command request limit")?;
+    if let Some(reason) = review {
+        ledger.note_permission(id, reason, &[])?;
+    }
     let Some(command) = ledger.claim_automatic(id)? else {
         return result(ledger, context.session, id);
     };
@@ -149,6 +153,7 @@ pub(super) fn result(ledger: &Ledger, session: &str, id: i64) -> Result<Outcome,
     }
     Ok(Outcome::Succeeded(json!({
         "command_id": id, "state": command.state, "approval_required": false,
+        "policy": command.policy,
         "snapshot": command.snapshot,
         "output": ledger.output(session, id)?.as_ref().map(render::summary),
     })))

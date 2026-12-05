@@ -254,7 +254,12 @@ pub(super) fn development_readiness(stopping: &impl Fn() -> bool) -> Result<(), 
                 r#"test ! -w .
 test -z "${OPENAI_API_KEY+x}${SSH_AUTH_SOCK+x}"
 if awk 'NR > 2 && $1 != "lo:" { found=1 } END { exit !found }' /proc/net/dev; then exit 3; fi
-mise exec -- cargo --version"#,
+mise exec -- cargo --version
+if test -f /etc/rexy-go-version; then
+    version=$(cat /etc/rexy-go-version)
+    mise exec "go@$version" -- go version
+    python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); s.close()'
+fi"#,
             ],
             Duration::from_secs(60),
             false,
@@ -659,6 +664,8 @@ pub(super) fn qualify_development(checks: &mut Vec<&'static str>) -> io::Result<
     fs::create_dir(&source)?;
     let snapshot = workspace::Workspace::open(&source)?.stage(&|| false)?;
 
+    qualify_go(&mut profile, &source, checks)?;
+
     for (expected, timeout, cancel_after_start) in [
         (Termination::Cancelled, Duration::from_secs(60), true),
         (Termination::TimedOut, Duration::from_secs(25), false),
@@ -725,6 +732,94 @@ pub(super) fn qualify_development(checks: &mut Vec<&'static str>) -> io::Result<
         ));
     }
     checks.push("development guest reads staged external input without touching persistent cache");
+    Ok(())
+}
+
+/// Checks the provisioned Go toolchain and the VM's private TCP loopback.
+/// Older pinned Rust-only images remain usable and report no Go capability.
+fn qualify_go(
+    profile: &mut Development,
+    source: &Path,
+    checks: &mut Vec<&'static str>,
+) -> io::Result<()> {
+    fs::write(
+        source.join("go.mod"),
+        "module example.invalid/localfixture\n\ngo 1.22\n",
+    )?;
+    fs::write(
+        source.join("local_test.go"),
+        r#"package localfixture
+
+import (
+    "io"
+    "net"
+    "testing"
+    "time"
+)
+
+func TestLocalTCP(t *testing.T) {
+    listener, err := net.Listen("tcp4", "127.0.0.1:0")
+    if err != nil { t.Fatal(err) }
+    defer listener.Close()
+    client, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+    if err != nil { t.Fatal(err) }
+    defer client.Close()
+    peer, err := listener.Accept()
+    if err != nil { t.Fatal(err) }
+    defer peer.Close()
+    if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil { t.Fatal(err) }
+    if _, err := client.Write([]byte("fixture")); err != nil { t.Fatal(err) }
+    data := make([]byte, len("fixture"))
+    if _, err := io.ReadFull(peer, data); err != nil { t.Fatal(err) }
+    if string(data) != "fixture" { t.Fatalf("unexpected data: %q", data) }
+}
+"#,
+    )?;
+    let snapshot = workspace::Workspace::open(source)?.stage(&|| false)?;
+    let scratch = tempfile::tempdir()?;
+    let disk = cache::Disk::scratch(scratch.path())?;
+    profile.artifacts.development = Some(DevelopmentLaunch {
+        cache: disk.path().into(),
+        expected_identity: profile.identity.clone(),
+    });
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port().to_string();
+    let (output, _) = invoke(
+        &profile.artifacts,
+        &snapshot,
+        ".",
+        &[
+            "/bin/bash",
+            "-ec",
+            r#"if ! test -f /etc/rexy-go-version; then printf 'legacy\n'; exit 0; fi
+if awk 'NR > 2 && $1 != "lo:" { found=1 } END { exit !found }' /proc/net/dev; then exit 3; fi
+if ( : >/dev/tcp/127.0.0.1/"$1" ) 2>/dev/null; then exit 4; fi
+version=$(cat /etc/rexy-go-version)
+mise exec "go@$version" -- go test -race -count=1 ./...
+printf 'go-loopback-ok\n'"#,
+            "check",
+            &port,
+        ],
+        Duration::from_millis(u64::from(super::DEVELOPMENT_TIMEOUT_MS)),
+        false,
+        &|| false,
+    )?;
+    require_success(&output)?;
+    if !matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock) {
+        return Err(io::Error::other(
+            "The development guest reached the host listener",
+        ));
+    }
+    if output.stdout == "legacy\n" {
+        return Ok(());
+    }
+    if !output.stdout.ends_with("go-loopback-ok\n") {
+        return Err(io::Error::other(format!(
+            "Unexpected Go fixture output: {output:?}"
+        )));
+    }
+    checks.push("provisioned Go race test exchanges TCP data only inside the VM");
     Ok(())
 }
 

@@ -374,7 +374,7 @@ impl Ledger {
         let sql = format!(
             "UPDATE commands SET state = 'running', started_at = ?2
              WHERE id = ?1 AND state = 'pending'
-               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4 OR substr(policy, 1, length(?5)) = ?5)
+               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4 OR substr(policy, 1, length(?5)) = ?5 OR substr(policy, 1, length(?6)) = ?6)
              RETURNING {COLUMNS}"
         );
         self.connection
@@ -385,7 +385,8 @@ impl Ledger {
                     crate::now_ms(),
                     crate::sandbox::AUTOMATIC_POLICY,
                     crate::sandbox::DEVELOPMENT_POLICY_PREFIX,
-                    crate::sandbox::HOST_AUTOMATIC_PREFIX
+                    crate::sandbox::HOST_AUTOMATIC_PREFIX,
+                    crate::sandbox::VERIFICATION_POLICY_PREFIX
                 ],
                 summary,
             )
@@ -396,13 +397,14 @@ impl Ledger {
         self.connection.execute(
             "UPDATE commands SET state = 'interrupted', resolved_at = ?2
              WHERE id = ?1 AND state IN ('pending','running')
-               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4 OR substr(policy, 1, length(?5)) = ?5)",
+               AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4 OR substr(policy, 1, length(?5)) = ?5 OR substr(policy, 1, length(?6)) = ?6)",
             params![
                 id,
                 crate::now_ms(),
                 crate::sandbox::AUTOMATIC_POLICY,
                 crate::sandbox::DEVELOPMENT_POLICY_PREFIX,
-                crate::sandbox::HOST_AUTOMATIC_PREFIX
+                crate::sandbox::HOST_AUTOMATIC_PREFIX,
+                    crate::sandbox::VERIFICATION_POLICY_PREFIX
             ],
         )?;
         Ok(())
@@ -412,12 +414,13 @@ impl Ledger {
         self.connection.execute(
             "UPDATE commands SET state = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'interrupted' END,
                  resolved_at = ?1 WHERE state = 'running' AND policy <> ?2
-                 AND substr(policy, 1, length(?3)) <> ?3 AND substr(policy, 1, length(?4)) <> ?4",
+                 AND substr(policy, 1, length(?3)) <> ?3 AND substr(policy, 1, length(?4)) <> ?4 AND substr(policy, 1, length(?5)) <> ?5",
             params![
                 crate::now_ms(),
                 crate::sandbox::AUTOMATIC_POLICY,
                 crate::sandbox::DEVELOPMENT_POLICY_PREFIX,
-                crate::sandbox::HOST_AUTOMATIC_PREFIX
+                crate::sandbox::HOST_AUTOMATIC_PREFIX,
+                    crate::sandbox::VERIFICATION_POLICY_PREFIX
             ],
         )?;
         Ok(())
@@ -641,6 +644,61 @@ mod tests {
     }
 
     #[test]
+    fn verification_preflight_is_automatically_claimed_once() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(&root.path().join("commands.sqlite3"))?;
+        let args = super::super::Arguments::parse(&serde_json::json!({
+            "argv":["go","version"], "preview":false, "verification":true,
+        }))?;
+        let policy = format!(
+            "{}{}",
+            crate::sandbox::VERIFICATION_POLICY_PREFIX,
+            "a".repeat(64)
+        );
+        let id = ledger
+            .request(
+                "preflight",
+                "session",
+                &args,
+                &"b".repeat(64),
+                None,
+                &policy,
+            )?
+            .ok_or("missing preflight")?;
+        assert!(ledger.claim(true)?.is_none());
+        let command = ledger.claim_automatic(id)?.ok_or("preflight not claimed")?;
+        assert_eq!(command.policy, policy);
+        assert!(ledger.claim_automatic(id)?.is_none());
+        ledger.interrupt_automatic(id)?;
+        assert_eq!(
+            ledger.get("session", id)?.ok_or("preflight missing")?.state,
+            CommandState::Interrupted
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verification_preflight_cannot_request_additional_authority() {
+        let command = serde_json::json!({
+            "argv":["printf","ok"], "preview":false, "verification":true,
+        });
+        for (key, value) in [
+            ("preview", serde_json::json!(true)),
+            ("edit_id", serde_json::json!(1)),
+            ("outputs", serde_json::json!(["result"])),
+            ("external_input", serde_json::json!("/tmp/data")),
+            ("https_origin", serde_json::json!("https://example.invalid")),
+        ] {
+            let mut conflicting = command.clone();
+            conflicting[key] = value;
+            assert!(
+                super::super::Arguments::parse(&conflicting).is_err(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
     fn command_migration_retains_pending_reviews() -> Result<(), crate::Failure> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("commands.sqlite3");
@@ -675,6 +733,7 @@ mod tests {
             directory: ".".into(),
             edit_id: None,
             preview: None,
+            verification: false,
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,
@@ -801,6 +860,7 @@ mod tests {
             directory: ".".into(),
             edit_id: None,
             preview: None,
+            verification: false,
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,
@@ -925,6 +985,7 @@ mod tests {
             directory: ".".into(),
             edit_id: None,
             preview: None,
+            verification: false,
             outputs: Vec::new(),
             external_input: None,
             https_origin: None,

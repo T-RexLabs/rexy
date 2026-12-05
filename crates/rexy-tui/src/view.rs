@@ -1675,7 +1675,7 @@ fn workspace_view(frame: &mut Frame, info: &rexy_protocol::ServerInfo, app: &App
         } else {
             "ready"
         };
-        lines.push(Line::raw(format!("Rust development guest  {status}")));
+        lines.push(Line::raw(format!("Development guest  {status}")));
         if let Some(reason) = &guest.unavailable {
             lines.push(Line::styled(clean(reason), muted(surface)));
         }

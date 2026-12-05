@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+
+# Official checksums from https://go.dev/dl/?mode=json&include=all.
+version=1.27.3
+case "$(dpkg --print-architecture)" in
+    arm64) digest=a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49 ;;
+    amd64) digest=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40 ;;
+    *) printf '%s\n' 'Unsupported Go development guest architecture' >&2; exit 1 ;;
+esac
+
+# Keep the archive and mise's temporary state outside the exported rootfs.
+scratch=$(mktemp -d /tmp/go-provision.XXXXXXXX)
+trap 'cd /; rm -rf -- "$scratch" || :' EXIT
+cd "$scratch"
+asset="go$version.linux-$(dpkg --print-architecture).tar.gz"
+curl --proto '=https' --fail --silent --show-error --location --retry 2 \
+    "https://go.dev/dl/$asset" --output "$asset"
+printf '%s  %s\n' "$digest" "$asset" | sha256sum --check
+tar -xzf "$asset"
+tools=/rootfs/opt/rexy/mise/installs/go
+mkdir -p "$tools"
+mv go "$tools/$version"
+ln -s "mise/installs/go/$version" /rootfs/opt/rexy/go
+printf '%s\n' "$version" > /rootfs/etc/rexy-go-version
+
+# Check the actual mise lookup without installing tools or contacting a registry.
+env HOME="$scratch" MISE_DATA_DIR=/rootfs/opt/rexy/mise \
+    MISE_STATE_DIR="$scratch/state" MISE_CACHE_DIR="$scratch/cache" \
+    MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 GOTOOLCHAIN=local \
+    /rootfs/usr/bin/mise exec "go@$version" -- go version

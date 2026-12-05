@@ -92,11 +92,17 @@ pub(super) fn execute(
         workspace: &workspace,
         ..*command
     };
+    // Keep tool state out of the operator's home. The installed toolchains
+    // remain readable, but a command cannot change their installation.
+    let tool_state = tempfile::tempdir()?;
     let mut process = launcher(&command, &directory);
     process
         .current_dir(&directory)
         .env_clear()
-        .envs(std::env::vars_os().filter(|(name, _)| !secret(&name.to_string_lossy())));
+        .envs(std::env::vars_os().filter(|(name, _)| !secret(&name.to_string_lossy())))
+        .env("MISE_STATE_DIR", tool_state.path().join("mise-state"))
+        .env("MISE_CACHE_DIR", tool_state.path().join("mise-cache"))
+        .env("GOCACHE", tool_state.path().join("go-cache"));
     Ok(capture_group(
         process,
         timeout.min(MAX_RUNTIME),
@@ -329,5 +335,30 @@ mod tests {
         for name in ["PATH", "HOME", "CARGO_HOME", "LANG"] {
             assert!(!secret(name), "{name}");
         }
+    }
+
+    #[test]
+    fn tool_state_is_writable_and_disposable() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let output = run.shell(
+            r#"set -eu
+            for dir in "$MISE_STATE_DIR" "$MISE_CACHE_DIR" "$GOCACHE"; do
+                mkdir -p "$dir"
+                touch "$dir/control"
+                printf '%s\n' "$dir"
+            done"#,
+            false,
+        )?;
+        assert!(output.is_success(), "{output:?}");
+        let directories: Vec<_> = output.stdout.lines().map(PathBuf::from).collect();
+        assert_eq!(directories.len(), 3);
+        for directory in directories {
+            assert!(directory.is_absolute());
+            assert!(!directory.exists(), "tool state survived the command");
+        }
+        Ok(())
     }
 }

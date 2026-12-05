@@ -47,7 +47,7 @@ docker build --platform "$platform" --build-arg "REXY_GUEST_PROFILE=$profile" \
     --output "type=local,dest=$working/guest" "$sources"
 
 if [ "$profile" = development ]; then
-    # This identity scopes Cargo artifacts to the exact provisioned guest.
+    # This identity scopes build artifacts to the exact provisioned guest.
     (
         cd "$working/guest"
         shasum -a 256 kernel initramfs | shasum -a 256 | cut -d ' ' -f 1

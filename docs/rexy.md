@@ -588,9 +588,9 @@ The standard guest supplies Bash, GCC, Python 3, and system utilities. Python pr
 
 On macOS, the workspace opens while Rexy checks its guests. You can read history, write prompts, and use workspace reads during that check. A command waits for its guest to become ready. Press F1 to see the standard and Rust guest status.
 
-### Rust development guest on macOS
+### Development guest on macOS
 
-Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust and mise releases and the dependencies in `Cargo.lock`. It then checks that Cargo can resolve the lockfile offline. Rebuild the guest after a toolchain or lockfile change.
+Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust, mise and Go releases (Go 1.27.3, pinned with official Linux archive checksums) and the dependencies in `Cargo.lock`. It then checks that Cargo can resolve the lockfile offline. Rebuild the guest after a toolchain or lockfile change.
 
 ```sh
 mise exec -- make macos-sandbox macos-dev-sandbox
@@ -598,7 +598,7 @@ mise exec -- make install
 rexy
 ```
 
-`make install` copies the built guests next to the server. Rexy selects the installed Rust guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the Rust guest check fails, the standard guest can still run new commands with its own tools. Use the environment variables below to select guest builds and a cache explicitly.
+`make install` copies the built guests next to the server. Rexy selects the installed development guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the development guest check fails, the standard guest can still run new commands with its own tools. Use the environment variables below to select guest builds and a cache explicitly.
 
 ```sh
 mise exec -- make build macos-dev-sandbox
@@ -609,7 +609,7 @@ export REXY_MACOS_DEV_CACHE_DIR="$HOME/.cache/rexy/macos-dev"
 ./target/debug/rexy --workspace "$PWD" --state-dir "$HOME/.local/state/rexy-dev"
 ```
 
-Keep the standard sandbox installed. Use a fresh or restarted broker for the new environment settings. Automatic commands can run `mise exec -- cargo test --locked -p rexy-tui` in the development guest. The guest has no network and receives a read-only workspace snapshot. Its private build disk has a 4 GiB limit and reuses Cargo outputs for the same workspace, source snapshot, and guest identity. A changed snapshot or interrupted run starts with a clean build disk. A command with an approved external input uses a disposable disk. Commands requested for explicit review use the standard guest. Bundled task probes can use the development image with a fresh disk for each probe.
+Keep the standard sandbox installed. Use a fresh or restarted broker for the new environment settings. Automatic commands can run `mise exec -- cargo test --locked -p rexy-tui` in the development guest. The guest has no network device that connects to the host or the internet. New development images enable only private VM loopback and support local TCP tests, including `mise run test` and Go race tests, using the provisioned Go version. The guest receives a read-only workspace snapshot. Each invocation starts a separate VM, so a local test must start its listener and client in the same command. Its private build disk has a 4 GiB limit and reuses Cargo and Go build outputs for the same workspace, source snapshot, and guest identity. A changed snapshot or interrupted run starts with a clean build disk. A command with an approved external input uses a disposable disk. Commands requested for explicit review use the standard guest. Bundled task probes use a fresh disk for each probe. Use `verification=true` and `preview=false` to run a local TCP test on that same isolated image without granting networking to the host command. Older pinned Rust-only images remain supported, but lack Go and private loopback. New guest builds get a different image digest; an old task is never silently evaluated using the new image.
 
 On Windows, run `powershell -NoProfile -File ./scripts/build-windows-sandbox.ps1` from a Visual Studio developer shell with the Windows SDK. The script places `launcher.exe` under `target/debug/rexy-windows-sandbox`. Set `REXY_WINDOWS_SANDBOX_DIR` to use a different build location. Rexy checks the AppContainer with a temporary project and a host loopback listener before it offers command execution. The launcher grants read and execute access to the staged project and write access to private scratch. It creates a profile with zero network capabilities and uses a Job Object to control the process tree.
 
@@ -698,6 +698,10 @@ return {
 A rule is a list of words. `*` as a word matches any remaining arguments, including none, so `git push *` also matches `git push`. Inside a word, `*` matches any text, so `test:*` matches `test:unit`.
 
 A workspace's `.rexy/config.lua` can add `ask` and `deny` rules and set `network = false` or `host = false`. It cannot add `allow` rules or turn the network or host commands on, so a cloned repository cannot approve its own commands. Set `host = false` in `init.lua` to keep every command in the native sandbox. Requests that review a pending edit, publish outputs, mount an external input, or use an HTTPS grant always use the native sandbox.
+
+Host commands use disposable directories for `MISE_STATE_DIR`, `MISE_CACHE_DIR`, and `GOCACHE`. They can use already installed tools without writing the operator's shared state or caches. Rexy does not change mise's project trust policy or grant permission to install tools. These directories are removed when the command stops. On macOS, automatically reviewed host commands cannot open TCP sockets, including loopback sockets. Use the provisioned independent development guest for local TCP tests instead. The host network policy does not change.
+
+The independent task verifier uses a filtered snapshot and its own toolchain. A successful host command does not establish that the same tool exists in the verifier. The model can set `verification=true` and `preview=false` on `workspace.command` to test a command in the verifier environment before proposing a task rule. This option cannot publish files, request external inputs or network access, or override operator permission rules. A preflight does not constitute a verification verdict.
 
 When a host command waits, its review in F2 shows why Rexy asks and the allow rules it suggests, such as `cargo build *`. Press A to approve once, or W to approve and save the suggested rules for this workspace so matching commands run without asking. Rexy does not suggest broad rules for shells, interpreters, or mise command forwarding. A reviewer decision does not save an allow rule. High-risk commands still ask. Enter `/permissions` to see where commands run, the network setting, your configured rules, and the rules saved here. `/permissions forget cargo build *` removes a saved rule.
 

@@ -635,7 +635,7 @@ pub struct SandboxInfo {
     /// The standard sandbox is still starting.
     #[serde(default)]
     pub startup: SandboxStartup,
-    /// Readiness of the configured Rust development guest, when present.
+    /// Readiness of the configured development guest, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub development: Option<GuestStatus>,
 }
