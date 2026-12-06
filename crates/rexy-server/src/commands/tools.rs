@@ -520,7 +520,7 @@ impl TurnTool for ResultTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a command's saved state, execution policy, snapshot, exit code, diagnostics, and output. To read more, pass stream=stdout or stderr and the next byte offset for that stream."
+        "Read a command's saved state, execution policy, snapshot, exit code, diagnostics, and output. Each stream shows up to 8 KiB, keeping its start and end and marking omitted bytes. To read more, pass stream=stdout or stderr and the next byte offset for that stream; each page is up to 16 KiB."
     }
 
     fn argument_schema(&self) -> Value {

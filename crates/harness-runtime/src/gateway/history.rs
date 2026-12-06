@@ -1,4 +1,5 @@
-use super::{Capability, Outcome, TurnContext, TurnTool};
+use super::{escaped_prefix, Capability, Outcome, TurnContext, TurnTool};
+use harness_store::ToolResultPage;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -11,7 +12,8 @@ pub const SAVED_TOOL_RESULT: Capability<'static> = Capability {
 /// An adapter for retrieving saved tool output without calling its source.
 pub struct SavedToolResult;
 
-const PAGE_BYTES: u32 = 1_400;
+/// Bytes of saved output in one page, measured as escaped JSON so the result stays within the payload limit.
+const PAGE_BYTES: u32 = 16 * 1024;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -53,7 +55,7 @@ impl TurnTool for SavedToolResult {
     }
 
     fn description(&self) -> &'static str {
-        "Read saved output from this session by result sequence or exact tool name and original arguments. This reads history without running the tool again. Continue by sequence and next_offset. Use the live tool when current state matters."
+        "Read saved output from this session by result sequence or exact tool name and original arguments. This reads history without running the tool again. Each page holds up to 16 KiB; continue by sequence and next_offset. Use the live tool when current state matters."
     }
 
     fn argument_schema(&self) -> Value {
@@ -114,6 +116,11 @@ fn read(context: &TurnContext<'_>, arguments: &Value) -> Result<Value, &'static 
         )
         .map_err(|_| "saved_tool_history_unavailable")?
         .ok_or("saved_tool_result_unavailable")?;
+    render(sequence, offset, &page)
+}
+
+/// Turns one stored slice into a page whose offsets are resumable.
+fn render(sequence: i64, offset: u32, page: &ToolResultPage) -> Result<Value, &'static str> {
     if offset > page.size {
         return Err("invalid_result_offset");
     }
@@ -126,6 +133,7 @@ fn read(context: &TurnContext<'_>, arguments: &Value) -> Result<Value, &'static 
         }
         Err(_) => return Err("invalid_result_offset"),
     };
+    let text = &text[..escaped_prefix(text, PAGE_BYTES as usize)];
     let end = offset + u32::try_from(text.len()).map_err(|_| "invalid_result_offset")?;
     if end == offset && offset < page.size {
         return Err("invalid_result_offset");
@@ -135,4 +143,43 @@ fn read(context: &TurnContext<'_>, arguments: &Value) -> Result<Value, &'static 
         "sequence":sequence,"tool":page.tool,"state":page.state,"text":text,
         "offset":offset,"next_offset":next_offset,"historical":true
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slice(saved: &str, offset: u32, limit: u32) -> ToolResultPage {
+        let start = offset as usize;
+        let end = saved.len().min(start + limit as usize);
+        ToolResultPage {
+            tool: "workspace.read".into(),
+            state: "succeeded".into(),
+            size: u32::try_from(saved.len()).unwrap_or(u32::MAX),
+            bytes: saved.as_bytes()[start..end].to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_saved_result_pages_in_sixteen_kibibytes_without_losing_a_byte() -> Result<(), &'static str>
+    {
+        let saved = format!("{{\"text\":\"{}\"}}", "é\"".repeat(15_000));
+        let mut recovered = String::new();
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let value = render(7, offset, &slice(&saved, offset, PAGE_BYTES))?;
+            let text = value["text"].as_str().ok_or("missing text")?;
+            assert!(text.len() <= PAGE_BYTES as usize);
+            recovered.push_str(text);
+            pages += 1;
+            let Some(next) = value["next_offset"].as_u64() else {
+                break;
+            };
+            offset = u32::try_from(next).map_err(|_| "offset")?;
+        }
+        assert_eq!(recovered, saved);
+        assert_eq!(pages, 4);
+        Ok(())
+    }
 }

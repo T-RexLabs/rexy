@@ -8,7 +8,8 @@ use std::{
 
 const MAX_READS: u32 = 64;
 const MAX_FILES: usize = 12;
-const MAX_PAYLOAD_BYTES: u32 = 4096;
+/// Large enough to hold a whole `workspace.read` result, which carries the revision this check compares.
+const MAX_PAYLOAD_BYTES: u32 = 24 * 1024;
 const CHECK_BUDGET: Duration = Duration::from_millis(100);
 
 #[derive(Default, Serialize)]

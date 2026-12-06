@@ -1,5 +1,5 @@
 use crate::workspace;
-use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
+use harness_runtime::gateway::{escaped_prefix, Capability, Outcome, TurnContext, TurnTool};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -21,6 +21,8 @@ pub(crate) const PIN: Capability<'static> = Capability {
 };
 
 const MAX_COUNT: usize = 40;
+/// Escaped bytes of Git output in one result, leaving the rest of the gateway payload limit for the envelope.
+const OUTPUT_ESCAPED_BYTES: usize = 60 * 1024;
 const TIME_LIMIT: Duration = Duration::from_secs(3);
 const INTERRUPTED: &str = "workspace_git_interrupted";
 const FAILED: &str = "workspace_git_failed";
@@ -67,7 +69,7 @@ impl TurnTool for Git {
     }
 
     fn description(&self) -> &'static str {
-        "Inspect local Git repositories in the workspace. Use log for recent work and commits, status for working tree and index changes, diff for changes, show for a specific commit, or branches and tags for refs. A file selects one patch for diff or show. All operations are read-only."
+        "Inspect local Git repositories in the workspace. Use log for recent work and commits, status for working tree and index changes, diff for changes, show for a specific commit, or branches and tags for refs. A file selects one patch for diff or show. All operations are read-only. Output is limited to 48 KiB; truncated=true means more exists, so narrow with file, revision, count, or skip."
     }
 
     fn argument_schema(&self) -> Value {
@@ -299,7 +301,10 @@ fn inspect(
     if !captured.success && !captured.limited {
         return Err(FAILED);
     }
-    let (lines, more) = render_output(request, &captured);
+    let (lines, mut more) = render_output(request, &captured);
+    let fitted = escaped_prefix(&lines, OUTPUT_ESCAPED_BYTES);
+    more |= fitted < lines.len();
+    let lines = &lines[..fitted];
     Ok(json!({
         "repository": repo.root.strip_prefix(workspace.path()).ok().and_then(Path::to_str)
             .filter(|path| !path.is_empty()).unwrap_or("."),
@@ -442,6 +447,25 @@ mod tests {
             "{commit}"
         );
         assert_eq!(fs::read(root.join(".git/index"))?, index);
+        Ok(())
+    }
+
+    #[test]
+    fn a_large_quote_heavy_diff_returns_the_start_and_fits_the_gateway_payload(
+    ) -> Result<(), crate::Failure> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        git(&root, &["init", "-qb", "main"])?;
+        fs::write(root.join("quotes.txt"), "base\n")?;
+        git(&root, &["add", "quotes.txt"])?;
+        git(&root, &["commit", "-qm", "Add quotes"])?;
+        fs::write(root.join("quotes.txt"), "\"\n".repeat(60_000))?;
+        let workspace = workspace::Workspace::open(&root)?;
+        let diff = query(&workspace, &json!({"operation":"diff","file":"quotes.txt"}))?;
+        assert_eq!(diff["truncated"], true);
+        let output = diff["output"].as_str().ok_or("output")?;
+        assert!(output.len() > 20_000 && output.contains("+\""));
+        assert!(serde_json::to_vec(&diff)?.len() < harness_runtime::gateway::MAX_PAYLOAD_BYTES);
         Ok(())
     }
 

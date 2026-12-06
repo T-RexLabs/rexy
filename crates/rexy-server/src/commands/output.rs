@@ -1,9 +1,12 @@
+use harness_runtime::gateway::{escaped_prefix, escaped_suffix};
 use rexy_protocol::CommandOutput;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const PREVIEW_BYTES: usize = 700;
-const PAGE_BYTES: usize = 1_600;
+/// Escaped bytes of one stream in the summary, split between its start and its end.
+const PREVIEW_BYTES: usize = 8 * 1024;
+/// Escaped bytes of one stream page.
+const PAGE_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,8 +54,14 @@ impl Request {
 }
 
 pub(super) fn summary(output: &CommandOutput) -> Value {
-    let (stdout, stdout_next) = page(&output.stdout, 0, PREVIEW_BYTES);
-    let (stderr, stderr_next) = page(&output.stderr, 0, PREVIEW_BYTES);
+    let Preview {
+        text: stdout,
+        next: stdout_next,
+    } = preview(&output.stdout);
+    let Preview {
+        text: stderr,
+        next: stderr_next,
+    } = preview(&output.stderr);
     json!({
         "exit_code": output.exit_code, "detail": output.detail,
         "stdout": stdout, "stderr": stderr,
@@ -62,21 +71,40 @@ pub(super) fn summary(output: &CommandOutput) -> Value {
     })
 }
 
+/// The start and end of a stream, with the position where the omitted middle begins.
+struct Preview {
+    text: String,
+    next: Option<usize>,
+}
+
+fn preview(text: &str) -> Preview {
+    let head = escaped_prefix(text, PREVIEW_BYTES / 2);
+    if head == text.len() {
+        return Preview {
+            text: text.into(),
+            next: None,
+        };
+    }
+    let tail = escaped_suffix(text, PREVIEW_BYTES / 2).max(head);
+    let omitted = tail - head;
+    let marker = if omitted == 0 {
+        String::new()
+    } else {
+        format!("\n[... {omitted} bytes omitted; read this stream from offset {head} ...]\n")
+    };
+    Preview {
+        text: format!("{}{marker}{}", &text[..head], &text[tail..]),
+        next: (omitted > 0).then_some(head),
+    }
+}
+
 fn page(text: &str, offset: usize, bytes: usize) -> (&str, Option<usize>) {
     let remaining = &text[offset..];
-    let mut budget = bytes;
-    for (index, ch) in remaining.char_indices() {
-        let cost = match ch {
-            '"' | '\\' | '\t' | '\r' | '\n' | '\u{8}' | '\u{c}' => 2,
-            '\0'..='\u{1f}' => 6,
-            _ => ch.len_utf8(),
-        };
-        let Some(left) = budget.checked_sub(cost) else {
-            return (&remaining[..index], Some(offset + index));
-        };
-        budget = left;
-    }
-    (remaining, None)
+    let end = escaped_prefix(remaining, bytes);
+    (
+        &remaining[..end],
+        (end < remaining.len()).then_some(offset + end),
+    )
 }
 
 fn compiler_diagnostics(stdout: &str) -> Vec<Value> {
@@ -155,6 +183,41 @@ mod tests {
             Err("invalid_command_output_offset")
         );
         assert_eq!(page("\0\0", 0, 6), ("\0", Some(1)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_preview_keeps_the_start_and_the_end_and_marks_the_omission() {
+        let output = CommandOutput {
+            exit_code: Some(1),
+            detail: String::new(),
+            stdout: format!("first line\n{}\nfinal error: boom", "m".repeat(50_000)),
+            stderr: "short".into(),
+        };
+        let summary = summary(&output);
+        let stdout = summary["stdout"].as_str().unwrap_or_default();
+        assert!(stdout.starts_with("first line\n"));
+        assert!(stdout.ends_with("final error: boom"));
+        assert!(stdout.contains("bytes omitted; read this stream from offset"));
+        assert!(stdout.len() <= PREVIEW_BYTES + 128);
+        assert_eq!(summary["stderr"], "short");
+        assert_eq!(summary["truncated"], true);
+        let next = summary["next"]["stdout"].as_u64().unwrap_or_default();
+        assert!((4_000..=4_096).contains(&next));
+        assert!(summary["next"]["stderr"].is_null());
+    }
+
+    #[test]
+    fn a_stream_page_returns_sixteen_kibibytes() -> Result<(), &'static str> {
+        let output = CommandOutput {
+            exit_code: Some(0),
+            detail: String::new(),
+            stdout: "y".repeat(40_000),
+            stderr: String::new(),
+        };
+        let page = Request::parse(&json!({"id":1,"stream":"stdout"}))?.render(&output)?;
+        assert_eq!(page["text"].as_str().map(str::len), Some(PAGE_BYTES));
+        assert_eq!(page["next"], PAGE_BYTES);
         Ok(())
     }
 }

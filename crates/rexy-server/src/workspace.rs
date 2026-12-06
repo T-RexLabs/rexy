@@ -28,9 +28,12 @@ const MAX_PATH_BYTES: usize = 512;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_SEARCH_BYTES: usize = 8 * MAX_FILE_BYTES;
 const MAX_SCAN_ENTRIES: usize = 4_096;
-const MAX_LIST_ITEMS: usize = 40;
-pub(crate) const MAX_READ_LINES: usize = 120;
-const MAX_SEARCH_HITS: usize = 16;
+const MAX_LIST_ITEMS: usize = 500;
+const MAX_REFERENCE_ITEMS: usize = 40;
+pub(crate) const MAX_READ_LINES: usize = 2_000;
+/// Bytes of one line a read returns before it cuts the line and says where to resume.
+const MAX_READ_LINE_BYTES: usize = 2_000;
+const MAX_SEARCH_HITS: usize = 100;
 const MAX_LINE_BYTES: usize = 320;
 
 pub(crate) struct Workspace {
@@ -102,8 +105,26 @@ pub(crate) struct Excerpt {
     pub(crate) text: String,
 }
 
+/// What a search looks for in each line.
+pub(crate) enum Query {
+    /// Exact strings, any of which matches.
+    Literals(Vec<String>),
+    /// A regular expression, already compiled with bounded size.
+    Pattern(regex::Regex),
+}
+
+impl Query {
+    /// Returns the byte position of the earliest match in `line`.
+    fn find(&self, line: &str) -> Option<usize> {
+        match self {
+            Self::Literals(queries) => queries.iter().filter_map(|query| line.find(query)).min(),
+            Self::Pattern(pattern) => pattern.find(line).map(|found| found.start()),
+        }
+    }
+}
+
 pub(crate) struct SearchOptions {
-    pub(crate) queries: Vec<String>,
+    pub(crate) query: Query,
     pub(crate) suffix: Option<String>,
     pub(crate) context: usize,
     pub(crate) pattern: Option<PathPattern>,
@@ -218,7 +239,7 @@ impl Workspace {
     }
 
     pub(crate) fn list(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Page<Entry>, Error> {
-        self.matching_entries(path, "", stop)
+        self.matching_entries(path, "", MAX_LIST_ITEMS, stop)
     }
 
     pub(crate) fn list_matching(
@@ -265,13 +286,16 @@ impl Workspace {
         let (path, name) = prefix.rsplit_once('/').unwrap_or((".", prefix));
         let start = std::time::Instant::now();
         let stop = || start.elapsed() >= std::time::Duration::from_millis(300);
-        Ok(self.matching_entries(path, name, &stop)?.items)
+        Ok(self
+            .matching_entries(path, name, MAX_REFERENCE_ITEMS, &stop)?
+            .items)
     }
 
     fn matching_entries(
         &self,
         path: &str,
         prefix: &str,
+        limit: usize,
         stop: &impl Fn() -> bool,
     ) -> Result<Page<Entry>, Error> {
         let directory = self.directory(path, stop)?;
@@ -287,7 +311,7 @@ impl Workspace {
                 .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
                 .and_then(|entry| visible_entry(&directory, path, &entry))
             {
-                if items.len() == MAX_LIST_ITEMS {
+                if items.len() == limit {
                     truncated = true;
                     break;
                 }
@@ -363,7 +387,7 @@ impl Workspace {
             items.push(Excerpt {
                 path: path.into(),
                 line: line_number,
-                text: line[start..].to_owned(),
+                text: capped_line(line, line_number, start),
             });
         }
         if offset != 0 && items.is_empty() {
@@ -608,13 +632,7 @@ impl<F: Fn() -> bool> Search<'_, F> {
             {
                 continue;
             }
-            if let Some(at) = self
-                .options
-                .queries
-                .iter()
-                .filter_map(|query| line.find(query))
-                .min()
-            {
+            if let Some(at) = self.options.query.find(line) {
                 if self.items.len() == MAX_SEARCH_HITS {
                     self.truncated = true;
                     return Ok(());
@@ -637,6 +655,24 @@ impl<F: Fn() -> bool> Search<'_, F> {
         }
         Ok(())
     }
+}
+
+/// Returns the line from `start`, cut at the per-line limit with the position to resume from.
+fn capped_line(line: &str, number: usize, start: usize) -> String {
+    let rest = &line[start..];
+    let mut end = rest.len().min(MAX_READ_LINE_BYTES);
+    while !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == rest.len() {
+        return rest.to_owned();
+    }
+    format!(
+        "{}… [{} more bytes; read first={number} offset={} to continue]",
+        &rest[..end],
+        rest.len() - end,
+        start + end
+    )
 }
 
 fn search_context(lines: &[&str], number: usize, at: usize, context: usize) -> String {
@@ -965,7 +1001,7 @@ mod tests {
             .search(
                 ".",
                 &SearchOptions {
-                    queries: vec!["contents".into()],
+                    query: Query::Literals(vec!["contents".into()]),
                     suffix: None,
                     context: 0,
                     pattern: Some(PathPattern::parse("**/*").map_err(io::Error::other)?),

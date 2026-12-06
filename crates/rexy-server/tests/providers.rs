@@ -2323,22 +2323,9 @@ fn inventory_workflow(provider: &TcpListener) -> Result<(), Failure> {
     ]});
     write_openai_stream(connection, "openai-fixture", &lookup.to_string())?;
     let (connection, _, body) = read_provider_request(provider)?;
-    let first = saved_result_page(&model_projection(&body)?, reference)?;
-    let offset = first["next_offset"]
-        .as_u64()
-        .ok_or("Missing saved result cursor")?;
-    let continuation = json!({"finish":"turn_tools","calls":[
-        {"name":"session.tool_result","arguments":{"sequence":reference,"offset":offset}}
-    ]});
-    write_openai_stream(connection, "openai-fixture", &continuation.to_string())?;
-    let (connection, _, body) = read_provider_request(provider)?;
-    let last = saved_result_page(&model_projection(&body)?, reference)?;
-    assert!(last["next_offset"].is_null());
-    let full = first["text"]
-        .as_str()
-        .ok_or("Missing first page")?
-        .to_owned()
-        + last["text"].as_str().ok_or("Missing final page")?;
+    let page = saved_result_page(&model_projection(&body)?, reference)?;
+    assert!(page["next_offset"].is_null());
+    let full = page["text"].as_str().ok_or("Missing page")?.to_owned();
     let data: Value = serde_json::from_str(&full)?;
     assert_eq!(data["content"][0]["text"], inventory_result());
     let reply = json!({"finish":"reply","text":"Saved check found 13 filters."});
