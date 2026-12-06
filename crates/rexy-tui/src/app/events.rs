@@ -85,7 +85,6 @@ impl App {
         clippy::unnecessary_wraps,
         reason = "Matches the notice handler's result"
     )]
-
     pub(super) fn subscription_rejected(&mut self) -> io::Result<()> {
         self.following.unsupported();
         Ok(())

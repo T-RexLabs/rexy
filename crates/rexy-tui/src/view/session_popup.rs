@@ -1,12 +1,17 @@
 use super::{
-    clean, dialog, message_time, muted, single_line, trim_menu_text, App, Editor, LineKind,
-    SurfaceColors, Theme,
+    bottom_pane::Editor,
+    dialog,
+    layout::single_line,
+    menu::trim_menu_text,
+    style::muted,
+    transcript::{message_time, text_rows},
 };
 use crate::{
-    app::Line as Message,
+    app::{clean, App, Line as Message, LineKind},
     composer::Composer,
     history::{Context, Search},
     queue::Queue,
+    theme::{SurfaceColors, Theme},
 };
 use jiff::Zoned;
 use ratatui_core::{
@@ -317,7 +322,7 @@ fn history_preview(
         if let Some(markdown) = message.markdown(colors) {
             markdown.lines(width)
         } else {
-            super::text_rows(&message.text)
+            text_rows(&message.text)
         }
     } else {
         let hit = search.preview(&message.text);
@@ -405,7 +410,7 @@ fn queue_list(frame: &mut Frame, queue: &Queue, scene: Rect, theme: &Theme) {
     let preview = queue
         .selected()
         .filter(|item| item.text.contains('\n') || item.text.width() > usize::from(width))
-        .map(|item| Paragraph::new(super::text_rows(&item.text)).wrap(Wrap { trim: false }));
+        .map(|item| Paragraph::new(text_rows(&item.text)).wrap(Wrap { trim: false }));
     let preview_rows = preview.as_ref().map_or(0, |preview| {
         preview_height(preview, width, (scene.height / 6).clamp(4, 12))
     });

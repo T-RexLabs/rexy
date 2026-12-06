@@ -1,0 +1,418 @@
+//! The bottom pane: composer editor, hint footer, and feedback row.
+
+use super::layout::{inset_row, paint_surface, single_line};
+use super::menu::trim_menu_text;
+use super::style::{activity_style, muted};
+use crate::{
+    activity::Tone,
+    app::{clean, App, ConnectionMode, Phase},
+    composer::{Composer, WrapLayout},
+    theme::SurfaceColors,
+    ui::ModelAlignment,
+};
+use ratatui_core::{
+    layout::{Alignment, Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    terminal::Frame,
+    text::{Line, Span},
+};
+use ratatui_widgets::paragraph::Paragraph;
+use rexy_protocol::CommandState;
+use std::borrow::Cow;
+use unicode_width::UnicodeWidthStr;
+
+pub(super) fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
+    let surface = &app.ui.theme.surface;
+    let error = app.error.as_deref().or(app.ui.error.as_deref());
+    if let Some(error) = error {
+        return Some((
+            error.into(),
+            activity_style(Tone::Error, &app.ui.theme.activity),
+        ));
+    }
+    if let (Phase::Queued, Some(detail)) = (&app.phase, &app.suspension_detail) {
+        return Some((
+            detail.as_str().into(),
+            activity_style(Tone::Warning, &app.ui.theme.activity),
+        ));
+    }
+    if let Phase::Stopped(reason) = &app.phase {
+        let description = match reason.as_str() {
+            "provider_unauthorized" | "chatgpt_account_needs_attention" => {
+                "Sign-in needs attention. Check Workspace details (F1)."
+            }
+            "provider_rate_limit" => "Provider usage limit reached. Retry when available.",
+            "provider_deadline" => "The model request timed out. Press Ctrl+R to retry it.",
+            "provider_output_shape" => {
+                "The provider returned an invalid response. Press Ctrl+R to retry."
+            }
+            "provider_model_unavailable" => {
+                "The provider does not offer this model. Press Ctrl+L to choose another."
+            }
+            "provider_endpoint_not_found" => {
+                "The provider URL was not found. Check OPENAI_BASE_URL or ANTHROPIC_BASE_URL."
+            }
+            "provider_unavailable" => "The provider had a server error. Press Ctrl+R to retry.",
+            "provider_http_status" => "The provider rejected the request. Press Ctrl+R to retry.",
+            "provider_response_failed" | "provider_transport" => {
+                "Provider request failed. Press Ctrl+R to retry."
+            }
+            "tool_call_limit" => "Run reached its tool-call limit. Press Ctrl+R to continue.",
+            "model_call_limit" => "Run reached its model-call limit. Press Ctrl+R to continue.",
+            "token_limit" => "Run reached its token limit. Press Ctrl+R to continue.",
+            "provider_token_overrun" => {
+                "Provider exceeded the token allowance. Ctrl+R starts a fresh model call."
+            }
+            "model_context_limit" => {
+                "Remaining context is too large. Use a shorter prompt or a model with a larger context window."
+            }
+            "provider_context_overflow" => "The provider rejected the reduced context. Switch models or start a new session.",
+            "model_request_budget" => "Request exceeds the run budget. Check worker.tokens.",
+            "time_limit" => "An operation reached its time limit. Press Ctrl+R to continue.",
+            "provider_selection_changed" => {
+                "The saved request uses a different model configuration."
+            }
+            _ => "Request stopped. Press Ctrl+R to retry.",
+        };
+        let text = match &app.suspension_detail {
+            Some(detail) => Cow::Owned(format!("{detail} {description}")),
+            None => Cow::Borrowed(description),
+        };
+        return Some((text, activity_style(Tone::Error, &app.ui.theme.activity)));
+    }
+    let edit_notice = if app.activity.notices {
+        app.activity.edit_notice.as_deref()
+    } else {
+        None
+    };
+    let sandbox_status = app
+        .info
+        .as_ref()
+        .filter(|_| !app.show_workspace)
+        .and_then(|info| {
+            if info.sandbox.startup == rexy_protocol::SandboxStartup::Starting {
+                Some("Starting sandbox · F1 Workspace")
+            } else if info.commands_unavailable.is_some() && app.phase == Phase::Ready {
+                Some("Checks unavailable · F1 Workspace")
+            } else if let Some(guest) = &info.sandbox.development {
+                if guest.starting {
+                    Some("Starting Rust sandbox · F1 Workspace")
+                } else {
+                    guest
+                        .unavailable
+                        .as_ref()
+                        .map(|_| "Rust sandbox unavailable · F1 Workspace")
+                }
+            } else {
+                None
+            }
+        });
+    app.status
+        .as_deref()
+        .or(sandbox_status)
+        .or(edit_notice)
+        .map(|status| (status.into(), muted(surface)))
+}
+
+pub(super) fn footer(frame: &mut Frame, app: &App, area: Rect) {
+    let surface = &app.ui.theme.surface;
+    let [hints, message] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    let improvement_shortcuts;
+    let shortcuts = if app.phase == Phase::Disconnected {
+        if app.mode == ConnectionMode::Attached {
+            "Ctrl+R Reconnect  Ctrl+Q Quit"
+        } else {
+            "Ctrl+R Restart server  Ctrl+Q Quit"
+        }
+    } else if app.edits.visible {
+        app.edits.shortcuts()
+    } else if app.commands.visible {
+        command_shortcuts(app, area.width)
+    } else if app.show_workspace {
+        "Esc Back"
+    } else if let Some(result) = &app.result {
+        let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
+        if let Some(suggestion) = &result.suggestion {
+            if suggestion.can_draft {
+                actions.insert(0, "Enter Draft");
+            }
+            actions.extend(["D Dismiss", "R Refresh"]);
+        }
+        if !actions.is_empty() {
+            actions.extend(["↑↓ Scroll", "Esc Back"]);
+            improvement_shortcuts = actions.join("  ");
+            &improvement_shortcuts
+        } else if result.title == crate::app::HISTORY_RESULTS_TITLE
+            && !app.history_findings.is_empty()
+        {
+            "↑↓ Move  Enter Open  F5 Send to this session  Esc Back"
+        } else if result.shares.is_empty() {
+            "↑↓ Scroll  Esc Back"
+        } else {
+            "↑↓ Move  Enter Open  Esc Back"
+        }
+    } else if app.slash.is_some() {
+        "↑↓ Move  Tab Fill"
+    } else if app.phase == Phase::Connecting {
+        "Ctrl+Q Quit"
+    } else if app.jump.is_some() {
+        if area.width >= 59 {
+            "Alt+↑/↓ Turns  PgUp/PgDn Scroll  Esc Latest"
+        } else {
+            "PgUp/PgDn Scroll  Esc Latest"
+        }
+    } else if app.commands.pending() != 0 && app.edits.pending() {
+        "F2 Review command  F3 Review edit"
+    } else if app.commands.pending() != 0 {
+        "F2 Review command"
+    } else if app.edits.pending() {
+        "F3 Review edit"
+    } else if area.width < 22 && matches!(app.phase, Phase::Running | Phase::Queued) {
+        "Ctrl+C Pause"
+    } else if area.width < 22 && app.phase == Phase::Paused {
+        "Ctrl+R Resume"
+    } else if matches!(app.phase, Phase::Running | Phase::Pausing | Phase::Paused) {
+        "Ctrl+P Commands"
+    } else if matches!(app.phase, Phase::Stopped(_)) {
+        "Ctrl+R Resume  Ctrl+P Commands"
+    } else if area.width < 58 {
+        "Ctrl+P Menu  Ctrl+S Sessions  Ctrl+L Model"
+    } else {
+        "Ctrl+P Commands  Ctrl+S Sessions  Ctrl+L Model"
+    };
+    let hint = app.latest_hint();
+    let width = usize::from(hints.width);
+    let status = app
+        .ui
+        .status
+        .as_ref()
+        .filter(|status| hint.is_none() && shortcuts.width() + status.width() + 3 <= width);
+    let hints_text = if let Some(latest) = hint {
+        if shortcuts.width() + latest.width() + 3 <= width {
+            let spaces = " ".repeat(width - shortcuts.width() - latest.width());
+            format!("{shortcuts}{spaces}{latest}").into()
+        } else if latest.width() <= width {
+            Cow::Borrowed(latest)
+        } else {
+            Cow::Borrowed("Ctrl+End Latest")
+        }
+    } else {
+        Cow::Borrowed(shortcuts)
+    };
+    frame.render_widget(Paragraph::new(hints_text).style(muted(surface)), hints);
+    if let Some(status) = status {
+        frame.render_widget(
+            Paragraph::new(status.render(&app.ui.theme)).alignment(Alignment::Right),
+            hints,
+        );
+    }
+    if let Some((text, style)) = feedback(app) {
+        frame.render_widget(
+            Paragraph::new(clean(text.lines().next().unwrap_or_default())).style(style),
+            message,
+        );
+    }
+}
+
+pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
+    if !app.commands.reviewing() {
+        return "↑↓ Move   Enter Review   Esc Back";
+    }
+    let state = app.commands.selected().map(|command| command.state);
+    let saves_rule = app.commands.selected().is_some_and(|command| {
+        command
+            .permission
+            .as_ref()
+            .is_some_and(|permission| !permission.suggested_rules.is_empty())
+    });
+    match state {
+        Some(CommandState::Pending)
+            if app
+                .workspace_mode
+                .is_some_and(|mode| mode != rexy_protocol::WorkspaceMode::Work) =>
+        {
+            "R Reject   Esc Back · Approve in Work mode"
+        }
+        Some(CommandState::Pending) if saves_rule && width >= 72 => {
+            "A Approve   W Always allow   R Reject   ↑↓ Scroll   Esc Back"
+        }
+        Some(CommandState::Pending) if saves_rule => "A Approve  W Always  R Reject  Esc Back",
+        Some(CommandState::Pending) if width >= 52 => "A Approve   R Reject   ↑↓ Scroll   Esc Back",
+        Some(CommandState::Pending) => "A Approve  R Reject  ↑↓  Esc Back",
+        Some(CommandState::Approved | CommandState::Running) => "X Cancel   ↑↓ Scroll   Esc Back",
+        _ => "↑↓ Scroll   Esc Back",
+    }
+}
+
+pub(super) struct Editor {
+    pub(super) rows: Vec<String>,
+    pub(super) row: usize,
+    pub(super) column: u16,
+}
+
+impl Editor {
+    pub(super) fn new(composer: &Composer, width: u16) -> Self {
+        let layout = WrapLayout::new(composer, width);
+        Self {
+            rows: layout
+                .rows
+                .into_iter()
+                .map(|row| composer.text[row].to_owned())
+                .collect(),
+            row: layout.row,
+            column: u16::try_from(layout.column).unwrap_or(width).min(width),
+        }
+    }
+
+    pub(super) fn height(&self, terminal_height: u16) -> u16 {
+        let limit = (terminal_height / 4).clamp(1, 5);
+        u16::try_from(self.rows.len())
+            .unwrap_or(u16::MAX)
+            .min(limit)
+    }
+
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        app: &App,
+        area: Rect,
+        height: u16,
+        focused: bool,
+    ) {
+        let surface = &app.ui.theme.surface;
+        if area.is_empty() {
+            return;
+        }
+        paint_surface(
+            frame,
+            area,
+            surface.composer_background,
+            if focused {
+                surface.accent
+            } else {
+                surface.text_muted
+            },
+            false,
+        );
+        let padding = u16::from(area.height > height + 1);
+        let inner = inset_row(area);
+        let [input, context] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(Rect {
+                y: inner.y + padding,
+                height: inner.height.saturating_sub(padding * 2),
+                ..inner
+            });
+        let offset = (self.row + 1).saturating_sub(usize::from(input.height));
+        let lines: Vec<_> = if focused && app.composer.text.is_empty() {
+            let placeholder = if app.transcript.is_empty() {
+                "Write a prompt"
+            } else {
+                "Write a follow-up"
+            };
+            vec![Line::styled(
+                format!(" {placeholder}"),
+                Style::new().fg(surface.text_muted),
+            )]
+        } else {
+            self.rows
+                .iter()
+                .skip(offset)
+                .take(input.height.into())
+                .map(|row| Line::raw(row.as_str()))
+                .collect()
+        };
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::new().fg(surface.text)),
+            input,
+        );
+        if !context.is_empty() {
+            composer_context(frame, app, context, focused);
+        }
+        if focused && !input.is_empty() {
+            frame.set_cursor_position((
+                (input.x + self.column).min(input.right() - 1),
+                (input.y + u16::try_from(self.row.saturating_sub(offset)).unwrap_or_default())
+                    .min(input.bottom() - 1),
+            ));
+        }
+    }
+}
+
+pub(super) fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let surface = &app.ui.theme.surface;
+    let width = usize::from(area.width);
+    let model = app.current_model.as_deref().or_else(|| {
+        app.info.as_ref().map(|info| {
+            info.model
+                .split_once(" (ChatGPT: ")
+                .map_or(info.model.as_str(), |(model, _)| model)
+        })
+    });
+    let waiting = app.conversation.as_ref().map_or(0, |view| view.waiting);
+    let action = if focused && waiting > 0 && width >= 58 {
+        "Ctrl+G Queue"
+    } else if focused
+        && !app.replaying
+        && app.slash.is_none()
+        && width >= 42
+        && matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing)
+    {
+        "Enter queue"
+    } else {
+        ""
+    };
+    let mode = app
+        .workspace_mode
+        .map_or("", rexy_protocol::WorkspaceMode::label);
+    let reserved = action.width()
+        + 2 * usize::from(!action.is_empty())
+        + mode.width()
+        + 2 * usize::from(!mode.is_empty());
+    let provider = app.provider_label();
+    let identity = model_label(model, provider, width.saturating_sub(reserved), surface);
+    let mut context = Line::styled(mode, Style::new().fg(surface.accent));
+    if !action.is_empty() {
+        if !mode.is_empty() {
+            context.spans.push(Span::raw("  "));
+        }
+        context
+            .spans
+            .push(Span::styled(action, Style::new().fg(surface.text_muted)));
+    }
+
+    let (mut left, right) = match app.ui.model_alignment {
+        ModelAlignment::Left => (identity, context),
+        ModelAlignment::Right => (context, identity),
+    };
+    let padding = width.saturating_sub(left.width() + right.width());
+    left.spans.push(Span::raw(" ".repeat(padding)));
+    left.spans.extend(right.spans);
+    frame.render_widget(Paragraph::new(left), area);
+}
+
+pub(super) fn model_label(
+    model: Option<&str>,
+    provider: Option<&str>,
+    width: usize,
+    surface: &SurfaceColors,
+) -> Line<'static> {
+    let Some(model) = model.filter(|model| !model.is_empty() && width >= 5) else {
+        return Line::default();
+    };
+    let model = trim_menu_text(&single_line(model), width);
+    let provider = provider.map(single_line).filter(|name| {
+        !name.is_empty() && name != &model && model.width() + 2 + name.width() <= width
+    });
+    let mut label = Line::styled(
+        model,
+        Style::new().fg(surface.text).add_modifier(Modifier::BOLD),
+    );
+    if let Some(provider) = provider {
+        label.spans.push(Span::styled(
+            format!("  {provider}"),
+            Style::new().fg(surface.text_muted),
+        ));
+    }
+    label
+}

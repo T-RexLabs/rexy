@@ -1,0 +1,187 @@
+//! The header row and the workspace overview.
+
+use super::layout::{section, single_line};
+use super::menu::trim_menu_text;
+use super::style::{activity_style, muted};
+use crate::{
+    activity::Tone,
+    app::{clean, App, Phase},
+    sessions,
+};
+use ratatui_core::{
+    layout::Rect,
+    style::{Modifier, Style},
+    terminal::Frame,
+    text::Line,
+};
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
+use std::borrow::Cow;
+use unicode_width::UnicodeWidthStr;
+
+pub(super) fn header_view(frame: &mut Frame, app: &App, area: Rect) {
+    let surface = &app.ui.theme.surface;
+    let project = app.info.as_ref().and_then(|info| {
+        info.workspace
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+    });
+    let title = sessions::title(app.title.as_deref(), app.fallback_title.as_deref());
+    if area.is_empty() {
+        return;
+    }
+    let row = Rect { height: 1, ..area };
+    let project = project.map_or_else(String::new, |name| {
+        trim_menu_text(&single_line(name), usize::from(area.width / 3).min(24))
+    });
+    let project_width = u16::try_from(project.width()).unwrap_or_default();
+    let available = row
+        .width
+        .saturating_sub(project_width + u16::from(!project.is_empty()) * 2);
+    let title = trim_menu_text(&single_line(title), usize::from(available));
+    frame.render_widget(
+        Paragraph::new(title).style(Style::new().add_modifier(Modifier::BOLD)),
+        Rect {
+            width: available,
+            ..row
+        },
+    );
+    if project_width != 0 {
+        frame.render_widget(
+            Paragraph::new(project).style(muted(surface)),
+            Rect::new(row.right() - project_width, row.y, project_width, 1),
+        );
+    }
+}
+
+pub(super) fn workspace_view(
+    frame: &mut Frame,
+    info: &rexy_protocol::ServerInfo,
+    app: &App,
+    area: Rect,
+) {
+    let surface = &app.ui.theme.surface;
+    let body = section(frame, area, "Workspace details", surface);
+    let model = app.current_model.as_deref();
+    let backend = clean(&info.sandbox.backend);
+    let starting = info.sandbox.startup == rexy_protocol::SandboxStartup::Starting;
+    let sandbox_status = if starting {
+        "starting"
+    } else if info.sandbox.unavailable.is_some() {
+        "unavailable"
+    } else {
+        "ready"
+    };
+    let mut lines = vec![
+        Line::styled(
+            clean(&workspace_label(&info.workspace)),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Line::raw(format!("Model  {}", clean(model.unwrap_or(&info.model)))),
+    ];
+    lines.push(Line::raw(match info.project_config {
+        Some(true) => "Project settings  enabled",
+        Some(false) => "Project settings  disabled (use --workspace-config or --trust-workspace)",
+        None => "Project settings  not reported by server",
+    }));
+    if let Some(id) = &app.session {
+        lines.push(Line::styled(
+            format!("Session  {}", clean(id)),
+            muted(surface),
+        ));
+    }
+    if let Some(provider) = app.provider_label() {
+        lines.push(Line::styled(
+            format!("Connection  {}", clean(provider)),
+            muted(surface),
+        ));
+    }
+    if model.is_some_and(|model| model != info.model) {
+        lines.push(Line::styled(
+            format!("Provider default  {}", clean(&info.model)),
+            muted(surface),
+        ));
+    }
+    if let Phase::Stopped(reason) = &app.phase {
+        if let Some(problem) = sign_in_problem(app.provider_label(), reason) {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                format!("Sign-in  {problem}"),
+                activity_style(Tone::Error, &app.ui.theme.activity),
+            ));
+        }
+    }
+    lines.extend([
+        Line::raw(""),
+        Line::raw(format!("Sandbox  {backend} {sandbox_status}")),
+    ]);
+    if let Some(reason) = info.sandbox.unavailable.as_ref().filter(|_| !starting) {
+        lines.push(Line::styled(clean(reason), muted(surface)));
+    }
+    if let Some(guest) = &info.sandbox.development {
+        let status = if guest.starting {
+            "starting"
+        } else if guest.unavailable.is_some() {
+            "unavailable"
+        } else {
+            "ready"
+        };
+        lines.push(Line::raw(format!("Development guest  {status}")));
+        if let Some(reason) = &guest.unavailable {
+            lines.push(Line::styled(clean(reason), muted(surface)));
+        }
+    }
+    if info.sandbox.unavailable != info.commands_unavailable {
+        if let Some(reason) = &info.commands_unavailable {
+            lines.push(Line::raw(""));
+            lines.push(Line::raw(format!("Commands  {}", clean(reason))));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+}
+
+/// Explains a sign-in stop using the provider the server reported.
+pub(super) fn sign_in_problem(provider: Option<&str>, reason: &str) -> Option<String> {
+    if !matches!(
+        reason,
+        "provider_unauthorized" | "chatgpt_account_needs_attention"
+    ) {
+        return None;
+    }
+    let provider = provider.map(clean);
+    let text = match provider
+        .as_deref()
+        .map(|label| label.split_once(" · ").map_or(label, |(name, _)| name))
+    {
+        Some("ChatGPT") => {
+            "ChatGPT sign-in was rejected or has expired. Run `rexy login`, then press Ctrl+R."
+                .to_owned()
+        }
+        Some("Anthropic" | "Anthropic API") => {
+            "Anthropic rejected the API key (401). Check ANTHROPIC_API_KEY, then press Ctrl+R."
+                .to_owned()
+        }
+        Some("OpenAI" | "OpenAI API") => {
+            "OpenAI rejected the API key (401). Check OPENAI_API_KEY, then press Ctrl+R.".to_owned()
+        }
+        Some(other) => {
+            format!("{other} rejected the credentials (401). Check them, then press Ctrl+R.")
+        }
+        None => {
+            "The provider rejected the credentials (401). Check them, then press Ctrl+R.".to_owned()
+        }
+    };
+    Some(text)
+}
+
+pub(super) fn workspace_label(path: &str) -> Cow<'_, str> {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return Cow::Owned(format!(r"\\{share}"));
+    }
+    if let Some(drive_path) = path.strip_prefix(r"\\?\") {
+        if matches!(drive_path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        {
+            return Cow::Borrowed(drive_path);
+        }
+    }
+    Cow::Borrowed(path)
+}
