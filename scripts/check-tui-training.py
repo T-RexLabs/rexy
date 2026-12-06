@@ -70,7 +70,9 @@ class Provider(BaseHTTPRequestHandler):
             assert "Development note" in draft
             assert "Held-out handoff" not in draft and "Ready for dispatch" not in draft
             return {"finish": "reply", "text": json.dumps({"instructions": GUIDANCE, "skills": {}})}
-        if session.startswith("trained-"):
+        # The TUI names the trained session with a random suffix, so its cache-key hash
+        # cannot be matched to a known id.
+        if session not in native_provider.KNOWN_SESSIONS:
             assert GUIDANCE in system
             return {"finish": "reply", "text": "Using the verified training profile."}
         assert session == "trial", session

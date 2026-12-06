@@ -105,8 +105,7 @@ def _user_records(text):
 
 KNOWN_SESSIONS = ("baseline", "training-cases", "guidance-draft", "trial", "bootstrap",
                   "command-safety-review", "task-rule-review", "work-development",
-                  "async-qualification", "simple", "moderate", "complex",
-                  *(f"trained-{number}" for number in range(64)))
+                  "async-qualification", "simple", "moderate", "complex")
 
 
 def respond(request, answer, common, usage):
