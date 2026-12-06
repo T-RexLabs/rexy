@@ -523,6 +523,15 @@ fn extension_proposal<'a>(
     text: &str,
     request: &'a model::Request,
 ) -> Option<(&'a str, serde_json::Value)> {
+    if let Some(name) = text.strip_prefix("@skill:") {
+        if let Some(loader) = request
+            .turn_tools
+            .iter()
+            .find(|tool| tool.name == "skill.load")
+        {
+            return Some((&loader.name, serde_json::json!({"name": name})));
+        }
+    }
     let (prefix, args) = if let Some(name) = text.strip_prefix("@skill:") {
         (
             format!("skill.{}.", name.replace('/', ".")),

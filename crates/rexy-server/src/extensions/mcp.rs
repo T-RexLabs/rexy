@@ -1,4 +1,6 @@
-use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool, MAX_PAYLOAD_BYTES};
+use harness_runtime::gateway::{
+    Capability, Exposure, Outcome, TurnContext, TurnTool, MAX_PAYLOAD_BYTES,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -347,6 +349,10 @@ impl TurnTool for RemoteTool {
     fn available_for(&self, store: &harness_store::Store, session: &str) -> bool {
         // A remote hint cannot enforce read-only behavior in Plan mode.
         crate::mode::writable(store, session)
+    }
+
+    fn exposure(&self, _store: &harness_store::Store, _session: &str) -> Exposure {
+        Exposure::Extension
     }
 
     fn description(&self) -> &'static str {

@@ -38,7 +38,30 @@ struct State {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     repeated_results: Vec<RepeatedResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tool_discovery: Option<ToolDiscovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<serde_json::Value>,
+}
+
+/// Extension tools that exist in this session but are not offered yet.
+#[derive(Serialize)]
+struct ToolDiscovery {
+    deferred_tools: usize,
+    find_with: &'static str,
+}
+
+impl ToolDiscovery {
+    fn of(request: &Request) -> Option<Self> {
+        let deferred_tools = request
+            .turn_tools
+            .iter()
+            .filter(|tool| tool.deferred)
+            .count();
+        (deferred_tools > 0).then_some(Self {
+            deferred_tools,
+            find_with: "tool_search",
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -261,6 +284,7 @@ impl Run<'_, '_> {
             progress,
             waiting,
             repeated_results,
+            tool_discovery: ToolDiscovery::of(request),
             host,
         };
         Ok(note(0, WORK_STATE, &serde_json::to_string(&state)?))
@@ -378,7 +402,7 @@ impl Run<'_, '_> {
             request
                 .turn_tools
                 .iter()
-                .any(|definition| definition.name == *tool)
+                .any(|definition| definition.name == *tool && !definition.deferred)
                 || request
                     .tools
                     .iter()

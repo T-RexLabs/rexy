@@ -78,6 +78,19 @@ pub struct TurnToolDefinition {
     pub description: String,
     /// JSON schema for its arguments.
     pub arguments: Value,
+    /// Whether the tool exists but is not offered until `tool_search` loads it.
+    ///
+    /// A deferred entry carries only its name and version.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deferred: bool,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Exact provider input stored before a model call.

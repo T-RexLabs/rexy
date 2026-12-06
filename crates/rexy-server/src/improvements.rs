@@ -8,7 +8,12 @@ mod training;
 mod trajectory;
 mod trial;
 
-use crate::{app::rpc_error, config::ModelProfile, extensions::Registry, now_ms, Failure};
+use crate::{
+    app::rpc_error,
+    config::ModelProfile,
+    extensions::{Registry, SkillLibrary},
+    now_ms, Failure,
+};
 use harness_runtime::worker::Limits;
 use rexy_protocol::{Guidance, ImprovementCall, RemoteError};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -315,11 +320,12 @@ impl Improvements {
         Ok(registry.catalog().to_vec())
     }
 
-    pub(crate) fn routes(&self) -> Result<Routes, Failure> {
+    pub(crate) fn routes(&self, library: SkillLibrary) -> Result<Routes, Failure> {
         Ok(Routes {
             connection: connect(&self.path)?,
             loaded: BTreeMap::new(),
             registered: BTreeSet::new(),
+            library,
         })
     }
 
@@ -892,6 +898,7 @@ pub(crate) struct Routes {
     connection: Connection,
     loaded: BTreeMap<String, Registry>,
     registered: BTreeSet<String>,
+    library: SkillLibrary,
 }
 
 impl Routes {
@@ -915,7 +922,7 @@ impl Routes {
         self.loaded
             .get(&digest)
             .ok_or("missing skill revision")?
-            .register_new(gateway, &mut self.registered)?;
+            .register_new(gateway, &mut self.registered, &self.library)?;
         Ok(())
     }
 }

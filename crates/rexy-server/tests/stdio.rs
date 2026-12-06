@@ -727,7 +727,7 @@ fn workspace_skill_discovery_requires_opt_in_and_prefers_explicit_skills() -> Re
     assert!(messages(&events)
         .iter()
         .any(|text| text.contains("Explicit review instructions.")));
-    assert!(events.iter().any(|event| matches!(&event.item, EventItem::Tool { name, outcome: rexy_protocol::ToolOutcome::Succeeded } if name.starts_with("skill.check."))));
+    assert!(events.iter().any(|event| matches!(&event.item, EventItem::Tool { name, outcome: rexy_protocol::ToolOutcome::Succeeded } if name == "skill.load")));
 
     let mut other = Server::in_workspace(root.path(), "other-project", 0, &options)?;
     assert_eq!(other.call(&Call::ExtensionCatalog)?, json!([]));

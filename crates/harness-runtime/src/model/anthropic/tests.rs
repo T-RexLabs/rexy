@@ -52,6 +52,7 @@ fn request(provider: &Anthropic, messages: Vec<Message>) -> Request {
             version: "1".to_owned(),
             description: "Read a file.".to_owned(),
             arguments: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            deferred: false,
         }],
         memory: Vec::new(),
         max_output_tokens: 64,

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model::{Content, Error, Proposal, Request, TurnProposal};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet};
 
 /// What a native tool name stands for.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,6 +33,8 @@ struct Candidate {
     name: String,
     description: String,
     parameters: Value,
+    /// False for a deferred tool: it keeps its native name and route but is not listed.
+    offered: bool,
 }
 
 impl Catalog {
@@ -46,6 +48,7 @@ impl Catalog {
             .collect();
         let assigned = names::assign(&keys, &controls::NAMES);
         let mut definitions = controls::offered(request);
+        definitions.sort_by(|left, right| left.name.cmp(&right.name));
         let mut routes: HashMap<String, Route> = definitions
             .iter()
             .filter_map(|tool| {
@@ -69,6 +72,9 @@ impl Catalog {
             };
             routes.insert(native.clone(), route);
             natives.insert((candidate.goal, candidate.name), native.clone());
+            if !candidate.offered {
+                continue;
+            }
             let (parameters, description) =
                 schema::normalize(candidate.parameters, &candidate.description);
             definitions.push(NativeTool {
@@ -77,7 +83,6 @@ impl Catalog {
                 parameters,
             });
         }
-        definitions.sort_by(|left, right| left.name.cmp(&right.name));
         Self {
             definitions,
             routes,
@@ -85,7 +90,9 @@ impl Catalog {
         }
     }
 
-    /// The tools to offer, sorted by native name so the list is stable.
+    /// The tools to offer: the controls by name, then the request's tools in their
+    /// given order. The worker orders those so that earlier tools never move when a
+    /// later tool is loaded, which keeps the provider's cache of the list valid.
     pub(in crate::model) fn definitions(&self) -> &[NativeTool] {
         &self.definitions
     }
@@ -188,6 +195,7 @@ fn candidates(request: &Request) -> Vec<Candidate> {
         name: tool.name.clone(),
         description: tool.description.clone(),
         parameters: tool.arguments.clone(),
+        offered: !tool.deferred,
     });
     let goal = request.tools.iter().map(|tool| Candidate {
         key: format!("g{}__{}", tool.goal_id, tool.name),
@@ -195,10 +203,10 @@ fn candidates(request: &Request) -> Vec<Candidate> {
         name: tool.name.clone(),
         description: format!("Goal {}: {}", tool.goal_id, tool.description),
         parameters: tool.arguments.clone(),
+        offered: true,
     });
-    let mut all: BTreeMap<String, Candidate> = BTreeMap::new();
-    for candidate in turn.chain(goal) {
-        all.entry(candidate.key.clone()).or_insert(candidate);
-    }
-    all.into_values().collect()
+    let mut seen = HashSet::new();
+    turn.chain(goal)
+        .filter(|candidate| seen.insert(candidate.key.clone()))
+        .collect()
 }
