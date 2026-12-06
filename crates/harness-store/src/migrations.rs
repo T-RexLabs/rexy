@@ -3,7 +3,7 @@ use rusqlite::OptionalExtension;
 
 pub(crate) const EXECUTION_SCHEMA_VERSION: i64 = 30;
 
-const MIGRATIONS: [(i64, &str); 33] = [
+const MIGRATIONS: [(i64, &str); 34] = [
     (1, include_str!("../migrations/001_sessions.sql")),
     (2, include_str!("../migrations/002_actions.sql")),
     (3, include_str!("../migrations/003_worker.sql")),
@@ -58,6 +58,7 @@ const MIGRATIONS: [(i64, &str); 33] = [
         include_str!("../migrations/032_session_connections.sql"),
     ),
     (33, include_str!("../migrations/033_task_qualification.sql")),
+    (34, include_str!("../migrations/034_model_routing.sql")),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 

@@ -37,6 +37,9 @@ use std::io::{self, BufRead, Read, Write};
 pub const JSON_RPC: &str = "2.0";
 /// Rexy application protocol version.
 pub const VERSION: u32 = 7;
+
+/// Reserved model-picker entry for explicitly enabled semantic routing.
+pub const AUTO_MODEL: &str = "rexy:auto";
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
 /// Embedded startup can continue after the operator chooses a model provider.
@@ -816,7 +819,7 @@ pub enum QueueChange {
     Withdraw,
 }
 
-/// Usage reported for the saved conversation and compaction responses.
+/// Usage reported for saved conversation, compaction and routing responses.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct UsageReport {
     /// Number of saved responses.

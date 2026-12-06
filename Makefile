@@ -1,4 +1,4 @@
-.PHONY: help build install uninstall tui tui-smoke tui-recovery tui-daily tui-native-acceptance tui-training tui-research tui-stream-scroll tui-native-prefix platform-build platform-dev platform-demo platform-doctor doctor check macos-sandbox macos-dev-sandbox windows-sandbox
+.PHONY: help build install uninstall tui tui-smoke tui-recovery tui-daily tui-native-acceptance tui-training tui-research tui-stream-scroll tui-native-prefix tui-routing platform-build platform-dev platform-demo platform-doctor doctor check macos-sandbox macos-dev-sandbox windows-sandbox
 
 export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
 target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
@@ -22,6 +22,7 @@ help:
 		'  make tui-research  Check research guidance and source inspection in tmux.' \
 		'  make tui-stream-scroll  Check scrolling during a streamed reply in tmux.' \
 		'  make tui-native-prefix  Check native request prefixes and restart in tmux.' \
+		'  make tui-routing  Check semantic routing in a real TUI.' \
 		'  make platform-dev  Build and run the local platform.' \
 		'  make platform-demo  Try the platform offline with disposable state.' \
 		'  make platform-doctor  Check local platform configuration and state.' \
@@ -105,6 +106,10 @@ tui-stream-scroll: build
 
 tui-native-prefix: build
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-tui-native-prefix.py \
+		"$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" "$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)"
+
+tui-routing: build
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-tui-routing.py \
 		"$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" "$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)"
 
 tui-training:

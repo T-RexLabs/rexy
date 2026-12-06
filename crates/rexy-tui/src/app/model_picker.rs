@@ -28,6 +28,11 @@ impl App {
         self.models = None;
         self.return_palette = None;
         if result["changed"] != false {
+            let model = if model == rexy_protocol::AUTO_MODEL {
+                "Auto".to_owned()
+            } else {
+                model
+            };
             let retry = if result["retry"] == true {
                 " Press Ctrl+R to retry the saved prompt."
             } else {

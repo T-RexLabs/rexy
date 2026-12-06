@@ -55,6 +55,9 @@ pub(super) fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
             "provider_connection_unavailable" => {
                 "Connection unavailable. Press Ctrl+L to select a connection, then Ctrl+R."
             }
+            "model_routing_unavailable" => {
+                "Automatic routing unavailable. Press Ctrl+L for a manual model, then Ctrl+R."
+            }
             "provider_unavailable" => "The provider had a server error. Press Ctrl+R to retry.",
             "provider_http_status" => "The provider rejected the request. Press Ctrl+R to retry.",
             "provider_response_failed" | "provider_transport" => {

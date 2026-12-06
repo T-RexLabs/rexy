@@ -92,6 +92,22 @@ Rexy checks the current contents of recently read files against the hashes saved
 
 Add `triage = { provider = "openai", model = "your-decision-model", mode = "decisions" }` as a separate field to classify user messages with the Decisions API. Use `mode = "structured"` to select a conversation model on either provider for that role. Rexy saves the classifier selection and result and uses the classification as advice for the conversation model.
 
+To enable semantic model routing, add a separate `routing` table in the user configuration (not workspace configuration):
+
+```lua
+routing = {
+  classifier = "your-small-classifier-model",
+  fast = "your-fast-model",
+  balanced = "your-general-model",
+  deep = "your-reasoning-model",
+}
+```
+
+All four IDs refer to models on the configured conversation connection. Open Ctrl+L and select **Auto · semantic routing** to enable routing for the session. Manual model selection remains the default. The classifier receives a bounded copy of the new user message, without tools, workspace files, memory or project instructions. The selection is advisory: a fixed policy maps the result to a configured model. An uncertain result uses the balanced model. Rexy saves the classifier input, usage and selected model before it builds the work request. Tool follow-ups and interrupted requests retain that selection; the next settled request can select a different model. The status line and F1 show the last selected tier and model. Select a concrete model to turn Auto off. If the classifier or its connection is unavailable, Rexy stops rather than choosing another connection. Select a manual model or repair the configuration, then press Ctrl+R.
+
+This version selects model IDs, not per-tier reasoning effort. Work requests retain the connection's configured effort. Classification is an extra bounded model call, without access to conversation tools; measured classifier usage is included in the session usage report.
+
+
 Independent task verification is off in default Work. An ordinary request runs as plain work: Rexy does not qualify checks, capture a baseline, wait at completion or add task-profile turns, and the run ends when the model replies. The model still runs the agreed project tests and builds. Run `/verify-task on` to turn verification on for the session (`/verify-task off` turns it off again); the setting applies from the next run and is kept with the session. `REXY_TASK_GATE=strict` and `proposal` and an explicit `REXY_TASK_REGISTRY` also request verification for every session. The rest of this section describes the verified path. With verification on, default Work mode records advisory task interpretation (profile, constraints and acceptance outcomes) with the first useful action, without a separate model turn. The host supplies the versioned profile guidance to later turns and retains the interpretation across repair; a new user request establishes its own scope. In the strict or explicit proposal workflow, the conversation model can select one built-in task profile automatically, without a separate classifier configuration: research, bug fix, feature, new application, standards implementation, refactoring, or review. The worker records the selection against the current user message and supplies the versioned instructions in later model requests, including repair turns. A new user message is classified in context rather than inheriting the previous profile automatically. Simple requests need no profile. Profiles are guidance, not permissions: the selected execution mode, sandbox and operator rules still control every action.
 
 For a bundled task that needs native CLI probes in normal Work mode, Rexy captures a filtered, immutable pre-change snapshot and starts qualification in a separate job. After the snapshot identity and proposed response are saved, the worker can make authorized changes and run ordinary project checks. The background reviewer and both baseline measurement phases use the captured snapshot, even if the workspace changes or the proposal is revised. The worker receives qualification results at model boundaries; it waits for any pending result before independent verification. No change in tool permission, task scope, or completion semantics follows from the pending marker. Strict mode and explicit evaluator registries retain the blocking gate; file-only bundled checks also retain synchronous qualification. If the server restarts and the original in-memory snapshot is lost, Rexy reports the request unverified instead of collecting a new baseline from modified files.
@@ -189,7 +205,7 @@ return {
 
 The file must supply the provider's key and optional base URL together. Alternatively set `endpoint` and `credential_env` as for the default conversation. The server reads available connections at startup; switching between them needs no restart. Independent task and evaluation profiles keep their configured provider.
 
-Run `/usage` to inspect the provider-reported token measurements for all saved main-conversation responses in the current session, including tool proposals. Rexy identifies partial or missing measurements. These totals exclude inherited replies, calls that did not save a response, and separate evaluator or routing requests. They are not a billing or quota estimate.
+Run `/usage` to inspect the provider-reported token measurements for saved conversation responses in the current session, including tool proposals, compaction summaries and resolved semantic-routing classifications. Rexy identifies partial or missing measurements. These totals exclude inherited replies, calls that did not save a response, and separate evaluator or advisory triage requests. They are not a billing or quota estimate.
 
 The command palette and the model, session, and activity pickers open over the conversation. Dialogs grow with the terminal. Taller terminals show more results and give search fields extra padding. Slash commands and file suggestions appear directly above the composer.
 

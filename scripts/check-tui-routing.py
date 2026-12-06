@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Check opt-in semantic routing through the installed TUI path and local provider."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+
+import native_provider
+
+SPEC = importlib.util.spec_from_file_location(
+    "terminal_fixture", Path(__file__).with_name("check-tui-recovery.py")
+)
+TERMINAL = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(TERMINAL)
+
+SESSION = "semantic-routing"
+DATABASE = "workspace-" + "[0-9a-f]" * 64 + ".sqlite3"
+STEPS = [
+    ("router-fixture", {"finish": "reply", "text": "fast"}),
+    ("fast-fixture", {"finish": "turn_tools", "calls": [
+        {"name": "workspace.list", "arguments": {"path": "."}},
+    ]}),
+    ("fast-fixture", {"finish": "reply", "text": "First routed reply."}),
+    ("router-fixture", {"finish": "reply", "text": "deep"}),
+    ("deep-fixture", {"finish": "reply", "text": "Second routed reply."}),
+    ("fixed-fixture", {"finish": "reply", "text": "Manual reply."}),
+]
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def send_body(self, data, content_type):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        assert self.path == "/v1/models"
+        models = ["fixed-fixture", "fast-fixture", "balanced-fixture", "deep-fixture"]
+        self.send_body(json.dumps({"data": [{"id": model} for model in models]}).encode(),
+                       "application/json")
+
+    def do_POST(self):
+        try:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            model, answer = STEPS[len(self.server.requests)]
+            self.server.requests.append(body)
+            assert body["model"] == model, (body["model"], model)
+            if model == "router-fixture":
+                assert not body.get("tools") and not body.get("stream")
+            data, content_type = native_provider.respond(
+                body, answer, {"id": "route-fixture", "model": model},
+                {"prompt_tokens": 10, "completion_tokens": 1},
+            )
+            self.send_body(data, content_type)
+        except Exception as error:
+            self.server.errors.append(repr(error))
+            self.send_error(500)
+
+
+def pick(fixture, text):
+    fixture.key("C-l")
+    fixture.screen("Switch model")
+    fixture.paste(text)
+    fixture.screen(text)
+    fixture.key("Enter")
+    fixture.wait_closed("Switch model")
+
+
+def run(root, client, server):
+    root.mkdir()
+    fixture = TERMINAL.Fixture(root, client, server, attached=False)
+    project = root / "simple_irc"
+    fixture.project.rename(project)
+    fixture.project = project
+    assert not list(project.iterdir())
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    assert list(project.iterdir()) == [project / ".git"]
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    provider.requests, provider.errors = [], []
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    config = root / "user.lua"
+    config.write_text(
+        'return { conversation = { provider = "openai", model = "fixed-fixture", '
+        f'endpoint = "http://127.0.0.1:{provider.server_port}/v1/chat/completions", '
+        'credential_env = "REXY_TEST_PROVIDER_KEY" }, permissions = { host = false }, '
+        'routing = { classifier = "router-fixture", fast = "fast-fixture", '
+        'balanced = "balanced-fixture", deep = "deep-fixture" } }\n'
+    )
+    fixture.env.update(REXY_TEST_PROVIDER_KEY="local-fixture", REXY_TASK_VERIFICATION="off",
+                       REXY_IMPROVEMENT_AUTOMATION="off")
+    for name in ("OPENAI_API_KEY", "HARNESS_OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+                 "REXY_GOAL_REGISTRY", "REXY_IMPROVEMENT_SUITE", "REXY_EVALUATION_CONFIG"):
+        fixture.env.pop(name, None)
+    fixture.client = [
+        str(client), "--server", str(server), "--standalone", "--workspace", str(project),
+        "--state-dir", str(fixture.state), "--session", SESSION,
+        "--config", str(config), "--ui-config", str(root / "ui.lua"),
+    ]
+    try:
+        fixture.start()
+        fixture.screen("Write a prompt")
+        fixture.key("C-l")
+        fixture.screen("Auto · semantic routing")
+        fixture.paste("Auto")
+        fixture.key("Enter")
+        fixture.wait_closed("Switch model")
+        fixture.submit("List the workspace.")
+        fixture.screen("First routed reply.")
+        fixture.screen("Auto · Fast · fast-fixture")
+        fixture.wait(lambda: fixture.rows(DATABASE,
+            "SELECT status FROM runs ORDER BY id DESC LIMIT 1") == [("succeeded",)], "settled run")
+        (root / "screen-fast.txt").write_text(fixture.capture())
+        fixture.close()
+
+        fixture.start()
+        fixture.screen("Auto · Fast · fast-fixture")
+        fixture.submit("Consider the architecture carefully.")
+        fixture.screen("Second routed reply.")
+        fixture.screen("Auto · Deep · deep-fixture")
+        fixture.wait(lambda: fixture.rows(DATABASE,
+            "SELECT status FROM runs ORDER BY id DESC LIMIT 1") == [("succeeded",)], "settled run")
+        (root / "screen-deep.txt").write_text(fixture.capture())
+        pick(fixture, "fixed-fixture")
+        fixture.submit("Manual model check.")
+        fixture.screen("Manual reply.")
+        assert not provider.errors, provider.errors
+        assert [request["model"] for request in provider.requests] == [
+            model for model, _ in STEPS
+        ]
+        routes = fixture.rows(DATABASE, "SELECT count(*) FROM model_routes WHERE response_digest IS NOT NULL")
+        assert routes == [(2,)], routes
+        print("TUI selected Auto, retained Fast across a tool call and restart, routed Deep, and switched to manual.")
+    finally:
+        try:
+            (root / "screen-last.txt").write_text(fixture.capture())
+            (root / "requests.json").write_text(json.dumps(provider.requests, indent=2))
+            if provider.errors:
+                (root / "errors.txt").write_text("\n".join(provider.errors))
+        finally:
+            fixture.close()
+            provider.shutdown()
+            provider.server_close()
+            thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("client", type=Path)
+    parser.add_argument("server", type=Path)
+    parser.add_argument("--root", type=Path)
+    args = parser.parse_args()
+    if args.root:
+        run(args.root.resolve(), args.client.resolve(), args.server.resolve())
+    else:
+        with tempfile.TemporaryDirectory(prefix="rexy-routing-") as directory:
+            run(Path(directory) / "fixture", args.client.resolve(), args.server.resolve())

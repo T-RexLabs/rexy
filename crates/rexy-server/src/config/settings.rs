@@ -1,5 +1,7 @@
 use crate::Failure;
-use harness_runtime::model::{catalog, triage::Classifier, Anthropic, OpenAi, Provider};
+use harness_runtime::model::{
+    catalog, routing::Policy, triage::Classifier, Anthropic, OpenAi, Provider,
+};
 use rexy_lua::mlua::LuaSerdeExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +24,7 @@ pub(super) struct Settings {
     instructions: Option<String>,
     personal_instructions: Option<String>,
     triage: Option<TriageSettings>,
+    routing: Option<Policy>,
     memory: Option<MemoryPolicy>,
     extensions: Option<crate::extensions::Settings>,
     worker: Option<WorkerSettings>,
@@ -192,6 +195,11 @@ impl Settings {
             None
         };
         if let Some(project) = project {
+            if project.routing.is_some() {
+                return Err(
+                    "Set routing in user configuration, not workspace configuration.".into(),
+                );
+            }
             if !project.connections.is_empty() {
                 return Err(
                     "Set connections in user configuration, not workspace configuration.".into(),
@@ -324,8 +332,27 @@ impl Settings {
                 env_file: None,
             },
         };
+        if let Some(policy) = &self.routing {
+            for model in [
+                &policy.fast,
+                &policy.balanced,
+                &policy.deep,
+                &policy.classifier,
+            ] {
+                if model.is_empty()
+                    || model.len() > 256
+                    || model == rexy_protocol::AUTO_MODEL
+                    || model
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch.is_control())
+                {
+                    return Err("Routing requires four valid provider model IDs.".into());
+                }
+            }
+        }
         Ok(ModelProfile {
             settings,
+            routing: self.routing,
             instructions,
             personal_instructions: self.personal_instructions.unwrap_or_default(),
             connections: self.connections,
@@ -340,6 +367,7 @@ impl Settings {
 #[derive(Clone)]
 pub(crate) struct ModelProfile {
     settings: ModelSettings,
+    routing: Option<Policy>,
     instructions: String,
     personal_instructions: String,
     connections: Vec<ModelSettings>,
@@ -355,6 +383,10 @@ impl ModelProfile {
         Ok(crate::improvements::digest(&bytes))
     }
 
+    pub(crate) fn routing(&self) -> Option<&Policy> {
+        self.routing.as_ref()
+    }
+
     pub(crate) fn instructions(&self) -> &str {
         &self.instructions
     }
@@ -362,6 +394,7 @@ impl ModelProfile {
     pub(crate) fn with_instructions(&self, instructions: String) -> Self {
         Self {
             settings: self.settings.clone(),
+            routing: self.routing.clone(),
             instructions,
             personal_instructions: self.personal_instructions.clone(),
             connections: self.connections.clone(),
@@ -378,6 +411,14 @@ impl ModelProfile {
 
     pub(crate) fn connect(&self, model: Option<&str>) -> Result<Box<dyn Provider + Send>, Failure> {
         self.connect_with(model, &self.instructions)
+    }
+
+    /// Opens the classifier on the same connection without project instructions or work effort.
+    pub(crate) fn connect_router(&self, model: &str) -> Result<Box<dyn Provider + Send>, Failure> {
+        let mut settings = self.settings.clone();
+        model.clone_into(&mut settings.model);
+        settings.reasoning_effort = None;
+        settings.connect(harness_runtime::model::routing::INSTRUCTIONS)
     }
 
     pub(crate) fn connect_conversation(
@@ -462,6 +503,7 @@ impl ModelProfile {
             .into_iter()
             .map(|settings| Self {
                 settings,
+                routing: None,
                 instructions: self.instructions.clone(),
                 personal_instructions: self.personal_instructions.clone(),
                 connections: Vec::new(),
@@ -562,6 +604,9 @@ impl ModelSettings {
     }
 
     pub(super) fn connect(self, instructions: &str) -> Result<Box<dyn Provider + Send>, Failure> {
+        if self.model == rexy_protocol::AUTO_MODEL {
+            return Err("The automatic routing entry is not a provider model ID.".into());
+        }
         if matches!(self.provider, Backend::Chatgpt) {
             if self.endpoint.is_some() || self.credential_env.is_some() || self.env_file.is_some() {
                 return Err("ChatGPT plan usage requires the official Responses endpoint and a signed-in account.".into());

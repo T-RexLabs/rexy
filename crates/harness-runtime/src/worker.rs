@@ -132,6 +132,9 @@ pub enum Error {
     /// The selected provider cannot be opened by the host.
     #[error("selected model provider unavailable")]
     ProviderUnavailable,
+    /// A configured semantic route cannot be resolved.
+    #[error("automatic model routing unavailable")]
+    RoutingUnavailable,
     /// The approved verification could not be recorded.
     #[error(transparent)]
     Verification(#[from] harness_store::verification::Error),
@@ -660,6 +663,32 @@ impl Worker {
         context: ContextOptions<'run>,
         configure: impl FnOnce(&str, &mut Gateway<'_>) -> Result<(), Error>,
     ) -> Result<Outcome, Error> {
+        self.run_next_with_provider_route(
+            store,
+            |store, lease, _| provider_for(store, lease.session()).map(ProviderRoute::manual),
+            gateway,
+            clock,
+            options,
+            context,
+            configure,
+        )
+    }
+
+    /// Allows a host to pin an automatic model route under the claimed lease
+    /// before the worker builds its request.
+    /// # Errors
+    /// Returns an error if the host cannot configure its provider or tools.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_next_with_provider_route<'run>(
+        &self,
+        store: &'run mut Store,
+        provider_for: impl FnOnce(&mut Store, &Lease, i64) -> Result<ProviderRoute<'run>, Error>,
+        gateway: &'run mut Gateway<'_>,
+        clock: &'run dyn Fn() -> i64,
+        options: RunOptions<'run>,
+        context: ContextOptions<'run>,
+        configure: impl FnOnce(&str, &mut Gateway<'_>) -> Result<(), Error>,
+    ) -> Result<Outcome, Error> {
         match self.run_claimed(
             store,
             provider_for,
@@ -678,12 +707,12 @@ impl Worker {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "Mirrors run_next_configured_gateway, which maps its lease result"
+        reason = "Mirrors run_next_with_provider_route, which maps its lease result"
     )]
     fn run_claimed<'run>(
         &self,
         store: &'run mut Store,
-        provider_for: impl FnOnce(&Store, &str) -> Result<&'run mut dyn Provider, Error>,
+        provider_for: impl FnOnce(&mut Store, &Lease, i64) -> Result<ProviderRoute<'run>, Error>,
         gateway: &'run mut Gateway<'_>,
         clock: &'run dyn Fn() -> i64,
         options: RunOptions<'run>,
@@ -709,8 +738,21 @@ impl Worker {
             gateway.recover_before(store, &lease, clock, Some(deadline))?;
             gateway.recover_turn_tools(store, &lease, clock, deadline)?;
         }
-        let provider = match provider_for(store, lease.session()) {
+        if (options.stopping)() {
+            store.defer_worker(&lease, SHUTDOWN_REQUESTED, clock())?;
+            return Ok(Outcome::Suspended(SHUTDOWN_REQUESTED));
+        }
+        if store.worker_pause_requested(lease.session())? {
+            store.suspend_worker(&lease, "user_paused", clock())?;
+            return Ok(Outcome::Suspended("user_paused"));
+        }
+        let route = match provider_for(store, &lease, deadline) {
             Ok(provider) => provider,
+            Err(Error::RoutingUnavailable) => {
+                let reason = "model_routing_unavailable";
+                store.hold_worker(&lease, &Suspension::new(reason), clock())?;
+                return Ok(Outcome::Suspended(reason));
+            }
             Err(Error::ProviderUnavailable) => {
                 // A missing configured connection cannot recover through HTTP retries.
                 let reason = "provider_connection_unavailable";
@@ -728,7 +770,8 @@ impl Worker {
         let mut run = Run {
             store,
             lease,
-            provider,
+            provider: route.provider,
+            route_source: route.source,
             gateway,
             finalizer,
             clock,
@@ -750,6 +793,24 @@ impl Worker {
             tools_left: self.limits.tool_calls,
         };
         run.advance()
+    }
+}
+
+/// A provider selected by the host before projection and context budgeting.
+pub struct ProviderRoute<'run> {
+    /// Model provider pinned for this activation.
+    pub provider: &'run mut dyn Provider,
+    /// The user message covered by automatic routing, or none for manual mode.
+    pub source: Option<i64>,
+}
+
+impl<'run> ProviderRoute<'run> {
+    /// Preserves manual model selection.
+    pub fn manual(provider: &'run mut dyn Provider) -> Self {
+        Self {
+            provider,
+            source: None,
+        }
     }
 }
 
@@ -779,6 +840,7 @@ struct Run<'a, 'tool> {
     store: &'a mut Store,
     lease: Lease,
     provider: &'a mut dyn Provider,
+    route_source: Option<i64>,
     gateway: &'a mut Gateway<'tool>,
     finalizer: Option<&'a mut dyn Finalizer>,
     clock: &'a dyn Fn() -> i64,
@@ -956,6 +1018,24 @@ impl Run<'_, '_> {
                 return self.suspend(PINNED_TOOL_UNAVAILABLE);
             };
             let latest = self.store.latest_model_turn(self.lease.session())?;
+            if let Some(source) = self.route_source {
+                let settled = self.store.settled_model_source(self.lease.session())?;
+                if settled >= source
+                    && latest
+                        .as_ref()
+                        .is_none_or(|turn| turn.handled && !turn.followup)
+                    && self
+                        .store
+                        .latest_user_message(self.lease.session())?
+                        .is_some_and(|(next, _)| next > settled)
+                {
+                    // Start a new activation so the host routes the next request before
+                    // choosing its context window. The delivered message remains durable.
+                    self.store
+                        .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
+                    return Ok(Outcome::Suspended("next_model_route"));
+                }
+            }
             if latest.as_ref().is_none_or(|turn| turn.handled) && self.poll_qualification(false)? {
                 continue;
             }
