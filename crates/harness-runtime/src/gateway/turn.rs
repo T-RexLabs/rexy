@@ -30,6 +30,7 @@ pub struct TurnContext<'a> {
     pub deadline_ms: i64,
     pub(super) store: &'a Store,
     pub(super) extension_tools: &'a [ToolSummary],
+    pub(super) discovery_source: Option<i64>,
 }
 
 /// How a registered turn tool reaches the model.
@@ -60,7 +61,9 @@ pub struct ToolSummary {
 }
 
 impl TurnContext<'_> {
-    /// Returns the session's extension tools. Only a discovery tool receives them.
+    /// Returns the tools eligible for this discovery call: session extensions
+    /// on the ordinary path, or deferred core and extension tools on a routed
+    /// request. Other tools receive an empty list.
     #[must_use]
     pub fn extension_tools(&self) -> &[ToolSummary] {
         self.extension_tools
@@ -202,6 +205,8 @@ pub(crate) type TurnPolicy<'a> =
 /// Authority selected by the worker from the saved model turn.
 pub(crate) struct TurnGrant<'a> {
     pub(crate) input_sequence: i64,
+    // Discovery scope, not a capability grant.
+    pub(crate) discovery_source: Option<i64>,
     pub(crate) capability: Capability<'a>,
 }
 
@@ -267,19 +272,28 @@ impl<'a> Gateway<'a> {
             .find(|tool| tool.capability() == pin)
     }
 
-    /// Lists the session's extension tools for a discovery tool, and nothing for any other.
+    /// Lists eligible tools for discovery, and nothing for other adapters.
     fn searchable_tools(
         &self,
         store: &Store,
         session: &str,
-        capability: Capability<'_>,
+        grant: &TurnGrant<'_>,
     ) -> Result<Vec<ToolSummary>, Error> {
         let searching = self
-            .approved_turn_adapter(capability)
+            .approved_turn_adapter(grant.capability)
             .is_some_and(|tool| tool.exposure(store, session) == Exposure::Discovery);
         if !searching {
             return Ok(Vec::new());
         }
+        // For a routed request, only the deferred identities in the exact saved
+        // request are discoverable. A search cannot add an unpinned or hidden tool.
+        let routed: Option<crate::model::Request> = grant
+            .discovery_source
+            .map(|_| {
+                let bytes = store.event_payload(session, grant.input_sequence)?;
+                Ok::<_, Error>(serde_json::from_slice(&bytes)?)
+            })
+            .transpose()?;
         let mut tools = Vec::new();
         for pinned in store.session_tools(session)? {
             let pin = Capability {
@@ -289,9 +303,16 @@ impl<'a> Gateway<'a> {
             let Some(adapter) = self.approved_turn_adapter(pin) else {
                 continue;
             };
-            if adapter.exposure(store, session) != Exposure::Extension
-                || !adapter.available_for(store, session)
-            {
+            let exposure = adapter.exposure(store, session);
+            let eligible = if let Some(request) = &routed {
+                matches!(exposure, Exposure::Core | Exposure::Extension)
+                    && request.turn_tools.iter().any(|tool| {
+                        tool.deferred && tool.name == pinned.name && tool.version == pinned.version
+                    })
+            } else {
+                exposure == Exposure::Extension
+            };
+            if !eligible || !adapter.available_for(store, session) {
                 continue;
             }
             let arguments = adapter.argument_schema();
@@ -436,6 +457,7 @@ impl<'a> Gateway<'a> {
                 deadline_ms,
                 store,
                 extension_tools: &[],
+                discovery_source: None,
             };
             *refusal = self
                 .turn_policy
@@ -554,7 +576,7 @@ impl<'a> Gateway<'a> {
             TurnStart::Existing(action) => return Ok(action),
             TurnStart::Dispatched { actor } => actor,
         };
-        let extension_tools = self.searchable_tools(store, lease.session(), grant.capability)?;
+        let extension_tools = self.searchable_tools(store, lease.session(), grant)?;
         let tool = self
             .turn_tools
             .iter_mut()
@@ -569,6 +591,7 @@ impl<'a> Gateway<'a> {
             deadline_ms,
             store,
             extension_tools: &extension_tools,
+            discovery_source: grant.discovery_source,
         };
         let refusal = self
             .turn_policy
@@ -606,6 +629,7 @@ impl<'a> Gateway<'a> {
                 deadline_ms,
                 store,
                 extension_tools: &[],
+                discovery_source: None,
             };
             let outcome = self
                 .turn_tools

@@ -21,12 +21,18 @@ SPEC.loader.exec_module(TERMINAL)
 SESSION = "semantic-routing"
 DATABASE = "workspace-" + "[0-9a-f]" * 64 + ".sqlite3"
 STEPS = [
-    ("router-fixture", {"finish": "reply", "text": "fast"}),
+    ("router-fixture", {"finish": "reply", "text": "fast inspect"}),
     ("fast-fixture", {"finish": "turn_tools", "calls": [
         {"name": "workspace.list", "arguments": {"path": "."}},
     ]}),
     ("fast-fixture", {"finish": "reply", "text": "First routed reply."}),
-    ("router-fixture", {"finish": "reply", "text": "deep"}),
+    ("router-fixture", {"finish": "reply", "text": "deep change"}),
+    ("deep-fixture", {"finish": "turn_tools", "calls": [
+        {"name": "workspace.apply_patch", "arguments": {
+            "patch": "*** Begin Patch\n*** Add File: README.md\n+# Routed fixture\n*** End Patch",
+            "revisions": {}, "preview": False,
+        }},
+    ]}),
     ("deep-fixture", {"finish": "reply", "text": "Second routed reply."}),
     ("fixed-fixture", {"finish": "reply", "text": "Manual reply."}),
 ]
@@ -57,6 +63,21 @@ class Provider(BaseHTTPRequestHandler):
             assert body["model"] == model, (body["model"], model)
             if model == "router-fixture":
                 assert not body.get("tools") and not body.get("stream")
+            else:
+                names = {tool["function"]["name"] for tool in body["tools"]}
+                if model == "fast-fixture":
+                    if len(self.server.requests) == 3:
+                        assert body["tools"] == self.server.requests[1]["tools"]
+                    assert "workspace_list" in names and "tool_search" in names
+                    assert "workspace_edit" not in names and "web_search" not in names
+                elif model == "deep-fixture":
+                    assert "workspace_edit" in names and "workspace_apply_patch" in names
+                    assert "web_search" not in names
+                    if len(self.server.requests) == 6:
+                        assert body["tools"] == self.server.requests[4]["tools"]
+                elif model == "fixed-fixture":
+                    assert "workspace_edit" in names and "web_search" in names
+
             data, content_type = native_provider.respond(
                 body, answer, {"id": "route-fixture", "model": model},
                 {"prompt_tokens": 10, "completion_tokens": 1},
@@ -117,17 +138,18 @@ def run(root, client, server):
         fixture.wait_closed("Switch model")
         fixture.submit("List the workspace.")
         fixture.screen("First routed reply.")
-        fixture.screen("Auto · Fast · fast-fixture")
+        fixture.screen("Auto · Fast · fast-fixture · Inspect")
         fixture.wait(lambda: fixture.rows(DATABASE,
             "SELECT status FROM runs ORDER BY id DESC LIMIT 1") == [("succeeded",)], "settled run")
         (root / "screen-fast.txt").write_text(fixture.capture())
         fixture.close()
 
         fixture.start()
-        fixture.screen("Auto · Fast · fast-fixture")
-        fixture.submit("Consider the architecture carefully.")
+        fixture.screen("Auto · Fast · fast-fixture · Inspect")
+        fixture.submit("Create a README.md for this fixture.")
         fixture.screen("Second routed reply.")
-        fixture.screen("Auto · Deep · deep-fixture")
+        assert (project / "README.md").read_text() == "# Routed fixture\n"
+        fixture.screen("Auto · Deep · deep-fixture · Change")
         fixture.wait(lambda: fixture.rows(DATABASE,
             "SELECT status FROM runs ORDER BY id DESC LIMIT 1") == [("succeeded",)], "settled run")
         (root / "screen-deep.txt").write_text(fixture.capture())
@@ -140,7 +162,13 @@ def run(root, client, server):
         ]
         routes = fixture.rows(DATABASE, "SELECT count(*) FROM model_routes WHERE response_digest IS NOT NULL")
         assert routes == [(2,)], routes
-        print("TUI selected Auto, retained Fast across a tool call and restart, routed Deep, and switched to manual.")
+        schemas = {name: (len(body["tools"]), len(json.dumps(body["tools"], separators=(",", ":")).encode()))
+                   for name, body in [("inspect", provider.requests[1]), ("change", provider.requests[4]),
+                                      ("manual", provider.requests[6])]}
+        assert schemas["inspect"][1] < schemas["manual"][1]
+        assert schemas["change"][1] < schemas["manual"][1]
+        print("TUI selected Auto, narrowed Inspect tools across a tool call and restart, routed Deep with Change tools, and switched to manual.")
+        print(json.dumps({"native_tool_definitions": schemas, "fields": ["count", "serialized_bytes"]}))
     finally:
         try:
             (root / "screen-last.txt").write_text(fixture.capture())

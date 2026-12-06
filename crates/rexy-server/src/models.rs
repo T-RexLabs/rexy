@@ -140,7 +140,15 @@ impl State {
             .and_then(|bytes| serde_json::from_slice::<routing::Decision>(bytes).ok());
         Ok(Some(decision.map_or_else(
             || "Auto".into(),
-            |decision| format!("Auto · {:?} · {}", decision.tier, decision.selection.model),
+            |decision| {
+                let mut label =
+                    format!("Auto · {:?} · {}", decision.tier, decision.selection.model);
+                if decision.tools != routing::ToolProfile::General {
+                    use std::fmt::Write as _;
+                    let _ = write!(label, " · {:?}", decision.tools);
+                }
+                label
+            },
         )))
     }
 
@@ -364,14 +372,18 @@ impl Pool {
         let session = lease.session();
         let identity = self.state.identity(store, session)?;
         let selected = self.state.current(store, session)?;
-        let (model, source) = if selected == AUTO_MODEL {
-            let (model, source) = self.auto_route(store, lease, &identity, deadline)?;
-            (model, Some(source))
+        let (model, source, tools) = if selected == AUTO_MODEL {
+            let (model, source, tools) = self.auto_route(store, lease, &identity, deadline)?;
+            (model, Some(source), tools)
         } else {
-            (selected, None)
+            (selected, None, routing::ToolProfile::General)
         };
         let provider = self.connect_selected(&identity, &model, guidance)?;
-        Ok(worker::ProviderRoute { provider, source })
+        Ok(worker::ProviderRoute {
+            provider,
+            source,
+            tools,
+        })
     }
 
     fn auto_route(
@@ -380,13 +392,15 @@ impl Pool {
         lease: &Lease,
         identity: &str,
         deadline: i64,
-    ) -> Result<(String, i64), worker::Error> {
+    ) -> Result<(String, i64, routing::ToolProfile), worker::Error> {
         let profile = &self
             .state
             .connection(identity)
             .ok_or(worker::Error::ProviderUnavailable)?
             .profile;
-        let policy = profile.routing().ok_or(worker::Error::RoutingUnavailable)?;
+        if profile.routing().is_none() {
+            return Err(worker::Error::RoutingUnavailable);
+        }
         store.import_inbox(lease, crate::now_ms())?;
         let settled = store.settled_model_source(lease.session())?;
         let active = store.active_model_route(lease.session())?;
@@ -396,7 +410,11 @@ impl Pool {
                 if decision.selection.provider != identity {
                     return Err(worker::Error::RoutingUnavailable);
                 }
-                return Ok((decision.selection.model, record.source_sequence));
+                return Ok((
+                    decision.selection.model,
+                    record.source_sequence,
+                    decision.tools,
+                ));
             }
         } else if let Some(turn) = store
             .latest_model_turn(lease.session())?
@@ -407,7 +425,11 @@ impl Pool {
             let request: Request = serde_json::from_slice(
                 &store.event_payload(lease.session(), turn.input_sequence)?,
             )?;
-            return Ok((request.selection.model, turn.source_through));
+            return Ok((
+                request.selection.model,
+                turn.source_through,
+                routing::ToolProfile::General,
+            ));
         }
 
         let source = if let Some(record) = &active {
@@ -418,60 +440,15 @@ impl Pool {
         {
             source
         } else {
-            return Ok((self.state.default.model.clone(), settled));
+            return Ok((
+                self.state.default.model.clone(),
+                settled,
+                routing::ToolProfile::General,
+            ));
         };
 
-        let mut classifier = profile
-            .connect_router(&policy.classifier)
-            .map_err(|_| worker::Error::RoutingUnavailable)?;
-        let input = if let Some(record) = active {
-            let input: routing::Input =
-                serde_json::from_slice(&store.payload(&record.request_digest)?)?;
-            if input.connection != identity || &input.policy != policy {
-                return Err(worker::Error::RoutingUnavailable);
-            }
-            input
-        } else {
-            let bytes = store.event_payload(lease.session(), source)?;
-            let length = bytes.len().min(8192);
-            let input = routing::Input {
-                classifier: classifier.selection(),
-                connection: identity.to_owned(),
-                policy: policy.clone(),
-                max_output_tokens: routing::CLASSIFIER_OUTPUT_LIMIT,
-                message: Message {
-                    sequence: source,
-                    kind: "message".into(),
-                    goal_id: None,
-                    text: String::from_utf8_lossy(&bytes[..length]).into_owned(),
-                    truncated: length < bytes.len(),
-                    action_id: None,
-                    action_state: None,
-                },
-            };
-            store.begin_model_route(
-                lease,
-                source,
-                &serde_json::to_vec(&input)?,
-                crate::now_ms(),
-            )?;
-            input
-        };
-        let remaining = deadline.saturating_sub(crate::now_ms()).min(10_000);
-        let millis = u64::try_from(remaining).map_err(|_| worker::Error::RoutingUnavailable)?;
-        if millis == 0 || store.worker_pause_requested(lease.session())? {
-            return Err(worker::Error::RoutingUnavailable);
-        }
-        let decision = input
-            .classify(classifier.as_mut(), Duration::from_millis(millis))
-            .map_err(|_| worker::Error::RoutingUnavailable)?;
-        store.finish_model_route(
-            lease,
-            source,
-            &serde_json::to_vec(&decision)?,
-            crate::now_ms(),
-        )?;
-        Ok((decision.selection.model, source))
+        let decision = classify_route(store, lease, identity, deadline, source, profile, active)?;
+        Ok((decision.selection.model, source, decision.tools))
     }
 
     fn connect_selected(
@@ -528,4 +505,74 @@ impl Pool {
             .map(|provider| provider as &mut dyn Provider)
             .ok_or(worker::Error::ProviderUnavailable)
     }
+}
+
+/// Replays or admits the exact classifier input and commits its result before
+/// selecting a work provider. No storage transaction spans the provider call.
+fn classify_route(
+    store: &mut Store,
+    lease: &Lease,
+    identity: &str,
+    deadline: i64,
+    source: i64,
+    profile: &ModelProfile,
+    active: Option<harness_store::RouteRecord>,
+) -> Result<routing::Decision, worker::Error> {
+    let policy = profile.routing().ok_or(worker::Error::RoutingUnavailable)?;
+    let saved = active
+        .map(|record| {
+            let bytes = store.payload(&record.request_digest)?;
+            Ok::<routing::Input, worker::Error>(serde_json::from_slice(&bytes)?)
+        })
+        .transpose()?;
+    let version = saved
+        .as_ref()
+        .map_or(routing::ClassifierVersion::ModelAndTools, |input| {
+            input.version
+        });
+    let mut classifier = profile
+        .connect_router(&policy.classifier, version)
+        .map_err(|_| worker::Error::RoutingUnavailable)?;
+    let input = if let Some(input) = saved {
+        if input.connection != identity || &input.policy != policy {
+            return Err(worker::Error::RoutingUnavailable);
+        }
+        input
+    } else {
+        let bytes = store.event_payload(lease.session(), source)?;
+        let length = bytes.len().min(8192);
+        let input = routing::Input {
+            classifier: classifier.selection(),
+            version,
+            connection: identity.to_owned(),
+            policy: policy.clone(),
+            max_output_tokens: routing::CLASSIFIER_OUTPUT_LIMIT,
+            message: Message {
+                sequence: source,
+                kind: "message".into(),
+                goal_id: None,
+                text: String::from_utf8_lossy(&bytes[..length]).into_owned(),
+                truncated: length < bytes.len(),
+                action_id: None,
+                action_state: None,
+            },
+        };
+        store.begin_model_route(lease, source, &serde_json::to_vec(&input)?, crate::now_ms())?;
+        input
+    };
+    let remaining = deadline.saturating_sub(crate::now_ms()).min(10_000);
+    let millis = u64::try_from(remaining).map_err(|_| worker::Error::RoutingUnavailable)?;
+    if millis == 0 || store.worker_pause_requested(lease.session())? {
+        return Err(worker::Error::RoutingUnavailable);
+    }
+    let decision = input
+        .classify(classifier.as_mut(), Duration::from_millis(millis))
+        .map_err(|_| worker::Error::RoutingUnavailable)?;
+    store.finish_model_route(
+        lease,
+        source,
+        &serde_json::to_vec(&decision)?,
+        crate::now_ms(),
+    )?;
+    Ok(decision)
 }

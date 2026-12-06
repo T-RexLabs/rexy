@@ -772,6 +772,7 @@ impl Worker {
             lease,
             provider: route.provider,
             route_source: route.source,
+            tool_profile: route.tools,
             gateway,
             finalizer,
             clock,
@@ -802,6 +803,8 @@ pub struct ProviderRoute<'run> {
     pub provider: &'run mut dyn Provider,
     /// The user message covered by automatic routing, or none for manual mode.
     pub source: Option<i64>,
+    /// Advisory profile for initial tool exposure.
+    pub tools: model::routing::ToolProfile,
 }
 
 impl<'run> ProviderRoute<'run> {
@@ -810,6 +813,7 @@ impl<'run> ProviderRoute<'run> {
         Self {
             provider,
             source: None,
+            tools: model::routing::ToolProfile::General,
         }
     }
 }
@@ -841,6 +845,7 @@ struct Run<'a, 'tool> {
     lease: Lease,
     provider: &'a mut dyn Provider,
     route_source: Option<i64>,
+    tool_profile: model::routing::ToolProfile,
     gateway: &'a mut Gateway<'tool>,
     finalizer: Option<&'a mut dyn Finalizer>,
     clock: &'a dyn Fn() -> i64,
@@ -2278,7 +2283,15 @@ impl Run<'_, '_> {
         }
         let calls: Vec<TurnCall<'_>> = staged
             .iter()
-            .map(|read| turn_call(&read.id, turn.input_sequence, read.tool, read.proposal))
+            .map(|read| {
+                turn_call(
+                    &read.id,
+                    turn.input_sequence,
+                    read.tool,
+                    read.proposal,
+                    self.discovery_source(),
+                )
+            })
             .collect();
         let results = self.gateway.execute_turn_reads(
             self.store,
@@ -2355,7 +2368,13 @@ impl Run<'_, '_> {
             }
             Screen::Ready => {
                 let tool = advertised_turn_tool(request, proposal).ok_or(Error::Protocol)?;
-                let TurnCall { grant, call } = turn_call(id, turn.input_sequence, tool, proposal);
+                let TurnCall { grant, call } = turn_call(
+                    id,
+                    turn.input_sequence,
+                    tool,
+                    proposal,
+                    self.discovery_source(),
+                );
                 let result = self.gateway.execute_turn_tool(
                     self.store,
                     &self.lease,
@@ -2383,7 +2402,8 @@ impl Run<'_, '_> {
         };
         let input_sequence = turn.input_sequence;
         let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
-        let TurnCall { grant, call } = turn_call(id, input_sequence, tool, proposal);
+        let TurnCall { grant, call } =
+            turn_call(id, input_sequence, tool, proposal, self.discovery_source());
         // Static validation must precede baseline capture and model review.
         if let Err(error) = self.gateway.validate_turn_tool(&grant, &call) {
             return Ok(Screen::Refused(refusal_code(error)?));
@@ -2534,10 +2554,12 @@ fn turn_call<'r>(
     input_sequence: i64,
     tool: &'r TurnToolDefinition,
     proposal: &'r TurnProposal,
+    discovery_source: Option<i64>,
 ) -> TurnCall<'r> {
     TurnCall {
         grant: TurnGrant {
             input_sequence,
+            discovery_source,
             capability: Capability {
                 name: &tool.name,
                 version: &tool.version,

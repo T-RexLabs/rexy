@@ -414,11 +414,15 @@ impl ModelProfile {
     }
 
     /// Opens the classifier on the same connection without project instructions or work effort.
-    pub(crate) fn connect_router(&self, model: &str) -> Result<Box<dyn Provider + Send>, Failure> {
+    pub(crate) fn connect_router(
+        &self,
+        model: &str,
+        version: harness_runtime::model::routing::ClassifierVersion,
+    ) -> Result<Box<dyn Provider + Send>, Failure> {
         let mut settings = self.settings.clone();
         model.clone_into(&mut settings.model);
         settings.reasoning_effort = None;
-        settings.connect(harness_runtime::model::routing::INSTRUCTIONS)
+        settings.connect(version.instructions())
     }
 
     pub(crate) fn connect_conversation(

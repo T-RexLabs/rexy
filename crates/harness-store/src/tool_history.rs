@@ -185,15 +185,27 @@ impl Store {
     /// # Errors
     /// Returns an error if storage cannot read the outputs.
     pub fn succeeded_tool_outputs(&self, session: &str, tool: &str) -> Result<Vec<Vec<u8>>, Error> {
+        self.succeeded_tool_outputs_since(session, tool, 0)
+    }
+
+    /// Reads successful tool results after a request boundary, oldest first.
+    /// # Errors
+    /// Returns an error if storage cannot read the outputs.
+    pub fn succeeded_tool_outputs_since(
+        &self,
+        session: &str,
+        tool: &str,
+        after: i64,
+    ) -> Result<Vec<Vec<u8>>, Error> {
         let mut statement = self.connection.prepare(
             "SELECT output.bytes
              FROM events e JOIN actions a ON a.id = e.action_id AND a.session_id = e.session_id
              JOIN payloads output ON output.digest = e.payload_digest
              WHERE e.session_id = ?1 AND a.tool = ?2 AND e.kind = 'tool_result'
-             AND a.turn_input_sequence IS NOT NULL AND a.state = 'succeeded'
+             AND a.turn_input_sequence IS NOT NULL AND a.state = 'succeeded' AND e.sequence > ?3
              ORDER BY e.sequence",
         )?;
-        let rows = statement.query_map(params![session, tool], |row| row.get(0))?;
+        let rows = statement.query_map(params![session, tool, after], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
