@@ -18,6 +18,7 @@ pub(crate) enum Action {
     DraftImprovement,
     FileChecks,
     TaskResult,
+    VerifyTask,
     History,
     WorkspaceHistory,
     OpenFinding,
@@ -96,6 +97,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         name: "goals",
         description: "View saved workspace file checks",
         arguments: None,
+    },
+    Builtin {
+        action: Action::VerifyTask,
+        name: "verify-task",
+        description: "Turn independent verification of Work requests on or off",
+        arguments: Some("on|off"),
     },
     Builtin {
         action: Action::TaskResult,
@@ -388,6 +395,7 @@ impl From<&Builtin> for Entry {
             Action::VerifyFile => ("Verify workspace file", "Review", None),
             Action::FileChecks => ("File checks", "Review", None),
             Action::TaskResult => ("Task details", "Review", None),
+            Action::VerifyTask => ("Verify Work requests", "Review", None),
             Action::NewSession => ("New session", "Session", Some("Ctrl+N")),
             Action::RenameSession => ("Rename session", "Session", None),
             Action::CopySessionInfo => ("Copy session info", "Session", None),

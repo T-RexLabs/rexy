@@ -5,7 +5,7 @@ use harness_runtime::{
     model::{
         self, task_profile::TaskProfile, Content, Provider, Request, Response, Selection, Usage,
     },
-    worker::{Limits, Outcome, Worker},
+    worker::{Finalizer, Limits, Outcome, Worker},
 };
 use harness_store::{Message, Store};
 use serde_json::{json, Value};
@@ -34,6 +34,20 @@ impl TurnTool for ReadFixture {
     }
     fn execute(&mut self, _: &TurnContext<'_>, _: &Value) -> ToolOutcome {
         ToolOutcome::Succeeded(json!({"text":"fixture"}))
+    }
+}
+
+/// A host that verifies requests, so profile selection is on offer.
+struct Verifying;
+impl Finalizer for Verifying {
+    fn finish(
+        &mut self,
+        _: &mut Store,
+        _: &harness_store::Lease,
+        _: &dyn Fn() -> i64,
+        _: i64,
+    ) -> Result<bool, harness_runtime::worker::Error> {
+        Ok(true)
     }
 }
 
@@ -128,7 +142,13 @@ fn selects_guidance_for_the_current_request_and_resets_on_followup() -> TestResu
         }
     });
     assert_eq!(
-        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        worker.run_next_with(
+            &mut store,
+            &mut provider,
+            &mut gateway,
+            &|| 2,
+            Some(&mut Verifying),
+        )?,
         Outcome::Finished
     );
     assert_eq!(calls, 2);
@@ -161,7 +181,13 @@ fn selects_guidance_for_the_current_request_and_resets_on_followup() -> TestResu
         }
     });
     assert_eq!(
-        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 4)?,
+        worker.run_next_with(
+            &mut store,
+            &mut provider,
+            &mut gateway,
+            &|| 4,
+            Some(&mut Verifying),
+        )?,
         Outcome::Finished
     );
     let next_source = next_source.ok_or("missing new request source")?;
@@ -227,7 +253,13 @@ fn a_second_selection_cannot_replace_the_accepted_profile() -> TestResult {
     });
     let worker = Worker::new(Limits::default())?.with_continuous_context();
     assert_eq!(
-        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        worker.run_next_with(
+            &mut store,
+            &mut provider,
+            &mut gateway,
+            &|| 2,
+            Some(&mut Verifying),
+        )?,
         Outcome::Suspended("invalid_task_profile")
     );
     assert_eq!(calls, 2);
@@ -292,7 +324,13 @@ fn resumes_the_selected_profile_after_an_interrupted_model_call() -> TestResult 
     gateway.register_turn_tool(ReadFixture)?;
     let mut provider = Interrupted { selected: false };
     assert_eq!(
-        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        worker.run_next_with(
+            &mut store,
+            &mut provider,
+            &mut gateway,
+            &|| 2,
+            Some(&mut Verifying),
+        )?,
         Outcome::Suspended("provider_deadline")
     );
     let source = store
@@ -316,8 +354,48 @@ fn resumes_the_selected_profile_after_an_interrupted_model_call() -> TestResult 
         })
     });
     assert_eq!(
-        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 4)?,
+        worker.run_next_with(
+            &mut store,
+            &mut provider,
+            &mut gateway,
+            &|| 4,
+            Some(&mut Verifying),
+        )?,
         Outcome::Finished
     );
+    Ok(())
+}
+
+#[test]
+fn plain_work_is_offered_no_profile_selection_turn() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "first", b"Implement the referenced protocol", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.register_turn_tool(ReadFixture)?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        let work = state(request);
+        for key in [
+            "task_profile_source",
+            "task_rules_available",
+            "host_owned_verification",
+            "task_rule_schema",
+        ] {
+            assert!(work.get(key).is_none(), "{key}");
+        }
+        response(Content::Reply {
+            text: "Done".into(),
+        })
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    assert_eq!(calls, 1);
     Ok(())
 }

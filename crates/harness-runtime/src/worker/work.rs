@@ -13,8 +13,10 @@ pub(super) const WORK_STATE: &str = "work_state";
 #[derive(Serialize)]
 struct State {
     goal_proposals_available: bool,
-    task_rules_available: bool,
-    host_owned_verification: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_rules_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_owned_verification: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_rule_schema: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,6 +175,8 @@ impl Run<'_, '_> {
             .latest_user_message(self.lease.session())?
             .map(|(sequence, _)| sequence);
         let progress = self.saved_progress(current)?;
+        // Without a finalizer the request is plain work: no verification state reaches the model.
+        let verifying = self.finalizer.is_some();
         let host_owned_verification = self
             .finalizer
             .as_deref()
@@ -184,7 +188,8 @@ impl Run<'_, '_> {
                 Some("read_only" | "plan")
             )
         });
-        let task_profile_source = if !host_owned_verification
+        let task_profile_source = if verifying
+            && !host_owned_verification
             && !restricted
             && request
                 .turn_tools
@@ -241,8 +246,8 @@ impl Run<'_, '_> {
         };
         let state = State {
             goal_proposals_available: !restricted && self.finalizer.is_some(),
-            task_rules_available,
-            host_owned_verification,
+            task_rules_available: verifying.then_some(task_rules_available),
+            host_owned_verification: verifying.then_some(host_owned_verification),
             task_rule_schema: self
                 .finalizer
                 .as_deref()

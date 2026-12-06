@@ -64,11 +64,15 @@ pub(super) fn instructions<'a>(prompt: &'a str, request: &Request) -> Cow<'a, st
     let host_owned = state
         .as_ref()
         .is_some_and(|state| state["host_owned_verification"] == true);
+    let verifying = state
+        .as_ref()
+        .is_some_and(|state| state.get("task_rules_available").is_some());
     let workflow = match mode {
         Some("read_only") => Cow::Borrowed(READ_ONLY_MODE),
         Some("plan") => Cow::Borrowed(PLAN_MODE),
         _ if host_owned => Cow::Owned(format!("{WORK_VALIDATION}\n{WORK_HOST}")),
-        _ => Cow::Owned(format!("{WORK_VALIDATION}\n{WORK_PROPOSAL}")),
+        _ if verifying => Cow::Owned(format!("{WORK_VALIDATION}\n{WORK_PROPOSAL}")),
+        _ => Cow::Borrowed(WORK_VALIDATION),
     };
     let turn_system = if restricted {
         TURN_RESTRICTED
@@ -405,7 +409,10 @@ mod tests {
         let prompt = instructions(SYSTEM, &request);
         assert!(prompt.contains("An empty truncated search is not a negative finding."));
         assert!(prompt.contains("Do not give time estimates unless explicitly requested"));
-        assert!(prompt.contains("Leave the final verdict to the host."));
+        assert!(prompt.contains("Before replying after making a development change"));
+        assert!(!prompt.contains("Leave the final verdict to the host."));
+        assert!(!prompt.contains("task_rule_schema"));
+        assert!(!prompt.contains("independent acceptance planning"));
         assert!(!prompt.contains("Task-specific instructions (revision"));
         let profile = super::TaskProfileSelection::new(
             1,
@@ -416,6 +423,26 @@ mod tests {
         assert!(selected.contains("Task-specific instructions (revision 1):"));
         assert!(selected.contains("requirement-to-check coverage matrix"));
         assert!(!selected.contains("smallest coherent correction"));
+        Ok(())
+    }
+
+    #[test]
+    fn verification_guidance_follows_the_verification_state() -> Result<(), serde_json::Error> {
+        let mut request: Request = serde_json::from_value(json!({
+            "schema": 1, "session": "review", "selection": {"provider": "fixture", "model": "test"},
+            "messages": [{"sequence":0,"kind":"work_state","goal_id":null,"text":"{}","truncated":false,"action_id":null,"action_state":null}],
+            "tools": [], "max_output_tokens": 1000
+        }))?;
+        request.messages[0].text =
+            json!({"task_rules_available": false, "host_owned_verification": true}).to_string();
+        let host = instructions(SYSTEM, &request);
+        assert!(host.contains("independent acceptance planning"));
+        assert!(host.contains("Before replying after making a development change"));
+        request.messages[0].text =
+            json!({"task_rules_available": true, "host_owned_verification": false}).to_string();
+        let proposal = instructions(SYSTEM, &request);
+        assert!(proposal.contains("Leave the final verdict to the host."));
+        assert!(!proposal.contains("independent acceptance planning"));
         Ok(())
     }
 

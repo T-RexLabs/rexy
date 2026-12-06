@@ -255,6 +255,10 @@ def run(host_owned=False):
         try:
             fixture.start()
             fixture.screen("Write a prompt")
+            if host_owned:
+                # Default Work runs plainly; independent verification is an explicit session choice.
+                fixture.submit("/verify-task on")
+                fixture.screen("Task verification on for this session.")
             fixture.submit(REQUEST)
             deadline = time.monotonic() + 900
             while True:

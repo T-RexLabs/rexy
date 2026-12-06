@@ -40,6 +40,8 @@ CI uses Bend 2.0.40 and Lean 4.34.0 to check the repository's Bend laws with `--
 
 ## Example: verify a TUI file task
 
+Default Work does not enter this path. A session requests it with `/verify-task on`, or the broker sets `REXY_TASK_GATE` or `REXY_TASK_REGISTRY`; the contract, collector and certificate below are unchanged.
+
 In the bundled-checker integration test, the request asks Rexy to write `Approved` and a trailing newline to `note.txt`. The fixture starts with `Pending`. A scripted model claims it is done before the file changes. The worker asks the host finalizer to check the outcome. The collector reads the file and the checker rejects the first attempt. The model then edits the file, the collector reads it again, and the checker passes. The test reopens the session and checks that the saved results are identical. [Provider integration test](../crates/rexy-server/tests/providers.rs)
 
 ```mermaid

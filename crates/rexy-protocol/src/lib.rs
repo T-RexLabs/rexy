@@ -303,6 +303,14 @@ pub enum Call {
         /// Requested server access mode.
         mode: WorkspaceMode,
     },
+    /// Turn independent task verification on or off for later runs of a session.
+    #[serde(rename = "session.verification")]
+    SessionVerification {
+        /// Session owned in this workspace.
+        session: String,
+        /// Whether ordinary Work requests in this session qualify and verify their changes.
+        enabled: bool,
+    },
     /// Decide on a one-time access request from the active turn.
     #[serde(rename = "access.decide")]
     AccessDecide {
