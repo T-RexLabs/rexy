@@ -3,7 +3,7 @@
 
 use super::{
     controls::{self, Control},
-    names, NativeReply, NativeTool,
+    names, schema, NativeReply, NativeTool,
 };
 use crate::model::{Content, Error, Proposal, Request, TurnProposal};
 use serde_json::{json, Value};
@@ -69,10 +69,12 @@ impl Catalog {
             };
             routes.insert(native.clone(), route);
             natives.insert((candidate.goal, candidate.name), native.clone());
+            let (parameters, description) =
+                schema::normalize(candidate.parameters, &candidate.description);
             definitions.push(NativeTool {
                 name: native.clone(),
-                description: candidate.description,
-                parameters: object_schema(candidate.parameters),
+                description,
+                parameters,
             });
         }
         definitions.sort_by(|left, right| left.name.cmp(&right.name));
@@ -177,14 +179,6 @@ fn arguments(text: &str) -> Result<Value, Error> {
         return Ok(json!({}));
     }
     serde_json::from_str(text).map_err(|_| shape())
-}
-
-fn object_schema(parameters: Value) -> Value {
-    if parameters.get("type").and_then(Value::as_str) == Some("object") {
-        parameters
-    } else {
-        json!({"type": "object", "properties": {}})
-    }
 }
 
 fn candidates(request: &Request) -> Vec<Candidate> {

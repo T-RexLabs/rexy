@@ -11,6 +11,7 @@ mod controls;
 mod history;
 mod names;
 pub(super) mod prompt;
+mod schema;
 
 pub(super) use catalog::Catalog;
 pub(super) use history::conversation;

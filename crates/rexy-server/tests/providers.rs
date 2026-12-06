@@ -1749,6 +1749,15 @@ fn opening_read(projection: &Value) -> Result<Value, Failure> {
 
 #[allow(clippy::unnecessary_wraps)] // keeps the call sites that propagate fixture errors
 fn model_projection(body: &Value) -> Result<Value, Failure> {
+    // Every tool the real gateway registers must reach the provider with an object schema
+    // that has none of the keywords providers reject at the top level.
+    for tool in body["tools"].as_array().into_iter().flatten() {
+        let parameters = &tool["function"]["parameters"];
+        assert_eq!(parameters["type"], "object", "{tool}");
+        for keyword in ["oneOf", "anyOf", "allOf", "enum", "const", "not"] {
+            assert!(parameters.get(keyword).is_none(), "{keyword} in {tool}");
+        }
+    }
     Ok(native::projection(body))
 }
 
