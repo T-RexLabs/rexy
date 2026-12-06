@@ -21,10 +21,6 @@ def lines(first, last):
     return "".join(f"Streaming row {number:02}\n\n" for number in range(first, last + 1))
 
 
-def text_piece(text):
-    return json.dumps(text)[1:-1]
-
-
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -41,13 +37,13 @@ class Provider(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            first = '{"finish":"reply","text":"' + text_piece(lines(1, 40))
+            first = lines(1, 40)
             self.chunk([{"index": 0, "delta": {"content": first}}])
             assert self.server.release_more.wait(30), "The next chunk was not requested"
-            self.chunk([{"index": 0, "delta": {"content": text_piece(lines(41, 55))}}])
+            self.chunk([{"index": 0, "delta": {"content": lines(41, 55)}}])
             self.server.more_sent.set()
             assert self.server.release_final.wait(30), "The final chunk was not requested"
-            self.chunk([{"index": 0, "delta": {"content": 'Final streamed reply."}'}, "finish_reason": "stop"}])
+            self.chunk([{"index": 0, "delta": {"content": "Final streamed reply."}, "finish_reason": "stop"}])
             self.chunk([], {"prompt_tokens": 10, "completion_tokens": 160})
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()

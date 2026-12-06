@@ -23,56 +23,28 @@ pub(super) const NAMES: [&str; 5] = [
     PROPOSE_TASK,
 ];
 
-/// The control tools one request can use, decided from the host's work state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct Offer {
-    pub(super) update_plan: bool,
-    pub(super) request_user_input: bool,
-    pub(super) propose_goal: bool,
-    pub(super) select_task_profile: bool,
-    pub(super) propose_task: bool,
-    host_owned: bool,
-}
-
-impl Offer {
-    /// Reads the offer from the request's `work_state` record.
-    pub(super) fn of(request: &Request) -> Self {
-        let Some(state) = wire::work_state(request) else {
-            return Self::default();
-        };
-        let present = |key: &str| state.get(key).is_some_and(|value| !value.is_null());
-        let host_owned = state["host_owned_verification"] == true;
-        Self {
-            update_plan: !request.turn_tools.is_empty(),
-            request_user_input: true,
-            propose_goal: state["goal_proposals_available"] == true,
-            select_task_profile: state["task_profile_source"].is_i64()
-                && !present("task_profile"),
-            propose_task: state["task_rules_available"] == true && !host_owned,
-            host_owned,
-        }
+/// The control tools a request can use, decided from the host's work state.
+pub(super) fn offered(request: &Request) -> Vec<NativeTool> {
+    let Some(state) = wire::work_state(request) else {
+        return Vec::new();
+    };
+    let present = |key: &str| state.get(key).is_some_and(|value| !value.is_null());
+    let host_owned = state["host_owned_verification"] == true;
+    let mut tools = Vec::new();
+    if !request.turn_tools.is_empty() {
+        tools.push(update_plan(host_owned));
     }
-
-    /// Lists the definitions of the offered control tools.
-    pub(super) fn definitions(self) -> Vec<NativeTool> {
-        let mut tools = Vec::new();
-        if self.update_plan {
-            tools.push(update_plan(self.host_owned));
-        }
-        if self.request_user_input {
-            tools.push(request_user_input());
-        }
-        if self.propose_goal {
-            tools.push(propose_goal());
-        }
-        if self.select_task_profile {
-            tools.push(select_task_profile());
-        }
-        if self.propose_task {
-            tools.push(propose_task());
-        }
-        tools
+    tools.push(request_user_input());
+    if state["goal_proposals_available"] == true {
+        tools.push(propose_goal());
     }
+    if state["task_profile_source"].is_i64() && !present("task_profile") {
+        tools.push(select_task_profile());
+    }
+    if state["task_rules_available"] == true && !host_owned {
+        tools.push(propose_task());
+    }
+    tools
 }
 
 fn tool(name: &str, description: String, parameters: Value) -> NativeTool {

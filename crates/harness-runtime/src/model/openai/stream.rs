@@ -304,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unfinished_stream_is_incomplete() -> TestResult {
+    fn an_unfinished_stream_is_incomplete() {
         let stream = "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[]}\n\n";
         let catalog = Catalog::of(&request(None));
         let error = read(stream.as_bytes(), &catalog, &mut |_| {}).err();
@@ -312,7 +312,6 @@ mod tests {
             error.map(|error| error.code),
             Some("provider_stream_incomplete")
         );
-        Ok(())
     }
 
     #[test]

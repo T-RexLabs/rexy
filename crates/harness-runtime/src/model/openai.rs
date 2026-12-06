@@ -631,7 +631,10 @@ mod tests {
         let rejected = OpenAi::new("configured-model", "fixture-key")?
             .with_reasoning_effort(Some("High; drop table"))
             .map(|_| ());
-        assert_eq!(rejected.map_err(|error| error.code), Err("provider_configuration"));
+        assert_eq!(
+            rejected.map_err(|error| error.code),
+            Err("provider_configuration")
+        );
         Ok(())
     }
 

@@ -5,6 +5,7 @@ from contextlib import closing
 import hashlib
 import importlib.util
 import json
+import native_provider
 import os
 from pathlib import Path
 import sqlite3
@@ -173,7 +174,7 @@ def task_records(fixture):
 
 class Provider(base.Provider):
     def answer(self, request):
-        data = json.loads(request["messages"][1]["content"])
+        data = native_provider.context(request)
         messages = data["messages"]
         if data["session"] == "command-safety-review":
             review = json.loads(messages[0]["text"])
@@ -236,7 +237,6 @@ class Provider(base.Provider):
         selected = work["task_profile"]
         assert selected["profile"] == "new_application" and selected["source_sequence"] == latest["sequence"], selected
         assert "material capabilities" in selected["instructions"], selected
-        assert selected["instructions"] in request["messages"][0]["content"]
         stage = self.server.stage
         self.server.stage += 1
         print(f"Work fixture stage {stage}", flush=True)

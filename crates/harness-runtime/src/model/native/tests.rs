@@ -1,6 +1,4 @@
-use super::{
-    conversation, prompt, Catalog, Conversation, NativeCall, NativeMessage, NativeReply,
-};
+use super::{conversation, prompt, Catalog, Conversation, NativeCall, NativeMessage, NativeReply};
 use crate::model::{
     task_profile::TaskProfile, Content, Message, Proposal, Request, Selection, ToolDefinition,
     TurnProposal, TurnToolDefinition, SCHEMA,
@@ -232,14 +230,19 @@ fn paired_history() -> Vec<Message> {
 }
 
 #[test]
-fn intent_and_result_pairs_render_as_native_calls_and_results() {
+fn intent_and_result_pairs_render_as_native_calls_and_results() -> Result<(), String> {
     let asked = request(paired_history());
     let Conversation { stable, tail } = conversation(&asked, &Catalog::of(&asked));
     assert!(tail.is_empty());
-    let [NativeMessage::User(first), NativeMessage::Assistant { text: None, calls }, NativeMessage::ToolResult { call_id: first_id, text: first_text }, NativeMessage::ToolResult { call_id: second_id, text: second_text }, NativeMessage::User(last)] =
-        stable.as_slice()
+    let [NativeMessage::User(first), NativeMessage::Assistant { text: None, calls }, NativeMessage::ToolResult {
+        call_id: first_id,
+        text: first_text,
+    }, NativeMessage::ToolResult {
+        call_id: second_id,
+        text: second_text,
+    }, NativeMessage::User(last)] = stable.as_slice()
     else {
-        panic!("unexpected rendering: {stable:?}");
+        return Err(format!("unexpected rendering: {stable:?}"));
     };
     assert!(first.starts_with("[#1 message]"));
     assert!(last.starts_with("[#7 message]"));
@@ -251,13 +254,14 @@ fn intent_and_result_pairs_render_as_native_calls_and_results() {
     assert_eq!(&calls[1].id, second_id);
     assert_eq!(
         (first_text.as_str(), second_text.as_str()),
-        ("# Rexy", "issues")
+        ("[#4 tool_result]\n# Rexy", "[#6 tool_result]\nissues")
     );
     assert!(calls[1]
         .id
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'));
     assert!(calls[1].id.len() <= 40);
+    Ok(())
 }
 
 #[test]
@@ -437,7 +441,7 @@ fn a_turn_ending_control_call_wins_over_ordinary_calls() {
 }
 
 #[test]
-fn update_plan_combines_with_calls_and_degrades_to_a_reply_without_them() {
+fn update_plan_combines_with_calls_and_degrades_to_a_reply_without_them() -> Result<(), String> {
     let asked = request(vec![state(&json!({"goal_proposals_available": false}))]);
     let catalog = Catalog::of(&asked);
     let plan =
@@ -447,7 +451,7 @@ fn update_plan_combines_with_calls_and_degrades_to_a_reply_without_them() {
         call("b", "workspace_read", &json!({"path": "x"})),
     ]));
     let Ok(Content::Work { progress, calls }) = with_call else {
-        panic!("expected work");
+        return Err("expected work".to_owned());
     };
     assert_eq!(progress.findings[0].sequence, 4);
     assert_eq!(calls.len(), 1);
@@ -461,6 +465,7 @@ fn update_plan_combines_with_calls_and_degrades_to_a_reply_without_them() {
             text: "Here is the answer".to_owned()
         })
     );
+    Ok(())
 }
 
 #[test]

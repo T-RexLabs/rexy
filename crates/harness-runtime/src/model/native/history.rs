@@ -4,7 +4,7 @@ use super::{names, Catalog, Conversation, NativeCall, NativeMessage};
 use crate::model::{Message, Request};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::{collections::HashSet, fmt::Write as _};
 
 /// Kinds that change on most turns. They follow the stable conversation so the
 /// provider can reuse its cache of everything before them.
@@ -199,12 +199,15 @@ fn pair_of(message: &Message, run: &[&Message], catalog: &Catalog) -> Option<Pai
     })
 }
 
+/// Renders a saved result with its sequence, which findings and
+/// `session.tool_result` use to refer to it.
 fn result_text(message: &Message) -> String {
-    let mut text = if message.text.is_empty() {
-        "(no output)".to_owned()
+    let body = if message.text.is_empty() {
+        "(no output)"
     } else {
-        message.text.clone()
+        &message.text
     };
+    let mut text = format!("[#{} tool_result]\n{body}", message.sequence);
     if message.truncated {
         text.push_str("\n[result truncated in context]");
     }
@@ -222,10 +225,10 @@ fn user_text(message: &Message) -> String {
 fn tagged_text(message: &Message) -> String {
     let mut attributes = format!(" sequence=\"{}\"", message.sequence);
     if let Some(goal) = message.goal_id {
-        attributes.push_str(&format!(" goal=\"{goal}\""));
+        let _ = write!(attributes, " goal=\"{goal}\"");
     }
     if let Some(state) = &message.action_state {
-        attributes.push_str(&format!(" state=\"{state}\""));
+        let _ = write!(attributes, " state=\"{state}\"");
     }
     if message.truncated {
         attributes.push_str(" truncated=\"true\"");

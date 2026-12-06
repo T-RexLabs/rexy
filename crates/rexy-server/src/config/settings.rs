@@ -135,7 +135,7 @@ pub(super) struct ModelSettings {
     endpoint: Option<String>,
     credential_env: Option<String>,
     account: Option<String>,
-    /// `reasoning_effort` for OpenAI Chat connections; unset keeps the model's default.
+    /// `reasoning_effort` for `OpenAI` Chat connections; unset keeps the model's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
     #[serde(default, skip_serializing)]
@@ -927,6 +927,19 @@ mod tests {
         std::fs::write(&path, dotenv)?;
         let settings = ModelSettings::for_setup(Backend::Openai, "model".to_owned(), Some(path));
         Ok((directory, settings))
+    }
+
+    #[test]
+    fn reasoning_effort_applies_to_openai_chat_and_must_be_well_formed() -> Result<(), Failure> {
+        let (_directory, mut settings) = file_settings("OPENAI_API_KEY=synthetic-token\n")?;
+        settings.reasoning_effort = Some("high".to_owned());
+        assert!(settings.clone().connect("").is_ok());
+        settings.reasoning_effort = Some("High; drop".to_owned());
+        assert!(settings.clone().connect("").is_err());
+        settings.reasoning_effort = Some("high".to_owned());
+        settings.provider = Backend::Anthropic;
+        assert!(settings.connect("").is_err());
+        Ok(())
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! resolves those names back to harness tools.
 
 use super::{
-    controls::{self, Control, Offer},
+    controls::{self, Control},
     names, NativeReply, NativeTool,
 };
 use crate::model::{Content, Error, Proposal, Request, TurnProposal};
@@ -45,10 +45,15 @@ impl Catalog {
             .map(|candidate| candidate.key.clone())
             .collect();
         let assigned = names::assign(&keys, &controls::NAMES);
-        let mut definitions = Offer::of(request).definitions();
+        let mut definitions = controls::offered(request);
         let mut routes: HashMap<String, Route> = definitions
             .iter()
-            .filter_map(|tool| Some((tool.name.clone(), Route::Control(Control::named(&tool.name)?))))
+            .filter_map(|tool| {
+                Some((
+                    tool.name.clone(),
+                    Route::Control(Control::named(&tool.name)?),
+                ))
+            })
             .collect();
         let mut natives = HashMap::new();
         for candidate in candidates {
@@ -106,10 +111,12 @@ impl Catalog {
         if resolved.is_empty() {
             return reply_text(reply.text);
         }
-        if let Some((kind, arguments)) = resolved.iter().find_map(|(route, arguments)| match route {
-            Route::Control(Control::Ending(kind)) => Some((*kind, arguments)),
-            _ => None,
-        }) {
+        if let Some((kind, arguments)) =
+            resolved.iter().find_map(|(route, arguments)| match route {
+                Route::Control(Control::Ending(kind)) => Some((*kind, arguments)),
+                _ => None,
+            })
+        {
             return controls::ending(kind, arguments.clone());
         }
         let mut progress = None;
