@@ -74,6 +74,7 @@ fn response(content: Content) -> Response {
             input_tokens: 2,
             output_tokens: 1,
             cached_input_tokens: 0,
+            cache_write_tokens: None,
         },
     }
 }

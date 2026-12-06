@@ -835,6 +835,18 @@ pub struct UsageReport {
     pub output_tokens: u64,
     /// Number of responses with output token measurements.
     pub output_measurements: u64,
+    /// Sum of saved cache-read tokens.
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+    /// Number of valid saved cache-read counts.
+    #[serde(default)]
+    pub cached_input_measurements: u64,
+    /// Sum of provider-reported cache-write tokens.
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    /// Number of valid saved cache-write counts.
+    #[serde(default)]
+    pub cache_write_measurements: u64,
 }
 
 /// Context recorded for the latest model request.
@@ -850,6 +862,15 @@ pub struct ContextReport {
     pub output_limit: u32,
     /// Measured input tokens, if returned by the provider.
     pub input_tokens: Option<u32>,
+    /// Saved cache reads of this response, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u32>,
+    /// Saved cache writes of this response, if reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u32>,
+    /// Elapsed duration of the completed provider attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_duration_ms: Option<u32>,
     /// Committed event records supplied in the request.
     pub records: Vec<ContextRecord>,
 }

@@ -254,6 +254,7 @@ mod tests {
             }],
             memory: Vec::new(),
             max_output_tokens: 1,
+            response_cache: None,
         }
     }
 

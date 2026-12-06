@@ -201,6 +201,7 @@ impl Input {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: self.max_output_tokens,
+            response_cache: None,
         }
     }
 

@@ -642,6 +642,15 @@ fn context_facts(report: &rexy_protocol::ContextReport) -> Vec<String> {
     if let Some(tokens) = report.input_tokens {
         facts.insert(0, format!("{tokens} input tokens"));
     }
+    if let Some(tokens) = report.cached_input_tokens {
+        facts.push(format!("{tokens} cache read"));
+    }
+    if let Some(tokens) = report.cache_write_tokens {
+        facts.push(format!("{tokens} cache written"));
+    }
+    if let Some(millis) = report.response_duration_ms {
+        facts.push(format!("{millis} ms provider"));
+    }
     if report.records.iter().any(|record| is_summary(&record.kind)) {
         facts.push("Earlier context compacted".into());
     }

@@ -22,8 +22,8 @@ fn session_usage_counts_saved_responses_and_marks_missing_measurements(
     let lease = store.claim_next(2, 1_000)?.ok_or("Missing lease")?;
     store.import_inbox(&lease, 3)?;
     for payload in [
-        br#"{"usage":{"input_tokens":12,"output_tokens":3}}"#.as_slice(),
-        br#"{"usage":{"input_tokens":7,"output_tokens":0}}"#,
+        br#"{"usage":{"input_tokens":12,"output_tokens":3,"cached_input_tokens":4,"cache_write_tokens":8}}"#.as_slice(),
+        br#"{"usage":{"input_tokens":7,"output_tokens":0,"cached_input_tokens":0,"cache_write_tokens":0}}"#,
         br#"{"usage":{"input_tokens":0,"output_tokens":4}}"#,
         br#"{"usage":{"input_tokens":"999","output_tokens":-1}}"#,
         b"not JSON",
@@ -40,6 +40,15 @@ fn session_usage_counts_saved_responses_and_marks_missing_measurements(
             usage.output_measurements
         ),
         (5, 19, 2, 7, 2)
+    );
+    assert_eq!(
+        (
+            usage.cached_input_tokens,
+            usage.cached_input_measurements,
+            usage.cache_write_tokens,
+            usage.cache_write_measurements
+        ),
+        (4, 2, 8, 2)
     );
     for checkpoint in [
         br#"{"kind":"clearing"}"#.as_slice(),

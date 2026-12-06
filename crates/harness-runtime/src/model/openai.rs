@@ -368,6 +368,7 @@ fn finalize(record: Completion, catalog: &Catalog) -> Result<Response, Error> {
             input_tokens: record.usage.prompt_tokens,
             output_tokens: record.usage.completion_tokens,
             cached_input_tokens: record.usage.prompt_tokens_details.cached_tokens,
+            cache_write_tokens: None,
         },
     })
 }
@@ -640,6 +641,7 @@ mod tests {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: 17,
+            response_cache: None,
         }
     }
 
@@ -735,6 +737,7 @@ mod tests {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: 1,
+            response_cache: None,
         })
     }
 

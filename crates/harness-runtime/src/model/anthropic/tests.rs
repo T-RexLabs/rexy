@@ -56,6 +56,7 @@ fn request(provider: &Anthropic, messages: Vec<Message>) -> Request {
         }],
         memory: Vec::new(),
         max_output_tokens: 64,
+        response_cache: None,
     }
 }
 

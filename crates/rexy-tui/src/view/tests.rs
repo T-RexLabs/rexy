@@ -515,6 +515,9 @@ fn context_dialog_shows_summary(summary: &str) -> io::Result<()> {
             memory: 1,
             output_limit: 4096,
             input_tokens: Some(103),
+            cached_input_tokens: None,
+            cache_write_tokens: None,
+            response_duration_ms: None,
             records: vec![
                 rexy_protocol::ContextRecord {
                     sequence: 1,

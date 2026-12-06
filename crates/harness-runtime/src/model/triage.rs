@@ -193,6 +193,7 @@ fn structured_request(input: &Input, provider: &dyn Provider) -> Request {
         turn_tools: Vec::new(),
         memory: Vec::new(),
         max_output_tokens: input.max_output_tokens,
+        response_cache: None,
     }
 }
 
@@ -226,6 +227,7 @@ fn decode(bytes: &[u8]) -> Result<Output, Error> {
             input_tokens: decision.usage.input_tokens,
             output_tokens: decision.usage.output_tokens,
             cached_input_tokens: 0,
+            cache_write_tokens: None,
         },
     })
 }

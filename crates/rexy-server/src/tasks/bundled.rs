@@ -291,6 +291,7 @@ pub(super) fn evaluate(
         turn_tools: Vec::new(),
         memory: Vec::new(),
         max_output_tokens: if mapped { 16_384 } else { 8_192 },
+        response_cache: None,
     };
     let response = provider
         .complete(&request, timeout)

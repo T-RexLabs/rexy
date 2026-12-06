@@ -750,6 +750,10 @@ impl Server {
             input_measurements: usage.input_measurements,
             output_tokens: usage.output_tokens,
             output_measurements: usage.output_measurements,
+            cached_input_tokens: usage.cached_input_tokens,
+            cached_input_measurements: usage.cached_input_measurements,
+            cache_write_tokens: usage.cache_write_tokens,
+            cache_write_measurements: usage.cache_write_measurements,
         })
     }
 
@@ -769,7 +773,7 @@ impl Server {
         let request: model::Request = serde_json::from_slice(&saved)
             .map_err(|_| rpc_error(-32603, "Invalid stored model request"))?;
 
-        let input_tokens = if self
+        let measured = if self
             .store
             .model_context_retry_pending(session, turn.input_sequence)
             .map_err(|error| store_error(&error))?
@@ -782,7 +786,11 @@ impl Server {
                 .map_err(|error| store_error(&error))?;
             let response: model::Response = serde_json::from_slice(&saved)
                 .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
-            Some(response.usage.input_tokens).filter(|tokens| *tokens > 0)
+            let duration = self
+                .store
+                .model_response_duration(session, output)
+                .map_err(|error| store_error(&error))?;
+            Some((response.usage, duration))
         } else {
             None
         };
@@ -791,7 +799,13 @@ impl Server {
             model: request.selection.model,
             memory: request.memory.len(),
             output_limit: request.max_output_tokens,
-            input_tokens,
+            input_tokens: measured
+                .and_then(|(usage, _)| (usage.input_tokens > 0).then_some(usage.input_tokens)),
+            cached_input_tokens: measured.and_then(|(usage, _)| {
+                (usage.input_tokens > 0).then_some(usage.cached_input_tokens)
+            }),
+            cache_write_tokens: measured.and_then(|(usage, _)| usage.cache_write_tokens),
+            response_duration_ms: measured.and_then(|(_, duration)| duration),
             records: request
                 .messages
                 .into_iter()

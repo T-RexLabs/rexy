@@ -433,10 +433,12 @@ fn usage_text(usage: &rexy_protocol::UsageReport) -> String {
             )
         }
     };
-    format!("Saved conversation responses: {}\nInput: {}\nOutput: {}\n\nIncludes tool-proposal responses. Excludes inherited history, unsaved calls and separate evaluator or classifier requests. No cost or quota estimate.",
+    format!("Saved conversation responses: {}\nInput: {}\nOutput: {}\nCache reads: {}\nCache writes: {}\n\nIncludes saved routing, compaction and tool-proposal responses. Excludes inherited history, unsaved calls and separate evaluator requests. No cost or quota estimate.",
         usage.responses,
         measurement(usage.input_tokens, usage.input_measurements),
-        measurement(usage.output_tokens, usage.output_measurements))
+        measurement(usage.output_tokens, usage.output_measurements),
+        measurement(usage.cached_input_tokens, usage.cached_input_measurements),
+        measurement(usage.cache_write_tokens, usage.cache_write_measurements))
 }
 
 pub(crate) fn clean(text: &str) -> String {

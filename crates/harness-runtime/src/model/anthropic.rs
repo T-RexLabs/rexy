@@ -265,6 +265,7 @@ impl From<TokenUsage> for Usage {
                 .saturating_add(usage.cache_read.unwrap_or_default()),
             output_tokens: usage.output,
             cached_input_tokens: usage.cache_read.unwrap_or_default(),
+            cache_write_tokens: usage.cache_creation,
         }
     }
 }
