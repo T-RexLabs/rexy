@@ -76,7 +76,7 @@ fn fixture_output(step: usize, body: &Value) -> std::io::Result<Value> {
     Ok(json!(output))
 }
 
-fn serve(listener: TcpListener) -> std::io::Result<Vec<WireTurn>> {
+fn serve(listener: &TcpListener) -> std::io::Result<Vec<WireTurn>> {
     listener.set_nonblocking(true)?;
     let mut turns = Vec::new();
     for step in 0..4 {
@@ -170,7 +170,7 @@ fn assert_continuation(previous: &WireTurn, next: &WireTurn) -> TestResult {
 fn complete_wire_prefix_survives_batches_changed_state_and_restart() -> TestResult {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
-    let fixture = thread::spawn(move || serve(listener));
+    let fixture = thread::spawn(move || serve(&listener));
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("fixture.sqlite");
     let mut store = Store::open(&path)?;
