@@ -131,7 +131,7 @@ fn serve_workspace(
     let routes = improvements
         .as_ref()
         .ok()
-        .map(improvements::Improvements::routes)
+        .map(|improvements| improvements.routes(extensions.library()))
         .transpose()?;
     let history = workspace_history::History::register(
         &config.workspace_path,
@@ -465,6 +465,7 @@ fn worker_gateway(
     access::register(&mut gateway, access)?;
     gateway.register_turn_tool(harness_runtime::gateway::SavedToolResult)?;
     gateway.register_turn_tool(harness_runtime::gateway::SavedTaskDraft)?;
+    gateway.register_turn_tool(harness_runtime::gateway::ToolSearch)?;
     extensions.register(&mut gateway, workspace)?;
     Ok(gateway)
 }
@@ -533,15 +534,16 @@ fn pin_tools(
 }
 
 fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
-    let mut pins = extensions.pins();
-    pins.extend(workspace_tools::PINS);
+    let mut pins = Vec::from(workspace_tools::PINS);
     pins.push(workspace_git::PIN);
     pins.extend([workspace_history::PIN, workspace_history::READ_PIN]);
     pins.push(harness_runtime::gateway::SAVED_TOOL_RESULT);
     pins.push(harness_runtime::gateway::SAVED_TASK_DRAFT);
+    pins.push(harness_runtime::gateway::TOOL_SEARCH);
     pins.extend(commands::PINS);
     pins.extend(edits::PINS);
     pins.extend(access::PINS);
+    pins.extend(extensions.pins());
     pins
 }
 

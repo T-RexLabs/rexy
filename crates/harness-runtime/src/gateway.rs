@@ -4,15 +4,17 @@ use harness_store::{Action, ActionIntent, ActionOutcome, ActionStart, GoalStatus
 use serde_json::{json, Value};
 use std::fmt;
 
+mod discovery;
 mod escaped;
 mod history;
 mod task_draft;
 mod turn;
 
+pub use discovery::{loaded_tools, LoadedTool, ToolSearch, MAX_LOADED_TOOLS, TOOL_SEARCH};
 pub use escaped::{escaped_prefix, escaped_suffix};
 pub use history::{SavedToolResult, SAVED_TOOL_RESULT};
 pub use task_draft::{SavedTaskDraft, SAVED_TASK_DRAFT};
-pub use turn::{ConcurrentRead, ReadContext, TurnContext, TurnTool};
+pub use turn::{ConcurrentRead, Exposure, ReadContext, ToolSummary, TurnContext, TurnTool};
 pub(crate) use turn::{TurnCall, TurnGrant};
 
 /// Maximum size of serialized tool arguments and successful results.

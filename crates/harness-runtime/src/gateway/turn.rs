@@ -29,9 +29,43 @@ pub struct TurnContext<'a> {
     /// lease has ended is not recorded.
     pub deadline_ms: i64,
     pub(super) store: &'a Store,
+    pub(super) extension_tools: &'a [ToolSummary],
+}
+
+/// How a registered turn tool reaches the model.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Exposure {
+    /// Offered on every request and never displaced.
+    Core,
+    /// A tool from an extension. It is offered directly while the session has few
+    /// of them and is otherwise found with `tool_search` first.
+    Extension,
+    /// Pinned and callable, but not offered because another tool reaches it.
+    Hidden,
+    /// Offered only while extension tools are deferred.
+    Discovery,
+}
+
+/// What `tool_search` can show about one extension tool.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolSummary {
+    /// Registered tool name.
+    pub name: String,
+    /// Pinned adapter version.
+    pub version: String,
+    /// What the tool does, as its adapter describes it.
+    pub description: String,
+    /// JSON schema for its arguments.
+    pub arguments: Value,
 }
 
 impl TurnContext<'_> {
+    /// Returns the session's extension tools. Only a discovery tool receives them.
+    #[must_use]
+    pub fn extension_tools(&self) -> &[ToolSummary] {
+        self.extension_tools
+    }
+
     /// Returns the store for reading host-defined session settings.
     #[must_use]
     pub fn store(&self) -> &Store {
@@ -117,6 +151,17 @@ pub trait TurnTool {
     /// Reports whether this session can use the adapter.
     fn available_for(&self, _store: &Store, _session: &str) -> bool {
         self.available()
+    }
+
+    /// Reports how this session's model reaches the tool. Built-in tools are core.
+    fn exposure(&self, _store: &Store, _session: &str) -> Exposure {
+        Exposure::Core
+    }
+
+    /// Adds session-specific text to the description. It must stay the same for the
+    /// whole session, so the offered tool list keeps its prefix.
+    fn session_description(&self, _store: &Store, _session: &str) -> Option<String> {
+        None
     }
 
     /// Describes the tool to the model.
@@ -220,6 +265,48 @@ impl<'a> Gateway<'a> {
             .iter()
             .map(Box::as_ref)
             .find(|tool| tool.capability() == pin)
+    }
+
+    /// Lists the session's extension tools for a discovery tool, and nothing for any other.
+    fn searchable_tools(
+        &self,
+        store: &Store,
+        session: &str,
+        capability: Capability<'_>,
+    ) -> Result<Vec<ToolSummary>, Error> {
+        let searching = self
+            .approved_turn_adapter(capability)
+            .is_some_and(|tool| tool.exposure(store, session) == Exposure::Discovery);
+        if !searching {
+            return Ok(Vec::new());
+        }
+        let mut tools = Vec::new();
+        for pinned in store.session_tools(session)? {
+            let pin = Capability {
+                name: &pinned.name,
+                version: &pinned.version,
+            };
+            let Some(adapter) = self.approved_turn_adapter(pin) else {
+                continue;
+            };
+            if adapter.exposure(store, session) != Exposure::Extension
+                || !adapter.available_for(store, session)
+            {
+                continue;
+            }
+            let arguments = adapter.argument_schema();
+            let description = arguments["description"]
+                .as_str()
+                .unwrap_or_else(|| adapter.description())
+                .to_owned();
+            tools.push(ToolSummary {
+                name: pinned.name,
+                version: pinned.version,
+                description,
+                arguments,
+            });
+        }
+        Ok(tools)
     }
 
     /// Validates the complete saved call before any host-side preparation starts.
@@ -348,6 +435,7 @@ impl<'a> Gateway<'a> {
                 actor,
                 deadline_ms,
                 store,
+                extension_tools: &[],
             };
             *refusal = self
                 .turn_policy
@@ -466,6 +554,7 @@ impl<'a> Gateway<'a> {
             TurnStart::Existing(action) => return Ok(action),
             TurnStart::Dispatched { actor } => actor,
         };
+        let extension_tools = self.searchable_tools(store, lease.session(), grant.capability)?;
         let tool = self
             .turn_tools
             .iter_mut()
@@ -479,6 +568,7 @@ impl<'a> Gateway<'a> {
             actor: &actor,
             deadline_ms,
             store,
+            extension_tools: &extension_tools,
         };
         let refusal = self
             .turn_policy
@@ -515,6 +605,7 @@ impl<'a> Gateway<'a> {
                 actor: &action.actor,
                 deadline_ms,
                 store,
+                extension_tools: &[],
             };
             let outcome = self
                 .turn_tools

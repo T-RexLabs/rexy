@@ -180,6 +180,23 @@ impl Store {
         Ok(observations)
     }
 
+    /// Reads the complete outputs of one tool's successful turn calls, oldest first.
+    ///
+    /// # Errors
+    /// Returns an error if storage cannot read the outputs.
+    pub fn succeeded_tool_outputs(&self, session: &str, tool: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let mut statement = self.connection.prepare(
+            "SELECT output.bytes
+             FROM events e JOIN actions a ON a.id = e.action_id AND a.session_id = e.session_id
+             JOIN payloads output ON output.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND a.tool = ?2 AND e.kind = 'tool_result'
+             AND a.turn_input_sequence IS NOT NULL AND a.state = 'succeeded'
+             ORDER BY e.sequence",
+        )?;
+        let rows = statement.query_map(params![session, tool], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Reads bounded arguments and outputs for one tool in the recent exchanges.
     /// Results are ordered newest first. Oversized records carry byte prefixes.
     ///

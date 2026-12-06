@@ -8,7 +8,9 @@
 use super::{read_file, Failure};
 use crate::{workspace::Workspace, workspace_tools};
 use cap_std::fs::Dir;
-use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool, MAX_PAYLOAD_BYTES};
+use harness_runtime::gateway::{
+    Capability, Exposure, Outcome, TurnContext, TurnTool, MAX_PAYLOAD_BYTES,
+};
 use rexy_server::lua_runner::{self, Access, Capabilities, Report, Request, Runner};
 use serde::Deserialize;
 use serde_json::Value;
@@ -317,6 +319,10 @@ impl Capabilities for WorkspaceAccess<'_> {
 impl TurnTool for Tool {
     fn capability(&self) -> Capability<'_> {
         self.plugin.capability()
+    }
+
+    fn exposure(&self, _store: &harness_store::Store, _session: &str) -> Exposure {
+        Exposure::Extension
     }
 
     fn description(&self) -> &'static str {

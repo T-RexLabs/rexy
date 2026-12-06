@@ -44,6 +44,7 @@ fn turn_tool(name: &str) -> TurnToolDefinition {
         version: "1".to_owned(),
         description: format!("Runs {name}."),
         arguments: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        deferred: false,
     }
 }
 
@@ -91,11 +92,11 @@ fn tool_names(catalog: &Catalog) -> Vec<&str> {
 }
 
 #[test]
-fn turn_tools_render_as_sorted_native_tools_with_the_offered_controls() {
+fn turn_tools_render_in_request_order_after_the_offered_controls() {
     let plain = Catalog::of(&request(Vec::new()));
     assert_eq!(
         tool_names(&plain),
-        ["mcp_github_search_issues_0123456789ab", "workspace_read"]
+        ["workspace_read", "mcp_github_search_issues_0123456789ab"]
     );
     let work = request(vec![state(&json!({
         "goal_proposals_available": true,
@@ -106,13 +107,13 @@ fn turn_tools_render_as_sorted_native_tools_with_the_offered_controls() {
     assert_eq!(
         tool_names(&Catalog::of(&work)),
         [
-            "mcp_github_search_issues_0123456789ab",
             "propose_goal",
             "propose_task",
             "request_user_input",
             "select_task_profile",
             "update_plan",
             "workspace_read",
+            "mcp_github_search_issues_0123456789ab",
         ]
     );
     let host_owned = request(vec![state(&json!({
@@ -128,6 +129,51 @@ fn turn_tools_render_as_sorted_native_tools_with_the_offered_controls() {
     let verification_off = request(vec![state(&json!({"goal_proposals_available": false}))]);
     let names = tool_names(&Catalog::of(&verification_off)).join(" ");
     assert!(!names.contains("propose_task") && !names.contains("select_task_profile"));
+}
+
+#[test]
+fn a_deferred_tool_is_not_listed_but_its_call_still_reaches_the_worker() {
+    let mut asked = request(Vec::new());
+    asked.turn_tools[1].deferred = true;
+    let catalog = Catalog::of(&asked);
+    assert_eq!(tool_names(&catalog), ["workspace_read"]);
+    let parsed = catalog.parse(reply(vec![call(
+        "c1",
+        "mcp_github_search_issues_0123456789ab",
+        &json!({}),
+    )]));
+    assert_eq!(
+        parsed.map_err(|error| error.code),
+        Ok(Content::TurnTools {
+            calls: vec![TurnProposal {
+                name: MCP_TOOL.to_owned(),
+                arguments: json!({}),
+            }]
+        })
+    );
+}
+
+#[test]
+fn loading_a_deferred_tool_appends_it_without_moving_the_earlier_tools() {
+    let mut before = request(Vec::new());
+    before.turn_tools = vec![turn_tool("workspace.read"), turn_tool("workspace.list")];
+    before.turn_tools.push(TurnToolDefinition {
+        deferred: true,
+        ..turn_tool(MCP_TOOL)
+    });
+    let mut after = before.clone();
+    after.turn_tools[2].deferred = false;
+    let first = Catalog::of(&before);
+    let second = Catalog::of(&after);
+    assert_eq!(
+        tool_names(&second),
+        [
+            "workspace_read",
+            "workspace_list",
+            "mcp_github_search_issues_0123456789ab"
+        ]
+    );
+    assert_eq!(first.definitions(), &second.definitions()[..2]);
 }
 
 #[test]

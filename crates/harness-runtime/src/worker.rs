@@ -3,6 +3,7 @@
 mod compaction;
 mod conversation;
 mod projection;
+mod tools;
 mod work;
 
 use crate::{
@@ -1297,30 +1298,6 @@ impl Run<'_, '_> {
         Ok(Some(definitions))
     }
 
-    fn turn_tool_definitions(&self) -> Result<Option<Vec<TurnToolDefinition>>, Error> {
-        let mut definitions = Vec::new();
-        for tool in self.store.session_tools(self.lease.session())? {
-            let pin = Capability {
-                name: &tool.name,
-                version: &tool.version,
-            };
-            let Some(adapter) = self.gateway.approved_turn_adapter(pin) else {
-                return Ok(None);
-            };
-            if adapter.available_for(self.store, self.lease.session())
-                && definitions.len() < MAX_TOOL_DEFINITIONS
-            {
-                definitions.push(TurnToolDefinition {
-                    name: tool.name,
-                    version: tool.version,
-                    description: adapter.description().to_owned(),
-                    arguments: adapter.argument_schema(),
-                });
-            }
-        }
-        Ok(Some(definitions))
-    }
-
     fn start_turn(&mut self, input: TurnRequest) -> Result<Step, Error> {
         let TurnRequest {
             through,
@@ -2316,7 +2293,7 @@ impl Run<'_, '_> {
         proposal: &TurnProposal,
     ) -> Result<Screen, Error> {
         let Some(tool) = advertised_turn_tool(request, proposal) else {
-            return Ok(Screen::Refused("tool_not_advertised"));
+            return Ok(Screen::Refused(unoffered_code(request, proposal)));
         };
         let input_sequence = turn.input_sequence;
         let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
@@ -2394,9 +2371,16 @@ impl Run<'_, '_> {
     }
 
     fn reject(&mut self, id: &str, code: &str) -> Result<(), Error> {
-        let payload = serde_json::to_vec(&json!({"action_id": id, "code": code}))?;
-        self.store
-            .record_tool_rejection(&self.lease, id, &payload, (self.clock)())?;
+        let mut payload = json!({"action_id": id, "code": code});
+        if code == tools::NOT_LOADED {
+            payload["hint"] = tools::NOT_LOADED_HINT.into();
+        }
+        self.store.record_tool_rejection(
+            &self.lease,
+            id,
+            &serde_json::to_vec(&payload)?,
+            (self.clock)(),
+        )?;
         Ok(())
     }
 
@@ -2443,7 +2427,20 @@ fn advertised_turn_tool<'r>(
     request
         .turn_tools
         .iter()
-        .find(|tool| tool.name == proposal.name)
+        .find(|tool| tool.name == proposal.name && !tool.deferred)
+}
+
+/// Names why a proposed tool is not on offer: deferred behind `tool_search`, or unknown.
+fn unoffered_code(request: &Request, proposal: &TurnProposal) -> &'static str {
+    let deferred = request
+        .turn_tools
+        .iter()
+        .any(|tool| tool.name == proposal.name && tool.deferred);
+    if deferred {
+        tools::NOT_LOADED
+    } else {
+        "tool_not_advertised"
+    }
 }
 
 fn turn_call<'r>(

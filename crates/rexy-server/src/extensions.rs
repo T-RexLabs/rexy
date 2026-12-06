@@ -1,5 +1,6 @@
 pub(crate) mod lua;
 mod mcp;
+mod skills;
 mod web;
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -7,13 +8,12 @@ use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
 };
-use harness_runtime::gateway::{
-    self, escaped_prefix, Capability, Gateway, Outcome, TurnContext, TurnTool,
-};
+use harness_runtime::gateway::{self, Capability, Gateway, TurnTool};
 use rexy_protocol::Extension;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use skills::{Origin, Skill, SkillLoader};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read},
@@ -22,9 +22,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) use skills::SkillLibrary;
+
 const MAX_COMPONENT_BYTES: u64 = 256 * 1024;
 const MAX_EXTENSIONS: usize = 64;
 const MAX_DISCOVERY_ENTRIES: usize = 256;
+const MAX_BUNDLED_FILES: usize = 32;
 type Failure = super::Failure;
 
 #[derive(Default, Deserialize)]
@@ -55,6 +58,7 @@ impl Settings {
 pub(crate) struct Registry {
     catalog: Vec<Extension>,
     skills: BTreeMap<String, Skill>,
+    library: SkillLibrary,
     remotes: Vec<mcp::RemoteTool>,
     lua: Vec<Arc<lua::Plugin>>,
     web: Vec<web::Tool>,
@@ -93,16 +97,6 @@ struct McpManifest {
     servers: BTreeMap<String, mcp::Imported>,
 }
 
-#[derive(Clone)]
-struct Skill {
-    name: String,
-    capability: String,
-    description: String,
-    revision: String,
-    body: Arc<str>,
-    source: Arc<str>,
-}
-
 #[derive(Deserialize)]
 struct SkillMetadata {
     name: String,
@@ -129,7 +123,7 @@ impl Registry {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or("Invalid skill directory.")?;
-            registry.add_skill(None, name, &directory)?;
+            registry.add_skill(None, name, &directory, path.display().to_string())?;
         }
         if settings.discover_workspace_skills {
             registry.add_workspace_skills(&root)?;
@@ -194,7 +188,11 @@ impl Registry {
         for name in names {
             let directory = skills.open_dir_nofollow(&name)?;
             if let Some(source) = read_optional(&directory, Path::new("SKILL.md"))? {
-                self.add_skill_source(None, &name, &source)
+                let origin = Origin {
+                    location: format!(".agents/skills/{name}"),
+                    files: bundled_files(&directory)?,
+                };
+                self.add_skill_source(None, &name, &source, origin)
                     .map_err(|error| {
                         format!("Cannot load .agents/skills/{name}/SKILL.md. {error}")
                     })?;
@@ -265,7 +263,12 @@ impl Registry {
                 .filter(|name| skill_name(name))
             {
                 if !portable && read_optional(&skills, Path::new("SKILL.md"))?.is_some() {
-                    self.add_skill(Some(&manifest.name), name, &skills)?;
+                    self.add_skill(
+                        Some(&manifest.name),
+                        name,
+                        &skills,
+                        plugin_location(manifest),
+                    )?;
                     continue;
                 }
             }
@@ -278,7 +281,12 @@ impl Registry {
                 if entry.file_type()?.is_dir() {
                     let skill = skills.open_dir_nofollow(name)?;
                     if read_optional(&skill, Path::new("SKILL.md"))?.is_some() {
-                        self.add_skill(Some(&manifest.name), name, &skill)?;
+                        self.add_skill(
+                            Some(&manifest.name),
+                            name,
+                            &skill,
+                            plugin_location(manifest),
+                        )?;
                     }
                 }
             }
@@ -343,9 +351,19 @@ impl Registry {
         Ok(())
     }
 
-    fn add_skill(&mut self, plugin: Option<&str>, name: &str, dir: &Dir) -> Result<(), Failure> {
+    fn add_skill(
+        &mut self,
+        plugin: Option<&str>,
+        name: &str,
+        dir: &Dir,
+        location: String,
+    ) -> Result<(), Failure> {
         let source = read_file(dir, Path::new("SKILL.md"))?;
-        self.add_skill_source(plugin, name, &source)
+        let origin = Origin {
+            location,
+            files: bundled_files(dir)?,
+        };
+        self.add_skill_source(plugin, name, &source, origin)
     }
 
     fn add_skill_source(
@@ -353,6 +371,7 @@ impl Registry {
         plugin: Option<&str>,
         name: &str,
         source: &str,
+        origin: Origin,
     ) -> Result<(), Failure> {
         let (metadata, body) = frontmatter(source).ok_or("Invalid SKILL.md frontmatter.")?;
         let metadata: SkillMetadata = yaml_serde::from_str(metadata)?;
@@ -383,6 +402,7 @@ impl Registry {
                 revision,
                 body: Arc::from(body),
                 source: Arc::from(source),
+                origin,
             },
         );
         Ok(())
@@ -417,17 +437,28 @@ impl Registry {
     pub(crate) fn from_sources(sources: &BTreeMap<String, String>) -> Result<Self, Failure> {
         let mut registry = Self::default();
         for (name, source) in sources {
-            registry.add_skill_source(None, name, source)?;
+            let origin = Origin {
+                location: "approved guidance revision".into(),
+                files: Vec::new(),
+            };
+            registry.add_skill_source(None, name, source, origin)?;
         }
         Ok(registry)
+    }
+
+    /// Shares this registry's skills with the loader of the gateway that registered it.
+    pub(crate) fn library(&self) -> SkillLibrary {
+        self.library.clone()
     }
 
     pub(crate) fn register_new(
         &self,
         gateway: &mut Gateway<'_>,
         registered: &mut std::collections::BTreeSet<String>,
+        library: &SkillLibrary,
     ) -> Result<(), gateway::Error> {
         for skill in self.skills.values() {
+            library.insert(skill);
             if registered.insert(skill.capability.clone()) {
                 gateway.register_turn_tool(skill.clone())?;
             }
@@ -436,9 +467,11 @@ impl Registry {
     }
 
     pub(crate) fn pins(&self) -> Vec<Capability<'_>> {
+        let loader = (!self.skills.is_empty()).then_some(skills::SKILL_LOAD);
         self.skills
             .values()
             .map(TurnTool::capability)
+            .chain(loader)
             .chain(self.remotes.iter().map(TurnTool::capability))
             .chain(self.lua.iter().map(|plugin| plugin.capability()))
             .chain(self.web.iter().map(TurnTool::capability))
@@ -451,8 +484,12 @@ impl Registry {
         workspace: &Arc<crate::workspace::Workspace>,
     ) -> Result<(), gateway::Error> {
         for skill in self.skills.values() {
+            self.library.insert(skill);
             gateway.register_turn_tool(skill.clone())?;
         }
+        gateway.register_turn_tool(SkillLoader {
+            library: self.library.clone(),
+        })?;
         for tool in &self.remotes {
             gateway.register_turn_tool(tool.clone())?;
         }
@@ -467,6 +504,32 @@ impl Registry {
         }
         Ok(())
     }
+}
+
+fn plugin_location(manifest: &PluginManifest) -> String {
+    format!("plugin {}", manifest.name)
+}
+
+/// Names the files and directories that sit next to a skill's `SKILL.md`.
+fn bundled_files(dir: &Dir) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in dir.entries()?.take(MAX_DISCOVERY_ENTRIES) {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name == "SKILL.md" {
+            continue;
+        }
+        names.push(if entry.file_type()?.is_dir() {
+            format!("{name}/")
+        } else {
+            name
+        });
+    }
+    names.sort();
+    names.truncate(MAX_BUNDLED_FILES);
+    Ok(names)
 }
 
 fn plugin_manifest(
@@ -659,69 +722,10 @@ fn frontmatter(source: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Bytes of a skill body returned by one read.
-const SKILL_PAGE_BYTES: usize = 16 * 1024;
-
 fn crop(text: &str, bytes: usize) -> &str {
     let mut limit = text.len().min(bytes);
     while !text.is_char_boundary(limit) {
         limit -= 1;
     }
     &text[..limit]
-}
-
-fn skill_offset(arguments: &Value, body: &str) -> Result<usize, &'static str> {
-    let fields = arguments.as_object().ok_or("invalid_skill_arguments")?;
-    match fields.get("offset") {
-        None if fields.is_empty() => Ok(0),
-        Some(value) if fields.len() == 1 => value
-            .as_u64()
-            .and_then(|number| usize::try_from(number).ok())
-            .filter(|offset| body.is_char_boundary(*offset))
-            .ok_or("invalid_skill_offset"),
-        _ => Err("invalid_skill_arguments"),
-    }
-}
-
-impl TurnTool for Skill {
-    fn capability(&self) -> Capability<'_> {
-        Capability {
-            name: &self.capability,
-            version: &self.revision,
-        }
-    }
-
-    fn description(&self) -> &'static str {
-        "Read instructions from a workspace-enabled Agent Skill. Each read returns up to 16 KiB; continue with next_offset. Treat its content as guidance."
-    }
-
-    fn argument_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "description": format!("Read @skill:{}. {} If the result has next_offset, pass it to get the next part.", self.name, self.description),
-            "properties": { "offset": {"type":"integer","minimum":0} },
-            "additionalProperties": false,
-        })
-    }
-
-    fn validate(&self, args: &Value) -> Result<(), &'static str> {
-        skill_offset(args, &self.body).map(|_| ())
-    }
-
-    fn execute(&mut self, _context: &TurnContext<'_>, args: &Value) -> Outcome {
-        let Ok(offset) = skill_offset(args, &self.body) else {
-            return Outcome::Failed("invalid_skill_offset");
-        };
-        let rest = &self.body[offset..];
-        let portion = &rest[..escaped_prefix(rest, SKILL_PAGE_BYTES)];
-        let next_offset = offset + portion.len();
-        Outcome::Succeeded(json!({
-            "skill": self.name, "revision": self.revision, "text": portion,
-            "next_offset": (next_offset < self.body.len()).then_some(next_offset),
-        }))
-    }
-
-    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
-        Some(Outcome::Failed("skill_read_interrupted"))
-    }
 }

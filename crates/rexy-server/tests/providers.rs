@@ -1166,7 +1166,7 @@ fn improvement_provider(listener: &TcpListener, override_provider: bool) -> Resu
             expect_candidate
         );
         assert_eq!(
-            request["turn_tools"].to_string().contains("skill.notes."),
+            request["turn_tools"].to_string().contains("skill.load"),
             expect_candidate
         );
         assert!(!request.to_string().contains("approved fixture text") || turn == 3);
