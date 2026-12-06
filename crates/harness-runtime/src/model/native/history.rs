@@ -8,7 +8,8 @@ use std::{collections::HashSet, fmt::Write as _};
 
 /// Kinds that change on most turns. They follow the stable conversation so the
 /// provider can reuse its cache of everything before them.
-const TAIL_KINDS: [&str; 7] = [
+const TAIL_KINDS: [&str; 8] = [
+    "context_summary_request",
     "tool_history",
     "tool_progress",
     "context_overflow_retry",

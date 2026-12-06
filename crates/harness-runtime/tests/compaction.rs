@@ -1,0 +1,398 @@
+//! Tests how the continuous worker shrinks a long conversation: it clears old tool
+//! results first, then has the model summarize, and falls back to excerpts.
+
+use harness_runtime::{
+    gateway::{Capability, Context, Gateway, Tool},
+    model::{self, Content, Proposal, Provider, Request, Response, Selection, Usage},
+    worker::{Limits, Outcome, Worker},
+};
+use harness_store::{ContractPin, EventKind, GoalKind, Message, Store, Submission};
+use serde_json::{json, Value};
+use std::{num::NonZeroU32, time::Duration};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+const SESSION: &str = "compaction-session";
+const READ: Capability<'static> = Capability {
+    name: "fixture.read",
+    version: "1",
+};
+const SUMMARY_TEXT: &str = "SUMMARY-TEXT goals: finish the audit. findings: see #5.";
+const RESULT_BYTES: usize = 3_000;
+/// Tool calls that fill a 9,000-token window past the summary threshold once.
+const SUMMARY_CALLS: usize = 30;
+
+/// A tool whose result is recognizable by its number and large enough to fill a small window.
+struct Numbered(usize);
+
+impl Tool for Numbered {
+    fn capability(&self) -> Capability<'static> {
+        READ
+    }
+    fn validate(&self, _: &Value) -> Result<(), &'static str> {
+        Ok(())
+    }
+    fn execute(&mut self, _: &Context<'_>, _: &Value) -> harness_runtime::gateway::Outcome {
+        self.0 += 1;
+        let output = format!("RESULT-{}-{}", self.0, "x".repeat(RESULT_BYTES));
+        harness_runtime::gateway::Outcome::Succeeded(json!({ "output": output }))
+    }
+}
+
+struct Probe<F>(F);
+
+impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F> {
+    fn selection(&self) -> Selection {
+        Selection {
+            provider: "scripted".to_owned(),
+            model: "fixture-model".to_owned(),
+        }
+    }
+
+    fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
+        (self.0)(request)
+    }
+}
+
+fn response(content: Content, request_id: &str) -> Response {
+    Response {
+        schema: model::SCHEMA,
+        request_id: request_id.to_owned(),
+        model: "fixture-model".to_owned(),
+        content,
+        usage: Usage {
+            input_tokens: 2,
+            output_tokens: 1,
+            cached_input_tokens: 0,
+        },
+    }
+}
+
+fn reply(text: &str) -> Response {
+    response(
+        Content::Reply {
+            text: text.to_owned(),
+        },
+        text,
+    )
+}
+
+/// One session with a goal whose model reads a numbered result on each call.
+struct Session {
+    _dir: tempfile::TempDir,
+    store: Store,
+    goal: i64,
+}
+
+impl Session {
+    fn start() -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path().join("harness.db"))?;
+        let admitted = store.submit_with_tools(
+            &Submission {
+                actor: "owner",
+                session: SESSION,
+                source: "compaction-fixture",
+                idempotency_key: "request-1",
+                kind: GoalKind::new("fixture"),
+                contract: ContractPin {
+                    id: "fixture-verification",
+                    digest: "sha256:approved",
+                },
+                payload: b"audit the repository",
+            },
+            &[READ],
+            1,
+        )?;
+        store.activate(SESSION, 1)?;
+        Ok(Self {
+            _dir: dir,
+            store,
+            goal: admitted.goal_id,
+        })
+    }
+
+    fn read_call(&self) -> Response {
+        let call = Proposal {
+            goal_id: self.goal,
+            name: READ.name.to_owned(),
+            arguments: json!({ "path": "src/lib.rs" }),
+        };
+        response(Content::Tools { calls: vec![call] }, "read")
+    }
+
+    /// Runs the worker with a window of `window` tokens until it stops.
+    fn run(
+        &mut self,
+        window: u32,
+        numbered: usize,
+        answer: &mut dyn FnMut(&Request) -> Result<Response, model::Error>,
+    ) -> Result<Outcome, Box<dyn std::error::Error>> {
+        let mut gateway = Gateway::new();
+        gateway.register(Numbered(numbered))?;
+        let limits = Limits {
+            model_calls: 500,
+            tokens: 10_000_000,
+            tool_calls: 500,
+            context_bytes_per_record: 32 * 1024,
+            ..Limits::default()
+        };
+        Ok(Worker::new(limits)?
+            .with_continuous_context()
+            .with_context_token_limit(NonZeroU32::new(window))
+            .run_next(&mut self.store, &mut Probe(answer), &mut gateway, &|| 2)?)
+    }
+
+    fn follow_up(&mut self, id: &str) -> TestResult {
+        self.store.enqueue(
+            &Message {
+                session: SESSION,
+                actor: "owner",
+                id,
+                payload: b"one more thing",
+            },
+            2,
+        )?;
+        self.store.activate(SESSION, 2)?;
+        Ok(())
+    }
+}
+
+/// Every checkpoint the session saved, oldest first.
+fn checkpoints(store: &Store) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    store
+        .events(SESSION, 0)?
+        .into_iter()
+        .filter(|event| event.kind == EventKind::ContextCompacted)
+        .map(|event| {
+            Ok(serde_json::from_slice(
+                &store.payload(&event.payload_digest)?,
+            )?)
+        })
+        .collect()
+}
+
+fn asks_for_summary(request: &Request) -> bool {
+    request
+        .messages
+        .iter()
+        .any(|message| message.kind == "context_summary_request")
+}
+
+fn results(request: &Request) -> Vec<&model::Message> {
+    request
+        .messages
+        .iter()
+        .filter(|message| message.kind == "tool_result")
+        .collect()
+}
+
+fn cleared(message: &model::Message) -> bool {
+    message.text.starts_with("[output cleared to save context")
+}
+
+/// Messages a provider caches: everything except the per-turn work state.
+fn stable_prefix(request: &Request) -> Vec<(i64, String, String)> {
+    request
+        .messages
+        .iter()
+        .filter(|message| message.kind != "work_state")
+        .map(|message| (message.sequence, message.kind.clone(), message.text.clone()))
+        .collect()
+}
+
+#[test]
+fn old_tool_results_become_stubs_and_the_prefix_stays_identical_between_requests() -> TestResult {
+    let mut session = Session::start()?;
+    let call = session.read_call();
+    let mut issued = 0;
+    let mut requests = Vec::new();
+    let mut answer = |request: &Request| {
+        requests.push(request.clone());
+        assert!(!asks_for_summary(request), "clearing should suffice");
+        if issued < 24 {
+            issued += 1;
+            Ok(call.clone())
+        } else {
+            Ok(reply("done"))
+        }
+    };
+    let outcome = session.run(20_000, 0, &mut answer)?;
+    assert_eq!(outcome, Outcome::Finished);
+
+    let last = requests.last().ok_or("no request")?;
+    let kept = results(last);
+    let first_whole = kept
+        .iter()
+        .position(|message| !cleared(message))
+        .ok_or("every result was cleared")?;
+    assert!(first_whole > 0, "old results should be stubs");
+    assert!(
+        kept.len() - first_whole >= 2,
+        "the most recent results stay whole"
+    );
+    assert!(kept[first_whole..].iter().all(|message| !cleared(message)));
+    assert!(kept[0].text.contains("fixture.read"));
+    assert!(kept[0].text.contains("session.tool_result"));
+    let newest = kept.last().ok_or("no result")?;
+    assert!(newest.text.contains(&"x".repeat(RESULT_BYTES)));
+
+    let steady = requests
+        .windows(2)
+        .filter(|pair| results(&pair[0]).iter().filter(|m| cleared(m)).count() > 0)
+        .filter(|pair| {
+            let before = results(&pair[0]).iter().filter(|m| cleared(m)).count();
+            let after = results(&pair[1]).iter().filter(|m| cleared(m)).count();
+            before == after
+        })
+        .collect::<Vec<_>>();
+    eprintln!(
+        "{:?}",
+        requests
+            .iter()
+            .map(|r| (
+                results(r).len(),
+                results(r).iter().filter(|m| cleared(m)).count()
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert!(!steady.is_empty(), "requests between clearings exist");
+    for pair in steady {
+        let first = stable_prefix(&pair[0]);
+        assert_eq!(first, stable_prefix(&pair[1])[..first.len()]);
+    }
+    Ok(())
+}
+
+#[test]
+fn crossing_the_summary_threshold_makes_one_call_and_keeps_recent_records_verbatim() -> TestResult {
+    let mut session = Session::start()?;
+    let call = session.read_call();
+    let mut requests = Vec::new();
+    let mut summaries = 0;
+    let mut issued = 0;
+    let mut answer = |request: &Request| {
+        requests.push(request.clone());
+        if asks_for_summary(request) {
+            summaries += 1;
+            return Ok(reply(SUMMARY_TEXT));
+        }
+        if issued < SUMMARY_CALLS {
+            issued += 1;
+            Ok(call.clone())
+        } else {
+            Ok(reply("done"))
+        }
+    };
+    assert_eq!(session.run(9_000, 0, &mut answer)?, Outcome::Finished);
+    assert_eq!(summaries, 1);
+
+    let position = requests
+        .iter()
+        .position(asks_for_summary)
+        .ok_or("no summary request")?;
+    let instruction = requests[position]
+        .messages
+        .last()
+        .ok_or("empty summary request")?;
+    assert_eq!(instruction.kind, "context_summary_request");
+
+    let after = &requests[position + 1];
+    let summary = after
+        .messages
+        .iter()
+        .find(|message| message.kind == "conversation_summary")
+        .ok_or("the summary did not reach the next request")?;
+    assert!(summary.text.contains(SUMMARY_TEXT));
+    assert!(summary.text.contains("Files touched: src/lib.rs"));
+    assert!(after
+        .messages
+        .iter()
+        .all(|message| message.kind != "context_summary"));
+    let recent = results(after);
+    assert!(!recent.is_empty(), "recent results stay");
+    assert!(recent.iter().all(|message| !message.truncated));
+    let newest = recent.last().ok_or("no recent result")?;
+    assert!(newest.text.contains(&"x".repeat(RESULT_BYTES)));
+    Ok(())
+}
+
+#[test]
+fn a_failed_summary_falls_back_to_excerpts_and_the_run_continues() -> TestResult {
+    let mut session = Session::start()?;
+    let call = session.read_call();
+    let mut requests = Vec::new();
+    let mut issued = 0;
+    let mut answer = |request: &Request| {
+        requests.push(request.clone());
+        if asks_for_summary(request) {
+            return Err(model::Error::new("provider_http_status"));
+        }
+        if issued < SUMMARY_CALLS {
+            issued += 1;
+            Ok(call.clone())
+        } else {
+            Ok(reply("done"))
+        }
+    };
+    assert_eq!(session.run(9_000, 0, &mut answer)?, Outcome::Finished);
+
+    let position = requests
+        .iter()
+        .position(asks_for_summary)
+        .ok_or("no summary request")?;
+    let after = &requests[position + 1];
+    assert!(after
+        .messages
+        .iter()
+        .any(|message| message.kind == "context_summary"));
+    assert!(after
+        .messages
+        .iter()
+        .all(|message| message.kind != "conversation_summary"));
+    let saved = checkpoints(&session.store)?;
+    let fallback = saved
+        .iter()
+        .find(|checkpoint| checkpoint["kind"] == "excerpt")
+        .ok_or("no excerpt checkpoint")?;
+    assert_eq!(fallback["fallback"], "provider_http_status");
+    Ok(())
+}
+
+#[test]
+fn a_restart_after_a_summary_reuses_it_without_calling_the_model_for_one() -> TestResult {
+    let mut session = Session::start()?;
+    let call = session.read_call();
+    let mut issued = 0;
+    let mut first = |request: &Request| {
+        if asks_for_summary(request) {
+            return Ok(reply(SUMMARY_TEXT));
+        }
+        if issued < SUMMARY_CALLS {
+            issued += 1;
+            Ok(call.clone())
+        } else {
+            Ok(reply("done"))
+        }
+    };
+    assert_eq!(session.run(9_000, 0, &mut first)?, Outcome::Finished);
+    let saved = checkpoints(&session.store)?;
+    let written = saved
+        .iter()
+        .find(|checkpoint| checkpoint["kind"] == "summary")
+        .ok_or("no summary checkpoint")?;
+    assert_eq!(written["summary_response"]["content"]["text"], SUMMARY_TEXT);
+
+    session.follow_up("after-restart")?;
+    let mut requests = Vec::new();
+    let mut second = |request: &Request| {
+        requests.push(request.clone());
+        Ok(reply("noted"))
+    };
+    assert_eq!(session.run(9_000, 20, &mut second)?, Outcome::Finished);
+    assert_eq!(requests.len(), 1);
+    assert!(!asks_for_summary(&requests[0]));
+    assert!(requests[0].messages.iter().any(
+        |message| message.kind == "conversation_summary" && message.text.contains(SUMMARY_TEXT)
+    ));
+    Ok(())
+}

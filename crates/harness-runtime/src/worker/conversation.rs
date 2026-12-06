@@ -1,6 +1,7 @@
+use super::compaction::{CheckpointKind, Compaction, CONVERSATION_SUMMARY};
 use super::{Error, Run, TurnRequest};
 use crate::model::{
-    Message, Provider, Request, Selection, ToolDefinition, TurnToolDefinition, SCHEMA,
+    Message, Provider, Request, Response, Selection, ToolDefinition, TurnToolDefinition, SCHEMA,
 };
 use harness_store::ContextRecord;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,26 @@ struct Checkpoint {
     #[serde(default)]
     retry_input: Option<i64>,
     messages: Vec<Message>,
+    /// How the saved messages were shrunk. Checkpoints saved before this field existed are excerpts.
+    #[serde(default)]
+    kind: CheckpointKind,
+    /// The durable record of the model call that wrote the summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary_response: Option<Response>,
+    /// Why the model did not write a summary when one was due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback: Option<String>,
+}
+
+/// How aggressively `compact` shrinks a request.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Mode {
+    /// Only when the request outgrows the usable window; bounds memory while paging.
+    Guard,
+    /// When the request passes seven eighths of the usable window.
+    Threshold,
+    /// Always, down to half the request or the threshold.
+    Force,
 }
 
 impl Retry {
@@ -59,7 +80,8 @@ impl Run<'_, '_> {
         turn_tools: Vec<TurnToolDefinition>,
     ) -> Result<Result<Option<TurnRequest>, &'static str>, Error> {
         let retry_input = retry.context;
-        let session = self.lease.session();
+        let session = self.lease.session().to_owned();
+        let session = session.as_str();
         let selected = self.store.project_model_context(
             session,
             through,
@@ -113,7 +135,7 @@ impl Run<'_, '_> {
             max_output_tokens: output_limit,
         };
         request.messages.push(self.work_state(&request)?);
-        let replaced = match self.extend_conversation(
+        let compaction = match self.extend_conversation(
             cursor,
             delivered,
             window,
@@ -121,35 +143,11 @@ impl Run<'_, '_> {
             &mut request,
             force,
         )? {
-            Ok(replaced) => replaced,
+            Ok(compaction) => compaction,
             Err(reason) => return Ok(Err(reason)),
         };
-        if let Some(through) = replaced {
-            if !self
-                .store
-                .has_undelivered_context(session, delivered, through)?
-            {
-                // The checkpoint covers only the items present at that compaction.
-                let messages = request
-                    .messages
-                    .iter()
-                    .filter(|message| {
-                        message.sequence <= through && message.kind != super::work::WORK_STATE
-                    })
-                    .cloned()
-                    .collect();
-                let checkpoint = Checkpoint {
-                    selection: request.selection.clone(),
-                    through,
-                    retry_input,
-                    messages,
-                };
-                self.store.save_context_checkpoint(
-                    &self.lease,
-                    &serde_json::to_vec(&checkpoint)?,
-                    (self.clock)(),
-                )?;
-            }
+        if let Some(compaction) = compaction {
+            self.save_checkpoint(&request, compaction, retry_input, delivered)?;
         }
         retry.explain(&mut request, delivered);
         Ok(Ok(Some(TurnRequest {
@@ -161,20 +159,62 @@ impl Run<'_, '_> {
         })))
     }
 
+    /// Saves the shrunk request as the session's checkpoint so later requests
+    /// append to it instead of rebuilding from the log.
+    fn save_checkpoint(
+        &mut self,
+        request: &Request,
+        compaction: Compaction,
+        retry_input: Option<i64>,
+        delivered: i64,
+    ) -> Result<(), Error> {
+        let through = compaction.through;
+        if self
+            .store
+            .has_undelivered_context(self.lease.session(), delivered, through)?
+        {
+            return Ok(());
+        }
+        // The checkpoint covers only the items present at that compaction.
+        let messages = request
+            .messages
+            .iter()
+            .filter(|message| {
+                message.sequence <= through && message.kind != super::work::WORK_STATE
+            })
+            .cloned()
+            .collect();
+        let checkpoint = Checkpoint {
+            selection: request.selection.clone(),
+            through,
+            retry_input,
+            messages,
+            kind: compaction.kind,
+            summary_response: compaction.summary,
+            fallback: compaction.fallback.map(str::to_owned),
+        };
+        self.store.save_context_checkpoint(
+            &self.lease,
+            &serde_json::to_vec(&checkpoint)?,
+            (self.clock)(),
+        )?;
+        Ok(())
+    }
+
     fn extend_conversation(
-        &self,
+        &mut self,
         mut cursor: i64,
         delivered: i64,
         window: u32,
         mut protected_records: Vec<ContextRecord>,
         request: &mut Request,
         force: bool,
-    ) -> Result<Result<Option<i64>, &'static str>, Error> {
+    ) -> Result<Result<Option<Compaction>, &'static str>, Error> {
         let protected: Vec<_> = protected_records
             .iter()
             .map(|record| record.sequence)
             .collect();
-        let mut replaced = None;
+        let mut guarded = false;
         loop {
             let page = self.store.conversation_records(
                 self.lease.session(),
@@ -194,31 +234,43 @@ impl Run<'_, '_> {
                 // previous checkpoint compacted them for another request.
                 for record in protected_records.drain(..) {
                     if !request.messages.iter().any(|message| {
-                        message.sequence == record.sequence && message.kind != SUMMARY
+                        message.sequence == record.sequence
+                            && message.kind != SUMMARY
+                            && message.kind != CONVERSATION_SUMMARY
                     }) {
                         request.messages.push(to_message(record));
                     }
                 }
-                request
-                    .messages
-                    .sort_by_key(|message| (message.kind != SUMMARY, message.sequence));
+                request.messages.sort_by_key(|message| {
+                    (
+                        message.kind != SUMMARY && message.kind != CONVERSATION_SUMMARY,
+                        message.sequence,
+                    )
+                });
+                let shrunk = match self.shrink_request(request, window, &protected, force)? {
+                    Ok(shrunk) => shrunk,
+                    Err(reason) => return Ok(Err(reason)),
+                };
+                let mut done = shrunk;
+                if guarded {
+                    let excerpted = done.get_or_insert(Compaction {
+                        through: cursor,
+                        kind: CheckpointKind::Excerpt,
+                        summary: None,
+                        fallback: None,
+                    });
+                    excerpted.kind = excerpted.kind.max(CheckpointKind::Excerpt);
+                }
+                if let Some(done) = &mut done {
+                    done.through = cursor;
+                }
+                return Ok(Ok(done));
             }
-            match compact(
-                self.provider,
-                request,
-                window,
-                &protected,
-                force && last_page,
-            ) {
-                Ok(true) => replaced = Some(cursor),
-                Ok(false) => {}
+            match compact(self.provider, request, window, &protected, Mode::Guard) {
+                Ok(compacted) => guarded |= compacted,
                 Err(reason) => return Ok(Err(reason)),
             }
-            if last_page {
-                break;
-            }
         }
-        Ok(Ok(replaced))
     }
 
     pub(super) fn context_window(&self) -> u32 {
@@ -250,7 +302,7 @@ pub(super) fn note(sequence: i64, kind: &str, text: &str) -> Message {
     }
 }
 
-fn estimate(provider: &dyn Provider, request: &Request) -> u32 {
+pub(super) fn estimate(provider: &dyn Provider, request: &Request) -> u32 {
     provider.estimate_input_tokens(request).unwrap_or_else(|| {
         serde_json::to_vec(request)
             .map_or(u32::MAX, |bytes| crate::model::estimate_tokens(bytes.len()))
@@ -292,7 +344,7 @@ pub(super) fn reduce_timed_out_request(
         .collect();
     let mut reduced = request.clone();
     if !matches!(
-        compact(provider, &mut reduced, window, &protected, true),
+        compact(provider, &mut reduced, window, &protected, Mode::Force),
         Ok(true)
     ) {
         return Ok(false);
@@ -309,17 +361,23 @@ pub(super) fn reduce_timed_out_request(
     Ok(true)
 }
 
-fn compact(
+pub(super) fn compact(
     provider: &dyn Provider,
     request: &mut Request,
     window: u32,
     protected: &[i64],
-    force: bool,
+    mode: Mode,
 ) -> Result<bool, &'static str> {
+    let force = mode == Mode::Force;
     let initial = estimate(provider, request);
     let usable = window.saturating_sub(request.max_output_tokens);
     let threshold = usable - usable / 8;
-    if !force && initial <= threshold {
+    let trigger = if mode == Mode::Guard {
+        usable
+    } else {
+        threshold
+    };
+    if !force && initial <= trigger {
         return Ok(false);
     }
     let target = if force {
@@ -334,6 +392,7 @@ fn compact(
         let Some(index) = recent.iter().position(|message| {
             message.kind == SUMMARY
                 || (message.kind != super::work::WORK_STATE
+                    && message.kind != CONVERSATION_SUMMARY
                     && !protected.contains(&message.sequence))
         }) else {
             return if !fits_window(provider, request, window)
@@ -442,5 +501,23 @@ fn append_excerpt(text: &mut String, entries: &mut HashSet<i64>, line: &str, cap
     {
         text.push('\n');
         text.push_str(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Checkpoint, CheckpointKind};
+
+    #[test]
+    fn a_checkpoint_saved_before_summaries_loads_as_an_excerpt_checkpoint(
+    ) -> Result<(), serde_json::Error> {
+        let saved = br#"{"selection":{"provider":"scripted","model":"fixture-model"},"through":7,"retry_input":3,"messages":[{"sequence":5,"kind":"context_summary","goal_id":null,"text":"Earlier work. These excerpts refer to saved observations and decisions.\n4 message: hello","truncated":false,"action_id":null,"action_state":null}]}"#;
+        let checkpoint = serde_json::from_slice::<Checkpoint>(saved)?;
+        assert_eq!(checkpoint.kind, CheckpointKind::Excerpt);
+        assert_eq!(checkpoint.through, 7);
+        assert_eq!(checkpoint.retry_input, Some(3));
+        assert_eq!(checkpoint.messages.len(), 1);
+        assert!(checkpoint.summary_response.is_none() && checkpoint.fallback.is_none());
+        Ok(())
     }
 }

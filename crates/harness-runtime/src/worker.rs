@@ -1,5 +1,6 @@
 //! Connects durable session history to a provider and the tool gateway.
 
+mod compaction;
 mod conversation;
 mod projection;
 mod work;
