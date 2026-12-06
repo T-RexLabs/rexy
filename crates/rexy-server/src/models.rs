@@ -406,17 +406,19 @@ impl Pool {
         let session = lease.session();
         let identity = self.state.identity(store, session)?;
         let selected = self.state.current(store, session)?;
-        let (model, source, tools) = if selected == AUTO_MODEL {
-            let (model, source, tools) = self.auto_route(store, lease, &identity, deadline)?;
-            (model, Some(source), tools)
+        let (model, source, tools, requires_plan) = if selected == AUTO_MODEL {
+            let (model, source, tools, requires_plan) =
+                self.auto_route(store, lease, &identity, deadline)?;
+            (model, Some(source), tools, requires_plan)
         } else {
-            (selected, None, routing::ToolProfile::General)
+            (selected, None, routing::ToolProfile::General, false)
         };
         let provider = self.connect_selected(&identity, &model, guidance)?;
         Ok(worker::ProviderRoute {
             provider,
             source,
             tools,
+            requires_plan,
         })
     }
 
@@ -426,7 +428,7 @@ impl Pool {
         lease: &Lease,
         identity: &str,
         deadline: i64,
-    ) -> Result<(String, i64, routing::ToolProfile), worker::Error> {
+    ) -> Result<(String, i64, routing::ToolProfile, bool), worker::Error> {
         let profile = &self
             .state
             .connection(identity)
@@ -444,10 +446,12 @@ impl Pool {
                 if decision.selection.provider != identity {
                     return Err(worker::Error::RoutingUnavailable);
                 }
+                let requires_plan = decision.requires_plan();
                 return Ok((
                     decision.selection.model,
                     record.source_sequence,
                     decision.tools,
+                    requires_plan,
                 ));
             }
         } else if let Some(turn) = store
@@ -463,6 +467,7 @@ impl Pool {
                 request.selection.model,
                 turn.source_through,
                 routing::ToolProfile::General,
+                false,
             ));
         }
 
@@ -478,11 +483,18 @@ impl Pool {
                 self.state.default.model.clone(),
                 settled,
                 routing::ToolProfile::General,
+                false,
             ));
         };
 
         let decision = classify_route(store, lease, identity, deadline, source, profile, active)?;
-        Ok((decision.selection.model, source, decision.tools))
+        let requires_plan = decision.requires_plan();
+        Ok((
+            decision.selection.model,
+            source,
+            decision.tools,
+            requires_plan,
+        ))
     }
 
     fn connect_selected(

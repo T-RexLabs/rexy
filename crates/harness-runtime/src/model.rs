@@ -180,16 +180,34 @@ pub struct WorkIntent {
     /// Constraints from the requester or environment, interpreted by the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<String>,
+    /// Named implementation and validation steps, kept in execution order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
     /// Observable outcomes to work toward; independent qualification remains authoritative.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acceptance: Vec<String>,
 }
 
 impl WorkIntent {
+    /// Does the advisory plan identify multiple steps and observable outcomes?
+    /// This is a structure check, not a claim that the plan is correct.
+    #[must_use]
+    pub fn has_plan(&self) -> bool {
+        self.steps
+            .iter()
+            .filter(|step| !step.trim().is_empty())
+            .count()
+            >= 2
+            && self
+                .acceptance
+                .iter()
+                .any(|outcome| !outcome.trim().is_empty())
+    }
+
     /// Keeps advisory context bounded before projection or independent review.
     #[must_use]
     pub fn bounded(mut self) -> Self {
-        for items in [&mut self.constraints, &mut self.acceptance] {
+        for items in [&mut self.constraints, &mut self.steps, &mut self.acceptance] {
             items.truncate(8);
             for item in items {
                 *item = item.chars().take(300).collect();

@@ -396,3 +396,64 @@ fn tool_profiles_and_discovery_do_not_override_read_only_mode() -> Result<(), Fa
     wait_for_reply(&mut call, "Read-only inspection")?;
     Ok(())
 }
+
+#[test]
+fn deep_change_requires_a_plan_in_plain_work_before_the_first_edit() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("routing.lua");
+    let mut source = settings("openai", "chat/completions", listener.local_addr()?.port());
+    source.pop();
+    source.push_str(
+        r#", routing = { classifier = "router-fixture", fast = "fast-fixture",
+        balanced = "balanced-fixture", deep = "deep-fixture" }}"#,
+    );
+    fs::write(&config, source)?;
+    let (_server, mut call) = connect(root.path(), &workspace, &config, false)?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "model.select",
+        json!({"session":"shared","model":rexy_protocol::AUTO_MODEL}),
+    )?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"Build a substantial new application"}),
+    )?;
+    let (socket, _, request) = read_provider_request(&listener)?;
+    classifier_reply(socket, &request, "deep change")?;
+    let (socket, _, request) = read_provider_request(&listener)?;
+    assert_eq!(
+        work_state(&model_projection(&request)?)?["planning_required"],
+        true
+    );
+    let edit = json!({"name":"workspace.edit","arguments":{"path":"planned.txt","content":"planned","preview":false}});
+    write_openai_stream(
+        socket,
+        "deep-fixture",
+        &json!({"finish":"turn_tools","calls":[edit.clone()]}).to_string(),
+    )?;
+    let (socket, _, request) = read_provider_request(&listener)?;
+    assert!(request.to_string().contains("work_plan_required"));
+    assert!(!workspace.join("planned.txt").exists());
+    let planned = json!({"finish":"work","progress":{
+        "objective":"Build the application","findings":[],"next_step":"Write initial file",
+        "intent":{"profile":"new_application","constraints":[],"steps":["Write the foundation","Check the artifact"],"acceptance":["The file contains planned"]}},
+        "calls":[edit]});
+    write_openai_stream(socket, "deep-fixture", &planned.to_string())?;
+    let (socket, _, request) = read_provider_request(&listener)?;
+    let state = work_state(&model_projection(&request)?)?;
+    assert_eq!(state["task_intent"]["profile"], "new_application");
+    assert_eq!(state["task_intent"]["steps"][1], "Check the artifact");
+    assert!(state.get("host_owned_verification").is_none());
+    assert_eq!(
+        fs::read_to_string(workspace.join("planned.txt"))?,
+        "planned"
+    );
+    write_openai_stream(socket, "deep-fixture", "Planned implementation")?;
+    wait_for_reply(&mut call, "Planned implementation")?;
+    Ok(())
+}

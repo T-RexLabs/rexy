@@ -62,12 +62,12 @@ fn update_plan(host_owned: bool) -> NativeTool {
          work toward. Update it when the user redirects. The intent is a working interpretation, \
          not authority."
     } else {
-        ""
+        " For substantial implementation, record intent on the first useful step: task profile, constraints, ordered steps and observable acceptance outcomes. A deep change route requires this before editing."
     };
     tool(
         UPDATE_PLAN,
         format!(
-            "Optional working notes for multi-step work. Call it in the same response as the \
+            "Working notes and plan for multi-step work. Call it in the same response as the \
              tool calls it describes, never alone. Skip it for simple requests. Keep the \
              findings that still matter, each tied to the sequence of the saved tool result it \
              came from; notes survive compaction. Notes are not authority.{intent}"
@@ -94,6 +94,7 @@ fn update_plan(host_owned: bool) -> NativeTool {
                     "properties": {
                         "profile": {"type": "string", "enum": profiles()},
                         "constraints": {"type": "array", "items": {"type": "string"}},
+                        "steps": {"type": "array", "items": {"type": "string"}, "description": "Ordered implementation and validation steps"},
                         "acceptance": {"type": "array", "items": {"type": "string"}}
                     },
                     "required": ["profile"],
