@@ -292,7 +292,7 @@ fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
             .is_some_and(|text| text.contains("Create allowed.txt")));
         let content = json!({"finish": "reply", "text": answer}).to_string();
         let response = json!({"id":"review-fixture", "model":"openai-fixture",
-            "choices":[{"finish_reason":"stop","message":{"content":content}}],
+            "choices":[{"finish_reason":native::finish_reason(&content),"message":native::message(&content)}],
             "usage":{"prompt_tokens":1,"completion_tokens":1}})
         .to_string();
         write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;

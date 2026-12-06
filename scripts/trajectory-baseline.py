@@ -33,6 +33,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import native_provider
+
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_VERSION = 7
 SESSION = "baseline"
@@ -155,23 +157,21 @@ class ScriptedProvider(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            context = json.loads(request["messages"][1]["content"])
-            answer = json.dumps(self.answer(context))
+            context = native_provider.context(request, [SESSION])
+            answer = self.answer(context)
+            encoded = json.dumps(answer)
             tokens = {"prompt_tokens": len(json.dumps(request)) // 4,
-                      "completion_tokens": len(answer) // 4}
+                      "completion_tokens": len(encoded) // 4}
             common = {"id": "loopback", "model": LOOPBACK_MODEL}
             if request.get("stream"):
-                parts = [
-                    {"choices": [{"index": 0, "delta": {"content": answer}}]},
-                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-                    {"choices": [], "usage": tokens},
-                ]
+                parts = native_provider.stream_parts(answer, tokens)
                 body = ("".join("data: " + json.dumps({**common, **part}) + "\n\n" for part in parts)
                         + "data: [DONE]\n\n").encode()
                 kind = "text/event-stream"
             else:
+                reply, reason = native_provider.message(answer)
                 body = json.dumps({**common, "usage": tokens, "choices": [
-                    {"finish_reason": "stop", "message": {"content": answer}}]}).encode()
+                    {"finish_reason": reason, "message": reply}]}).encode()
                 kind = "application/json"
             self.send_response(200)
             self.send_header("Content-Type", kind)
@@ -184,7 +184,8 @@ class ScriptedProvider(BaseHTTPRequestHandler):
 
     def answer(self, context):
         if context["session"] != SESSION:
-            return {"decision": "allow", "reason": "Scripted baseline command"}
+            return {"finish": "reply", "text": json.dumps(
+                {"decision": "allow", "reason": "Scripted baseline command"})}
         messages = context["messages"]
         latest = max(index for index, message in enumerate(messages) if message["kind"] == "message")
         prompt = messages[latest]["text"]

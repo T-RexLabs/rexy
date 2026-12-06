@@ -51,13 +51,12 @@ fn failure(status: &'static str, headers: &'static str, message: &str) -> Answer
 }
 
 fn success() -> Answer {
-    let content = json!({"finish": "reply", "text": "ready"}).to_string();
     Answer {
         status: "200 OK",
         headers: "",
         body: json!({
             "id": "chatcmpl-test", "model": "returned-model",
-            "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+            "choices": [{"finish_reason": "stop", "message": {"content": "ready"}}],
             "usage": {"prompt_tokens": 15, "completion_tokens": 5}
         })
         .to_string(),

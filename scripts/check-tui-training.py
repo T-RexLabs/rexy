@@ -6,6 +6,7 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
+import native_provider
 from pathlib import Path
 import shutil
 import tempfile
@@ -41,21 +42,10 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            reply = json.dumps(self.answer(request))
-            common = {"id": "training-fixture", "model": "openai-fixture"}
-            if request.get("stream"):
-                events = [
-                    {"choices": [{"index": 0, "delta": {"content": reply}}], "usage": None},
-                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": None},
-                    {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 8}},
-                ]
-                body = ("".join("data: "+json.dumps({**common, **part})+"\n\n" for part in events)
-                        + "data: [DONE]\n\n").encode()
-                kind = "text/event-stream"
-            else:
-                body = json.dumps({**common, "choices":[{"finish_reason":"stop",
-                    "message":{"content": reply}}], "usage":{"prompt_tokens":12,"completion_tokens":8}}).encode()
-                kind = "application/json"
+            body, kind = native_provider.respond(
+                request, self.answer(request),
+                {"id": "training-fixture", "model": "openai-fixture"},
+                {"prompt_tokens": 12, "completion_tokens": 8})
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
@@ -68,7 +58,7 @@ class Provider(BaseHTTPRequestHandler):
 
     def answer(self, request):
         system = request["messages"][0]["content"]
-        context = json.loads(request["messages"][1]["content"])
+        context = native_provider.context(request)
         session = context["session"]
         messages = context["messages"]
         if session == "training-cases":
@@ -80,7 +70,9 @@ class Provider(BaseHTTPRequestHandler):
             assert "Development note" in draft
             assert "Held-out handoff" not in draft and "Ready for dispatch" not in draft
             return {"finish": "reply", "text": json.dumps({"instructions": GUIDANCE, "skills": {}})}
-        if session.startswith("trained-"):
+        # The TUI names the trained session with a random suffix, so its cache-key hash
+        # cannot be matched to a known id.
+        if session not in native_provider.KNOWN_SESSIONS:
             assert GUIDANCE in system
             return {"finish": "reply", "text": "Using the verified training profile."}
         assert session == "trial", session

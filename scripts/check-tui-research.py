@@ -10,6 +10,7 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
+import native_provider
 import os
 from pathlib import Path
 import re
@@ -84,21 +85,10 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            answer = json.dumps(self.answer(request))
-            common = {"id": "research-fixture", "model": "research-fixture"}
-            if request.get("stream"):
-                parts = [
-                    {"choices": [{"index": 0, "delta": {"content": answer}}]},
-                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-                    {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 8}},
-                ]
-                body = ("".join("data: " + json.dumps({**common, **part}) + "\n\n" for part in parts)
-                        + "data: [DONE]\n\n").encode()
-                kind = "text/event-stream"
-            else:
-                body = json.dumps({**common, "choices": [{"finish_reason": "stop", "message": {"content": answer}}],
-                                   "usage": {"prompt_tokens": 12, "completion_tokens": 8}}).encode()
-                kind = "application/json"
+            body, kind = native_provider.respond(
+                request, self.answer(request),
+                {"id": "research-fixture", "model": "research-fixture"},
+                {"prompt_tokens": 12, "completion_tokens": 8})
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
@@ -110,7 +100,7 @@ class Provider(BaseHTTPRequestHandler):
 
     def answer(self, request):
         system = request["messages"][0]["content"]
-        context = json.loads(request["messages"][1]["content"])
+        context = native_provider.context(request)
         messages = context["messages"]
         assert any(m["kind"] == "work_state" for m in messages)
         sources = [json.loads(m["text"]) for m in messages if m["kind"] == "tool_result"]

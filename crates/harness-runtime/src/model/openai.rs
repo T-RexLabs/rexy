@@ -1,20 +1,26 @@
-use super::wire::{self, MAX_RESPONSE_BYTES, SYSTEM};
-use super::{catalog, Content, Error, Provider, Request, Response, Selection, Usage, SCHEMA};
+use super::{
+    catalog,
+    native::{self, Catalog, NativeCall, NativeMessage, NativeReply, NativeTool},
+    wire::{self, MAX_RESPONSE_BYTES},
+    Content, Error, Provider, Request, Response, Selection, Usage, SCHEMA,
+};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 mod stream;
 
 const ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
-const PROVIDER: &str = "openai-chat-v3";
-/// An authenticated adapter for `OpenAI` Chat Completions with JSON mode.
+const PROVIDER: &str = "openai-chat-v4";
+/// An authenticated adapter for `OpenAI` Chat Completions with native tool calling.
 pub struct OpenAi {
     model: String,
     credential: String,
     provider_revision: String,
     system_prompt: String,
     endpoint: String,
+    reasoning_effort: Option<String>,
     agent: ureq::Agent,
 }
 
@@ -25,7 +31,7 @@ impl OpenAi {
     ///
     /// Returns an error for an empty model or invalid bearer credential.
     pub fn new(model: impl Into<String>, credential: impl Into<String>) -> Result<Self, Error> {
-        Self::with_system_prompt(model, credential, PROVIDER, SYSTEM)
+        Self::with_system_prompt(model, credential, PROVIDER, native::prompt::BASE)
     }
 
     /// Uses instructions selected by the trusted host.
@@ -60,6 +66,7 @@ impl OpenAi {
             provider_revision,
             system_prompt,
             endpoint: ENDPOINT.to_owned(),
+            reasoning_effort: None,
             agent,
         })
     }
@@ -77,11 +84,29 @@ impl OpenAi {
             return Self::new(model, credential);
         }
         let endpoint = wire::endpoint(endpoint.unwrap_or(ENDPOINT))?;
-        let prompt = wire::prompt(instructions);
+        let prompt = wire::native_prompt(instructions);
         let revision = wire::revision(PROVIDER, &endpoint, &prompt);
         let mut provider = Self::with_system_prompt(model, credential, revision, prompt)?;
         provider.endpoint = endpoint;
         Ok(provider)
+    }
+
+    /// Sets the `reasoning_effort` sent with each request, or leaves the model's default.
+    ///
+    /// The value is passed through, so it must be one the endpoint's model accepts, such
+    /// as `low`, `medium` or `high`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an empty value or one with characters other than lowercase letters,
+    /// digits and hyphens.
+    pub fn with_reasoning_effort(mut self, effort: Option<&str>) -> Result<Self, Error> {
+        self.reasoning_effort = match effort {
+            None => None,
+            Some(value) if valid_effort(value) => Some(value.to_owned()),
+            Some(_) => return Err(Error::new("provider_configuration")),
+        };
+        Ok(self)
     }
 
     fn complete_at(
@@ -90,8 +115,9 @@ impl OpenAi {
         request: &Request,
         timeout: Duration,
     ) -> Result<Response, Error> {
-        let response = self.send(endpoint, request, timeout, false)?;
-        parse_response(&wire::response_bytes(response.into_reader())?)
+        let catalog = Catalog::of(request);
+        let response = self.send(endpoint, request, &catalog, timeout, false)?;
+        parse_response(&wire::response_bytes(response.into_reader())?, &catalog)
     }
 
     fn complete_stream_at(
@@ -101,39 +127,56 @@ impl OpenAi {
         timeout: Duration,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Response, Error> {
-        let response = self.send(endpoint, request, timeout, true)?;
-        stream::read(response.into_reader(), on_draft)
+        let catalog = Catalog::of(request);
+        let response = self.send(endpoint, request, &catalog, timeout, true)?;
+        stream::read(response.into_reader(), &catalog, on_draft)
+    }
+
+    /// Builds the Chat Completions body: stable system prompt, sorted native tools and
+    /// the conversation with per-turn state last.
+    fn body(&self, request: &Request, catalog: &Catalog, streaming: bool) -> Value {
+        let system = native::prompt::system(&self.system_prompt, request);
+        let mut messages = vec![json!({"role": "system", "content": system})];
+        let conversation = native::conversation(request, catalog);
+        messages.extend(conversation.stable.iter().map(chat_message));
+        if !conversation.tail.is_empty() {
+            messages.push(json!({"role": "user", "content": conversation.tail.join("\n\n")}));
+        }
+        let mut body = json!({
+            "model": self.model,
+            "store": false,
+            "messages": messages,
+            "max_completion_tokens": request.max_output_tokens,
+            "prompt_cache_key": cache_key(&request.session),
+        });
+        if !catalog.definitions().is_empty() {
+            body["tools"] = catalog.definitions().iter().map(chat_tool).collect();
+            body["tool_choice"] = json!("auto");
+            body["parallel_tool_calls"] = json!(true);
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        if streaming {
+            body["stream"] = json!(true);
+            body["stream_options"] = json!({"include_usage": true});
+        }
+        body
     }
 
     fn send(
         &self,
         endpoint: &str,
         request: &Request,
+        catalog: &Catalog,
         timeout: Duration,
         streaming: bool,
     ) -> Result<ureq::Response, Error> {
         if request.schema != SCHEMA || request.selection != self.selection() {
             return Err(Error::new("provider_request_mismatch"));
         }
-        let context =
-            serde_json::to_string(request).map_err(|_| Error::new("provider_request_encoding"))?;
-        let system = wire::instructions(&self.system_prompt, request);
-        let mut body = json!({
-            "model": self.model,
-            "store": false,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": context},
-            ],
-            "response_format": {"type": "json_object"},
-            "max_completion_tokens": request.max_output_tokens,
-        });
-        if streaming {
-            body["stream"] = json!(true);
-            body["stream_options"] = json!({"include_usage": true});
-        }
-        let payload =
-            serde_json::to_vec(&body).map_err(|_| Error::new("provider_request_encoding"))?;
+        let payload = serde_json::to_vec(&self.body(request, catalog, streaming))
+            .map_err(|_| Error::new("provider_request_encoding"))?;
         let authorization = format!("Bearer {}", self.credential);
         let response = self
             .agent
@@ -150,6 +193,57 @@ impl OpenAi {
     }
 }
 
+fn valid_effort(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 16
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// A cache routing key that groups one session's requests without exposing its ID.
+fn cache_key(session: &str) -> String {
+    let mut hash = format!("{:x}", Sha256::digest(session.as_bytes()));
+    hash.truncate(32);
+    format!("rexy-{hash}")
+}
+
+fn chat_tool(tool: &NativeTool) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters,
+        }
+    })
+}
+
+fn chat_message(message: &NativeMessage) -> Value {
+    match message {
+        NativeMessage::User(text) => json!({"role": "user", "content": text}),
+        NativeMessage::Assistant { text, calls } if calls.is_empty() => {
+            json!({"role": "assistant", "content": text})
+        }
+        NativeMessage::Assistant { text, calls } => json!({
+            "role": "assistant",
+            "content": text,
+            "tool_calls": calls.iter().map(chat_call).collect::<Vec<_>>(),
+        }),
+        NativeMessage::ToolResult { call_id, text } => {
+            json!({"role": "tool", "tool_call_id": call_id, "content": text})
+        }
+    }
+}
+
+fn chat_call(call: &NativeCall) -> Value {
+    json!({
+        "id": call.id,
+        "type": "function",
+        "function": {"name": call.name, "arguments": call.arguments},
+    })
+}
+
 impl Provider for OpenAi {
     fn selection(&self) -> Selection {
         Selection {
@@ -159,7 +253,7 @@ impl Provider for OpenAi {
     }
 
     fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
-        wire::estimate_input(&self.system_prompt, request)
+        wire::estimate_native(&self.system_prompt, request)
     }
 
     fn context_window(&self) -> Option<u32> {
@@ -202,6 +296,22 @@ struct Choice {
 struct Reply {
     content: Option<String>,
     refusal: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<WireCall>>,
+}
+
+#[derive(Deserialize)]
+struct WireCall {
+    #[serde(default)]
+    id: String,
+    function: WireFunction,
+}
+
+#[derive(Deserialize)]
+struct WireFunction {
+    name: String,
+    #[serde(default)]
+    arguments: String,
 }
 
 #[derive(Deserialize)]
@@ -218,25 +328,43 @@ struct PromptDetails {
     cached_tokens: u32,
 }
 
-fn parse_response(bytes: &[u8]) -> Result<Response, Error> {
+fn parse_response(bytes: &[u8], catalog: &Catalog) -> Result<Response, Error> {
     let record: Completion =
         serde_json::from_slice(bytes).map_err(|_| Error::new("provider_response_shape"))?;
-    finalize(record)
+    finalize(record, catalog)
 }
 
-fn finalize(record: Completion) -> Result<Response, Error> {
+/// Converts the provider's message to the neutral reply the catalog parses.
+fn native_reply(message: Reply) -> NativeReply {
+    let calls = message
+        .tool_calls
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(index, call)| NativeCall {
+            id: if call.id.is_empty() {
+                format!("call_{index}")
+            } else {
+                call.id
+            },
+            name: call.function.name,
+            arguments: call.function.arguments,
+        })
+        .collect();
+    NativeReply {
+        text: message.content.unwrap_or_default(),
+        calls,
+    }
+}
+
+fn finalize(record: Completion, catalog: &Catalog) -> Result<Response, Error> {
     let [choice] = record.choices;
     let content = match choice.finish_reason.as_str() {
         "length" => Content::Limit,
         "content_filter" => Content::Blocked,
-        "stop" if choice.message.refusal.is_some() => Content::Blocked,
-        "stop" => {
-            let body = choice
-                .message
-                .content
-                .ok_or(Error::new("provider_response_shape"))?;
-            wire::content(&body)?
-        }
+        // Some gateways report "stop" for a reply that carries tool calls.
+        "stop" | "tool_calls" if choice.message.refusal.is_some() => Content::Blocked,
+        "stop" | "tool_calls" => catalog.parse(native_reply(choice.message))?,
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
@@ -255,6 +383,7 @@ fn finalize(record: Completion) -> Result<Response, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Message, TurnProposal, TurnToolDefinition};
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::{TcpListener, TcpStream},
@@ -297,20 +426,76 @@ mod tests {
     }
 
     #[test]
-    fn sends_a_bounded_authenticated_request_to_an_http_fixture() -> TestResult {
+    fn the_provider_revision_names_the_native_wire_format() -> TestResult {
+        let provider = OpenAi::new("configured-model", "fixture-key")?;
+        assert_eq!(provider.selection().provider, "openai-chat-v4");
+        Ok(())
+    }
+
+    #[test]
+    fn sends_native_tools_and_reads_a_native_tool_call_from_an_http_fixture() -> TestResult {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let server = thread::spawn(move || answer_fixture(accept(&listener)?));
 
         let provider = OpenAi::new("configured-model", "fixture-key")?;
-        let request = fixture_request(&provider);
         let response = provider.complete_at(
             &format!("http://{address}/v1/chat/completions"),
-            &request,
+            &tool_request(&provider),
             Duration::from_secs(2),
         );
         server.join().map_err(|_| "HTTP fixture failed")??;
-        assert_response(&response?);
+        let response = response?;
+        assert_eq!(
+            response.content,
+            Content::TurnTools {
+                calls: vec![TurnProposal {
+                    name: "workspace.read".to_owned(),
+                    arguments: json!({"path": "README.md"}),
+                }]
+            }
+        );
+        assert_eq!(response.usage.output_tokens, 5);
+        Ok(())
+    }
+
+    #[test]
+    fn a_text_reply_without_tools_reads_as_a_reply() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let server = thread::spawn(move || -> TestResult {
+            let mut socket = accept(&listener)?;
+            let request = read_fixture_request(&socket)?;
+            assert!(request.get("tools").is_none());
+            assert!(request.get("tool_choice").is_none());
+            assert!(request.get("parallel_tool_calls").is_none());
+            let response = json!({
+                "id": "chatcmpl-test", "model": "returned-model-revision",
+                "choices": [{"finish_reason": "stop", "message": {"content": "ready"}}],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 5}
+            })
+            .to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                response.len()
+            )?;
+            socket.flush()?;
+            Ok(())
+        });
+        let provider = OpenAi::new("configured-model", "fixture-key")?;
+        let response = provider.complete_at(
+            &format!("http://{address}/v1/chat/completions"),
+            &fixture_request(&provider),
+            Duration::from_secs(2),
+        );
+        server.join().map_err(|_| "HTTP fixture failed")??;
+        assert_eq!(
+            response?.content,
+            Content::Reply {
+                text: "ready".to_owned()
+            }
+        );
         Ok(())
     }
 
@@ -336,9 +521,7 @@ mod tests {
                 socket,
                 "data: {}\n\n",
                 chunk(
-                    json!([{
-                        "index": 0, "delta": {"content": "{\"finish\":\"reply\",\"text\":\"rea"}
-                    }]),
+                    json!([{"index": 0, "delta": {"content": "rea"}}]),
                     json!(null)
                 )
             )?;
@@ -348,9 +531,7 @@ mod tests {
                 socket,
                 "data: {}\n\n",
                 chunk(
-                    json!([{
-                        "index": 0, "delta": {"content": "dy\"}"}, "finish_reason": "stop"
-                    }]),
+                    json!([{"index": 0, "delta": {"content": "dy"}, "finish_reason": "stop"}]),
                     json!(null)
                 )
             )?;
@@ -359,9 +540,7 @@ mod tests {
                 "data: {}\n\ndata: [DONE]\n\n",
                 chunk(
                     json!([]),
-                    json!({
-                        "prompt_tokens": 15, "completion_tokens": 5,
-                    })
+                    json!({"prompt_tokens": 15, "completion_tokens": 5})
                 )
             )?;
             socket.flush()?;
@@ -379,7 +558,14 @@ mod tests {
         server
             .join()
             .map_err(|_| "streaming HTTP fixture failed")??;
-        assert_response(&response?);
+        let response = response?;
+        assert_eq!(
+            response.content,
+            Content::Reply {
+                text: "ready".to_owned()
+            }
+        );
+        assert_eq!(response.usage.output_tokens, 5);
         Ok(())
     }
 
@@ -413,6 +599,45 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_body_has_native_tools_a_hashed_cache_key_and_no_json_mode() -> TestResult {
+        let provider = OpenAi::new("configured-model", "fixture-key")?;
+        let request = tool_request(&provider);
+        let body = provider.body(&request, &Catalog::of(&request), false);
+        assert!(body.get("response_format").is_none());
+        assert_eq!(body["tool_choice"], "auto");
+        assert_eq!(body["parallel_tool_calls"], true);
+        let names: Vec<_> = body["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        assert!(names.contains(&"workspace_read"));
+        let key = body["prompt_cache_key"].as_str().unwrap_or_default();
+        assert!(key.starts_with("rexy-") && !key.contains("local"));
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["messages"][0]["role"], "system");
+        Ok(())
+    }
+
+    #[test]
+    fn a_configured_reasoning_effort_is_sent_and_a_malformed_one_is_rejected() -> TestResult {
+        let provider =
+            OpenAi::new("configured-model", "fixture-key")?.with_reasoning_effort(Some("high"))?;
+        let request = fixture_request(&provider);
+        let body = provider.body(&request, &Catalog::of(&request), false);
+        assert_eq!(body["reasoning_effort"], "high");
+        let rejected = OpenAi::new("configured-model", "fixture-key")?
+            .with_reasoning_effort(Some("High; drop table"))
+            .map(|_| ());
+        assert_eq!(
+            rejected.map_err(|error| error.code),
+            Err("provider_configuration")
+        );
+        Ok(())
+    }
+
     fn fixture_request(provider: &OpenAi) -> Request {
         Request {
             schema: SCHEMA,
@@ -426,16 +651,24 @@ mod tests {
         }
     }
 
-    fn assert_response(response: &Response) {
-        assert_eq!(response.request_id, "chatcmpl-test");
-        assert_eq!(response.model, "returned-model-revision");
-        assert_eq!(
-            response.content,
-            Content::Reply {
-                text: "ready".to_owned()
-            }
-        );
-        assert_eq!(response.usage.output_tokens, 5);
+    fn tool_request(provider: &OpenAi) -> Request {
+        let mut request = fixture_request(provider);
+        request.messages.push(Message {
+            sequence: 1,
+            kind: "message".to_owned(),
+            goal_id: None,
+            text: "Read the README".to_owned(),
+            truncated: false,
+            action_id: None,
+            action_state: None,
+        });
+        request.turn_tools.push(TurnToolDefinition {
+            name: "workspace.read".to_owned(),
+            version: "1".to_owned(),
+            description: "Read a file.".to_owned(),
+            arguments: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        });
+        request
     }
 
     fn read_fixture_request(stream: &TcpStream) -> TestResult<serde_json::Value> {
@@ -469,10 +702,20 @@ mod tests {
     fn answer_fixture(mut stream: TcpStream) -> TestResult {
         let request = read_fixture_request(&stream)?;
         assert!(request.get("stream").is_none());
-        let content = json!({"finish": "reply", "text": "ready"}).to_string();
+        assert!(request.get("response_format").is_none());
+        assert_eq!(request["tool_choice"], "auto");
+        assert_eq!(request["parallel_tool_calls"], true);
+        assert_eq!(request["tools"][0]["type"], "function");
+        assert_eq!(request["tools"][0]["function"]["name"], "workspace_read");
         let response = json!({
             "id": "chatcmpl-test", "model": "returned-model-revision",
-            "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+            "choices": [{"finish_reason": "tool_calls", "message": {
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_1", "type": "function",
+                    "function": {"name": "workspace_read", "arguments": "{\"path\":\"README.md\"}"}
+                }]
+            }}],
             "usage": {"prompt_tokens": 15, "completion_tokens": 5}
         })
         .to_string();
@@ -486,13 +729,28 @@ mod tests {
         Ok(())
     }
 
+    fn catalog() -> Catalog {
+        Catalog::of(&Request {
+            schema: SCHEMA,
+            session: "s".to_owned(),
+            selection: Selection {
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+            },
+            messages: Vec::new(),
+            tools: Vec::new(),
+            turn_tools: Vec::new(),
+            memory: Vec::new(),
+            max_output_tokens: 1,
+        })
+    }
+
     #[test]
     fn reports_cached_prompt_tokens_when_the_provider_includes_them() -> Result<(), Error> {
-        let content = json!({"finish": "reply", "text": "ready"}).to_string();
         let completion = |usage| {
             json!({
                 "id": "test", "model": "test",
-                "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+                "choices": [{"finish_reason": "stop", "message": {"content": "ready"}}],
                 "usage": usage,
             })
             .to_string()
@@ -503,9 +761,11 @@ mod tests {
                 "prompt_tokens_details": {"cached_tokens": 640}
             }))
             .as_bytes(),
+            &catalog(),
         )?;
         let uncached = parse_response(
             completion(json!({"prompt_tokens": 900, "completion_tokens": 5})).as_bytes(),
+            &catalog(),
         )?;
         assert_eq!(
             (cached.usage.input_tokens, cached.usage.cached_input_tokens),
@@ -516,17 +776,50 @@ mod tests {
     }
 
     #[test]
-    fn rejects_extra_fields_in_a_proposed_tool_call() {
-        let content = json!({"finish": "tools", "calls": [
-            {"goal_id": 1, "name": "fixture.read", "arguments": {}, "actor": "forged"}
-        ]})
-        .to_string();
-        let response = json!({
-            "id": "test", "model": "test", "choices": [{"finish_reason": "stop", "message": {"content": content}}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-        }).to_string();
+    fn finish_reasons_map_to_limit_and_blocked() {
+        let response = |reason: &str, message: serde_json::Value| {
+            json!({
+                "id": "test", "model": "test",
+                "choices": [{"finish_reason": reason, "message": message}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            })
+            .to_string()
+        };
+        let content = |reason: &str, message| {
+            parse_response(response(reason, message).as_bytes(), &catalog())
+                .map(|response| response.content)
+                .map_err(|error| error.code)
+        };
         assert_eq!(
-            parse_response(response.as_bytes()).map_err(|error| error.code),
+            content("length", json!({"content": "cut"})),
+            Ok(Content::Limit)
+        );
+        assert_eq!(
+            content("content_filter", json!({"content": null})),
+            Ok(Content::Blocked)
+        );
+        assert_eq!(
+            content("stop", json!({"content": null, "refusal": "no"})),
+            Ok(Content::Blocked)
+        );
+        assert_eq!(
+            content("surprise", json!({"content": "x"})),
+            Err("provider_finish_reason")
+        );
+    }
+
+    #[test]
+    fn rejects_a_call_to_a_tool_the_request_did_not_offer() {
+        let response = json!({
+            "id": "test", "model": "test",
+            "choices": [{"finish_reason": "tool_calls", "message": {"content": null, "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "fixture_read", "arguments": "{}"}}
+            ]}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        })
+        .to_string();
+        assert_eq!(
+            parse_response(response.as_bytes(), &catalog()).map_err(|error| error.code),
             Err("provider_output_shape")
         );
     }

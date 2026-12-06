@@ -1,7 +1,13 @@
-use super::wire::{reply_prefix, Events};
-use super::{finalize, Choice, Completion, Error, Reply, Response, TokenUsage, MAX_RESPONSE_BYTES};
+use super::wire::Events;
+use super::{
+    finalize, Catalog, Choice, Completion, Error, Reply, Response, TokenUsage, WireCall,
+    WireFunction, MAX_RESPONSE_BYTES,
+};
 use serde::Deserialize;
-use std::io::Read;
+use std::{collections::BTreeMap, io::Read};
+
+/// Most distinct tool calls one streamed reply may carry.
+const MAX_CALLS: usize = 64;
 
 #[derive(Deserialize)]
 struct Chunk {
@@ -22,25 +28,55 @@ struct StreamChoice {
 struct Delta {
     content: Option<String>,
     refusal: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<CallFragment>>,
+}
+
+/// A piece of one tool call. Only the first piece carries the identifier and name.
+#[derive(Deserialize)]
+struct CallFragment {
+    #[serde(default)]
+    index: u32,
+    id: Option<String>,
+    function: Option<FunctionFragment>,
+}
+
+#[derive(Deserialize)]
+struct FunctionFragment {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Default)]
+struct PartialCall {
+    id: String,
+    name: String,
+    arguments: String,
 }
 
 #[derive(Default)]
 struct Stream {
     identity: Option<(String, String)>,
     content: String,
+    calls: BTreeMap<u32, PartialCall>,
     refusal: Option<String>,
     finish_reason: Option<String>,
     usage: Option<TokenUsage>,
-    previous_draft: String,
+    draft_shown: bool,
+    received: usize,
 }
 
-pub(super) fn read(reader: impl Read, on_draft: &mut dyn FnMut(&str)) -> Result<Response, Error> {
+pub(super) fn read(
+    reader: impl Read,
+    catalog: &Catalog,
+    on_draft: &mut dyn FnMut(&str),
+) -> Result<Response, Error> {
     let mut events = Events::new(reader);
     let mut stream = Stream::default();
     loop {
         let data = events.next()?;
         if data == b"[DONE]" {
-            return stream.finish();
+            return stream.finish(catalog);
         }
         let chunk = serde_json::from_slice(data).map_err(|_| invalid_stream())?;
         stream.update(chunk, on_draft)?;
@@ -56,22 +92,7 @@ impl Stream {
         match chunk.choices.as_slice() {
             [] => {}
             [choice] if choice.index == 0 && self.finish_reason.is_none() => {
-                if choice.delta.refusal.is_some() && self.refusal.is_none() {
-                    self.refusal = Some(String::new());
-                    if !self.previous_draft.is_empty() {
-                        on_draft("");
-                    }
-                }
-                if let Some(piece) = &choice.delta.content {
-                    self.content.push_str(piece);
-                    if self.content.len() as u64 > MAX_RESPONSE_BYTES {
-                        return Err(Error::new("provider_response_size"));
-                    }
-                    if self.refusal.is_none() {
-                        self.report(on_draft);
-                    }
-                }
-                self.finish_reason.clone_from(&choice.finish_reason);
+                self.take_choice(choice, on_draft)?;
             }
             _ => return Err(invalid_stream()),
         }
@@ -86,31 +107,104 @@ impl Stream {
         Ok(())
     }
 
-    fn report(&mut self, on_draft: &mut dyn FnMut(&str)) {
-        if let Some(text) = reply_prefix(&self.content) {
-            if self.previous_draft != text {
-                on_draft(&text);
-                self.previous_draft = text;
+    fn take_choice(
+        &mut self,
+        choice: &StreamChoice,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<(), Error> {
+        if choice.delta.refusal.is_some() && self.refusal.is_none() {
+            self.refusal = Some(String::new());
+            self.clear_draft(on_draft);
+        }
+        if let Some(piece) = &choice.delta.content {
+            self.count(piece.len())?;
+            self.content.push_str(piece);
+            // Text before a tool call is commentary the worker discards, so it is
+            // only shown as a draft while no call has begun.
+            if self.refusal.is_none() && self.calls.is_empty() {
+                on_draft(&self.content);
+                self.draft_shown = true;
             }
+        }
+        if let Some(fragments) = &choice.delta.tool_calls {
+            self.clear_draft(on_draft);
+            for fragment in fragments {
+                self.take_fragment(fragment)?;
+            }
+        }
+        self.finish_reason.clone_from(&choice.finish_reason);
+        Ok(())
+    }
+
+    fn take_fragment(&mut self, fragment: &CallFragment) -> Result<(), Error> {
+        if !self.calls.contains_key(&fragment.index) && self.calls.len() >= MAX_CALLS {
+            return Err(Error::new("provider_response_size"));
+        }
+        let call = self.calls.entry(fragment.index).or_default();
+        if let Some(id) = &fragment.id {
+            call.id.clone_from(id);
+        }
+        let mut added = 0;
+        if let Some(function) = &fragment.function {
+            if let Some(name) = &function.name {
+                call.name.push_str(name);
+                added += name.len();
+            }
+            if let Some(arguments) = &function.arguments {
+                call.arguments.push_str(arguments);
+                added += arguments.len();
+            }
+        }
+        self.count(added)
+    }
+
+    /// Bounds everything one reply may accumulate.
+    fn count(&mut self, bytes: usize) -> Result<(), Error> {
+        self.received = self.received.saturating_add(bytes);
+        if self.received as u64 > MAX_RESPONSE_BYTES {
+            return Err(Error::new("provider_response_size"));
+        }
+        Ok(())
+    }
+
+    fn clear_draft(&mut self, on_draft: &mut dyn FnMut(&str)) {
+        if self.draft_shown {
+            on_draft("");
+            self.draft_shown = false;
         }
     }
 
-    fn finish(self) -> Result<Response, Error> {
+    fn finish(self, catalog: &Catalog) -> Result<Response, Error> {
         let (id, model) = self.identity.ok_or_else(invalid_stream)?;
         let finish_reason = self.finish_reason.ok_or_else(invalid_stream)?;
         let usage = self.usage.ok_or_else(invalid_stream)?;
-        finalize(Completion {
-            id,
-            model,
-            choices: [Choice {
-                finish_reason,
-                message: Reply {
-                    content: Some(self.content),
-                    refusal: self.refusal,
+        let tool_calls = self
+            .calls
+            .into_values()
+            .map(|call| WireCall {
+                id: call.id,
+                function: WireFunction {
+                    name: call.name,
+                    arguments: call.arguments,
                 },
-            }],
-            usage,
-        })
+            })
+            .collect::<Vec<_>>();
+        finalize(
+            Completion {
+                id,
+                model,
+                choices: [Choice {
+                    finish_reason,
+                    message: Reply {
+                        content: Some(self.content),
+                        refusal: self.refusal,
+                        tool_calls: Some(tool_calls),
+                    },
+                }],
+                usage,
+            },
+            catalog,
+        )
     }
 }
 
@@ -121,89 +215,186 @@ fn invalid_stream() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Content;
+    use crate::model::{
+        Content, Message, Request, Selection, TurnProposal, TurnToolDefinition, SCHEMA,
+    };
     use serde_json::json;
     use std::fmt::Write as _;
 
-    #[test]
-    fn emits_reply_drafts_and_preserves_final_usage() -> Result<(), Box<dyn std::error::Error>> {
-        let mut stream = String::new();
-        for delta in [
-            "{\"finish\":\"reply\",\"text\":\"first",
-            "\\uD83D",
-            "\\uDE0A!\"}",
-        ] {
-            writeln!(
-                stream,
-                "data: {}\n",
-                json!({
-                    "id": "completion", "model": "fixture",
-                    "choices": [{"index": 0, "delta": {"content": delta}}]
-                })
-            )?;
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn request(work_state: Option<&str>) -> Request {
+        let messages = work_state
+            .map(|text| Message {
+                sequence: 0,
+                kind: "work_state".to_owned(),
+                goal_id: None,
+                text: text.to_owned(),
+                truncated: false,
+                action_id: None,
+                action_state: None,
+            })
+            .into_iter()
+            .collect();
+        Request {
+            schema: SCHEMA,
+            session: "s".to_owned(),
+            selection: Selection {
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+            },
+            messages,
+            tools: Vec::new(),
+            turn_tools: vec![TurnToolDefinition {
+                name: "workspace.read".to_owned(),
+                version: "1".to_owned(),
+                description: "Read a file.".to_owned(),
+                arguments: json!({"type": "object"}),
+            }],
+            memory: Vec::new(),
+            max_output_tokens: 1,
         }
-        writeln!(
-            stream,
-            "data: {}\n",
-            json!({
-                "id": "completion", "model": "fixture",
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
-            })
-        )?;
-        writeln!(
-            stream,
-            "data: {}\n",
-            json!({
-                "id": "completion", "model": "fixture", "choices": [],
-                "usage": {"prompt_tokens": 12, "completion_tokens": 7}
-            })
-        )?;
-        assert_eq!(
-            read(stream.as_bytes(), &mut |_| {})
-                .err()
-                .map(|error| error.code),
-            Some("provider_stream_incomplete")
-        );
-        stream.push_str("data: [DONE]\r\n\r\n");
+    }
+
+    fn chunk(delta: &serde_json::Value, finish: Option<&str>) -> serde_json::Value {
+        json!({
+            "id": "completion", "model": "fixture",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
+        })
+    }
+
+    fn usage_chunk() -> serde_json::Value {
+        json!({
+            "id": "completion", "model": "fixture", "choices": [],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 7}
+        })
+    }
+
+    fn events(chunks: &[serde_json::Value]) -> Result<String, std::fmt::Error> {
+        let mut stream = String::new();
+        for chunk in chunks {
+            write!(stream, "data: {chunk}\n\n")?;
+        }
+        stream.push_str("data: [DONE]\n\n");
+        Ok(stream)
+    }
+
+    #[test]
+    fn drafts_start_at_the_first_text_delta_and_preserve_final_usage() -> TestResult {
+        let stream = events(&[
+            chunk(&json!({"content": "first"}), None),
+            chunk(&json!({"content": " 😊!"}), None),
+            chunk(&json!({}), Some("stop")),
+            usage_chunk(),
+        ])?;
+        let catalog = Catalog::of(&request(None));
         let mut drafts = Vec::new();
-        let final_response = read(stream.as_bytes(), &mut |draft| {
+        let response = read(stream.as_bytes(), &catalog, &mut |draft| {
             drafts.push(draft.to_owned());
         })?;
-        assert_eq!(drafts, ["first", "first😊!"]);
+        assert_eq!(drafts, ["first", "first 😊!"]);
         assert_eq!(
-            final_response.content,
+            response.content,
             Content::Reply {
-                text: "first😊!".into()
+                text: "first 😊!".into()
             }
         );
-        assert_eq!(final_response.usage.output_tokens, 7);
+        assert_eq!(response.usage.output_tokens, 7);
         Ok(())
     }
 
     #[test]
-    fn accepts_usage_on_the_finishing_chunk_only() -> Result<(), Box<dyn std::error::Error>> {
-        let chunk = |delta: serde_json::Value, finish: Option<&str>, usage: bool| {
-            json!({
-                "id": "completion", "model": "fixture",
-                "choices": [{"index": 0, "delta": delta, "finish_reason": finish, "logprobs": null}],
-                "usage": usage.then(|| json!({"prompt_tokens": 11, "completion_tokens": 4}))
-            })
-        };
-        let events = |chunks: &[serde_json::Value]| -> Result<String, std::fmt::Error> {
-            let mut stream = String::new();
-            for chunk in chunks {
-                write!(stream, "data: {chunk}\n\n")?;
-            }
-            stream.push_str("data: [DONE]\n\n");
-            Ok(stream)
-        };
-        let text = json!({"content": "{\"finish\":\"reply\",\"text\":\"pong\"}"});
+    fn an_unfinished_stream_is_incomplete() {
+        let stream = "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[]}\n\n";
+        let catalog = Catalog::of(&request(None));
+        let error = read(stream.as_bytes(), &catalog, &mut |_| {}).err();
+        assert_eq!(
+            error.map(|error| error.code),
+            Some("provider_stream_incomplete")
+        );
+    }
 
-        let gateway = events(&[
-            chunk(text.clone(), None, false),
-            chunk(json!({}), Some("stop"), true),
+    #[test]
+    fn accumulates_tool_call_fragments_into_turn_tools() -> TestResult {
+        let call = |delta: serde_json::Value| chunk(&json!({"tool_calls": [delta]}), None);
+        let stream = events(&[
+            chunk(&json!({"content": "Looking"}), None),
+            call(json!({
+                "index": 0, "id": "call_a", "type": "function",
+                "function": {"name": "workspace_read", "arguments": ""}
+            })),
+            call(json!({"index": 0, "function": {"arguments": "{\"path\":"}})),
+            call(json!({
+                "index": 1, "id": "call_b", "type": "function",
+                "function": {"name": "workspace_read", "arguments": "{\"path\":\"b.rs\"}"}
+            })),
+            call(json!({"index": 0, "function": {"arguments": "\"a.rs\"}"}})),
+            chunk(&json!({}), Some("tool_calls")),
+            usage_chunk(),
         ])?;
-        let response = read(gateway.as_bytes(), &mut |_| {})?;
+        let catalog = Catalog::of(&request(None));
+        let mut drafts = Vec::new();
+        let response = read(stream.as_bytes(), &catalog, &mut |draft| {
+            drafts.push(draft.to_owned());
+        })?;
+        assert_eq!(drafts, ["Looking", ""]);
+        assert_eq!(
+            response.content,
+            Content::TurnTools {
+                calls: vec![
+                    TurnProposal {
+                        name: "workspace.read".into(),
+                        arguments: json!({"path": "a.rs"}),
+                    },
+                    TurnProposal {
+                        name: "workspace.read".into(),
+                        arguments: json!({"path": "b.rs"}),
+                    },
+                ]
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn update_plan_with_a_tool_call_streams_into_work() -> TestResult {
+        let call = |delta: serde_json::Value| chunk(&json!({"tool_calls": [delta]}), None);
+        let plan = json!({"objective": "o", "findings": [], "next_step": "read"}).to_string();
+        let stream = events(&[
+            call(json!({
+                "index": 0, "id": "call_p", "function": {"name": "update_plan", "arguments": plan}
+            })),
+            call(json!({
+                "index": 1, "id": "call_r",
+                "function": {"name": "workspace_read", "arguments": "{}"}
+            })),
+            chunk(&json!({}), Some("tool_calls")),
+            usage_chunk(),
+        ])?;
+        let catalog = Catalog::of(&request(Some(r#"{"goal_proposals_available":false}"#)));
+        let response = read(stream.as_bytes(), &catalog, &mut |_| {})?;
+        let Content::Work { progress, calls } = response.content else {
+            return Err("expected a work response".into());
+        };
+        assert_eq!(progress.objective, "o");
+        assert_eq!(calls.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_usage_on_the_finishing_chunk_only() -> TestResult {
+        let finishing = |usage: bool| {
+            let mut value = chunk(&json!({}), Some("stop"));
+            if usage {
+                value["usage"] = json!({"prompt_tokens": 11, "completion_tokens": 4});
+            }
+            value
+        };
+        let text = chunk(&json!({"content": "pong"}), None);
+        let catalog = Catalog::of(&request(None));
+
+        let gateway = events(&[text.clone(), finishing(true)])?;
+        let response = read(gateway.as_bytes(), &catalog, &mut |_| {})?;
         assert_eq!(
             response.content,
             Content::Reply {
@@ -212,12 +403,11 @@ mod tests {
         );
         assert_eq!(response.usage.output_tokens, 4);
 
-        let early = events(&[
-            chunk(text, None, true),
-            chunk(json!({}), Some("stop"), false),
-        ])?;
+        let mut early_text = text;
+        early_text["usage"] = json!({"prompt_tokens": 11, "completion_tokens": 4});
+        let early = events(&[early_text, finishing(false)])?;
         assert_eq!(
-            read(early.as_bytes(), &mut |_| {})
+            read(early.as_bytes(), &catalog, &mut |_| {})
                 .err()
                 .map(|error| error.code),
             Some("provider_stream_shape")
@@ -226,14 +416,20 @@ mod tests {
     }
 
     #[test]
-    fn never_previews_tool_arguments() {
-        assert_eq!(
-            reply_prefix(r#"{"finish":"turn_tools","calls":[{"text":"hidden""#),
-            None
-        );
-        assert_eq!(
-            reply_prefix(r#"{"finish":"reply","text":"say \"yes\""#).as_deref(),
-            Some("say \"yes\"")
-        );
+    fn a_refusal_clears_the_draft_and_blocks() -> TestResult {
+        let stream = events(&[
+            chunk(&json!({"content": "I"}), None),
+            chunk(&json!({"refusal": "cannot"}), None),
+            chunk(&json!({}), Some("stop")),
+            usage_chunk(),
+        ])?;
+        let catalog = Catalog::of(&request(None));
+        let mut drafts = Vec::new();
+        let response = read(stream.as_bytes(), &catalog, &mut |draft| {
+            drafts.push(draft.to_owned());
+        })?;
+        assert_eq!(drafts, ["I", ""]);
+        assert_eq!(response.content, Content::Blocked);
+        Ok(())
     }
 }

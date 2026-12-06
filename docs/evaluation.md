@@ -49,6 +49,8 @@ Live mode uses a real OpenAI-compatible gateway. It runs `rexy-server configure 
 python3 scripts/trajectory-baseline.py --live --env-file /path/to/.env --model openai/gpt-5.4
 ```
 
+The scripted provider answers with native tool calls and imports `native_provider` from the `scripts` directory, so run the script as `python3 scripts/trajectory-baseline.py`. It fails under `python3 -I`, which removes that directory from the import path.
+
 ## Research and answer quality
 
 Run `make tui-research` on macOS or Linux with Python 3 and tmux. The test opens a fresh TUI session per case and uses the local HTTP provider fixture. The cases check a single configuration lookup, a documentation/code/test discrepancy, and a multi-component readiness assessment with truncated search and file results. The test checks the instructions sent to the provider, the actual tool results, the recorded reply and unchanged workspace. A scripted weak control stops after incomplete results; it must not pass the moderate or complex answer checks.

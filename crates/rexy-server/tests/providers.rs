@@ -17,6 +17,8 @@ use std::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "providers/coding_checks.rs"]
 mod coding_checks;
+#[path = "providers/native.rs"]
+mod native;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod support;
 #[path = "providers/web_research.rs"]
@@ -538,21 +540,7 @@ fn a_stopped_request_can_switch_models_and_retry_after_restart() -> Result<(), F
         let (connection, headers, replacement) = read_provider_request(&listener)?;
         let mut expected = original;
         expected["model"] = json!("switched-model");
-        let mut context: Value = serde_json::from_str(
-            expected["messages"][1]["content"]
-                .as_str()
-                .ok_or("Missing request context")?,
-        )?;
-        context["selection"]["model"] = json!("switched-model");
-        expected["messages"][1]["content"] = json!(context.to_string());
-        let mut actual = replacement.clone();
-        let actual_context: Value = serde_json::from_str(
-            actual["messages"][1]["content"]
-                .as_str()
-                .ok_or("Missing replacement context")?,
-        )?;
-        actual["messages"][1]["content"] = json!(actual_context.to_string());
-        assert_eq!(actual, expected);
+        assert_eq!(replacement, expected);
         write_provider_reply(
             connection,
             &headers,
@@ -961,17 +949,19 @@ fn write_openai_stream_with_usage(
     let mut events = String::new();
     let common =
         |choices, usage| json!({"id":"fixture","model":model,"choices":choices,"usage":usage});
-    for event in [
-        common(json!([{"index":0,"delta":{"content":text}}]), Value::Null),
-        common(
-            json!([{"index":0,"delta":{},"finish_reason":"stop"}]),
-            Value::Null,
-        ),
-        common(
-            json!([]),
-            json!({"prompt_tokens":input_tokens,"completion_tokens":1}),
-        ),
-    ] {
+    let mut chunks: Vec<Value> = native::stream_deltas(text)
+        .into_iter()
+        .map(|delta| common(json!([{"index":0,"delta":delta}]), Value::Null))
+        .collect();
+    chunks.push(common(
+        json!([{"index":0,"delta":{},"finish_reason":native::finish_reason(text)}]),
+        Value::Null,
+    ));
+    chunks.push(common(
+        json!([]),
+        json!({"prompt_tokens":input_tokens,"completion_tokens":1}),
+    ));
+    for event in chunks {
         writeln!(events, "data: {event}\n")?;
     }
     events.push_str("data: [DONE]\n\n");
@@ -1174,11 +1164,7 @@ fn improvement_provider(listener: &TcpListener, override_provider: bool) -> Resu
         let system = body["messages"][0]["content"]
             .as_str()
             .ok_or("Missing system message")?;
-        let request: Value = serde_json::from_str(
-            body["messages"][1]["content"]
-                .as_str()
-                .ok_or("Missing request")?,
-        )?;
+        let request = model_projection(&body)?;
         assert_eq!(
             system.contains("Use the candidate instructions."),
             expect_candidate
@@ -1209,7 +1195,7 @@ fn improvement_provider(listener: &TcpListener, override_provider: bool) -> Resu
             };
             assert_eq!(body["model"], model);
             let result = json!({"id": format!("trial-{turn}"),"model":model,
-                "choices":[{"finish_reason":"stop","message":{"content":reply.to_string()}}],
+                "choices":[{"finish_reason":native::finish_reason(&reply.to_string()),"message":native::message(&reply.to_string())}],
                 "usage":{"prompt_tokens":5,"completion_tokens":5}})
             .to_string();
             write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{result}", result.len())?;
@@ -1761,11 +1747,18 @@ fn opening_read(projection: &Value) -> Result<Value, Failure> {
     Ok(result)
 }
 
+#[allow(clippy::unnecessary_wraps)] // keeps the call sites that propagate fixture errors
 fn model_projection(body: &Value) -> Result<Value, Failure> {
-    let text = body["messages"][1]["content"]
-        .as_str()
-        .ok_or("Missing model projection")?;
-    Ok(serde_json::from_str(text)?)
+    // Every tool the real gateway registers must reach the provider with an object schema
+    // that has none of the keywords providers reject at the top level.
+    for tool in body["tools"].as_array().into_iter().flatten() {
+        let parameters = &tool["function"]["parameters"];
+        assert_eq!(parameters["type"], "object", "{tool}");
+        for keyword in ["oneOf", "anyOf", "allOf", "enum", "const", "not"] {
+            assert!(parameters.get(keyword).is_none(), "{keyword} in {tool}");
+        }
+    }
+    Ok(native::projection(body))
 }
 
 #[test]
@@ -2066,7 +2059,9 @@ fn malformed_provider_output_retries_once_without_replaying_tools() -> Result<()
         ]});
         write_openai_stream(connection, "openai-fixture", &read.to_string())?;
         let (connection, _, original) = read_provider_request(&listener)?;
-        let malformed = r#"{"finish":"reply","text":"#;
+        // A call to a tool the request never offered is an invalid response.
+        let malformed =
+            r#"{"finish":"turn_tools","calls":[{"name":"not.offered","arguments":{}}]}"#;
         write_openai_stream(connection, "openai-fixture", malformed)?;
         let (connection, _, retry) = read_provider_request(&listener)?;
         assert_eq!(model_projection(&retry)?, model_projection(&original)?);
@@ -4918,11 +4913,7 @@ fn recovery_provider(
         let system = body["messages"][0]["content"]
             .as_str()
             .ok_or("Missing system")?;
-        let request: Value = serde_json::from_str(
-            body["messages"][1]["content"]
-                .as_str()
-                .ok_or("Missing request")?,
-        )?;
+        let request = model_projection(&body)?;
         let session = request["session"].as_str().ok_or("Missing session")?;
         let messages = request["messages"].as_array().ok_or("Missing messages")?;
         let last = messages.last().ok_or("Missing current turn")?;
@@ -5025,7 +5016,7 @@ fn write_fixture_reply(
         );
     }
     let response = json!({"id":"recovery-proof","model":"openai-fixture",
-        "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}],
+        "choices":[{"finish_reason":native::finish_reason(&answer.to_string()),"message":native::message(&answer.to_string())}],
         "usage":{"prompt_tokens":12,"completion_tokens":8}})
     .to_string();
     write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
@@ -5052,7 +5043,7 @@ fn improvement_drafts_and_preview_inherit_the_selected_session_model_by_default(
         let draft = json!({"instructions":"Check tool results before retrying.", "skills":{}});
         let answer = json!({"finish":"reply","text":draft.to_string()});
         let response = json!({"id":"default-draft","model":"selected-improvement-model",
-            "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}],
+            "choices":[{"finish_reason":native::finish_reason(&answer.to_string()),"message":native::message(&answer.to_string())}],
             "usage":{"prompt_tokens":12,"completion_tokens":8}})
         .to_string();
         write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;

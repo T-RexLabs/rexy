@@ -135,6 +135,9 @@ pub(super) struct ModelSettings {
     endpoint: Option<String>,
     credential_env: Option<String>,
     account: Option<String>,
+    /// `reasoning_effort` for `OpenAI` Chat connections; unset keeps the model's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
     #[serde(default, skip_serializing)]
     env_file: Option<PathBuf>,
 }
@@ -316,6 +319,7 @@ impl Settings {
                 endpoint: None,
                 credential_env: None,
                 account: None,
+                reasoning_effort: None,
                 env_file: None,
             },
         };
@@ -521,6 +525,7 @@ impl TriageSettings {
             endpoint: self.endpoint,
             credential_env: self.credential_env,
             account: self.account,
+            reasoning_effort: None,
             env_file: None,
         };
         match self.mode {
@@ -550,6 +555,7 @@ impl ModelSettings {
             endpoint: None,
             credential_env: None,
             account: None,
+            reasoning_effort: None,
             env_file,
         }
     }
@@ -564,17 +570,18 @@ impl ModelSettings {
         if self.account.is_some() {
             return Err("Select a ChatGPT provider to set an account label.".into());
         }
+        if self.reasoning_effort.is_some() && !matches!(self.provider, Backend::Openai) {
+            return Err("reasoning_effort applies to OpenAI Chat connections only.".into());
+        }
         let Access {
             credential,
             endpoint,
         } = self.access()?;
         let provider: Box<dyn Provider + Send> = match self.provider {
-            Backend::Openai => Box::new(OpenAi::configured(
-                self.model,
-                credential,
-                endpoint.as_deref(),
-                instructions,
-            )?),
+            Backend::Openai => Box::new(
+                OpenAi::configured(self.model, credential, endpoint.as_deref(), instructions)?
+                    .with_reasoning_effort(self.reasoning_effort.as_deref())?,
+            ),
             Backend::Chatgpt => return Err("ChatGPT account configuration is unavailable.".into()),
             Backend::Anthropic => Box::new(Anthropic::configured(
                 self.model,
@@ -920,6 +927,19 @@ mod tests {
         std::fs::write(&path, dotenv)?;
         let settings = ModelSettings::for_setup(Backend::Openai, "model".to_owned(), Some(path));
         Ok((directory, settings))
+    }
+
+    #[test]
+    fn reasoning_effort_applies_to_openai_chat_and_must_be_well_formed() -> Result<(), Failure> {
+        let (_directory, mut settings) = file_settings("OPENAI_API_KEY=synthetic-token\n")?;
+        settings.reasoning_effort = Some("high".to_owned());
+        assert!(settings.clone().connect("").is_ok());
+        settings.reasoning_effort = Some("High; drop".to_owned());
+        assert!(settings.clone().connect("").is_err());
+        settings.reasoning_effort = Some("high".to_owned());
+        settings.provider = Backend::Anthropic;
+        assert!(settings.connect("").is_err());
+        Ok(())
     }
 
     #[test]

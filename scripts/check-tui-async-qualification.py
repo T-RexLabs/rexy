@@ -3,6 +3,7 @@
 
 import importlib.util
 import json
+import native_provider
 import os
 from pathlib import Path
 import tempfile
@@ -54,7 +55,7 @@ def patch():
 
 class Provider(base.Provider):
     def answer(self, request):
-        data = json.loads(request["messages"][1]["content"])
+        data = native_provider.context(request)
         messages = data["messages"]
         if data["session"] == "task-rule-review":
             return self.review(json.loads(messages[0]["text"]))
@@ -144,7 +145,7 @@ class WorkFirstProvider(Provider):
     """Same job and private counterexample as the proposal-first fixture."""
 
     def answer(self, request):
-        data = json.loads(request["messages"][1]["content"])
+        data = native_provider.context(request)
         messages = data["messages"]
         if data["session"] == "task-rule-review":
             return self.review(json.loads(messages[0]["text"]))

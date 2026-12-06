@@ -1,0 +1,529 @@
+use super::{conversation, prompt, Catalog, Conversation, NativeCall, NativeMessage, NativeReply};
+use crate::model::{
+    task_profile::TaskProfile, Content, Message, Proposal, Request, Selection, ToolDefinition,
+    TurnProposal, TurnToolDefinition, SCHEMA,
+};
+use serde_json::{json, Value};
+
+const MCP_TOOL: &str = "mcp.github.search_issues.0123456789ab";
+
+fn message(sequence: i64, kind: &str, text: &str) -> Message {
+    Message {
+        sequence,
+        kind: kind.to_owned(),
+        goal_id: None,
+        text: text.to_owned(),
+        truncated: false,
+        action_id: None,
+        action_state: None,
+    }
+}
+
+fn intent(sequence: i64, action: &str, tool: &str, arguments: &str) -> Message {
+    Message {
+        action_id: Some(action.to_owned()),
+        ..message(
+            sequence,
+            "tool_intent",
+            &json!({"name": tool, "arguments": arguments}).to_string(),
+        )
+    }
+}
+
+fn result(sequence: i64, action: &str, text: &str) -> Message {
+    Message {
+        action_id: Some(action.to_owned()),
+        action_state: Some("succeeded".to_owned()),
+        ..message(sequence, "tool_result", text)
+    }
+}
+
+fn turn_tool(name: &str) -> TurnToolDefinition {
+    TurnToolDefinition {
+        name: name.to_owned(),
+        version: "1".to_owned(),
+        description: format!("Runs {name}."),
+        arguments: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+    }
+}
+
+fn request(messages: Vec<Message>) -> Request {
+    Request {
+        schema: SCHEMA,
+        session: "session-1".to_owned(),
+        selection: Selection {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+        },
+        messages,
+        tools: Vec::new(),
+        turn_tools: vec![turn_tool("workspace.read"), turn_tool(MCP_TOOL)],
+        memory: Vec::new(),
+        max_output_tokens: 1,
+    }
+}
+
+fn state(text: &Value) -> Message {
+    message(0, "work_state", &text.to_string())
+}
+
+fn call(id: &str, name: &str, arguments: &Value) -> NativeCall {
+    NativeCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        arguments: arguments.to_string(),
+    }
+}
+
+fn reply(calls: Vec<NativeCall>) -> NativeReply {
+    NativeReply {
+        text: String::new(),
+        calls,
+    }
+}
+
+fn tool_names(catalog: &Catalog) -> Vec<&str> {
+    catalog
+        .definitions()
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect()
+}
+
+#[test]
+fn turn_tools_render_as_sorted_native_tools_with_the_offered_controls() {
+    let plain = Catalog::of(&request(Vec::new()));
+    assert_eq!(
+        tool_names(&plain),
+        ["mcp_github_search_issues_0123456789ab", "workspace_read"]
+    );
+    let work = request(vec![state(&json!({
+        "goal_proposals_available": true,
+        "task_rules_available": true,
+        "host_owned_verification": false,
+        "task_profile_source": 3,
+    }))]);
+    assert_eq!(
+        tool_names(&Catalog::of(&work)),
+        [
+            "mcp_github_search_issues_0123456789ab",
+            "propose_goal",
+            "propose_task",
+            "request_user_input",
+            "select_task_profile",
+            "update_plan",
+            "workspace_read",
+        ]
+    );
+    let host_owned = request(vec![state(&json!({
+        "goal_proposals_available": false,
+        "task_rules_available": false,
+        "host_owned_verification": true,
+        "task_profile": {"profile": "feature"},
+        "task_profile_source": 3,
+    }))]);
+    let names = tool_names(&Catalog::of(&host_owned)).join(" ");
+    assert!(names.contains("update_plan") && names.contains("request_user_input"));
+    assert!(!names.contains("propose") && !names.contains("select_task_profile"));
+    let verification_off = request(vec![state(&json!({"goal_proposals_available": false}))]);
+    let names = tool_names(&Catalog::of(&verification_off)).join(" ");
+    assert!(!names.contains("propose_task") && !names.contains("select_task_profile"));
+}
+
+#[test]
+fn names_round_trip_and_unknown_names_are_rejected() {
+    let catalog = Catalog::of(&request(Vec::new()));
+    let native = catalog.native_name(None, MCP_TOOL);
+    assert_eq!(native, "mcp_github_search_issues_0123456789ab");
+    let content = catalog.parse(reply(vec![call("c1", &native, &json!({"path": "x"}))]));
+    assert_eq!(
+        content.map_err(|error| error.code),
+        Ok(Content::TurnTools {
+            calls: vec![TurnProposal {
+                name: MCP_TOOL.to_owned(),
+                arguments: json!({"path": "x"}),
+            }]
+        })
+    );
+    for forged in ["workspace.read", "shell", "update_plan"] {
+        let parsed = catalog.parse(reply(vec![call("c1", forged, &json!({}))]));
+        assert_eq!(
+            parsed.map_err(|error| error.code),
+            Err("provider_output_shape"),
+            "{forged}"
+        );
+    }
+}
+
+#[test]
+fn colliding_and_overlong_names_stay_distinct_and_valid() {
+    let long = format!("workspace.{}", "x".repeat(80));
+    let mut asked = request(Vec::new());
+    asked.turn_tools = vec![
+        turn_tool("a.b"),
+        turn_tool("a_b"),
+        turn_tool(&long),
+        turn_tool("update_plan"),
+    ];
+    let catalog = Catalog::of(&asked);
+    let names = tool_names(&catalog);
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), 4);
+    assert!(names.iter().all(|name| {
+        (1..=64).contains(&name.len())
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    }));
+    for original in ["a.b", "a_b", long.as_str(), "update_plan"] {
+        let native = catalog.native_name(None, original);
+        let parsed = catalog.parse(reply(vec![call("c", &native, &json!({}))]));
+        assert_eq!(
+            parsed.map_err(|error| error.code),
+            Ok(Content::TurnTools {
+                calls: vec![TurnProposal {
+                    name: original.to_owned(),
+                    arguments: json!({}),
+                }]
+            })
+        );
+    }
+}
+
+#[test]
+fn goal_tools_carry_their_goal_in_the_native_name() {
+    let mut asked = request(Vec::new());
+    asked.turn_tools.clear();
+    asked.tools = vec![ToolDefinition {
+        goal_id: 12,
+        name: "workspace.read".to_owned(),
+        version: "1".to_owned(),
+        description: "Read.".to_owned(),
+        arguments: json!({"type": "object"}),
+    }];
+    let catalog = Catalog::of(&asked);
+    assert_eq!(tool_names(&catalog), ["g12__workspace_read"]);
+    let content = catalog.parse(reply(vec![call("c", "g12__workspace_read", &json!({}))]));
+    assert_eq!(
+        content.map_err(|error| error.code),
+        Ok(Content::Tools {
+            calls: vec![Proposal {
+                goal_id: 12,
+                name: "workspace.read".to_owned(),
+                arguments: json!({}),
+            }]
+        })
+    );
+}
+
+fn paired_history() -> Vec<Message> {
+    vec![
+        message(1, "message", "Read the README"),
+        intent(3, "act-1", "workspace.read", r#"{"path":"README.md"}"#),
+        result(4, "act-1", "# Rexy"),
+        intent(5, "act/2", MCP_TOOL, r#"{"path":"x"}"#),
+        result(6, "act/2", "issues"),
+        message(7, "message", "Thanks"),
+    ]
+}
+
+#[test]
+fn intent_and_result_pairs_render_as_native_calls_and_results() -> Result<(), String> {
+    let asked = request(paired_history());
+    let Conversation { stable, tail } = conversation(&asked, &Catalog::of(&asked));
+    assert!(tail.is_empty());
+    let [NativeMessage::User(first), NativeMessage::Assistant { text: None, calls }, NativeMessage::ToolResult {
+        call_id: first_id,
+        text: first_text,
+    }, NativeMessage::ToolResult {
+        call_id: second_id,
+        text: second_text,
+    }, NativeMessage::User(last)] = stable.as_slice()
+    else {
+        return Err(format!("unexpected rendering: {stable:?}"));
+    };
+    assert!(first.starts_with("[#1 message]"));
+    assert!(last.starts_with("[#7 message]"));
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].name, "workspace_read");
+    assert_eq!(calls[0].arguments, r#"{"path":"README.md"}"#);
+    assert_eq!(calls[1].name, "mcp_github_search_issues_0123456789ab");
+    assert_eq!(&calls[0].id, first_id);
+    assert_eq!(&calls[1].id, second_id);
+    assert_eq!(
+        (first_text.as_str(), second_text.as_str()),
+        ("[#4 tool_result]\n# Rexy", "[#6 tool_result]\nissues")
+    );
+    assert!(calls[1]
+        .id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'));
+    assert!(calls[1].id.len() <= 40);
+    Ok(())
+}
+
+#[test]
+fn a_broken_pair_renders_as_tagged_text_not_as_a_native_call() {
+    let mut truncated = intent(9, "act-4", "workspace.read", r#"{"path":"a"#);
+    truncated.truncated = true;
+    let asked = request(vec![
+        message(1, "message", "go"),
+        intent(3, "act-1", "workspace.read", "{}"),
+        result(4, "act-2", "orphan result"),
+        result(5, "act-4", "result for a clipped intent"),
+        truncated,
+        intent(6, "act-3", "workspace.read", "{}"),
+        result(7, "act-3", "complete"),
+    ]);
+    let Conversation { stable, .. } = conversation(&asked, &Catalog::of(&asked));
+    let calls: Vec<_> = stable
+        .iter()
+        .flat_map(|message| match message {
+            NativeMessage::Assistant { calls, .. } => calls.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(calls.len(), 1, "{stable:?}");
+    assert_eq!(calls[0].arguments, "{}");
+    let results = stable
+        .iter()
+        .filter(|message| matches!(message, NativeMessage::ToolResult { .. }))
+        .count();
+    assert_eq!(results, 1);
+    let text: String = stable
+        .iter()
+        .filter_map(|message| match message {
+            NativeMessage::User(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("<rexy:tool_intent sequence=\"3\""));
+    assert!(text.contains("orphan result"));
+    assert!(text.contains("result for a clipped intent"));
+    assert!(!text.contains("complete"));
+}
+
+#[test]
+fn every_native_call_is_followed_by_its_result() {
+    let asked = request(paired_history());
+    let Conversation { stable, .. } = conversation(&asked, &Catalog::of(&asked));
+    let mut pending: Vec<String> = Vec::new();
+    for message in &stable {
+        match message {
+            NativeMessage::Assistant { calls, .. } => {
+                assert!(pending.is_empty());
+                pending.extend(calls.iter().map(|call| call.id.clone()));
+            }
+            NativeMessage::ToolResult { call_id, .. } => {
+                assert_eq!(pending.first(), Some(call_id));
+                pending.remove(0);
+            }
+            NativeMessage::User(_) => assert!(pending.is_empty()),
+        }
+    }
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn work_state_and_notes_follow_the_stable_conversation() {
+    let reply_record = json!({"content": {"finish": "reply", "text": "hi"}}).to_string();
+    let asked = request(vec![
+        state(&json!({"goal_proposals_available": false})),
+        message(1, "message", "hello"),
+        message(2, "model_output", &reply_record),
+        message(3, "tool_history", "history"),
+        message(4, "message", "again"),
+    ]);
+    let Conversation { stable, tail } = conversation(&asked, &Catalog::of(&asked));
+    assert_eq!(stable.len(), 3);
+    assert!(
+        matches!(&stable[1], NativeMessage::Assistant { text: Some(text), .. } if text == "hi")
+    );
+    assert_eq!(tail.len(), 2);
+    assert!(tail[0].starts_with("<rexy:tool_history"));
+    assert!(tail[1].starts_with("<rexy:work_state"));
+}
+
+#[test]
+fn the_cached_prefix_is_identical_across_consecutive_turns() {
+    let first_turn = request(vec![
+        state(&json!({"goal_proposals_available": false, "progress": {"objective": "a"}})),
+        message(1, "message", "Read the README"),
+    ]);
+    let second_turn = request(vec![
+        state(&json!({"goal_proposals_available": false, "progress": {"objective": "b"}})),
+        message(1, "message", "Read the README"),
+        intent(3, "act-1", "workspace.read", r#"{"path":"README.md"}"#),
+        result(4, "act-1", "# Rexy"),
+    ]);
+    let (first_catalog, second_catalog) = (Catalog::of(&first_turn), Catalog::of(&second_turn));
+    assert_eq!(first_catalog.definitions(), second_catalog.definitions());
+    assert_eq!(
+        prompt::system(prompt::BASE, &first_turn),
+        prompt::system(prompt::BASE, &second_turn)
+    );
+    let first = conversation(&first_turn, &first_catalog);
+    let second = conversation(&second_turn, &second_catalog);
+    assert_ne!(first.tail, second.tail);
+    assert_eq!(second.stable[..first.stable.len()], first.stable[..]);
+}
+
+#[test]
+fn control_tools_map_to_their_finishes() {
+    let asked = request(vec![state(&json!({
+        "goal_proposals_available": true,
+        "task_rules_available": true,
+        "host_owned_verification": false,
+        "task_profile_source": 5,
+    }))]);
+    let catalog = Catalog::of(&asked);
+    let single = |name: &str, arguments: Value| {
+        catalog
+            .parse(reply(vec![call("c", name, &arguments)]))
+            .map_err(|error| error.code)
+    };
+    assert_eq!(
+        single(
+            "request_user_input",
+            json!({"text": "Need a path", "prerequisite": "path", "missing_tool": "workspace.command"})
+        ),
+        Ok(Content::Waiting {
+            text: "Need a path".to_owned(),
+            prerequisite: "path".to_owned(),
+            missing_tool: Some("workspace.command".to_owned()),
+        })
+    );
+    assert_eq!(
+        single("propose_goal", json!({"source_sequence": 5})),
+        Ok(Content::GoalRequest { source_sequence: 5 })
+    );
+    assert_eq!(
+        single(
+            "select_task_profile",
+            json!({"source_sequence": 5, "profile": "bug_fix"})
+        ),
+        Ok(Content::TaskProfile {
+            source_sequence: 5,
+            profile: TaskProfile::BugFix,
+        })
+    );
+    assert_eq!(
+        single(
+            "propose_task",
+            json!({"source_sequence": 5, "rules": [{"condition": "c"}]})
+        ),
+        Ok(Content::TaskRequest {
+            source_sequence: 5,
+            rules: json!([{"condition": "c"}]),
+            coverage: Vec::new(),
+        })
+    );
+    assert_eq!(
+        single("propose_goal", json!({"source_sequence": 5, "extra": 1})),
+        Err("provider_output_shape")
+    );
+}
+
+#[test]
+fn a_turn_ending_control_call_wins_over_ordinary_calls() {
+    let asked = request(vec![state(&json!({"goal_proposals_available": true}))]);
+    let catalog = Catalog::of(&asked);
+    let content = catalog.parse(reply(vec![
+        call("a", "workspace_read", &json!({})),
+        call("b", "propose_goal", &json!({"source_sequence": 2})),
+    ]));
+    assert_eq!(
+        content.map_err(|error| error.code),
+        Ok(Content::GoalRequest { source_sequence: 2 })
+    );
+}
+
+#[test]
+fn update_plan_combines_with_calls_and_degrades_to_a_reply_without_them() -> Result<(), String> {
+    let asked = request(vec![state(&json!({"goal_proposals_available": false}))]);
+    let catalog = Catalog::of(&asked);
+    let plan =
+        json!({"objective": "o", "findings": [{"sequence": 4, "note": "n"}], "next_step": "s"});
+    let with_call = catalog.parse(reply(vec![
+        call("a", "update_plan", &plan),
+        call("b", "workspace_read", &json!({"path": "x"})),
+    ]));
+    let Ok(Content::Work { progress, calls }) = with_call else {
+        return Err("expected work".to_owned());
+    };
+    assert_eq!(progress.findings[0].sequence, 4);
+    assert_eq!(calls.len(), 1);
+    let alone = catalog.parse(NativeReply {
+        text: "Here is the answer".to_owned(),
+        calls: vec![call("a", "update_plan", &plan)],
+    });
+    assert_eq!(
+        alone.map_err(|error| error.code),
+        Ok(Content::Reply {
+            text: "Here is the answer".to_owned()
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn text_without_calls_is_a_reply_and_commentary_with_calls_is_dropped() {
+    let catalog = Catalog::of(&request(Vec::new()));
+    let text = catalog.parse(NativeReply {
+        text: "Done.".to_owned(),
+        calls: Vec::new(),
+    });
+    assert_eq!(
+        text.map_err(|error| error.code),
+        Ok(Content::Reply {
+            text: "Done.".to_owned()
+        })
+    );
+    let commentary = catalog.parse(NativeReply {
+        text: "Let me look.".to_owned(),
+        calls: vec![call("a", "workspace_read", &json!({}))],
+    });
+    assert!(matches!(commentary, Ok(Content::TurnTools { .. })));
+    assert_eq!(
+        catalog
+            .parse(NativeReply::default())
+            .map_err(|error| error.code),
+        Err("provider_output_shape")
+    );
+}
+
+#[test]
+fn the_system_prompt_has_no_envelope_and_follows_the_verification_state() {
+    let off = request(vec![state(
+        &json!({"goal_proposals_available": false, "host": {"workspace_mode": "work"}}),
+    )]);
+    let off_text = prompt::system(prompt::BASE, &off);
+    assert!(!off_text.contains("\"finish\""));
+    assert!(!off_text.contains("task_request") && !off_text.contains("propose_task"));
+    assert!(off_text.contains("Before replying after making a development change"));
+    let proposing = request(vec![state(&json!({
+        "goal_proposals_available": true, "task_rules_available": true,
+        "host_owned_verification": false,
+    }))]);
+    assert!(prompt::system(prompt::BASE, &proposing).contains("propose_task"));
+    let host_owned = request(vec![state(&json!({
+        "goal_proposals_available": true, "task_rules_available": false,
+        "host_owned_verification": true,
+    }))]);
+    let host_text = prompt::system(prompt::BASE, &host_owned);
+    assert!(host_text.contains("update_plan") && !host_text.contains("select_task_profile"));
+    let planning = request(vec![state(&json!({"host": {"workspace_mode": "plan"}}))]);
+    let planning_text = prompt::system(prompt::BASE, &planning);
+    assert!(planning_text.contains("Plan mode:"));
+    assert!(!planning_text.contains("Before replying after making a development change"));
+}
+
+#[test]
+fn an_empty_request_still_has_a_message_to_send() {
+    let mut empty = request(Vec::new());
+    empty.turn_tools.clear();
+    let rendered = conversation(&empty, &Catalog::of(&empty));
+    assert_eq!(rendered.stable.len(), 1);
+}

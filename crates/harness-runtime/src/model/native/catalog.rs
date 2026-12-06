@@ -1,0 +1,204 @@
+//! The tools one request offers, under native names, and the reply parser that
+//! resolves those names back to harness tools.
+
+use super::{
+    controls::{self, Control},
+    names, schema, NativeReply, NativeTool,
+};
+use crate::model::{Content, Error, Proposal, Request, TurnProposal};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+
+/// What a native tool name stands for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Route {
+    Turn(String),
+    Goal { goal_id: i64, name: String },
+    Control(Control),
+}
+
+/// The sorted native tools of one request and the routes that parse calls to them.
+#[derive(Debug)]
+pub(in crate::model) struct Catalog {
+    definitions: Vec<NativeTool>,
+    routes: HashMap<String, Route>,
+    /// Native name of each harness tool, keyed by goal and harness name.
+    natives: HashMap<(Option<i64>, String), String>,
+}
+
+/// An ordinary tool before it has a native name.
+struct Candidate {
+    key: String,
+    goal: Option<i64>,
+    name: String,
+    description: String,
+    parameters: Value,
+}
+
+impl Catalog {
+    /// Builds the catalog for a request: its turn tools, goal tools and the control
+    /// tools its work state allows.
+    pub(in crate::model) fn of(request: &Request) -> Self {
+        let candidates = candidates(request);
+        let keys: Vec<String> = candidates
+            .iter()
+            .map(|candidate| candidate.key.clone())
+            .collect();
+        let assigned = names::assign(&keys, &controls::NAMES);
+        let mut definitions = controls::offered(request);
+        let mut routes: HashMap<String, Route> = definitions
+            .iter()
+            .filter_map(|tool| {
+                Some((
+                    tool.name.clone(),
+                    Route::Control(Control::named(&tool.name)?),
+                ))
+            })
+            .collect();
+        let mut natives = HashMap::new();
+        for candidate in candidates {
+            let Some(native) = assigned.get(&candidate.key) else {
+                continue;
+            };
+            let route = match candidate.goal {
+                Some(goal_id) => Route::Goal {
+                    goal_id,
+                    name: candidate.name.clone(),
+                },
+                None => Route::Turn(candidate.name.clone()),
+            };
+            routes.insert(native.clone(), route);
+            natives.insert((candidate.goal, candidate.name), native.clone());
+            let (parameters, description) =
+                schema::normalize(candidate.parameters, &candidate.description);
+            definitions.push(NativeTool {
+                name: native.clone(),
+                description,
+                parameters,
+            });
+        }
+        definitions.sort_by(|left, right| left.name.cmp(&right.name));
+        Self {
+            definitions,
+            routes,
+            natives,
+        }
+    }
+
+    /// The tools to offer, sorted by native name so the list is stable.
+    pub(in crate::model) fn definitions(&self) -> &[NativeTool] {
+        &self.definitions
+    }
+
+    /// The native name under which a harness tool was or would be offered.
+    pub(in crate::model) fn native_name(&self, goal: Option<i64>, name: &str) -> String {
+        self.natives
+            .get(&(goal, name.to_owned()))
+            .or_else(|| self.natives.get(&(None, name.to_owned())))
+            .cloned()
+            .unwrap_or_else(|| names::sanitize(name))
+    }
+
+    /// Maps a native reply to the content the worker handles.
+    ///
+    /// A turn-ending control call wins over every other call, as one finish applied
+    /// to one response before. Text next to ordinary calls is commentary and is not
+    /// kept. A call to a name the request did not offer is an invalid response.
+    pub(in crate::model) fn parse(&self, reply: NativeReply) -> Result<Content, Error> {
+        let mut resolved = Vec::new();
+        for call in reply.calls {
+            let route = self.routes.get(&call.name).ok_or_else(shape)?;
+            resolved.push((route, arguments(&call.arguments)?));
+        }
+        if resolved.is_empty() {
+            return reply_text(reply.text);
+        }
+        if let Some((kind, arguments)) =
+            resolved.iter().find_map(|(route, arguments)| match route {
+                Route::Control(Control::Ending(kind)) => Some((*kind, arguments)),
+                _ => None,
+            })
+        {
+            return controls::ending(kind, arguments.clone());
+        }
+        let mut progress = None;
+        let mut turn = Vec::new();
+        let mut goal = Vec::new();
+        for (route, arguments) in resolved {
+            match route {
+                Route::Control(_) => {
+                    progress.get_or_insert(controls::progress(arguments)?);
+                }
+                Route::Turn(name) => turn.push(TurnProposal {
+                    name: name.clone(),
+                    arguments,
+                }),
+                Route::Goal { goal_id, name } => goal.push(Proposal {
+                    goal_id: *goal_id,
+                    name: name.clone(),
+                    arguments,
+                }),
+            }
+        }
+        if !goal.is_empty() {
+            return if turn.is_empty() && progress.is_none() {
+                Ok(Content::Tools { calls: goal })
+            } else {
+                Err(shape())
+            };
+        }
+        Ok(match progress {
+            // Notes without an action cannot continue the work, so the text is the answer.
+            Some(_) if turn.is_empty() && !reply.text.trim().is_empty() => {
+                return reply_text(reply.text);
+            }
+            Some(progress) => Content::Work {
+                progress,
+                calls: turn,
+            },
+            None => Content::TurnTools { calls: turn },
+        })
+    }
+}
+
+fn shape() -> Error {
+    Error::new("provider_output_shape")
+}
+
+fn reply_text(text: String) -> Result<Content, Error> {
+    if text.trim().is_empty() {
+        Err(shape())
+    } else {
+        Ok(Content::Reply { text })
+    }
+}
+
+/// Parses call arguments, treating an empty text as no arguments.
+fn arguments(text: &str) -> Result<Value, Error> {
+    if text.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_str(text).map_err(|_| shape())
+}
+
+fn candidates(request: &Request) -> Vec<Candidate> {
+    let turn = request.turn_tools.iter().map(|tool| Candidate {
+        key: tool.name.clone(),
+        goal: None,
+        name: tool.name.clone(),
+        description: tool.description.clone(),
+        parameters: tool.arguments.clone(),
+    });
+    let goal = request.tools.iter().map(|tool| Candidate {
+        key: format!("g{}__{}", tool.goal_id, tool.name),
+        goal: Some(tool.goal_id),
+        name: tool.name.clone(),
+        description: format!("Goal {}: {}", tool.goal_id, tool.description),
+        parameters: tool.arguments.clone(),
+    });
+    let mut all: BTreeMap<String, Candidate> = BTreeMap::new();
+    for candidate in turn.chain(goal) {
+        all.entry(candidate.key.clone()).or_insert(candidate);
+    }
+    all.into_values().collect()
+}
