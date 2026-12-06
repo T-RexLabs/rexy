@@ -6,7 +6,12 @@
 //! secret-named environment variables, and turn the network off when the
 //! operator's permissions say so.
 
-use super::{output::RunOutput, process::capture_group_with_progress};
+mod toolchains;
+
+use super::{
+    output::{RunOutput, Termination},
+    process::capture_group_with_progress,
+};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -102,14 +107,27 @@ pub(super) fn execute_with_progress(
     // Keep tool state out of the operator's home. The installed toolchains
     // remain readable, but a command cannot change their installation.
     let tool_state = tempfile::tempdir()?;
-    let mut process = launcher(&command, &directory);
-    process
-        .current_dir(&directory)
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(name, _)| !secret(&name.to_string_lossy())))
-        .env("MISE_STATE_DIR", tool_state.path().join("mise-state"))
-        .env("MISE_CACHE_DIR", tool_state.path().join("mise-cache"))
-        .env("GOCACHE", tool_state.path().join("go-cache"));
+    let resolved = match toolchains::resolve(&command, &directory, tool_state.path(), stopping) {
+        Ok(resolved) => resolved,
+        Err(reason) => {
+            return Ok(RunOutput {
+                termination: Termination::Prerequisite,
+                exit_code: None,
+                stdout: String::new(),
+                stderr: reason,
+            })
+        }
+    };
+    let mut process = configured_process(&command, &directory, tool_state.path());
+    if let Some(bin) = resolved {
+        // Use an actual validated project installation, not a mise shim that
+        // silently falls through to another system version.
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+                .map_err(io::Error::other)?;
+        process.env("PATH", path).env_remove("GOROOT");
+    }
     Ok(capture_group_with_progress(
         process,
         timeout.min(MAX_RUNTIME),
@@ -118,6 +136,26 @@ pub(super) fn execute_with_progress(
         progress,
     )?
     .into_text())
+}
+
+/// One execution environment for host commands and their confined probes.
+fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &Path) -> Command {
+    let mut process = launcher(command, directory);
+    process
+        .current_dir(directory)
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| !secret(&name.to_string_lossy())))
+        .env("MISE_STATE_DIR", state.join("mise-state"))
+        .env("MISE_CACHE_DIR", state.join("mise-cache"))
+        .env("GOCACHE", state.join("go-cache"))
+        .env("MISE_AUTO_INSTALL", "false")
+        .env("MISE_NOT_FOUND_SYSTEM_FALLBACK", "false")
+        .env("GOTOOLCHAIN", "local");
+    process
+}
+
+pub(crate) fn toolchain_inventory(workspace: &Path) -> serde_json::Value {
+    toolchains::inventory(workspace)
 }
 
 fn secret(name: &str) -> bool {
