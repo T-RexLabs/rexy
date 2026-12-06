@@ -33,6 +33,22 @@ XDG_CONFIG_HOME=/path/to/scratch-config \
 
 The report counts agreement, false failures on correct work, false passes on wrong work, unverified requests, and dropped requests. For each settled request, the live runner also retains the same trajectory assessment displayed by `/train`: first applied edit, elapsed time, model responses and usage, first recorded failure, and the exact final task verdict when available. Older servers may not supply this assessment; it remains unknown rather than inferred. It also reports whether the project's own tests pass and the worker's recorded token usage. `score` re-scores an earlier session at its original workspace path. Use the same suite for each candidate so that a change to rule guidance or to the reviewer policy can be judged by agreement rather than by the verified count alone.
 
+## Request trajectory baseline
+
+`scripts/trajectory-baseline.py` gives each change a repeatable before and after measurement. It builds a temporary git workspace with a seeded bug and temporary XDG directories, starts `rexy-server` over JSON-RPC, and sends four fixed prompts in one session: a repo question, an investigation, a bug fix and a small feature. For each request it prints a table and JSON from the trajectory assessment that `/train` also shows. The assessment reads only the request's saved events and reports, in milliseconds from the request, the first model output, first visible reply, first tool call, first applied edit and settle time. It also reports model calls, summed input, output and cached input tokens, tool calls, compactions, and suspensions by reason. Cached input tokens are the part of the input that the provider reports as served from its prompt cache (`prompt_tokens_details.cached_tokens`, `input_tokens_details.cached_tokens` or `cache_read_input_tokens`), and zero when it reports none.
+
+Scripted mode is the default. A loopback provider answers each prompt with fixed tool calls and a closing reply, so the run costs nothing and shows harness overhead, not model quality. The provider speaks the current prompt wire format, so it changes with that format.
+
+```sh
+python3 scripts/trajectory-baseline.py --json target/trajectory-baseline.json
+```
+
+Live mode uses a real OpenAI-compatible gateway. It runs `rexy-server configure --provider openai --model ID --env-file PATH` under the temporary `XDG_CONFIG_HOME`, never prints the env file's values, and makes one pass over the four prompts unless `--repeat N` is given. Run it only when the owner approves the spend.
+
+```sh
+python3 scripts/trajectory-baseline.py --live --env-file /path/to/.env --model openai/gpt-5.4
+```
+
 ## Research and answer quality
 
 Run `make tui-research` on macOS or Linux with Python 3 and tmux. The test opens a fresh TUI session per case and uses the local HTTP provider fixture. The cases check a single configuration lookup, a documentation/code/test discrepancy, and a multi-component readiness assessment with truncated search and file results. The test checks the instructions sent to the provider, the actual tool results, the recorded reply and unchanged workspace. A scripted weak control stops after incomplete results; it must not pass the moderate or complex answer checks.

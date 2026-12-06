@@ -111,6 +111,7 @@ fn response(id: &str, content: Content) -> Response {
         usage: Usage {
             input_tokens: 1,
             output_tokens: 1,
+            cached_input_tokens: 0,
         },
     }
 }

@@ -240,6 +240,14 @@ struct Completed {
 struct TokenUsage {
     input_tokens: u32,
     output_tokens: u32,
+    #[serde(default)]
+    input_tokens_details: InputDetails,
+}
+
+#[derive(Default, Deserialize)]
+struct InputDetails {
+    #[serde(default)]
+    cached_tokens: u32,
 }
 
 #[derive(Deserialize)]
@@ -332,6 +340,7 @@ impl Completed {
             usage: Usage {
                 input_tokens: self.usage.input_tokens,
                 output_tokens: self.usage.output_tokens,
+                cached_input_tokens: self.usage.input_tokens_details.cached_tokens,
             },
         })
     }

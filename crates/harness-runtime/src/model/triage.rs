@@ -229,6 +229,7 @@ fn decode(bytes: &[u8]) -> Result<Output, Error> {
         usage: Usage {
             input_tokens: decision.usage.input_tokens,
             output_tokens: decision.usage.output_tokens,
+            cached_input_tokens: 0,
         },
     })
 }

@@ -27,6 +27,8 @@ On macOS or Linux with a ready native sandbox, Python 3, and tmux, run `mise exe
 
 On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-daily`. It uses temporary state and an offline provider for prompt recall and reviewed nested file creation and reversal, line breaks, and deferred follow-ups versus steering. A separate configured client checks explicit project trust across a switch, a restart, and revocation without requesting a model response.
 
+To measure request trajectories before and after a change, build `rexy-server` and run `python3 scripts/trajectory-baseline.py`. It uses Python 3 only, temporary state and a loopback provider that costs nothing. `--live --env-file PATH --model ID` runs one pass against an OpenAI-compatible gateway instead; add `--repeat N` for more passes. The metrics and both modes are described in [evaluation](evaluation.md#request-trajectory-baseline).
+
 On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-stream-scroll`. A loopback HTTP provider sends a long reply in three parts. The test uses mouse-wheel input and page keys while the reply is streaming, checks that new output and completion do not move the viewport, and uses Ctrl+End to follow the final reply.
 
 Run `mise exec -- make tui-native-acceptance` on Linux or on a Mac with both guests built. On Linux, install Bubblewrap with `--disable-userns` support, the system C compiler, and `prlimit`. On macOS, build the standard and development guests with `make macos-sandbox macos-dev-sandbox`. Both hosts require Python 3 and tmux.

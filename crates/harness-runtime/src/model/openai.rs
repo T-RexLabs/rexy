@@ -208,6 +208,14 @@ struct Reply {
 struct TokenUsage {
     prompt_tokens: u32,
     completion_tokens: u32,
+    #[serde(default)]
+    prompt_tokens_details: PromptDetails,
+}
+
+#[derive(Default, Deserialize)]
+struct PromptDetails {
+    #[serde(default)]
+    cached_tokens: u32,
 }
 
 fn parse_response(bytes: &[u8]) -> Result<Response, Error> {
@@ -243,6 +251,7 @@ fn finalize(record: Completion) -> Result<Response, Error> {
         usage: Usage {
             input_tokens: record.usage.prompt_tokens,
             output_tokens: record.usage.completion_tokens,
+            cached_input_tokens: record.usage.prompt_tokens_details.cached_tokens,
         },
     })
 }
@@ -467,6 +476,35 @@ mod tests {
             response
         )?;
         stream.flush()?;
+        Ok(())
+    }
+
+    #[test]
+    fn reports_cached_prompt_tokens_when_the_provider_includes_them() -> Result<(), Error> {
+        let content = json!({"finish": "reply", "text": "ready"}).to_string();
+        let completion = |usage| {
+            json!({
+                "id": "test", "model": "test",
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+                "usage": usage,
+            })
+            .to_string()
+        };
+        let cached = parse_response(
+            completion(json!({
+                "prompt_tokens": 900, "completion_tokens": 5,
+                "prompt_tokens_details": {"cached_tokens": 640}
+            }))
+            .as_bytes(),
+        )?;
+        let uncached = parse_response(
+            completion(json!({"prompt_tokens": 900, "completion_tokens": 5})).as_bytes(),
+        )?;
+        assert_eq!(
+            (cached.usage.input_tokens, cached.usage.cached_input_tokens),
+            (900, 640)
+        );
+        assert_eq!(uncached.usage.cached_input_tokens, 0);
         Ok(())
     }
 
