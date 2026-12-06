@@ -1,0 +1,385 @@
+//! Slash commands and the command palette: completion, activation, and built-in commands.
+
+use super::{App, Phase, Unanswered};
+use crate::{
+    actions, actions::Action, actions::Priority, commands::Action as CommandAction,
+    composer::Composer, connection::Connection, references, references::Suggestion,
+    references::Target, ui::CommandResult,
+};
+use crossterm::event::KeyCode;
+use rexy_protocol::Call;
+use std::io;
+
+impl App {
+    pub(super) fn command_action(
+        &self,
+        action: CommandAction,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        let Some(session) = self.session.as_ref() else {
+            return Ok(());
+        };
+        let call = match action {
+            CommandAction::None => return Ok(()),
+            CommandAction::Fetch(id) => Call::CommandOutput {
+                session: session.clone(),
+                id,
+            },
+            CommandAction::Decide {
+                id,
+                snapshot,
+                decision,
+            } => Call::CommandDecide {
+                session: session.clone(),
+                id,
+                snapshot,
+                decision,
+            },
+        };
+        connection.send(call)
+    }
+
+    pub(super) fn complete(&mut self, connection: &Connection) -> io::Result<()> {
+        if let Some(target) = Target::at(&self.composer.text, self.composer.cursor) {
+            if self.reference_target.is_none() {
+                connection.send(Call::References {
+                    prefix: target.prefix.clone(),
+                })?;
+                self.reference_target = Some(target);
+            }
+        } else if actions::slash_prefix(&self.composer.text).is_some() {
+            self.slash = Some(0);
+        } else {
+            self.complete_arguments();
+        }
+        Ok(())
+    }
+
+    /// Offers the choices a `ui.lua` command returns for the arguments typed
+    /// so far. A choice replaces those arguments.
+    pub(super) fn complete_arguments(&mut self) {
+        let text = &self.composer.text;
+        let Some((name, start)) = text.strip_prefix('/').and_then(|rest| {
+            let end = rest.find(char::is_whitespace)?;
+            let start = 1 + end + rest[end..].chars().next()?.len_utf8();
+            Some((rest[..end].to_owned(), start))
+        }) else {
+            return;
+        };
+        let Some(arguments) = text.get(start..self.composer.cursor) else {
+            return;
+        };
+        let target = Target {
+            start,
+            end: self.composer.cursor,
+            prefix: arguments.to_owned(),
+        };
+        let Some(mut choices) = self.ui.complete(&name, arguments) else {
+            return;
+        };
+        match choices.len() {
+            0 => self.status = Some(format!("/{name} has no matching choices.")),
+            1 => self.insert_suggestion(&target, &choices.remove(0).value),
+            _ => {
+                self.references = Some(references::Picker {
+                    title: "Choices",
+                    target,
+                    entries: choices
+                        .into_iter()
+                        .map(|choice| Suggestion {
+                            label: choice.value.clone(),
+                            detail: choice.description,
+                            insertion: choice.value,
+                        })
+                        .collect(),
+                    position: 0,
+                });
+            }
+        }
+    }
+
+    pub(super) fn palette_priority(&self) -> Priority {
+        if self.commands.pending() != 0 {
+            Priority::Commands
+        } else if self.edits.pending() {
+            Priority::Edits
+        } else if matches!(self.phase, Phase::Paused | Phase::Stopped(_)) {
+            Priority::Resume
+        } else if matches!(self.phase, Phase::Queued | Phase::Running) {
+            Priority::Pause
+        } else {
+            Priority::Regular
+        }
+    }
+
+    pub(crate) fn command_entries(&self, priority: Priority) -> Vec<actions::Entry> {
+        let mut entries = self.ui.entries();
+        priority.order(&mut entries);
+        entries
+    }
+
+    pub(super) fn palette_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
+        let Some(priority) = self.palette.as_ref().map(|palette| palette.priority) else {
+            return Ok(());
+        };
+        let entries = self.command_entries(priority);
+        let Some(palette) = &mut self.palette else {
+            return Ok(());
+        };
+        match key {
+            KeyCode::Esc => {
+                self.palette = None;
+                self.refresh_slash();
+            }
+            KeyCode::Enter => {
+                let choices = palette.matches(&entries);
+                let Some(entry) = choices.get(palette.position).copied() else {
+                    return Ok(());
+                };
+                let palette = self.palette.take();
+                if entry.takes_arguments && !self.composer.text.is_empty() {
+                    self.command_draft = Some(std::mem::take(&mut self.composer));
+                }
+                self.activate_entry(entry, connection)?;
+                if self.has_surface()
+                    || self.unanswered.contains(&Unanswered::List)
+                    || matches!(
+                        entry.name.as_str(),
+                        "extensions" | "memory" | "shared" | "read-shared" | "context"
+                    )
+                {
+                    self.return_palette = palette;
+                }
+            }
+            _ => palette.key(key, &entries),
+        }
+        Ok(())
+    }
+
+    pub(super) fn complete_command(&mut self, name: &str) {
+        self.composer = Composer::default();
+        self.insert(&format!("/{name} "));
+    }
+
+    pub(super) fn activate_entry(
+        &mut self,
+        entry: &actions::Entry,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        if entry.takes_arguments {
+            self.complete_command(&entry.name);
+            Ok(false)
+        } else {
+            self.run_local(&entry.name, "", connection)
+        }
+    }
+
+    pub(super) fn slash_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<bool> {
+        let (Some(position), Some(prefix)) =
+            (self.slash, actions::slash_prefix(&self.composer.text))
+        else {
+            return Ok(false);
+        };
+        let entries = self.command_entries(Priority::Regular);
+        let matches = actions::slash_matches(prefix, &entries);
+        let handled = match key {
+            KeyCode::Esc => {
+                self.slash = None;
+                true
+            }
+            KeyCode::Up => {
+                self.slash = Some(position.saturating_sub(1));
+                true
+            }
+            KeyCode::Down => {
+                self.slash = Some((position + 1).min(matches.len().saturating_sub(1)));
+                true
+            }
+            KeyCode::Tab | KeyCode::Enter if !matches.is_empty() => {
+                let entry = matches[position.min(matches.len() - 1)];
+                self.slash = None;
+                if key == KeyCode::Tab {
+                    self.complete_command(&entry.name);
+                } else if self.activate_entry(entry, connection)? {
+                    self.composer = Composer::default();
+                }
+                true
+            }
+            KeyCode::Enter if prefix.is_empty() => true,
+            _ => false,
+        };
+        Ok(handled)
+    }
+
+    pub(super) fn run_local(
+        &mut self,
+        name: &str,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        self.share_with_ui();
+        match self.ui.run(name, arguments) {
+            Some(CommandResult::Completed(Some(request))) => {
+                self.run_builtin(&request.action, request.arguments.trim(), connection)
+            }
+            Some(CommandResult::Completed(None)) => {
+                self.error = None;
+                self.status = None;
+                Ok(true)
+            }
+            Some(CommandResult::Failed) => {
+                self.error = self.ui.error.take();
+                Ok(false)
+            }
+            None => self.run_builtin(name, arguments, connection),
+        }
+    }
+
+    pub(super) fn switch_mode(&self, connection: &Connection) -> io::Result<()> {
+        if let Some((session, mode)) = self.session.clone().zip(self.workspace_mode) {
+            let mode = mode.next();
+            connection.send(Call::SessionMode { session, mode })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_verification(
+        &mut self,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let enabled = match arguments {
+            "on" => true,
+            "off" => false,
+            _ => {
+                self.error = Some("Use /verify-task on or /verify-task off.".into());
+                return Ok(false);
+            }
+        };
+        self.session_call(
+            |session| Call::SessionVerification { session, enabled },
+            connection,
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn session_call(
+        &self,
+        call: impl FnOnce(String) -> Call,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        if let Some(session) = self.session.clone() {
+            connection.send(call(session))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn run_builtin(
+        &mut self,
+        name: &str,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let Some(command) = actions::find(name) else {
+            self.error = Some(format!(
+                "Unknown command /{name}. Press Ctrl+P for commands."
+            ));
+            return Ok(false);
+        };
+        self.error = None;
+        self.status = None;
+        match command.action {
+            Action::Models => self.show_models(connection)?,
+            Action::Mode => self.switch_mode(connection)?,
+            Action::History => self.show_search(),
+            Action::WorkspaceHistory | Action::OpenFinding | Action::SendFinding => {
+                return self.workspace_history_call(command.action, arguments, connection);
+            }
+            Action::Queue => self.show_queue(connection)?,
+            Action::Steer | Action::QueueNext => {
+                return self.send_action(
+                    arguments,
+                    matches!(command.action, Action::QueueNext),
+                    connection,
+                )
+            }
+            Action::Usage => {
+                self.session_call(|session| Call::SessionUsage { session }, connection)?;
+            }
+            Action::Context => {
+                self.session_call(|session| Call::SessionContext { session }, connection)?;
+            }
+            Action::Sessions => self.request_session_catalog(connection)?,
+            Action::NewSession => self.new_session(connection)?,
+            Action::RenameSession => return self.rename_active(arguments, connection),
+            Action::CopySessionInfo => return Ok(self.copy_session_info()),
+            Action::CopyReply => return Ok(self.copy_reply()),
+            Action::RecallPrompt => return Ok(self.recall_prompt()),
+            Action::RevertEdit => return self.revert_edit(arguments, connection),
+            Action::Improvements | Action::DraftImprovement => {
+                return self.improvements("", connection)
+            }
+            Action::Train => return self.training(arguments, connection),
+            Action::VerifyFile | Action::FileChecks => {
+                return self.file_goal(command.action, arguments, connection)
+            }
+            Action::TaskResult => self.show_task_result(arguments),
+            Action::VerifyTask => return self.set_verification(arguments, connection),
+            Action::Extensions => connection.send(Call::ExtensionCatalog)?,
+            Action::Permissions => return self.permissions(arguments, connection),
+            Action::Workspace => self.show_workspace = self.info.is_some(),
+            Action::SwitchWorkspace | Action::Attach => {
+                return Ok(self.request_switch(command.action, arguments))
+            }
+            Action::ShareSession
+            | Action::UnshareSession
+            | Action::SharedCatalog
+            | Action::SharedRead => {
+                return self.run_share(command.action, arguments, connection);
+            }
+            Action::Tag | Action::Untag => {
+                return self.tag_active(
+                    arguments,
+                    matches!(command.action, Action::Tag),
+                    connection,
+                )
+            }
+
+            Action::Activity => self.show_activity(),
+            Action::ToolActivity => {
+                self.activity.tools = self.activity.tools.cycle();
+                self.local_notice(format!(
+                    "Tool activity set to {}.",
+                    self.activity.tools.label()
+                ));
+            }
+            Action::ExtraActivity => {
+                self.activity.notices = !self.activity.notices;
+                let setting = if self.activity.notices { "on" } else { "off" };
+                self.local_notice(format!("Activity notices {setting}."));
+            }
+            Action::LuaMessages | Action::ReloadUi => return Ok(self.script_action(command.action)),
+            Action::Commands => self.commands.open(),
+            Action::Edits => self.edits.open(),
+            Action::Pause => {
+                self.session_call(|session| Call::Interrupt { session }, connection)?;
+            }
+            Action::Resume => self.session_call(|session| Call::Resume { session }, connection)?,
+            Action::Memory
+            | Action::Remember
+            | Action::Forget
+            | Action::ShareMemory
+            | Action::UnshareMemory => {
+                let call = match command.memory_call(arguments) {
+                    Ok(call) => call,
+                    Err(usage) => {
+                        self.error = Some(usage);
+                        return Ok(false);
+                    }
+                };
+                connection.send(call)?;
+            }
+        }
+        Ok(true)
+    }
+}
