@@ -30,6 +30,8 @@ mod panels;
 mod results;
 mod session_menu;
 mod session_popup;
+#[cfg(test)]
+mod snapshots;
 mod status;
 mod style;
 #[cfg(test)]
