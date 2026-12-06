@@ -9,6 +9,7 @@ use harness_store::{EventKind, Message, Store};
 
 fn reply(text: &str) -> Response {
     Response {
+        cache_trace: None,
         native_output: None,
         schema: model::SCHEMA,
         request_id: "fixture".to_owned(),

@@ -522,6 +522,7 @@ mod tests {
                 },
             );
             Ok(model::Response {
+                cache_trace: None,
                 native_output: None,
                 schema: model::SCHEMA,
                 request_id: self.calls.to_string(),

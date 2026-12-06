@@ -326,6 +326,26 @@ pub struct NativeOutput {
     pub items: Vec<Value>,
 }
 
+/// Credential-free measurement of a Responses request's continuity.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheTrace {
+    /// Opaque cache-accounting key, not a raw session identifier.
+    pub key: String,
+    /// Number of actual input items.
+    pub input_items: usize,
+    /// Serialized HTTP request bytes.
+    pub wire_bytes: usize,
+    /// Prior completed response from the same cache-key scope.
+    pub previous_response_id: Option<String>,
+    /// Number of prior input and output items.
+    pub previous_items: usize,
+    /// Length of their exact matching prefix in the current input.
+    pub matching_items: usize,
+    /// Whether non-input request parameters were unchanged.
+    pub same_configuration: bool,
+}
+
 /// One finalized model response stored in the event log.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -341,6 +361,9 @@ pub struct Response {
     /// Opaque provider response history, independent of interpreted content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_output: Option<NativeOutput>,
+    /// Local wire continuity measurements; no prompt contents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_trace: Option<CacheTrace>,
     /// Measured token consumption.
     pub usage: Usage,
 }
