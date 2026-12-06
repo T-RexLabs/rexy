@@ -23,6 +23,14 @@ A conversation request may need only an answer. It becomes a goal when the user 
 
 These terms describe the harness domain. The [source-code readability policy](intent-integration.md) applies at the level of functions and groups of statements. It guides how to express a goal transition or a tool action in Rust.
 
+## Two operational loops
+
+The responsibility areas below implement two loops, not separate agent workflows.
+
+**Main loop.** Interpret the request in its current session: identify task type, goal membership, constraints, and the intended outcome. Keep a short, revisable plan and the next useful action. The selected mode limits both available tools and permitted effects; it does not change the meaning of the goal. Each iteration validates the proposed tool call and its authority, dispatches an allowed action, records the observed result, and adapts the plan. Escalate to the operator only for a decision or authorization that is necessary. For checkable goals, use independent observations and the pinned contract before marking completion. An invalid check or unavailable environment is not a product failure. Model claims, run status, and independent goal verdicts remain distinct.
+
+**Improvement loop.** After a run or goal attempt settles, use its durable trajectory, actual outcome, verifier result, and any independent quality grade to identify the first relevant failure and its cause. Distinguish a missing capability, incorrect tool contract, weak context, poor model decision, and faulty verifier before proposing a change. Reuse the existing workspace guidance and matched-trial workflow. Compare the candidate with the baseline on the same starting state and retain adverse and held-out cases. A candidate cannot approve its own promotion. Learning does not hold up useful action in the main loop, and a run with no justified improvement needs no additional model call.
+
 ## Four long-lived planes
 
 ```mermaid
@@ -92,3 +100,8 @@ Lovable separates trajectory, inbox, and activation. Anthropic separates session
 - [Anthropic managed agents](https://www.anthropic.com/research/managed-agents)
 - [OpenAI Codex App Server](https://openai.com/index/unlocking-the-codex-harness/)
 - [Uber skills at scale](https://www.uber.com/us/en/blog/optimizing-ubers-agent-skills/)
+- [Codex agent loop](https://openai.com/index/unrolling-the-codex-agent-loop/) — repeated inference, tool dispatch and observation.
+- [Claude Code execution modes](https://code.claude.com/docs/en/how-claude-code-works) and [OpenCode agents](https://opencode.ai/docs/agents) — separate guidance and allowed capabilities.
+- [Pi agent core](https://github.com/earendil-works/pi/blob/main/packages/agent/README.md) — one execution loop with tool lifecycle boundaries.
+- [Hermes Agent skills](https://github.com/NousResearch/hermes-agent) — learning from prior work; Rexy retains separate candidate evaluation and promotion.
+- [Anthropic agent evaluation](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) — grade the actual outcome, inspect trajectories, and distinguish agent defects from grader and environment defects.

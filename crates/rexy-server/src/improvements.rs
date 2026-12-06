@@ -1,5 +1,6 @@
 //! Workspace revisions and operator-controlled matched trials.
 
+pub(crate) mod assessment;
 mod automation;
 mod draft;
 mod replay;

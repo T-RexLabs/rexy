@@ -97,9 +97,39 @@ pub(crate) fn export(value: &Value, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn write_assessment(text: &mut String, assessment: &Value) {
+    let outcome = assessment["task_outcome"]["state"]
+        .as_str()
+        .unwrap_or("no independent task verdict");
+    let _ = writeln!(
+        text,
+        "Last recorded run · {}\nTask: {outcome}",
+        assessment["run_status"].as_str().unwrap_or("unknown")
+    );
+    let _ = writeln!(
+        text,
+        "Elapsed: {} ms · Model responses: {}",
+        assessment["elapsed_ms"], assessment["model_calls"]
+    );
+    if let Some(first) = assessment["first_applied_edit_ms"].as_i64() {
+        let _ = writeln!(text, "First applied edit: {first} ms");
+    }
+    if let Some(code) = assessment["first_failure"]["code"].as_str() {
+        let _ = writeln!(
+            text,
+            "First failure: {code} (event {})",
+            assessment["first_failure"]["sequence"]
+        );
+    }
+    text.push_str("\nTraining runs\n");
+}
+
 pub(crate) fn summary(value: &Value) -> Option<String> {
     if let Some(runs) = value["training_runs"].as_array() {
         let mut text = String::new();
+        if let Some(assessment) = value.get("session_assessment") {
+            write_assessment(&mut text, assessment);
+        }
         for run in runs {
             let _ = writeln!(
                 text,
@@ -109,8 +139,8 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
                 run["task"].as_str().unwrap_or_default()
             );
         }
-        if text.is_empty() {
-            text = "Describe a task after /train to create the first run.".into();
+        if runs.is_empty() {
+            text.push_str("Describe a task after /train to create a training run.");
         }
         return Some(text);
     }

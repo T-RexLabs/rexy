@@ -5,21 +5,23 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: &str = "invalid_patch";
+const SIZE_LIMIT: &str = "patch_exceeds_16384_bytes_split_into_smaller_patches";
+const FILE_LIMIT: &str = "patch_exceeds_8_files_split_into_smaller_patches";
 const MAX_FILES: usize = 8;
 const MAX_PATCH_BYTES: usize = 16 * 1024;
 const BEGIN: &str = "*** Begin Patch";
 const END: &str = "*** End Patch";
 const EOF: &str = "*** End of File";
 
-pub(super) const DESCRIPTION: &str = "Apply related changes in one workspace patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
+pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
 
 pub(super) fn schema() -> Value {
     json!({
         "type":"object", "additionalProperties":false,
         "required":["patch","revisions","preview"],
         "properties":{
-            "patch":{"type":"string"},
-            "revisions":{"type":"object","additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+            "patch":{"type":"string","maxLength":MAX_PATCH_BYTES,"description":"Maximum 16,384 UTF-8 bytes including headers, at most eight files. Split larger work into small independent patches."},
+            "revisions":{"type":"object","maxProperties":MAX_FILES,"additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
             "preview":{"type":"boolean"}
         }
     })
@@ -36,9 +38,27 @@ pub(super) struct Arguments {
 impl Arguments {
     pub(super) fn parse(value: &Value) -> Result<Self, &'static str> {
         let args: Self = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
-        if args.patch.len() > MAX_PATCH_BYTES
-            || !workspace::valid_text(&args.patch)
-            || args.revisions.len() > MAX_FILES
+        if args.patch.len() > MAX_PATCH_BYTES {
+            return Err(SIZE_LIMIT);
+        }
+        if args.revisions.len() > MAX_FILES {
+            return Err(FILE_LIMIT);
+        }
+        // Count actual file headers before preparation, including new files without revisions.
+        if args
+            .patch
+            .lines()
+            .filter(|line| {
+                line.starts_with("*** Add File: ")
+                    || line.starts_with("*** Update File: ")
+                    || line.starts_with("*** Delete File: ")
+            })
+            .count()
+            > MAX_FILES
+        {
+            return Err(FILE_LIMIT);
+        }
+        if !workspace::valid_text(&args.patch)
             || args.revisions.values().any(|digest| {
                 digest.len() != 64
                     || !digest
@@ -317,7 +337,34 @@ mod tests {
     use super::*;
     use crate::edits::Edits;
     use rexy_protocol::EditState;
-    use std::{fs, sync::Arc};
+    use std::{fmt::Write as _, fs, sync::Arc};
+
+    #[test]
+    fn patch_limits_match_the_advertised_contract() {
+        let header = "*** Begin Patch\n*** Add File: test.txt\n+";
+        let tail = "\n*** End Patch";
+        let size = MAX_PATCH_BYTES - header.len() - tail.len();
+        let input = |content: &str| json!({"patch":format!("{header}{content}{tail}"),"revisions":{},"preview":false});
+        assert!(Arguments::parse(&input(&"x".repeat(size))).is_ok());
+        assert_eq!(
+            Arguments::parse(&input(&"x".repeat(size + 1))).err(),
+            Some(SIZE_LIMIT)
+        );
+        assert_eq!(
+            Arguments::parse(&input(&"é".repeat(size))).err(),
+            Some(SIZE_LIMIT)
+        );
+        let mut too_many = String::new();
+        for index in 0..=MAX_FILES {
+            let _ = writeln!(too_many, "*** Add File: file{index}.txt\n+x");
+        }
+        let arguments = json!({"patch":format!("*** Begin Patch\n{too_many}*** End Patch"),"revisions":{},"preview":false});
+        assert_eq!(Arguments::parse(&arguments).err(), Some(FILE_LIMIT));
+        assert_eq!(
+            schema()["properties"]["patch"]["maxLength"],
+            MAX_PATCH_BYTES
+        );
+    }
 
     #[test]
     fn nested_creation_is_read_only_until_approval() -> Result<(), crate::Failure> {

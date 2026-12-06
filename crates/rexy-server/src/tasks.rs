@@ -13,7 +13,7 @@ use crate::{app::ACTOR, now_ms, workspace, workspace::Workspace, Failure};
 use harness_runtime::{
     model::{
         task_profile::{CoverageItem, TaskProfile},
-        Content, Request, Response, TurnProposal,
+        Content, Request, Response, TurnProposal, WorkIntent,
     },
     worker::{
         Error, Finalizer, Rejection, RejectionClass, TaskDisposition, TaskProposal,
@@ -194,6 +194,7 @@ impl Tasks {
             references,
             prior_draft,
             profile,
+            intent: None,
             coverage: coverage.to_vec(),
             conversation,
             verification_environment,
@@ -215,6 +216,7 @@ impl Tasks {
             references,
             prior_draft,
             profile,
+            intent,
             coverage,
             conversation,
             verification_environment,
@@ -246,6 +248,7 @@ impl Tasks {
             host_owned,
             conversation: conversation.as_deref(),
             profile,
+            intent: intent.as_ref(),
             coverage: &coverage,
             references: &references,
             prior_draft: prior_draft.as_ref(),
@@ -895,7 +898,10 @@ impl Finalizer for Tasks {
         output_sequence: i64,
         deadline_ms: i64,
     ) -> Result<Option<Result<TaskDisposition, Rejection>>, Error> {
-        if !self.host_owned || !potential_mutation(proposal, self.workspace.path()) {
+        if !self.host_owned
+            || !crate::mode::writable(store, lease.session())
+            || !potential_mutation(proposal, self.workspace.path())
+        {
             return Ok(None);
         }
         let Some((source, message)) = store.latest_user_message(lease.session())? else {
@@ -945,6 +951,9 @@ impl Finalizer for Tasks {
             })
             .take(4)
             .collect();
+        // This is the actual saved work response, not a new model request.
+        // Interpretations assist the reviewer but do not authorize scope.
+        let intent = work_intent(store, lease.session(), source, output_sequence)?;
         let input = QualificationInput {
             source_sequence: source,
             host_owned: true,
@@ -952,7 +961,8 @@ impl Finalizer for Tasks {
             sources,
             references,
             prior_draft: None,
-            profile: None,
+            profile: intent.as_ref().map(|intent| intent.profile),
+            intent,
             coverage: Vec::new(),
             conversation: Some(conversation),
             verification_environment: Some(
@@ -985,6 +995,9 @@ impl Finalizer for Tasks {
         proposal_sequence: i64,
         deadline_ms: i64,
     ) -> Result<Result<TaskDisposition, Rejection>, Error> {
+        if !crate::mode::writable(store, lease.session()) {
+            return Ok(Err("task_mode_requires_work".into()));
+        }
         let source = proposal.source_sequence;
         let key = task_key(lease.session(), source);
         if let Some(id) = store.goal_for_key(ACTOR, &key)? {
@@ -1194,6 +1207,30 @@ fn potential_mutation(proposal: &TurnProposal, workspace: &Path) -> bool {
     }
 }
 
+/// The triggering response or the latest handled work response can supply intent.
+/// A previous user's interpretation is not carried across a new request.
+fn work_intent(
+    store: &Store,
+    session: &str,
+    source: i64,
+    output: i64,
+) -> Result<Option<WorkIntent>, Error> {
+    let response: Response = serde_json::from_slice(&store.event_payload(session, output)?)?;
+    if let Content::Work { progress, .. } = response.content {
+        if let Some(intent) = progress.intent {
+            return Ok(Some(intent.bounded()));
+        }
+    }
+    let Some(bytes) = store.model_work_intent(session, source)? else {
+        return Ok(None);
+    };
+    let response: Response = serde_json::from_slice(&bytes)?;
+    Ok(match response.content {
+        Content::Work { progress, .. } => progress.intent.map(WorkIntent::bounded),
+        _ => None,
+    })
+}
+
 struct QualificationInput {
     source_sequence: i64,
     host_owned: bool,
@@ -1202,6 +1239,7 @@ struct QualificationInput {
     references: Vec<serde_json::Value>,
     prior_draft: Option<PriorDraft>,
     profile: Option<TaskProfile>,
+    intent: Option<WorkIntent>,
     coverage: Vec<CoverageItem>,
     conversation: Option<Vec<serde_json::Value>>,
     verification_environment: Option<serde_json::Value>,
@@ -1288,6 +1326,7 @@ struct ReviewContext<'a> {
     host_owned: bool,
     conversation: Option<&'a [serde_json::Value]>,
     profile: Option<TaskProfile>,
+    intent: Option<&'a WorkIntent>,
     coverage: &'a [CoverageItem],
     references: &'a [serde_json::Value],
     prior_draft: Option<&'a PriorDraft>,
@@ -1317,6 +1356,9 @@ impl ReviewContext<'_> {
             input["conversation"] = json!(self.conversation.unwrap_or_default());
             if let Some(profile) = self.profile {
                 input["task_profile"] = json!(profile);
+            }
+            if let Some(intent) = self.intent {
+                input["work_intent"] = json!(intent);
             }
             if let Some(environment) = self.verification_environment {
                 input["verification_environment"] = environment.clone();

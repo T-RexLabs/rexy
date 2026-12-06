@@ -229,10 +229,10 @@ pub(super) fn verification_policy() -> io::Result<Option<String>> {
         .map(|profile| format!("{}{}", super::VERIFICATION_POLICY_PREFIX, profile.identity)))
 }
 
-pub(super) fn development_readiness(stopping: &impl Fn() -> bool) -> Result<(), String> {
-    let check = || {
+pub(super) fn development_readiness(stopping: &impl Fn() -> bool) -> Result<Vec<String>, String> {
+    let check = || -> io::Result<Vec<String>> {
         let Some(mut profile) = Development::selected()? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         profile.artifacts.verify(stopping)?;
         let root = tempfile::tempdir()?;
@@ -255,17 +255,29 @@ pub(super) fn development_readiness(stopping: &impl Fn() -> bool) -> Result<(), 
 test -z "${OPENAI_API_KEY+x}${SSH_AUTH_SOCK+x}"
 if awk 'NR > 2 && $1 != "lo:" { found=1 } END { exit !found }' /proc/net/dev; then exit 3; fi
 mise exec -- cargo --version
+printf 'rexy-tool:cargo\n'
 if test -f /etc/rexy-go-version; then
     version=$(cat /etc/rexy-go-version)
     mise exec "go@$version" -- go version
+    printf 'rexy-tool:go\n'
     python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); s.close()'
-fi"#,
+fi
+for tool in bash python3 cc mise rustc dotnet node; do
+    if command -v "$tool" >/dev/null 2>&1; then printf 'rexy-tool:%s\n' "$tool"; fi
+done"#,
             ],
             Duration::from_secs(60),
             false,
             stopping,
         )?;
-        require_success(&output)
+        require_success(&output)?;
+        Ok(output
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("rexy-tool:"))
+            .filter(|tool| !tool.is_empty())
+            .map(str::to_owned)
+            .collect())
     };
     check().map_err(|error| format!("Apple Virtualization development guest check failed: {error}"))
 }

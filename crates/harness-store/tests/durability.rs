@@ -605,3 +605,29 @@ fn a_successful_run_does_not_release_followups_while_a_goal_remains_active() -> 
     assert!(!store.activate("fixture-session", 6)?);
     Ok(())
 }
+
+#[test]
+fn foreground_work_has_priority_over_automatic_learning() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    store.open_session("workspace", "owner")?;
+    assert!(!store.foreground_work_pending(10)?);
+    store.enqueue_owned(
+        &Message {
+            session: "workspace",
+            actor: "owner",
+            id: "task",
+            payload: b"work",
+        },
+        20,
+    )?;
+    store.activate("workspace", 20)?;
+    assert!(!store.foreground_work_pending(10)?);
+    assert!(store.foreground_work_pending(20)?);
+    let lease = store.claim_next(20, 100)?.ok_or("missing lease")?;
+    assert!(store.foreground_work_pending(21)?);
+    store.import_inbox(&lease, 21)?;
+    store.finish_run(&lease, RunOutcome::Succeeded, 22)?;
+    assert!(!store.foreground_work_pending(22)?);
+    Ok(())
+}

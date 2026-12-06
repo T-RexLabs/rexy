@@ -91,6 +91,10 @@ impl ReplyWork {
 
 impl Server {
     pub(crate) fn advance_improvements(&mut self) -> Result<(), crate::Failure> {
+        // Automatic learning starts only after foreground work settles.
+        if self.store.foreground_work_pending(crate::now_ms())? {
+            return Ok(());
+        }
         let Ok(improvements) = &mut self.workspace.improvements else {
             return Ok(());
         };
@@ -989,6 +993,26 @@ impl Server {
             }
             _ => {}
         }
+        self.execute_improvement(session, request)
+    }
+
+    // Execute an already authorized local improvement request.
+    fn execute_improvement(
+        &mut self,
+        session: &str,
+        request: ImprovementCall,
+    ) -> Result<Value, RemoteError> {
+        // Reuse the actual completed trajectory for explicit training review
+        // and guidance drafts. It is read-only and never invokes another model.
+        let assessment = if matches!(
+            request,
+            ImprovementCall::TrainingList | ImprovementCall::Draft { .. }
+        ) {
+            crate::improvements::assessment::completed(&self.store, session)
+                .map_err(|error| rpc_error(-32002, &error.to_string()))?
+        } else {
+            None
+        };
         let model = self
             .workspace
             .models
@@ -1000,6 +1024,21 @@ impl Server {
             .as_mut()
             .map_err(|reason| rpc_error(-32002, reason))?;
         match request {
+            ImprovementCall::TrainingList => {
+                let mut result = improvements.call(session, &model, request)?;
+                if let Some(assessment) = assessment {
+                    result["session_assessment"] = assessment;
+                }
+                Ok(result)
+            }
+            ImprovementCall::Draft { description } => improvements
+                .start_draft(
+                    &model,
+                    &description,
+                    None,
+                    assessment.unwrap_or(Value::Null),
+                )
+                .map_err(|error| rpc_error(-32002, &error.to_string())),
             ImprovementCall::List => {
                 let result = improvements.call(session, &model, request)?;
                 self.improvement_list(result)

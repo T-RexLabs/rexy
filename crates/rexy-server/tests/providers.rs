@@ -2873,6 +2873,32 @@ fn ordinary_work_edits_before_host_review_and_never_accepts_unmapped_checks() ->
             states.last().ok_or("Missing task result")?["state"],
             if valid { "verified" } else { "unverified" }
         );
+        if valid && !wrong_first {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let report = call(
+                    "workspace.improvements",
+                    json!({"session":"shared","request":{"action":"training_list"}}),
+                )?;
+                if let Some(assessment) = report.get("session_assessment") {
+                    assert_eq!(
+                        assessment["task_outcome"]["state"], "verified",
+                        "{assessment:?}"
+                    );
+                    assert_eq!(
+                        assessment["first_failure"]["code"],
+                        "patch_exceeds_16384_bytes_split_into_smaller_patches"
+                    );
+                    assert!(assessment["first_applied_edit_ms"].is_number());
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "Missing completed-request assessment"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
         if wrong_first {
             let failed = states
                 .iter()
@@ -2904,7 +2930,18 @@ fn serve_host_owned_note(
     assert_eq!(state["host_owned_verification"], true);
     assert_eq!(state["task_rules_available"], false);
     assert!(state.get("task_profile_source").is_none());
+    let connection = if valid && !wrong_first {
+        reject_oversized_work_patch(listener, connection, &projection, project)?
+    } else {
+        connection
+    };
     let mut edit = note_edit();
+    edit["finish"] = json!("work");
+    edit["progress"] = json!({
+        "objective": "Write the requested note",
+        "next_step": "Apply the note edit",
+        "intent": {"profile":"feature", "constraints":["Use note.txt"], "acceptance":["The note reads Approved followed by a newline"]}
+    });
     if wrong_first {
         edit["calls"][0]["arguments"]["content"] = json!("Wrong\n");
     }
@@ -2923,6 +2960,11 @@ fn serve_host_owned_note(
             )?;
             assert_eq!(review["host_owned"], true);
             assert_eq!(review["proposed"], json!([]));
+            assert_eq!(review["work_intent"]["profile"], "feature");
+            assert_eq!(
+                review["work_intent"]["constraints"],
+                json!(["Use note.txt"])
+            );
             let until = Instant::now() + Duration::from_secs(5);
             while fs::read_to_string(project.join("note.txt"))? == "Pending\n" {
                 assert!(Instant::now() < until, "Work was blocked by the reviewer");
@@ -2950,6 +2992,9 @@ fn serve_host_owned_note(
             let state = work_state(&projection)?;
             assert_eq!(state["host_owned_verification"], true);
             assert!(state.get("task_draft").is_none());
+            if state.get("task_qualification").is_some() {
+                assert_eq!(state["task_profile"]["profile"], "feature");
+            }
             assert!(projection["turn_tools"]
                 .as_array()
                 .is_some_and(|tools| tools
@@ -2970,23 +3015,63 @@ fn serve_host_owned_note(
         }
     }
     if wrong_first {
-        use sha2::{Digest, Sha256};
-        let (connection, _, body) = read_provider_request(listener)?;
-        assert!(model_projection(&body)?
-            .to_string()
-            .contains("Repair the failed conditions"));
-        let mut edit = note_edit();
-        edit["calls"][0]["arguments"]["revision"] =
-            json!(format!("{:x}", Sha256::digest(b"Wrong\n")));
-        write_fixture_reply(connection, &body, &edit)?;
-        let (connection, _, body) = read_provider_request(listener)?;
-        write_fixture_reply(
-            connection,
-            &body,
-            &json!({"finish":"reply","text":"Repaired."}),
-        )?;
+        serve_host_owned_repair(listener)?;
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn serve_host_owned_repair(listener: &TcpListener) -> Result<(), Failure> {
+    use sha2::{Digest, Sha256};
+    let (connection, _, body) = read_provider_request(listener)?;
+    let repair = model_projection(&body)?;
+    assert!(repair.to_string().contains("Repair the failed conditions"));
+    assert_eq!(work_state(&repair)?["task_profile"]["profile"], "feature");
+    let mut edit = note_edit();
+    edit["calls"][0]["arguments"]["revision"] = json!(format!("{:x}", Sha256::digest(b"Wrong\n")));
+    write_fixture_reply(connection, &body, &edit)?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    write_fixture_reply(
+        connection,
+        &body,
+        &json!({"finish":"reply","text":"Repaired."}),
+    )?;
+    Ok(())
+}
+
+/// Reproduce the recorded live rejection before a valid mutation.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reject_oversized_work_patch(
+    listener: &TcpListener,
+    connection: TcpStream,
+    projection: &Value,
+    project: &Path,
+) -> Result<TcpStream, Failure> {
+    let tool = projection["turn_tools"]
+        .as_array()
+        .ok_or("Missing tools")?
+        .iter()
+        .find(|tool| tool["name"] == "workspace.apply_patch")
+        .ok_or("Missing patch tool")?;
+    assert!(tool.to_string().contains("16,384 UTF-8 bytes"));
+    let patch = format!(
+        "*** Begin Patch\n*** Add File: oversize.txt\n+{}\n*** End Patch",
+        "x".repeat(17_560)
+    );
+    let oversized = json!({"finish":"turn_tools","calls":[{"name":"workspace.apply_patch","arguments":{"patch":patch,"revisions":{},"preview":false}}]});
+    write_openai_stream(connection, "openai-fixture", &oversized.to_string())?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let next = model_projection(&body)?;
+    assert_eq!(
+        next["session"], "shared",
+        "An invalid patch started qualification"
+    );
+    assert!(work_state(&next)?.get("task_qualification").is_none());
+    assert!(next
+        .to_string()
+        .contains("patch_exceeds_16384_bytes_split_into_smaller_patches"));
+    assert!(!project.join("oversize.txt").exists());
+    Ok(connection)
 }
 
 /// Proposes the `note.txt` rule, serves the review that accepts it, and returns the proposal.

@@ -115,6 +115,28 @@ impl<'a> Gateway<'a> {
             .find(|tool| tool.capability() == pin)
     }
 
+    /// Validates the complete saved call before any host-side preparation starts.
+    /// The returned bytes are the exact input recorded if execution proceeds.
+    pub(crate) fn validate_turn_tool(
+        &self,
+        grant: &TurnGrant<'_>,
+        call: &Call<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        if grant.capability.name != call.name {
+            return Err(Error::Denied);
+        }
+        let tool = self
+            .approved_turn_adapter(grant.capability)
+            .ok_or(Error::Unavailable)?;
+        let input = serde_json::to_vec(&call.arguments)?;
+        if input.len() > MAX_PAYLOAD_BYTES {
+            return Err(Error::PayloadLimit);
+        }
+        tool.validate(&call.arguments)
+            .map_err(Error::InvalidArguments)?;
+        Ok(input)
+    }
+
     pub(crate) fn execute_turn_tool(
         &mut self,
         store: &mut Store,
@@ -124,20 +146,13 @@ impl<'a> Gateway<'a> {
         clock: &dyn Fn() -> i64,
         deadline_ms: i64,
     ) -> Result<TurnAction, Error> {
-        if grant.capability.name != call.name {
-            return Err(Error::Denied);
-        }
+        // The gateway checks the call again at its authority boundary.
+        let input = self.validate_turn_tool(grant, call)?;
         let tool = self
             .turn_tools
             .iter_mut()
             .find(|tool| tool.capability() == grant.capability)
             .ok_or(Error::Unavailable)?;
-        let input = serde_json::to_vec(&call.arguments)?;
-        if input.len() > MAX_PAYLOAD_BYTES {
-            return Err(Error::PayloadLimit);
-        }
-        tool.validate(&call.arguments)
-            .map_err(Error::InvalidArguments)?;
 
         let actor = store
             .session_owner(lease.session())?

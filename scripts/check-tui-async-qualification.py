@@ -152,23 +152,36 @@ class WorkFirstProvider(Provider):
         assert state["host_owned_verification"] is True
         assert not state.get("task_profile_source") and not state.get("task_rule_schema")
         assert PRIVATE_MARKER not in json.dumps(data), "Private script disclosed"
+        inventory = state["host"]["verification"]["toolchains"]
+        assert "dotnet" in inventory["not_provisioned_by_bundled_images"]
         assert "qualify the outcome before changing" not in request["messages"][0]["content"]
         stage = self.server.stage
         self.server.stage += 1
         print("Work stage", stage, flush=True)
         if stage == 0:
             assert not (self.server.project / "main.go").exists()
-            return patch()
+            response = patch()
+            response["finish"] = "work"
+            response["progress"] = {
+                "objective": REQUEST,
+                "next_step": "Create the bounded greeting command and tests",
+                "intent": {"profile": "new_application", "constraints": ["Go standard library only"],
+                           "acceptance": ["The greeting command prints Hello", "Project tests pass"]},
+            }
+            return response
         if stage == 1:
             assert (self.server.project / "main.go").is_file()
             pending = state["task_qualification"]
             assert pending["host_owned"] and pending["rules"] is None
+            assert state["task_profile"]["profile"] == "new_application"
             assert not any(tool["name"] == "session.task_draft" for tool in data["turn_tools"])
             self.server.baseline = pending["baseline_revision"]
             self.server.edited.set()
             return base.reply("Implementation written while the independent plan is pending.")
         if stage == 2:
             assert not state.get("task_qualification"), state
+            assert state["task_profile"]["profile"] == "new_application"
+            assert "go" in inventory["development_detected"], inventory
             assert not state.get("task_draft") and not state.get("task_admission")
             brief = next(json.loads(m["text"]) for m in reversed(messages) if m["kind"] == "request")
             assert brief["private_checks"] == 2 and brief["public_checks"] == [], brief
@@ -183,6 +196,8 @@ class WorkFirstProvider(Provider):
         self.server.reviews += 1
         n = self.server.reviews
         assert review["host_owned"] is True and review["proposed"] == []
+        assert review["work_intent"]["profile"] == "new_application"
+        assert review["work_intent"]["constraints"] == ["Go standard library only"]
         assert self.server.edited.wait(30), "Implementation could not proceed before review"
         assert (self.server.project / "main.go").is_file()
         assert review["baseline_revision"] == self.server.baseline
@@ -276,6 +291,17 @@ def run(host_owned=False):
             print("Time from user request to first edit:", round((edit[1] - sent)/1000, 3), "seconds")
             print("Time from baseline capture to first edit:", round((edit[1] - starts[0][1])/1000, 3), "seconds")
             print("Time from baseline capture to qualification:", round((admitted[1] - starts[0][1])/1000, 3), "seconds")
+            if host_owned:
+                # Wait for the run boundary, then inspect the actual completed trajectory in the TUI.
+                deadline = time.monotonic() + 15
+                while not dev.session_rows(fixture, "SELECT sequence FROM events WHERE kind='run_ended'"):
+                    assert time.monotonic() < deadline, "Missing run boundary"
+                    time.sleep(0.1)
+                fixture.submit("/train")
+                # The command picker completes argument-bearing commands first.
+                fixture.key("Enter")
+                fixture.screen("Last recorded run")
+                fixture.screen("Task: verified")
             print("PASS: work before qualification, immutable baseline across revision, malformed private probe rejected, private input protected, one final Bend pass.")
         except Exception:
             print(fixture.capture(), flush=True)

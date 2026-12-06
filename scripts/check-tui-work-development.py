@@ -412,7 +412,7 @@ def run():
             assert task["coverage"][0]["rule_indices"] == [0, 1], task
             registry = json.loads(next(fixture.state.glob("workspace-*.task-contracts/registry.json")).read_text())
             revision = registry["active"][0]["revision"]
-            assert revision.startswith("12-"), revision
+            assert revision.startswith("13-"), revision
             pinned = next(c for c in registry["contracts"] if c["revision"] == revision)
             evaluator = next(a for a in pinned["artifacts"] if a["runtime_name"] == "task-evaluator")
             assert task["evaluator_digest"] == evaluator["digest"], task
