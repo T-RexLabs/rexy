@@ -1,19 +1,29 @@
-use super::{catalog, wire, Error, Provider, Request, Response, Selection, Usage, SCHEMA};
+use super::{
+    catalog,
+    native::{self, Catalog, NativeCall, NativeMessage, NativeReply, NativeTool},
+    wire, Content, Error, Provider, Request, Response, Selection, Usage, SCHEMA,
+};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     io::Read,
     time::{Duration, Instant},
 };
 
 const ENDPOINT: &str = "https://api.openai.com/v1/responses";
-const PLAN_PROVIDER: &str = "chatgpt-responses-v1";
-const API_PROVIDER: &str = "openai-responses-v1";
+const PLAN_PROVIDER: &str = "chatgpt-responses-v2";
+const API_PROVIDER: &str = "openai-responses-v2";
 const MAX_TEXT_BYTES: usize = 262_144;
+/// Most distinct tool calls one reply may carry.
+const MAX_CALLS: usize = 64;
 
 type AccessToken = Box<dyn FnMut(Duration) -> Result<String, Error> + Send>;
 
 /// Streams model output from the Responses API using a key or a renewable token.
+///
+/// Requests use native function tools and `function_call` items, never JSON mode.
 pub struct Responses {
     selection: Selection,
     endpoint: String,
@@ -21,6 +31,7 @@ pub struct Responses {
     access_token: AccessToken,
     agent: ureq::Agent,
     enforce_output_limit: bool,
+    reasoning_effort: Option<String>,
 }
 
 impl Responses {
@@ -38,7 +49,7 @@ impl Responses {
         if model.trim().is_empty() || registration.is_empty() {
             return Err(wire::invalid_configuration());
         }
-        let prompt = wire::prompt(instructions);
+        let prompt = wire::native_prompt(instructions);
         let provider = wire::revision(
             PLAN_PROVIDER,
             ENDPOINT,
@@ -51,6 +62,7 @@ impl Responses {
             access_token: Box::new(access_token),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
             enforce_output_limit: false,
+            reasoning_effort: None,
         })
     }
 
@@ -85,7 +97,7 @@ impl Responses {
             return Err(wire::invalid_configuration());
         }
         let endpoint = wire::endpoint(endpoint)?;
-        let prompt = wire::prompt(instructions);
+        let prompt = wire::native_prompt(instructions);
         let provider = wire::revision(API_PROVIDER, &endpoint, &prompt);
         Ok(Self {
             selection: Selection { provider, model },
@@ -94,7 +106,59 @@ impl Responses {
             access_token: Box::new(move |_| Ok(credential.clone())),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
             enforce_output_limit: true,
+            reasoning_effort: None,
         })
+    }
+
+    /// Sets the `reasoning.effort` sent with each request, or leaves the model's default.
+    ///
+    /// The value is passed through, so it must be one the model accepts, such as `low`,
+    /// `medium` or `high`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an empty value or one with characters other than lowercase letters,
+    /// digits and hyphens.
+    pub fn with_reasoning_effort(mut self, effort: Option<&str>) -> Result<Self, Error> {
+        self.reasoning_effort = match effort {
+            None => None,
+            Some(value) if wire::valid_effort(value) => Some(value.to_owned()),
+            Some(_) => return Err(wire::invalid_configuration()),
+        };
+        Ok(self)
+    }
+
+    /// Builds the Responses body: the stable instructions, sorted function tools and
+    /// the conversation items with per-turn state last.
+    ///
+    /// `store` stays false: the `ChatGPT` plan endpoint requires it, and the host keeps
+    /// the history itself.
+    fn body(&self, request: &Request, catalog: &Catalog) -> Value {
+        let conversation = native::conversation(request, catalog);
+        let mut input: Vec<Value> = conversation.stable.iter().flat_map(items).collect();
+        if !conversation.tail.is_empty() {
+            input.push(user_item(&conversation.tail.join("\n\n")));
+        }
+        let mut body = json!({
+            "model": self.selection.model,
+            "instructions": native::prompt::system(&self.prompt, request),
+            "input": input,
+            "store": false,
+            "stream": true,
+            "prompt_cache_key": cache_key(&request.session),
+        });
+        if !catalog.definitions().is_empty() {
+            body["tools"] = catalog.definitions().iter().map(function_tool).collect();
+            body["tool_choice"] = json!("auto");
+            body["parallel_tool_calls"] = json!(true);
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning"] = json!({"effort": effort});
+        }
+        if self.enforce_output_limit {
+            body["max_output_tokens"] = json!(request.max_output_tokens);
+        }
+        body
     }
 
     fn stream(
@@ -115,25 +179,8 @@ impl Responses {
         if duration.is_zero() {
             return Err(Error::new("provider_deadline"));
         }
-        let context =
-            serde_json::to_string(request).map_err(|_| Error::new("provider_request_encoding"))?;
-        // JSON mode checks the input messages for "JSON" separately from instructions.
-        let input = format!("Request JSON:\n{context}");
-        let mut body = json!({
-            "model": self.selection.model,
-            "instructions": wire::instructions(&self.prompt, request),
-            "input": [{
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": input}],
-            }],
-            "store": false,
-            "stream": true,
-            "text": {"format":{"type":"json_object"}},
-        });
-        if self.enforce_output_limit {
-            body["max_output_tokens"] = json!(request.max_output_tokens);
-        }
+        let catalog = Catalog::of(request);
+        let body = self.body(request, &catalog);
         let response = self
             .agent
             .post(&self.endpoint)
@@ -156,8 +203,68 @@ impl Responses {
         {
             return Err(Error::new("provider_response_format"));
         }
-        read_stream(response.into_reader(), on_draft)
+        read_stream(response.into_reader(), &catalog, on_draft)
     }
+}
+
+/// A routing key that groups one session's requests without exposing its ID.
+fn cache_key(session: &str) -> String {
+    let mut hash = format!("{:x}", Sha256::digest(session.as_bytes()));
+    hash.truncate(32);
+    format!("rexy-{hash}")
+}
+
+fn function_tool(tool: &NativeTool) -> Value {
+    json!({
+        "type": "function",
+        "name": tool.name,
+        "description": tool.description,
+        "parameters": tool.parameters,
+        "strict": false,
+    })
+}
+
+fn user_item(text: &str) -> Value {
+    json!({
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": text}],
+    })
+}
+
+/// Renders one conversation message as input items. A blank assistant text renders
+/// no item, since the endpoint rejects empty text parts.
+fn items(message: &NativeMessage) -> Vec<Value> {
+    match message {
+        NativeMessage::User(text) => vec![user_item(text)],
+        NativeMessage::Assistant { text, calls } => {
+            let text = text.as_deref().filter(|text| !text.trim().is_empty());
+            text.map(|text| {
+                json!({
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": text}],
+                })
+            })
+            .into_iter()
+            .chain(calls.iter().map(function_call))
+            .collect()
+        }
+        NativeMessage::ToolResult { call_id, text } => vec![json!({
+            "type": "function_call_output",
+            "call_id": call_id,
+            "output": text,
+        })],
+    }
+}
+
+fn function_call(call: &NativeCall) -> Value {
+    json!({
+        "type": "function_call",
+        "call_id": call.id,
+        "name": call.name,
+        "arguments": call.arguments,
+    })
 }
 
 impl Provider for Responses {
@@ -166,7 +273,7 @@ impl Provider for Responses {
     }
 
     fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
-        wire::estimate_input(&self.prompt, request)
+        wire::estimate_native(&self.prompt, request)
     }
 
     fn context_window(&self) -> Option<u32> {
@@ -200,6 +307,12 @@ impl Provider for Responses {
 enum Event {
     #[serde(rename = "response.output_text.delta")]
     Delta { delta: String },
+    #[serde(rename = "response.output_item.added")]
+    ItemAdded { output_index: u32, item: Output },
+    #[serde(rename = "response.function_call_arguments.delta")]
+    ArgumentsDelta { output_index: u32, delta: String },
+    #[serde(rename = "response.output_item.done")]
+    ItemDone { output_index: u32, item: Output },
     #[serde(rename = "response.completed")]
     Completed { response: Completed },
     #[serde(rename = "response.failed")]
@@ -228,6 +341,7 @@ struct FailureCode {
 struct Completed {
     id: String,
     model: String,
+    #[serde(default)]
     output: Vec<Output>,
     status: String,
     usage: TokenUsage,
@@ -253,7 +367,15 @@ enum Output {
     #[serde(rename = "message")]
     Message {
         role: String,
+        #[serde(default)]
         content: Vec<MessagePart>,
+    },
+    #[serde(rename = "function_call")]
+    FunctionCall {
+        call_id: String,
+        name: String,
+        #[serde(default)]
+        arguments: String,
     },
     #[serde(other)]
     Other,
@@ -264,29 +386,127 @@ enum Output {
 enum MessagePart {
     #[serde(rename = "output_text")]
     Text { text: String },
+    #[serde(rename = "refusal")]
+    Refusal,
     #[serde(other)]
     Other,
 }
 
-fn read_stream(reader: impl Read, on_draft: &mut dyn FnMut(&str)) -> Result<Response, Error> {
+/// What a streamed reply has accumulated so far.
+#[derive(Default)]
+struct Stream {
+    text: String,
+    /// Calls by output index, so argument fragments reach the right call.
+    calls: BTreeMap<u32, NativeCall>,
+    draft_shown: bool,
+    received: usize,
+}
+
+impl Stream {
+    fn push_text(&mut self, delta: &str, on_draft: &mut dyn FnMut(&str)) -> Result<(), Error> {
+        self.count(delta.len())?;
+        self.text.push_str(delta);
+        // Text before a tool call is commentary the worker discards, so it is only
+        // shown as a draft while no call has begun.
+        if !delta.is_empty() && self.calls.is_empty() {
+            on_draft(&self.text);
+            self.draft_shown = true;
+        }
+        Ok(())
+    }
+
+    fn open_call(
+        &mut self,
+        index: u32,
+        item: Output,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<(), Error> {
+        let Output::FunctionCall {
+            call_id,
+            name,
+            arguments,
+        } = item
+        else {
+            return Ok(());
+        };
+        if !self.calls.contains_key(&index) && self.calls.len() >= MAX_CALLS {
+            return Err(Error::new("provider_response_size"));
+        }
+        self.count(call_id.len() + name.len() + arguments.len())?;
+        if self.draft_shown {
+            on_draft("");
+            self.draft_shown = false;
+        }
+        self.calls.insert(
+            index,
+            NativeCall {
+                id: call_id,
+                name,
+                arguments,
+            },
+        );
+        Ok(())
+    }
+
+    fn push_arguments(&mut self, index: u32, delta: &str) -> Result<(), Error> {
+        self.count(delta.len())?;
+        let call = self.calls.get_mut(&index).ok_or_else(shape)?;
+        call.arguments.push_str(delta);
+        Ok(())
+    }
+
+    /// A finished call item carries the complete arguments and replaces the fragments.
+    fn close_call(&mut self, index: u32, item: Output) {
+        if let (
+            Output::FunctionCall {
+                call_id,
+                name,
+                arguments,
+            },
+            Some(call),
+        ) = (item, self.calls.get_mut(&index))
+        {
+            if !arguments.is_empty() {
+                call.arguments = arguments;
+            }
+            if !call_id.is_empty() {
+                call.id = call_id;
+            }
+            if !name.is_empty() {
+                call.name = name;
+            }
+        }
+    }
+
+    /// Bounds everything one reply may accumulate.
+    fn count(&mut self, bytes: usize) -> Result<(), Error> {
+        self.received = self.received.saturating_add(bytes);
+        if self.received > MAX_TEXT_BYTES {
+            return Err(Error::new("provider_response_size"));
+        }
+        Ok(())
+    }
+}
+
+fn read_stream(
+    reader: impl Read,
+    catalog: &Catalog,
+    on_draft: &mut dyn FnMut(&str),
+) -> Result<Response, Error> {
     let mut events = wire::Events::new(reader);
-    let mut text = String::new();
-    let mut shown = String::new();
+    let mut stream = Stream::default();
     loop {
         match serde_json::from_slice(events.next()?).map_err(|_| shape())? {
-            Event::Delta { delta } => {
-                if text.len() + delta.len() > MAX_TEXT_BYTES {
-                    return Err(Error::new("provider_response_size"));
-                }
-                text.push_str(&delta);
-                if let Some(draft) = wire::reply_prefix(&text) {
-                    if draft != shown {
-                        on_draft(&draft);
-                        shown = draft;
-                    }
-                }
+            Event::Delta { delta } => stream.push_text(&delta, on_draft)?,
+            Event::ItemAdded { output_index, item } => {
+                stream.open_call(output_index, item, on_draft)?;
             }
-            Event::Completed { response } => return response.finish(&text),
+            Event::ArgumentsDelta {
+                output_index,
+                delta,
+            } => stream.push_arguments(output_index, &delta)?,
+            Event::ItemDone { output_index, item } => stream.close_call(output_index, item),
+            Event::Completed { response } => return response.finish(stream, catalog),
             Event::Failed { response } | Event::Incomplete { response } => {
                 let details =
                     response.and_then(|details| details.error.or(details.incomplete_details));
@@ -308,28 +528,72 @@ fn stream_failure(code: Option<&str>) -> Error {
     })
 }
 
+/// What a completed response resolves to.
+enum Outcome {
+    Reply(NativeReply),
+    Refused,
+}
+
+/// Prefers the response's final output list. The `ChatGPT` plan endpoint can send an
+/// empty list, in which case the streamed items are the reply.
+fn outcome(output: Vec<Output>, streamed: Stream) -> Result<Outcome, Error> {
+    let mut reply = NativeReply::default();
+    let mut listed = false;
+    for item in output {
+        match item {
+            Output::Message { role, content } if role == "assistant" => {
+                listed = true;
+                for part in content {
+                    match part {
+                        MessagePart::Text { text } => reply.text.push_str(&text),
+                        MessagePart::Refusal => return Ok(Outcome::Refused),
+                        MessagePart::Other => return Err(shape()),
+                    }
+                }
+            }
+            Output::FunctionCall {
+                call_id,
+                name,
+                arguments,
+            } => {
+                listed = true;
+                reply.calls.push(NativeCall {
+                    id: call_id,
+                    name,
+                    arguments,
+                });
+            }
+            Output::Message { .. } | Output::Other => {}
+        }
+    }
+    if listed {
+        return Ok(Outcome::Reply(reply));
+    }
+    Ok(Outcome::Reply(NativeReply {
+        text: streamed.text,
+        calls: streamed.calls.into_values().collect(),
+    }))
+}
+
 impl Completed {
-    fn finish(self, streamed: &str) -> Result<Response, Error> {
-        let mut messages = self.output.into_iter().filter_map(|output| match output {
-            Output::Message { role, content } if role == "assistant" => Some(content),
-            _ => None,
-        });
-        let parts = messages.next().ok_or_else(shape)?;
-        let [MessagePart::Text { text }] = parts.as_slice() else {
-            return Err(shape());
-        };
-        if self.status != "completed"
-            || messages.next().is_some()
-            || text.len() > MAX_TEXT_BYTES
-            || !text.starts_with(streamed)
-        {
+    fn finish(self, streamed: Stream, catalog: &Catalog) -> Result<Response, Error> {
+        if self.status != "completed" {
             return Err(shape());
         }
+        let content = match outcome(self.output, streamed)? {
+            Outcome::Refused => Content::Blocked,
+            Outcome::Reply(reply) => {
+                if reply.text.len() > MAX_TEXT_BYTES {
+                    return Err(shape());
+                }
+                catalog.parse(reply)?
+            }
+        };
         Ok(Response {
             schema: SCHEMA,
             request_id: self.id,
             model: self.model,
-            content: wire::content(text)?,
+            content,
             usage: Usage {
                 input_tokens: self.usage.input_tokens,
                 output_tokens: self.usage.output_tokens,
@@ -344,220 +608,4 @@ fn shape() -> Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::Content;
-
-    #[test]
-    fn chatgpt_plan_returns_a_deadline_when_the_provider_does_not_start_streaming(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::{net::TcpListener, sync::mpsc, thread};
-
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
-        let (release, hold) = mpsc::channel();
-        let fixture = thread::spawn(move || {
-            let _connection = listener.accept()?;
-            hold.recv_timeout(Duration::from_secs(3))
-                .map_err(std::io::Error::other)
-        });
-        let mut provider =
-            Responses::configured("fixture-model".into(), "registration", "", |_| {
-                Ok("synthetic-access".into())
-            })?;
-        provider.endpoint = endpoint;
-        let request = Request {
-            schema: SCHEMA,
-            session: "fixture".into(),
-            selection: provider.selection(),
-            messages: Vec::new(),
-            tools: Vec::new(),
-            turn_tools: Vec::new(),
-            memory: Vec::new(),
-            max_output_tokens: 48,
-        };
-        let response = provider.complete(&request, Duration::from_millis(200));
-        release.send(())?;
-        fixture
-            .join()
-            .map_err(|_| "Response deadline fixture panicked")??;
-        assert!(response.is_err_and(|error| error.code == "provider_deadline"));
-        Ok(())
-    }
-
-    #[test]
-    fn chatgpt_plan_completes_without_api_key_or_response_content_type(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        responses_fixture(false)
-    }
-
-    #[test]
-    fn api_key_responses_sends_max_output_tokens() -> Result<(), Box<dyn std::error::Error>> {
-        responses_fixture(true)
-    }
-
-    fn responses_fixture(api_key: bool) -> Result<(), Box<dyn std::error::Error>> {
-        use std::{io::Write, net::TcpListener, thread};
-
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
-        let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
-        let worker = thread::spawn(move || -> std::io::Result<()> {
-            let deadline = Instant::now() + Duration::from_secs(4);
-            let mut connection = loop {
-                match listener.accept() {
-                    Ok((connection, _)) => {
-                        // macOS hands out accepted sockets in the listener's non-blocking mode.
-                        connection.set_nonblocking(false)?;
-                        break connection;
-                    }
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
-            let (headers, body) = read_responses_request(&connection)?;
-            assert!(headers.starts_with("post /v1/responses "));
-            assert!(headers.contains("authorization: bearer synthetic-access"));
-            assert_eq!(body["model"], "fixture-model");
-            assert_eq!(body["store"], false);
-            assert_eq!(body["stream"], true);
-            assert_eq!(body["input"][0]["type"], "message");
-            assert_eq!(body["input"][0]["role"], "user");
-            assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
-            let context = body["input"][0]["content"][0]["text"]
-                .as_str()
-                .and_then(|text| text.strip_prefix("Request JSON:\n"))
-                .ok_or_else(|| std::io::Error::other("Missing JSON input"))?;
-            let context: serde_json::Value = serde_json::from_str(context)?;
-            assert_eq!(context["session"], "fixture");
-            assert!(body["instructions"].is_string());
-            if api_key {
-                assert_eq!(body["max_output_tokens"], 48);
-            } else {
-                assert!(body.get("max_output_tokens").is_none());
-            }
-            let output = json!({"finish": "reply", "text": "fixture"});
-            let event = json!({"type":"response.completed","response": {
-                "id":"fixture-id","model":"fixture-model","status":"completed",
-                "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":output.to_string()}]}],
-                "usage":{"input_tokens":4,"output_tokens":2}
-            }});
-            let body = format!("data: {event}\n\n");
-            write!(
-                connection,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-        });
-        let mut provider = if api_key {
-            Responses::with_api_key_at("fixture-model", "synthetic-access", &endpoint, "")?
-        } else {
-            let mut provider =
-                Responses::configured("fixture-model".into(), "registration", "", |_| {
-                    Ok("synthetic-access".into())
-                })?;
-            provider.endpoint = endpoint;
-            provider
-        };
-        assert_eq!(provider.enforces_output_limit(), api_key);
-        let request = Request {
-            schema: SCHEMA,
-            session: "fixture".into(),
-            selection: provider.selection(),
-            messages: Vec::new(),
-            tools: Vec::new(),
-            turn_tools: Vec::new(),
-            memory: Vec::new(),
-            max_output_tokens: 48,
-        };
-        let result =
-            provider.complete_with_progress(&request, Duration::from_secs(3), &mut |_| {})?;
-        worker.join().map_err(|_| "Response fixture panicked")??;
-        assert_eq!(
-            result.content,
-            Content::Reply {
-                text: "fixture".into()
-            }
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn api_key_gateway_has_a_distinct_provider_identity() -> Result<(), Error> {
-        let direct = Responses::with_api_key("fixture-model", "synthetic-access", "")?;
-        let gateway = |endpoint| {
-            Responses::with_api_key_at("fixture-model", "synthetic-access", endpoint, "")
-        };
-        assert_eq!(direct.selection(), gateway(ENDPOINT)?.selection());
-        assert_ne!(
-            direct.selection(),
-            gateway("https://gateway.example/v1/responses")?.selection()
-        );
-        assert!(gateway("http://gateway.example/v1/responses").is_err());
-        assert!(gateway("https://gateway.example/v1/responses?key=synthetic").is_err());
-        Ok(())
-    }
-
-    fn read_responses_request(
-        connection: &std::net::TcpStream,
-    ) -> std::io::Result<(String, serde_json::Value)> {
-        use std::io::{BufRead, BufReader};
-        connection.set_read_timeout(Some(Duration::from_secs(2)))?;
-        let mut reader = BufReader::new(connection);
-        let mut headers = String::new();
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line)? == 0 {
-                return Err(std::io::Error::other("Incomplete HTTP request"));
-            }
-            if line == "\r\n" {
-                break;
-            }
-            headers.push_str(&line.to_ascii_lowercase());
-        }
-        let size: usize = headers
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length: "))
-            .ok_or_else(|| std::io::Error::other("Missing request body"))?
-            .parse()
-            .map_err(std::io::Error::other)?;
-        let mut bytes = vec![0; size];
-        reader.read_exact(&mut bytes)?;
-        let body: serde_json::Value = serde_json::from_slice(&bytes)?;
-        Ok((headers, body))
-    }
-
-    #[test]
-    fn reports_drafts_and_rejects_incomplete_or_inconsistent_streams() -> Result<(), Error> {
-        let text = r#"{"finish":"reply","text":"done"}"#;
-        let delta = json!({"type":"response.output_text.delta","delta":text});
-        let event = |final_text| {
-            json!({"type":"response.completed","response": {
-                "id":"synthetic-id","model":"synthetic","status":"completed",
-                "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":final_text}]}],
-                "usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6,"output_tokens_details":{"reasoning_tokens":0}}
-            }})
-        };
-        let first = format!("data: {delta}\n\n");
-        let good = format!("{first}data: {}\n\n", event(text));
-        let mut seen = vec![];
-        let result = read_stream(good.as_bytes(), &mut |draft| seen.push(draft.to_owned()))?;
-        assert_eq!(seen, ["done"]);
-        assert_eq!(
-            result.content,
-            Content::Reply {
-                text: "done".into()
-            }
-        );
-        assert_eq!(result.usage.input_tokens, 4);
-        let bad = format!("{first}data: {}\n\n", event("other"));
-        assert!(read_stream(first.as_bytes(), &mut |_| {}).is_err());
-        assert!(read_stream(bad.as_bytes(), &mut |_| {}).is_err());
-        Ok(())
-    }
-}
+mod tests;

@@ -1,0 +1,550 @@
+use super::*;
+use crate::model::{Message, TurnProposal, TurnToolDefinition};
+use std::{
+    fmt::Write as _,
+    io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    thread,
+};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn message(sequence: i64, kind: &str, text: &str) -> Message {
+    Message {
+        sequence,
+        kind: kind.to_owned(),
+        goal_id: None,
+        text: text.to_owned(),
+        truncated: false,
+        action_id: None,
+        action_state: None,
+    }
+}
+
+fn intent(sequence: i64, action: &str) -> Message {
+    Message {
+        action_id: Some(action.to_owned()),
+        ..message(
+            sequence,
+            "tool_intent",
+            &json!({"name": "workspace.read", "arguments": r#"{"path":"README.md"}"#}).to_string(),
+        )
+    }
+}
+
+fn result(sequence: i64, action: &str) -> Message {
+    Message {
+        action_id: Some(action.to_owned()),
+        action_state: Some("succeeded".to_owned()),
+        ..message(sequence, "tool_result", "# Rexy")
+    }
+}
+
+fn request(provider: &Responses, messages: Vec<Message>) -> Request {
+    Request {
+        schema: SCHEMA,
+        session: "fixture".to_owned(),
+        selection: provider.selection(),
+        messages,
+        tools: Vec::new(),
+        turn_tools: vec![TurnToolDefinition {
+            name: "workspace.read".to_owned(),
+            version: "1".to_owned(),
+            description: "Read a file.".to_owned(),
+            arguments: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        }],
+        memory: Vec::new(),
+        max_output_tokens: 48,
+    }
+}
+
+fn api_provider() -> Result<Responses, Error> {
+    Responses::with_api_key_at(
+        "fixture-model",
+        "synthetic-access",
+        "http://127.0.0.1:9/v1/responses",
+        "",
+    )
+}
+
+fn body_of(provider: &Responses, request: &Request) -> Value {
+    provider.body(request, &Catalog::of(request))
+}
+
+fn catalog() -> Result<Catalog, Error> {
+    let provider = api_provider()?;
+    Ok(Catalog::of(&request(&provider, Vec::new())))
+}
+
+fn completed(output: &Value, usage: &Value) -> Value {
+    json!({"type": "response.completed", "response": {
+        "id": "resp_1", "model": "fixture-model", "status": "completed",
+        "output": output, "usage": usage,
+    }})
+}
+
+fn stream_of(events: &[Value]) -> String {
+    let mut text = String::new();
+    for event in events {
+        let _ = writeln!(text, "data: {event}\n");
+    }
+    text
+}
+
+fn usage() -> Value {
+    json!({"input_tokens": 4, "output_tokens": 2})
+}
+
+fn read_calls() -> Vec<TurnProposal> {
+    vec![TurnProposal {
+        name: "workspace.read".to_owned(),
+        arguments: json!({"path": "README.md"}),
+    }]
+}
+
+#[test]
+fn the_provider_revisions_name_the_native_wire_format() -> TestResult {
+    assert!(api_provider()?
+        .selection()
+        .provider
+        .starts_with("openai-responses-v2"));
+    let plan = Responses::configured("fixture-model".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    assert!(plan
+        .selection()
+        .provider
+        .starts_with("chatgpt-responses-v2"));
+    Ok(())
+}
+
+#[test]
+fn the_body_has_native_function_tools_a_cache_key_and_no_json_mode() -> TestResult {
+    let provider = api_provider()?;
+    let asked = request(&provider, vec![message(1, "message", "Read the README")]);
+    let body = body_of(&provider, &asked);
+    assert!(body.get("text").is_none());
+    assert_eq!(body["store"], false);
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["parallel_tool_calls"], true);
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["name"], "workspace_read");
+    assert_eq!(body["tools"][0]["parameters"]["type"], "object");
+    let key = body["prompt_cache_key"].as_str().unwrap_or_default();
+    assert!(key.starts_with("rexy-") && !key.contains("fixture"));
+    assert!(!body["instructions"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("\"finish\""));
+    assert!(body.get("reasoning").is_none());
+    assert_eq!(body["max_output_tokens"], 48);
+    assert_eq!(body["input"][0]["role"], "user");
+    assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+    Ok(())
+}
+
+#[test]
+fn a_chatgpt_plan_request_omits_the_output_limit_and_a_configured_effort_is_sent() -> TestResult {
+    let plan = Responses::configured("fixture-model".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?
+    .with_reasoning_effort(Some("high"))?;
+    let body = body_of(&plan, &request(&plan, Vec::new()));
+    assert!(body.get("max_output_tokens").is_none());
+    assert_eq!(body["reasoning"]["effort"], "high");
+    let rejected = api_provider()?
+        .with_reasoning_effort(Some("High; drop"))
+        .map(|_| ());
+    assert_eq!(
+        rejected.map_err(|error| error.code),
+        Err("provider_configuration")
+    );
+    Ok(())
+}
+
+#[test]
+fn function_calls_and_outputs_pair_by_call_id() -> TestResult {
+    let provider = api_provider()?;
+    let asked = request(
+        &provider,
+        vec![
+            message(1, "message", "Read the README"),
+            intent(2, "act-1"),
+            result(3, "act-1"),
+            message(4, "work_state", "{}"),
+        ],
+    );
+    let body = body_of(&provider, &asked);
+    let input = body["input"].as_array().ok_or("input")?;
+    let kinds: Vec<_> = input
+        .iter()
+        .filter_map(|item| item["type"].as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "message",
+            "function_call",
+            "function_call_output",
+            "message"
+        ]
+    );
+    assert_eq!(input[1]["name"], "workspace_read");
+    assert_eq!(input[1]["arguments"], r#"{"path":"README.md"}"#);
+    assert_eq!(input[1]["call_id"], input[2]["call_id"]);
+    assert!(input[2]["output"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("# Rexy"));
+    assert!(input[3]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("work_state"));
+    Ok(())
+}
+
+#[test]
+fn the_rendered_prefix_is_stable_across_two_turns_of_one_session() -> TestResult {
+    let provider = api_provider()?;
+    let first = vec![
+        message(1, "message", "Read the README"),
+        intent(2, "act-1"),
+        result(3, "act-1"),
+        message(4, "work_state", r#"{"step":1}"#),
+    ];
+    let mut second = first[..3].to_vec();
+    second.extend([
+        message(4, "message", "Thanks"),
+        message(5, "work_state", r#"{"step":2}"#),
+    ]);
+    let before = body_of(&provider, &request(&provider, first));
+    let after = body_of(&provider, &request(&provider, second));
+    assert_eq!(before["instructions"], after["instructions"]);
+    assert_eq!(before["tools"], after["tools"]);
+    assert_eq!(before["prompt_cache_key"], after["prompt_cache_key"]);
+    for index in 0..3 {
+        assert_eq!(before["input"][index], after["input"][index]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_streamed_function_call_assembles_from_argument_deltas() -> TestResult {
+    let events = [
+        json!({"type": "response.output_item.added", "output_index": 0,
+            "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                "name": "workspace_read", "arguments": ""}}),
+        json!({"type": "response.function_call_arguments.delta", "output_index": 0,
+            "item_id": "fc_1", "delta": "{\"path\":"}),
+        json!({"type": "response.function_call_arguments.delta", "output_index": 0,
+            "item_id": "fc_1", "delta": "\"README.md\"}"}),
+        // The plan endpoint can finish with an empty output list.
+        completed(&json!([]), &usage()),
+    ];
+    let mut drafts = Vec::new();
+    let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |draft| {
+        drafts.push(draft.to_owned());
+    })?;
+    assert_eq!(
+        response.content,
+        Content::TurnTools {
+            calls: read_calls()
+        }
+    );
+    assert!(drafts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_finished_call_item_replaces_its_fragments() -> TestResult {
+    let events = [
+        json!({"type": "response.output_item.added", "output_index": 0,
+            "item": {"type": "function_call", "call_id": "call_1",
+                "name": "workspace_read", "arguments": ""}}),
+        json!({"type": "response.function_call_arguments.delta", "output_index": 0,
+            "delta": "{\"path\":"}),
+        json!({"type": "response.output_item.done", "output_index": 0,
+            "item": {"type": "function_call", "call_id": "call_1",
+                "name": "workspace_read", "arguments": "{\"path\":\"README.md\"}"}}),
+        completed(&json!([]), &usage()),
+    ];
+    let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |_| {})?;
+    assert_eq!(
+        response.content,
+        Content::TurnTools {
+            calls: read_calls()
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn the_completed_output_list_wins_over_streamed_fragments() -> TestResult {
+    let output = json!([{"type": "function_call", "call_id": "call_1",
+        "name": "workspace_read", "arguments": "{\"path\":\"README.md\"}"}]);
+    let response = read_stream(
+        stream_of(&[completed(&output, &usage())]).as_bytes(),
+        &catalog()?,
+        &mut |_| {},
+    )?;
+    assert_eq!(
+        response.content,
+        Content::TurnTools {
+            calls: read_calls()
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn streamed_text_reaches_the_draft_from_the_first_delta() -> TestResult {
+    let events = [
+        json!({"type": "response.output_text.delta", "delta": "rea"}),
+        json!({"type": "response.output_text.delta", "delta": "dy"}),
+        completed(
+            &json!([{"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "ready"}]}]),
+            &usage(),
+        ),
+    ];
+    let mut drafts = Vec::new();
+    let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |draft| {
+        drafts.push(draft.to_owned());
+    })?;
+    assert_eq!(drafts, ["rea", "ready"]);
+    assert_eq!(
+        response.content,
+        Content::Reply {
+            text: "ready".to_owned()
+        }
+    );
+    assert_eq!(response.usage.input_tokens, 4);
+    Ok(())
+}
+
+#[test]
+fn text_before_a_function_call_is_withdrawn_from_the_draft() -> TestResult {
+    let events = [
+        json!({"type": "response.output_text.delta", "delta": "Looking."}),
+        json!({"type": "response.output_item.added", "output_index": 1,
+            "item": {"type": "function_call", "call_id": "call_1",
+                "name": "workspace_read", "arguments": "{\"path\":\"README.md\"}"}}),
+        completed(&json!([]), &usage()),
+    ];
+    let mut drafts = Vec::new();
+    let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |draft| {
+        drafts.push(draft.to_owned());
+    })?;
+    assert_eq!(drafts, ["Looking.", ""]);
+    assert_eq!(
+        response.content,
+        Content::TurnTools {
+            calls: read_calls()
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn cached_input_tokens_are_reported() -> TestResult {
+    let events = [completed(
+        &json!([{"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "ready"}]}]),
+        &json!({"input_tokens": 900, "output_tokens": 5,
+            "input_tokens_details": {"cached_tokens": 640}}),
+    )];
+    let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |_| {})?;
+    assert_eq!(
+        (
+            response.usage.input_tokens,
+            response.usage.cached_input_tokens
+        ),
+        (900, 640)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_refusal_is_blocked_and_an_unknown_tool_is_rejected() -> TestResult {
+    let refusal = completed(
+        &json!([{"type": "message", "role": "assistant",
+            "content": [{"type": "refusal", "refusal": "no"}]}]),
+        &usage(),
+    );
+    let blocked = read_stream(stream_of(&[refusal]).as_bytes(), &catalog()?, &mut |_| {})?;
+    assert_eq!(blocked.content, Content::Blocked);
+    let unknown = completed(
+        &json!([{"type": "function_call", "call_id": "call_1", "name": "fixture_read",
+            "arguments": "{}"}]),
+        &usage(),
+    );
+    let rejected = read_stream(stream_of(&[unknown]).as_bytes(), &catalog()?, &mut |_| {});
+    assert_eq!(
+        rejected.map_err(|error| error.code),
+        Err("provider_output_shape")
+    );
+    Ok(())
+}
+
+#[test]
+fn incomplete_and_failed_streams_are_errors() -> TestResult {
+    let text = json!({"type": "response.output_text.delta", "delta": "partial"});
+    assert!(read_stream(stream_of(&[text]).as_bytes(), &catalog()?, &mut |_| {}).is_err());
+    let failed =
+        json!({"type": "response.failed", "response": {"error": {"code": "server_error"}}});
+    let result = read_stream(stream_of(&[failed]).as_bytes(), &catalog()?, &mut |_| {});
+    assert_eq!(
+        result.map_err(|error| error.code),
+        Err("provider_response_failed")
+    );
+    Ok(())
+}
+
+#[test]
+fn chatgpt_plan_returns_a_deadline_when_the_provider_does_not_start_streaming() -> TestResult {
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    let (release, hold) = mpsc::channel();
+    let fixture = thread::spawn(move || {
+        let _connection = listener.accept()?;
+        hold.recv_timeout(Duration::from_secs(3))
+            .map_err(std::io::Error::other)
+    });
+    let mut provider = Responses::configured("fixture-model".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    provider.endpoint = endpoint;
+    let asked = request(&provider, Vec::new());
+    let response = provider.complete(&asked, Duration::from_millis(200));
+    release.send(())?;
+    fixture
+        .join()
+        .map_err(|_| "Response deadline fixture panicked")??;
+    assert!(response.is_err_and(|error| error.code == "provider_deadline"));
+    Ok(())
+}
+
+#[test]
+fn chatgpt_plan_completes_without_api_key_or_response_content_type() -> TestResult {
+    responses_fixture(false)
+}
+
+#[test]
+fn api_key_responses_sends_max_output_tokens() -> TestResult {
+    responses_fixture(true)
+}
+
+fn responses_fixture(api_key: bool) -> TestResult {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    let worker = thread::spawn(move || -> std::io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut connection = loop {
+            match listener.accept() {
+                Ok((connection, _)) => {
+                    // macOS hands out accepted sockets in the listener's non-blocking mode.
+                    connection.set_nonblocking(false)?;
+                    break connection;
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let (headers, body) = read_responses_request(&connection)?;
+        assert!(headers.starts_with("post /v1/responses "));
+        assert!(headers.contains("authorization: bearer synthetic-access"));
+        assert_eq!(body["model"], "fixture-model");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert!(body.get("text").is_none());
+        assert_eq!(body["tools"][0]["name"], "workspace_read");
+        assert!(body["instructions"].is_string());
+        if api_key {
+            assert_eq!(body["max_output_tokens"], 48);
+        } else {
+            assert!(body.get("max_output_tokens").is_none());
+        }
+        let event = completed(
+            &json!([{"type": "function_call", "call_id": "call_1", "name": "workspace_read",
+                "arguments": "{\"path\":\"README.md\"}"}]),
+            &usage(),
+        );
+        let body = format!("data: {event}\n\n");
+        write!(
+            connection,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let mut provider = if api_key {
+        Responses::with_api_key_at("fixture-model", "synthetic-access", &endpoint, "")?
+    } else {
+        let mut provider =
+            Responses::configured("fixture-model".into(), "registration", "", |_| {
+                Ok("synthetic-access".into())
+            })?;
+        provider.endpoint = endpoint;
+        provider
+    };
+    assert_eq!(provider.enforces_output_limit(), api_key);
+    let asked = request(&provider, vec![message(1, "message", "Read the README")]);
+    let result = provider.complete_with_progress(&asked, Duration::from_secs(3), &mut |_| {})?;
+    worker.join().map_err(|_| "Response fixture panicked")??;
+    assert_eq!(
+        result.content,
+        Content::TurnTools {
+            calls: read_calls()
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn api_key_gateway_has_a_distinct_provider_identity() -> Result<(), Error> {
+    let direct = Responses::with_api_key("fixture-model", "synthetic-access", "")?;
+    let gateway =
+        |endpoint| Responses::with_api_key_at("fixture-model", "synthetic-access", endpoint, "");
+    assert_eq!(direct.selection(), gateway(ENDPOINT)?.selection());
+    assert_ne!(
+        direct.selection(),
+        gateway("https://gateway.example/v1/responses")?.selection()
+    );
+    assert!(gateway("http://gateway.example/v1/responses").is_err());
+    assert!(gateway("https://gateway.example/v1/responses?key=synthetic").is_err());
+    Ok(())
+}
+
+fn read_responses_request(connection: &TcpStream) -> std::io::Result<(String, Value)> {
+    connection.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut reader = BufReader::new(connection);
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(std::io::Error::other("Incomplete HTTP request"));
+        }
+        if line == "\r\n" {
+            break;
+        }
+        headers.push_str(&line.to_ascii_lowercase());
+    }
+    let size: usize = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .ok_or_else(|| std::io::Error::other("Missing request body"))?
+        .parse()
+        .map_err(std::io::Error::other)?;
+    let mut bytes = vec![0; size];
+    reader.read_exact(&mut bytes)?;
+    let body: Value = serde_json::from_slice(&bytes)?;
+    Ok((headers, body))
+}

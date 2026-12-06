@@ -1,13 +1,22 @@
-use super::{catalog, wire, Content, Error, Provider, Request, Response, Selection, Usage, SCHEMA};
+use super::{
+    catalog,
+    native::{self, Catalog, NativeCall, NativeMessage, NativeReply, NativeTool},
+    wire, Content, Error, Provider, Request, Response, Selection, Usage, SCHEMA,
+};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{io::Read, time::Duration};
 
 const ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2023-06-01";
-const PROVIDER: &str = "anthropic-messages-v1";
+const PROVIDER: &str = "anthropic-messages-v2";
+/// Most distinct tool calls one reply may carry.
+const MAX_CALLS: usize = 64;
 
-/// Adapter for Anthropic's native Messages API.
+/// Adapter for Anthropic's native Messages API with native tool use.
+///
+/// `reasoning_effort` does not apply: extended thinking needs each earlier thinking
+/// block replayed alongside its tool calls, and Rexy does not store reasoning content.
 pub struct Anthropic {
     selection: Selection,
     credential: String,
@@ -32,7 +41,7 @@ impl Anthropic {
             return Err(wire::invalid_configuration());
         }
         let endpoint = wire::endpoint(endpoint.unwrap_or(ENDPOINT))?;
-        let prompt = wire::prompt(instructions);
+        let prompt = wire::native_prompt(instructions);
         let selection = Selection {
             provider: wire::revision(PROVIDER, &endpoint, &prompt),
             model,
@@ -47,26 +56,38 @@ impl Anthropic {
         })
     }
 
+    /// Builds the Messages body: the stable system block, sorted native tools and the
+    /// conversation with per-turn state last. Cache breakpoints end the tools, the
+    /// system block and the stable conversation, so the volatile tail stays outside.
+    fn body(&self, request: &Request, catalog: &Catalog, stream: bool) -> Value {
+        let system = native::prompt::system(&self.prompt, request);
+        let conversation = native::conversation(request, catalog);
+        let mut body = json!({
+            "model": self.selection.model,
+            "max_tokens": request.max_output_tokens,
+            "stream": stream,
+            "system": [{"type": "text", "text": system, "cache_control": ephemeral()}],
+            "messages": messages(&conversation),
+        });
+        if !catalog.definitions().is_empty() {
+            body["tools"] = tools(catalog.definitions());
+            body["tool_choice"] = json!({"type": "auto"});
+        }
+        body
+    }
+
     fn send(
         &self,
         request: &Request,
+        catalog: &Catalog,
         timeout: Duration,
         stream: bool,
     ) -> Result<ureq::Response, Error> {
         if request.schema != SCHEMA || request.selection != self.selection {
             return Err(Error::new("provider_request_mismatch"));
         }
-        let context =
-            serde_json::to_string(request).map_err(|_| Error::new("provider_request_encoding"))?;
-        let payload = json!({
-            "model": self.selection.model,
-            "system": wire::instructions(&self.prompt, request),
-            "messages": [{"role": "user", "content": context}],
-            "max_tokens": request.max_output_tokens,
-            "stream": stream,
-        });
-        let bytes =
-            serde_json::to_vec(&payload).map_err(|_| Error::new("provider_request_encoding"))?;
+        let bytes = serde_json::to_vec(&self.body(request, catalog, stream))
+            .map_err(|_| Error::new("provider_request_encoding"))?;
         let response = self
             .agent
             .post(&self.endpoint)
@@ -83,13 +104,109 @@ impl Anthropic {
     }
 }
 
+fn ephemeral() -> Value {
+    json!({"type": "ephemeral"})
+}
+
+fn tools(definitions: &[NativeTool]) -> Value {
+    let mut rendered: Vec<Value> = definitions
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.parameters,
+            })
+        })
+        .collect();
+    if let Some(last) = rendered.last_mut() {
+        last["cache_control"] = ephemeral();
+    }
+    Value::Array(rendered)
+}
+
+/// One message of the request before it is serialized.
+struct Turn {
+    role: &'static str,
+    content: Vec<Value>,
+}
+
+/// Renders the conversation as alternating user and assistant messages.
+///
+/// Anthropic rejects consecutive messages of one role and wants each `tool_result`
+/// in the user message that follows its `tool_use`, so same-role content is merged.
+/// The last stable block carries a cache breakpoint before the tail joins it.
+fn messages(conversation: &native::Conversation) -> Vec<Value> {
+    let mut turns: Vec<Turn> = Vec::new();
+    for message in &conversation.stable {
+        let (role, blocks) = blocks(message);
+        append(&mut turns, role, blocks);
+    }
+    if let Some(block) = turns.last_mut().and_then(|turn| turn.content.last_mut()) {
+        block["cache_control"] = ephemeral();
+    }
+    if !conversation.tail.is_empty() {
+        append(
+            &mut turns,
+            "user",
+            text_block(&conversation.tail.join("\n\n")),
+        );
+    }
+    turns
+        .into_iter()
+        .map(|turn| json!({"role": turn.role, "content": turn.content}))
+        .collect()
+}
+
+fn append(turns: &mut Vec<Turn>, role: &'static str, content: Vec<Value>) {
+    if content.is_empty() {
+        return;
+    }
+    match turns.last_mut() {
+        Some(turn) if turn.role == role => turn.content.extend(content),
+        _ => turns.push(Turn { role, content }),
+    }
+}
+
+/// Anthropic rejects empty text blocks, so a blank text renders no block.
+fn text_block(text: &str) -> Vec<Value> {
+    if text.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({"type": "text", "text": text})]
+    }
+}
+
+fn blocks(message: &NativeMessage) -> (&'static str, Vec<Value>) {
+    match message {
+        NativeMessage::User(text) => ("user", text_block(text)),
+        NativeMessage::Assistant { text, calls } => {
+            let mut content = text_block(text.as_deref().unwrap_or_default());
+            content.extend(calls.iter().map(tool_use));
+            ("assistant", content)
+        }
+        NativeMessage::ToolResult { call_id, text } => (
+            "user",
+            vec![json!({"type": "tool_result", "tool_use_id": call_id, "content": text})],
+        ),
+    }
+}
+
+fn tool_use(call: &NativeCall) -> Value {
+    let input = serde_json::from_str::<Value>(&call.arguments)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    json!({"type": "tool_use", "id": call.id, "name": call.name, "input": input})
+}
+
 impl Provider for Anthropic {
     fn selection(&self) -> Selection {
         self.selection.clone()
     }
 
     fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
-        wire::estimate_input(&self.prompt, request)
+        wire::estimate_native(&self.prompt, request)
     }
 
     fn context_window(&self) -> Option<u32> {
@@ -101,23 +218,9 @@ impl Provider for Anthropic {
     }
 
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
-        let response = self.send(request, timeout, false)?;
-        let bytes = wire::response_bytes(response.into_reader())?;
-        let message: Message = serde_json::from_slice(&bytes).map_err(|_| invalid_response())?;
-        let mut text = String::new();
-        for block in message.content {
-            block.append(&mut text)?;
-        }
-        finalize(
-            message.id,
-            message.model,
-            message
-                .stop_reason
-                .as_deref()
-                .ok_or_else(invalid_response)?,
-            message.usage.into(),
-            &text,
-        )
+        let catalog = Catalog::of(request);
+        let response = self.send(request, &catalog, timeout, false)?;
+        parse_response(&wire::response_bytes(response.into_reader())?, &catalog)
     }
 
     fn complete_with_progress(
@@ -126,8 +229,9 @@ impl Provider for Anthropic {
         timeout: Duration,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Response, Error> {
-        let response = self.send(request, timeout, true)?;
-        read_stream(response.into_reader(), on_draft)
+        let catalog = Catalog::of(request);
+        let response = self.send(request, &catalog, timeout, true)?;
+        read_stream(response.into_reader(), &catalog, on_draft)
     }
 }
 
@@ -171,23 +275,41 @@ enum Block {
     Text {
         text: String,
     },
+    ToolUse {
+        id: String,
+        name: String,
+        #[serde(default)]
+        input: Value,
+    },
     #[serde(other)]
     Unsupported,
 }
 
-impl Block {
-    fn append(self, output: &mut String) -> Result<(), Error> {
-        match self {
-            Self::Text { text } => {
-                output.push_str(&text);
-                if output.len() as u64 > wire::MAX_RESPONSE_BYTES {
-                    return Err(Error::new("provider_response_size"));
-                }
-                Ok(())
-            }
-            Self::Unsupported => Err(invalid_response()),
+fn parse_response(bytes: &[u8], catalog: &Catalog) -> Result<Response, Error> {
+    let message: Message = serde_json::from_slice(bytes).map_err(|_| invalid_response())?;
+    let mut reply = NativeReply::default();
+    for block in message.content {
+        match block {
+            Block::Text { text } => reply.text.push_str(&text),
+            Block::ToolUse { id, name, input } => reply.calls.push(NativeCall {
+                id,
+                name,
+                arguments: input.to_string(),
+            }),
+            Block::Unsupported => return Err(invalid_response()),
         }
     }
+    finalize(
+        message.id,
+        message.model,
+        message
+            .stop_reason
+            .as_deref()
+            .ok_or_else(invalid_response)?,
+        message.usage.into(),
+        reply,
+        catalog,
+    )
 }
 
 fn finalize(
@@ -195,13 +317,14 @@ fn finalize(
     model: String,
     reason: &str,
     usage: Usage,
-    text: &str,
+    reply: NativeReply,
+    catalog: &Catalog,
 ) -> Result<Response, Error> {
     let content = match reason {
         "max_tokens" => Content::Limit,
         "model_context_window_exceeded" => return Err(Error::new("provider_context_overflow")),
         "refusal" => Content::Blocked,
-        "end_turn" | "stop_sequence" => wire::content(text)?,
+        "end_turn" | "stop_sequence" | "tool_use" => catalog.parse(reply)?,
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
@@ -248,9 +371,10 @@ enum Event {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Delta {
-    TextDelta {
-        text: String,
-    },
+    #[serde(rename = "text_delta")]
+    Text { text: String },
+    #[serde(rename = "input_json_delta")]
+    InputJson { partial_json: String },
     #[serde(other)]
     Unsupported,
 }
@@ -265,13 +389,21 @@ struct OutputUsage {
     output_tokens: u32,
 }
 
+/// The kind of content block a stream is currently inside.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Active {
+    Text,
+    Tool,
+}
+
 #[derive(Default)]
 struct Stream {
     message: Option<Message>,
-    active_block: Option<usize>,
+    active: Option<(usize, Active)>,
     next_block: usize,
-    text: String,
-    previous_draft: String,
+    reply: NativeReply,
+    draft_shown: bool,
+    received: usize,
 }
 
 impl Stream {
@@ -287,27 +419,18 @@ impl Stream {
             Event::ContentBlockStart {
                 index,
                 content_block,
-            } if self.can_receive() && self.active_block.is_none() && index == self.next_block => {
-                content_block.append(&mut self.text)?;
-                self.active_block = Some(index);
+            } if self.can_receive() && self.active.is_none() && index == self.next_block => {
+                self.start_block(index, content_block, on_draft)?;
             }
-            Event::ContentBlockDelta {
-                index,
-                delta: Delta::TextDelta { text },
-            } if self.active_block == Some(index) => {
-                Block::Text { text }.append(&mut self.text)?;
-                if let Some(draft) = wire::reply_prefix(&self.text) {
-                    if draft != self.previous_draft {
-                        on_draft(&draft);
-                        self.previous_draft = draft;
-                    }
-                }
+            Event::ContentBlockDelta { index, delta } => {
+                self.take_delta(index, delta, on_draft)?;
             }
-            Event::ContentBlockStop { index } if self.active_block == Some(index) => {
-                self.active_block = None;
-                self.next_block += 1;
+            Event::ContentBlockStop { index }
+                if self.active.is_some_and(|(active, _)| active == index) =>
+            {
+                self.stop_block();
             }
-            Event::MessageDelta { delta, usage } if self.active_block.is_none() => {
+            Event::MessageDelta { delta, usage } if self.active.is_none() => {
                 let message = self.message.as_mut().ok_or_else(invalid_response)?;
                 if message.stop_reason.replace(delta.stop_reason).is_some() {
                     return Err(invalid_response());
@@ -322,14 +445,104 @@ impl Stream {
         Ok(false)
     }
 
+    fn start_block(
+        &mut self,
+        index: usize,
+        block: Block,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<(), Error> {
+        let kind = match block {
+            Block::Text { text } => {
+                self.push_text(&text, on_draft)?;
+                Active::Text
+            }
+            Block::ToolUse { id, name, .. } => {
+                if self.reply.calls.len() >= MAX_CALLS {
+                    return Err(Error::new("provider_response_size"));
+                }
+                self.count(id.len() + name.len())?;
+                self.clear_draft(on_draft);
+                self.reply.calls.push(NativeCall {
+                    id,
+                    name,
+                    arguments: String::new(),
+                });
+                Active::Tool
+            }
+            Block::Unsupported => return Err(invalid_response()),
+        };
+        self.active = Some((index, kind));
+        Ok(())
+    }
+
+    fn take_delta(
+        &mut self,
+        index: usize,
+        delta: Delta,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<(), Error> {
+        match (self.active, delta) {
+            (Some((active, Active::Text)), Delta::Text { text }) if active == index => {
+                self.push_text(&text, on_draft)
+            }
+            (Some((active, Active::Tool)), Delta::InputJson { partial_json })
+                if active == index =>
+            {
+                self.count(partial_json.len())?;
+                let call = self.reply.calls.last_mut().ok_or_else(invalid_response)?;
+                call.arguments.push_str(&partial_json);
+                Ok(())
+            }
+            _ => Err(invalid_response()),
+        }
+    }
+
+    fn stop_block(&mut self) {
+        if let (Some((_, Active::Tool)), Some(call)) = (self.active, self.reply.calls.last_mut()) {
+            if call.arguments.trim().is_empty() {
+                "{}".clone_into(&mut call.arguments);
+            }
+        }
+        self.active = None;
+        self.next_block += 1;
+    }
+
+    /// Adds reply text. Text before a tool call is commentary the worker discards, so
+    /// it is only shown as a draft while no call has begun.
+    fn push_text(&mut self, text: &str, on_draft: &mut dyn FnMut(&str)) -> Result<(), Error> {
+        self.count(text.len())?;
+        self.reply.text.push_str(text);
+        if !text.is_empty() && self.reply.calls.is_empty() {
+            on_draft(&self.reply.text);
+            self.draft_shown = true;
+        }
+        Ok(())
+    }
+
+    fn clear_draft(&mut self, on_draft: &mut dyn FnMut(&str)) {
+        if self.draft_shown {
+            on_draft("");
+            self.draft_shown = false;
+        }
+    }
+
+    /// Bounds everything one reply may accumulate.
+    fn count(&mut self, bytes: usize) -> Result<(), Error> {
+        self.received = self.received.saturating_add(bytes);
+        if self.received as u64 > wire::MAX_RESPONSE_BYTES {
+            return Err(Error::new("provider_response_size"));
+        }
+        Ok(())
+    }
+
     fn can_receive(&self) -> bool {
         self.message
             .as_ref()
             .is_some_and(|message| message.stop_reason.is_none())
     }
 
-    fn finish(self) -> Result<Response, Error> {
-        if self.active_block.is_some() {
+    fn finish(self, catalog: &Catalog) -> Result<Response, Error> {
+        if self.active.is_some() {
             return Err(invalid_response());
         }
         let message = self.message.ok_or_else(invalid_response)?;
@@ -341,18 +554,26 @@ impl Stream {
                 .as_deref()
                 .ok_or_else(invalid_response)?,
             message.usage.into(),
-            &self.text,
+            self.reply,
+            catalog,
         )
     }
 }
 
-fn read_stream(reader: impl Read, on_draft: &mut dyn FnMut(&str)) -> Result<Response, Error> {
+fn read_stream(
+    reader: impl Read,
+    catalog: &Catalog,
+    on_draft: &mut dyn FnMut(&str),
+) -> Result<Response, Error> {
     let mut events = wire::Events::new(reader);
     let mut stream = Stream::default();
     loop {
         let event = serde_json::from_slice(events.next()?).map_err(|_| invalid_response())?;
         if stream.accept(event, on_draft)? {
-            return stream.finish();
+            return stream.finish(catalog);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

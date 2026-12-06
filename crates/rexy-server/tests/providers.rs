@@ -911,16 +911,12 @@ fn write_provider_reply(
         assert!(headers.starts_with("post /v1/messages "));
         assert!(headers.contains("x-api-key: fixture-key"));
         assert!(headers.contains("anthropic-version: 2023-06-01"));
-        assert!(body["system"].is_string());
-        let saved: Value = serde_json::from_str(
-            body["messages"][0]["content"]
-                .as_str()
-                .ok_or("Missing transcript")?,
-        )?;
-        let messages = saved["messages"].as_array().ok_or("Missing messages")?;
-        assert!(messages
-            .iter()
-            .any(|message| message["kind"] == "model_triage" && message["text"] == "inspect"));
+        assert!(body["system"][0]["text"].is_string());
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(body.get("response_format").is_none());
+        let transcript = body["messages"].to_string();
+        assert!(transcript.contains("model_triage") && transcript.contains("inspect"));
+        let text = native::turn(&text).text.ok_or("Missing reply text")?;
         for event in [
             json!({"type":"message_start","message":{"id":"fixture","model":"anthropic-fixture","content":[],"usage":{"input_tokens":1,"output_tokens":0,"cache_read_input_tokens":0,"service_tier":"standard"}}}),
             json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),

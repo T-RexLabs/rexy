@@ -220,6 +220,7 @@ pub(crate) fn account_models(
 pub(crate) fn provider(
     model: String,
     account: Option<&str>,
+    reasoning_effort: Option<&str>,
     instructions: &str,
 ) -> Result<Box<dyn Provider + Send>, Failure> {
     let account = account.unwrap_or(DEFAULT_ACCOUNT).to_owned();
@@ -230,7 +231,8 @@ pub(crate) fn provider(
     let provider = ChatGpt::configured(model, &registration, instructions, move |timeout| {
         active_token(&vault, &agent, &account, &identity, timeout)
             .map_err(|_| model::Error::new("chatgpt_account_needs_attention"))
-    })?;
+    })?
+    .with_reasoning_effort(reasoning_effort)?;
     Ok(Box::new(provider))
 }
 
