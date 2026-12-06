@@ -10,14 +10,17 @@ mod connection;
 mod diff;
 mod drafts;
 mod edits;
+mod follow;
 mod history;
 mod improvements;
 mod keys;
 mod lua_dialog;
 mod markdown;
 mod models;
+mod pacing;
 mod permissions;
 mod queue;
+mod redraw;
 mod references;
 mod selection;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -571,7 +574,7 @@ fn interact(
     let mut pending = None;
     let mut selection = selection::Selection::default();
     let mut next_refresh = Instant::now();
-    let mut next_draw = Instant::now();
+    let mut frames = redraw::Frames::new(Instant::now());
     loop {
         if let Some(request) = app.switch.take() {
             if pending.is_some() {
@@ -631,9 +634,8 @@ fn interact(
                     recover(result, app, connection);
                 }
             }
-            next_draw = Instant::now();
+            frames.request();
             if sending && !app.sending_prompt() {
-                next_draw = Instant::now();
                 break;
             }
             if replay_page {
@@ -641,27 +643,22 @@ fn interact(
             }
         }
         if Instant::now() >= next_refresh {
-            let result = app.refresh(connection);
+            let result = app.tick(connection);
             recover(result, app, connection);
             next_refresh = Instant::now() + Duration::from_millis(200);
         }
-        if Instant::now() >= next_draw {
-            draw_frame(terminal, app, &mut selection)?;
-            // Input and server replies request the next frame. The idle frame
-            // keeps relative times current without redrawing an unchanged screen.
-            next_draw = Instant::now() + IDLE_FRAME;
+        if app.pace_draft(Instant::now()) {
+            frames.request();
         }
-        let wait = if app.sending_prompt()
-            || app.replaying
-            || (app.phase == app::Phase::Connecting && app.error.is_none())
-        {
-            Duration::from_millis(5)
-        } else {
-            Duration::from_millis(40)
-        };
-        let until_draw = next_draw.saturating_duration_since(Instant::now());
-        if event::poll(wait.min(until_draw))? {
-            next_draw = Instant::now();
+        // Input, replies and paced text request frames, and the requests made
+        // in one iteration share a single draw. The idle frame keeps relative
+        // times current without redrawing an unchanged screen.
+        if frames.due(Instant::now()) {
+            draw_frame(terminal, app, &mut selection)?;
+            frames.drew(Instant::now());
+        }
+        if event::poll(input_wait(app, &frames, Instant::now()))? {
+            frames.request_input();
             if let Some(input) = screen.read(terminal)? {
                 let result = terminal_input(input, app, connection, &mut selection);
                 if recover(result, app, connection) {
@@ -672,7 +669,15 @@ fn interact(
     }
 }
 
-const IDLE_FRAME: Duration = Duration::from_secs(1);
+/// Returns how long to wait for input before the loop has work again.
+fn input_wait(app: &App, frames: &redraw::Frames, now: Instant) -> Duration {
+    let busy = app.sending_prompt()
+        || app.replaying
+        || (app.phase == app::Phase::Connecting && app.error.is_none());
+    let poll = Duration::from_millis(if busy { 5 } else { 40 });
+    poll.min(frames.wait(now))
+        .min(app.pace_due(now).unwrap_or(poll))
+}
 
 /// Keeps the client open after a call or reply it could not handle.
 ///
@@ -829,7 +834,7 @@ impl PendingWorkspace {
             None if Instant::now() >= self.deadline => {
                 Err(io::Error::other("The workspace server did not start."))
             }
-            None => Ok(None),
+            None | Some(Notice::Progress(_)) => Ok(None),
         }
     }
 }

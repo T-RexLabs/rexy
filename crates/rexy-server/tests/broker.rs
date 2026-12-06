@@ -51,6 +51,7 @@ impl Broker {
                         stream,
                         reader: BufReader::new(reader),
                         id: 0,
+                        notifications: Vec::new(),
                     })
                 }
                 Err(error) if Instant::now() >= until || self.child.try_wait()?.is_some() => {
@@ -86,6 +87,8 @@ struct Client {
     stream: Transport,
     reader: BufReader<Transport>,
     id: u64,
+    /// Notifications that arrived while the client waited for a reply.
+    notifications: Vec<Value>,
 }
 
 impl Client {
@@ -95,10 +98,39 @@ impl Client {
         request["jsonrpc"] = JSON_RPC.into();
         request["id"] = self.id.into();
         write_frame(&mut self.stream, &request)?;
-        let frame = read_frame(&mut self.reader)?.ok_or("Broker closed the connection")?;
-        let reply: Reply = serde_json::from_slice(&frame)?;
-        assert_eq!(reply.id, Some(self.id));
-        Ok(reply.body)
+        loop {
+            let frame = read_frame(&mut self.reader)?.ok_or("Broker closed the connection")?;
+            let value: Value = serde_json::from_slice(&frame)?;
+            if value.get("method").is_some() {
+                self.notifications.push(value);
+                continue;
+            }
+            let reply: Reply = serde_json::from_value(value)?;
+            assert_eq!(reply.id, Some(self.id));
+            return Ok(reply.body);
+        }
+    }
+
+    /// Waits for the next server notification, or `None` when none comes in time.
+    #[cfg(unix)]
+    fn notification(&mut self, wait: Duration) -> Result<Option<Value>> {
+        if !self.notifications.is_empty() {
+            return Ok(Some(self.notifications.remove(0)));
+        }
+        self.stream.set_read_timeout(Some(wait))?;
+        let frame = match read_frame(&mut self.reader) {
+            Ok(frame) => frame.ok_or("Broker closed the connection")?,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Some(serde_json::from_slice(&frame)?))
     }
 
     fn result(&mut self, call: Call) -> Result<Value> {
@@ -193,6 +225,74 @@ fn wait_for_reply(root: &Path) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// A subscribed client learns of new events and of the streamed draft from
+/// the server, without polling. Without push, no frame would ever arrive here.
+#[test]
+#[cfg(unix)]
+fn a_subscribed_client_is_pushed_session_progress() -> Result<()> {
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let socket = root.path().join("rexy.sock");
+    let mut broker = Broker::start(root.path(), &socket)?;
+    let mut follower = broker.connect()?;
+    follower.initialize()?;
+    follower.result(Call::Open {
+        session: "shared".into(),
+        inherit_from: None,
+    })?;
+    assert_eq!(
+        follower.result(Call::Subscribe {
+            session: "shared".into()
+        })?["subscribed"],
+        true
+    );
+    let mut bystander = broker.connect()?;
+    bystander.initialize()?;
+    bystander.result(Call::Open {
+        session: "shared".into(),
+        inherit_from: None,
+    })?;
+    follower.result(message())?;
+
+    let sent = Instant::now();
+    let mut cursor = 0;
+    let mut notifications = 0;
+    let mut draft_at = None;
+    while draft_at.is_none() && sent.elapsed() < Duration::from_secs(8) {
+        let Some(frame) = follower.notification(Duration::from_secs(1))? else {
+            continue;
+        };
+        assert_eq!(frame["method"], "session.progress");
+        assert_eq!(frame["params"]["session"], "shared");
+        assert!(frame.get("id").is_none(), "a notification has no id");
+        notifications += 1;
+        let page: EventPage = serde_json::from_value(follower.result(Call::Events {
+            session: "shared".into(),
+            after: cursor,
+        })?)?;
+        cursor = page.through;
+        if page.draft.is_some() {
+            draft_at = Some(sent.elapsed());
+        }
+    }
+
+    assert!(
+        draft_at.is_some(),
+        "no draft was pushed after {notifications} notifications"
+    );
+    assert!(
+        notifications <= 40,
+        "{notifications} notifications for one short reply"
+    );
+    assert_eq!(bystander.result(Call::List)?, json!(["shared"]));
+    assert!(
+        bystander.notifications.is_empty(),
+        "a client that never subscribed receives only replies"
+    );
+    Ok(())
 }
 
 #[test]

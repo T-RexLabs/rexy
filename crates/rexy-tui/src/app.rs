@@ -7,8 +7,10 @@ use crate::{
     diff::Preview,
     drafts,
     edits::{Action as EditAction, Edits},
+    follow::Following,
     history::{Context, Jump, Search},
     keys, models,
+    pacing::Pacer,
     queue::{Action as QueueAction, Queue},
     references::{self, Suggestion, Target},
     sessions::{self, Picker},
@@ -102,6 +104,8 @@ pub(crate) struct App {
     training_export: Option<(String, i64, std::path::PathBuf)>,
     opening_training_profile: Option<(String, i64)>,
     next_improvement_poll: Instant,
+    pacer: Pacer,
+    following: Following,
     requested_session: Option<String>,
     cursor: i64,
     pub(crate) replaying: bool,
@@ -318,6 +322,8 @@ impl App {
             training_export: None,
             opening_training_profile: None,
             next_improvement_poll: Instant::now(),
+            pacer: Pacer::default(),
+            following: Following::default(),
             ui,
             show_workspace: false,
             commands: CommandPanel::default(),
@@ -366,7 +372,7 @@ impl App {
         self.replaying = false;
         self.result = None;
         self.return_palette = None;
-        self.draft = None;
+        self.clear_draft();
         self.commands.visible = false;
         self.edits.visible = false;
         self.activity.position = None;
@@ -390,21 +396,26 @@ impl App {
         self.submission == Submission::Sending
     }
 
+    /// Services the UI and fetches new events now.
     pub(crate) fn refresh(&mut self, connection: &Connection) -> io::Result<()> {
+        self.refresh_with(connection, true)
+    }
+
+    /// The timer tick. While the server pushes progress, the event poll is
+    /// only a fallback and runs less often.
+    pub(crate) fn tick(&mut self, connection: &Connection) -> io::Result<()> {
+        let poll = self.following.poll_due(Instant::now());
+        self.refresh_with(connection, poll)
+    }
+
+    fn refresh_with(&mut self, connection: &Connection, poll_events: bool) -> io::Result<()> {
         // View callbacks run while drawing, so their effects wait for this tick.
         self.ui.run_timers(Instant::now());
         self.apply_ui_effects(connection)?;
+        if poll_events {
+            self.request_events(connection)?;
+        }
         if let Some(session) = &self.session {
-            if self.phase != Phase::Disconnected
-                && !self.unanswered.contains(&Unanswered::History)
-                && !self.unanswered.contains(&Unanswered::Open)
-            {
-                connection.send(Call::Events {
-                    session: session.clone(),
-                    after: self.cursor,
-                })?;
-                self.unanswered.insert(Unanswered::History);
-            }
             if self.phase != Phase::Disconnected
                 && self.improvement_poll.is_none()
                 && self.training_poll.is_none()
@@ -428,6 +439,83 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Asks for events after the cursor unless a read is already in flight.
+    fn request_events(&mut self, connection: &Connection) -> io::Result<()> {
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        if self.phase != Phase::Disconnected
+            && !self.unanswered.contains(&Unanswered::History)
+            && !self.unanswered.contains(&Unanswered::Open)
+        {
+            connection.send(Call::Events {
+                session: session.clone(),
+                after: self.cursor,
+            })?;
+            self.unanswered.insert(Unanswered::History);
+            self.following.polled(Instant::now());
+        }
+        Ok(())
+    }
+
+    fn subscribed(&mut self, session: &str) {
+        if self.session.as_deref() == Some(session) {
+            self.following.subscribed();
+        }
+    }
+
+    /// An older server cannot push, so the timer poll stays at its full rate.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "Matches the notice handler's result"
+    )]
+    fn subscription_rejected(&mut self) -> io::Result<()> {
+        self.following.unsupported();
+        Ok(())
+    }
+
+    /// Reads the change the server reported. A read in flight may have missed
+    /// it, so the reply to that read triggers one more.
+    fn progress(&mut self, session: &str, connection: &Connection) -> io::Result<()> {
+        if self.session.as_deref() != Some(session) {
+            return Ok(());
+        }
+        if self.unanswered.contains(&Unanswered::History)
+            || self.unanswered.contains(&Unanswered::Open)
+        {
+            self.following.missed();
+            return Ok(());
+        }
+        self.request_events(connection)
+    }
+
+    /// Advances the paced draft. Returns whether more text became visible.
+    pub(crate) fn pace_draft(&mut self, now: Instant) -> bool {
+        if !self.pacer.advance(now) {
+            return false;
+        }
+        self.show_paced_draft();
+        true
+    }
+
+    /// Returns how long until the paced draft reveals more text.
+    pub(crate) fn pace_due(&self, now: Instant) -> Option<Duration> {
+        self.pacer.next_due(now)
+    }
+
+    fn show_paced_draft(&mut self) {
+        let text = self.pacer.visible();
+        if self.draft.as_ref().map(|draft| draft.text.as_str()) != text {
+            self.draft =
+                text.map(|text| Rc::new(Draft::new(text.to_owned(), self.ui.theme.markdown)));
+        }
+    }
+
+    fn clear_draft(&mut self) {
+        self.pacer.target(None, Instant::now());
+        self.draft = None;
     }
 
     fn watched_draft(&self) -> Option<i64> {
@@ -492,7 +580,9 @@ impl App {
                 }
                 Ok(())
             }
+            Notice::Progress(session) => self.progress(&session, connection),
             Notice::Reply(call, result) => self.reply(call, result, connection),
+            Notice::Rejected(Call::Subscribe { .. }, _) => self.subscription_rejected(),
             Notice::Rejected(Call::Goal { .. }, error) if error.code == -32601 => {
                 self.error = Some("This Rexy server does not support file checks.".into());
                 Ok(())
@@ -574,6 +664,7 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "Route every reply in one match")]
     fn reply(&mut self, call: Call, result: Value, connection: &Connection) -> io::Result<()> {
         match call {
             Call::Goal { .. } | Call::Improvement { .. } => {}
@@ -640,6 +731,7 @@ impl App {
                 self.queue_reply(call, result, connection)?;
             }
             Call::Events { .. } => self.history_reply(result, connection)?,
+            Call::Subscribe { session } => self.subscribed(&session),
             Call::ToolOutput { session, sequence } => {
                 self.tool_output_reply(&session, sequence, result)?;
             }
@@ -1094,7 +1186,11 @@ impl App {
 
     fn history_reply(&mut self, result: Value, connection: &Connection) -> io::Result<()> {
         self.unanswered.remove(&Unanswered::History);
-        self.events(serde_json::from_value(result)?, connection)
+        self.events(serde_json::from_value(result)?, connection)?;
+        if self.following.take_missed() {
+            self.request_events(connection)?;
+        }
+        Ok(())
     }
 
     fn session_policy_reply(
@@ -1267,6 +1363,7 @@ impl App {
             .filter(|(owner, _)| owner == &session)
             .map(|(_, queue)| queue);
         self.return_palette = None;
+        let session_id = session.clone();
         self.session = Some(session);
         self.refresh_slash();
         self.title = None;
@@ -1293,7 +1390,7 @@ impl App {
         self.tasks.clear();
         self.references = None;
         self.reference_target = None;
-        self.draft = None;
+        self.clear_draft();
         self.commands = CommandPanel::default();
         self.edits = Edits::default();
         self.workspace_mode = None;
@@ -1305,6 +1402,7 @@ impl App {
         self.replaying = true;
         self.unanswered.remove(&Unanswered::Open);
         self.phase = Phase::Ready;
+        self.following.reset();
         if let (Some(queue), Some(session)) = (&mut self.queue, &self.session) {
             queue.waiting = true;
             queue.failure = None;
@@ -1313,7 +1411,10 @@ impl App {
                 session: session.clone(),
             })?;
         }
-        self.refresh(connection)
+        self.refresh(connection)?;
+        connection.send(Call::Subscribe {
+            session: session_id,
+        })
     }
 
     fn persist_draft(&mut self) {
@@ -1696,9 +1797,10 @@ impl App {
     }
 
     pub(crate) fn update_draft(&mut self, text: Option<String>) {
-        if self.draft.as_ref().map(|draft| &draft.text) != text.as_ref() {
-            self.draft = text.map(|text| Rc::new(Draft::new(text, self.ui.theme.markdown)));
-        }
+        let now = Instant::now();
+        self.pacer.target(text, now);
+        self.pacer.advance(now);
+        self.show_paced_draft();
     }
 
     pub(crate) fn displayed_draft(&self) -> Option<&Draft> {
@@ -4891,6 +4993,7 @@ mod tests {
         let mut app = App::new(None, Ui::default());
         app.open_reply("saved".into(), &connection)?;
         assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+        assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
 
         app.composer = Composer::at_end("Unsent in saved session".into());
         app.current_model = Some("gateway-model".into());
@@ -4933,6 +5036,7 @@ mod tests {
         let mut app = App::new(None, Ui::default());
         app.open_reply("saved-session".into(), &connection)?;
         assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+        assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
         app.composer = Composer::at_end("Unrelated draft".into());
         assert!(!app.run_builtin("queue-next", "Follow-up", &connection)?);
         assert_eq!(app.composer.text, "Unrelated draft");
@@ -4952,6 +5056,7 @@ mod tests {
         let mut app = App::new(None, Ui::default());
         app.open_reply("saved-session".into(), &connection)?;
         assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+        assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
         app.input(Input::Paste("First line".into()), &connection)?;
         for key in [
             KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
@@ -4991,6 +5096,7 @@ mod tests {
             requests.try_recv(),
             Ok(Call::Events { session, after: 0 }) if session == "saved-session"
         ));
+        assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
         app.input(
             Input::Paste("Prompt while history loads".into()),
             &connection,
@@ -5212,6 +5318,7 @@ mod tests {
             writeln!(draft, "Streaming line {line:02}\n").map_err(io::Error::other)?;
         }
         app.update_draft(Some(draft.clone()));
+        reveal_paced_draft(&mut app);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
         let draw = |app: &mut App, terminal: &mut Terminal<TestBackend>| -> io::Result<String> {
             let mut viewport = Viewport::default();
@@ -5230,6 +5337,7 @@ mod tests {
         assert!(app.scroll > 0);
 
         app.update_draft(Some(format!("{draft}New streamed text.")));
+        reveal_paced_draft(&mut app);
         let updated = draw(&mut app, &mut terminal)?;
         assert!(updated.contains("Streaming line 35"), "{updated}");
         assert!(!updated.contains("New streamed text."));
@@ -5341,5 +5449,136 @@ mod tests {
         assert_eq!(app.composer.text, "Revised follow-up");
         app.composer.undo();
         assert_eq!(app.composer.text, "Existing draft");
+    }
+    /// Lets the pacer commit everything it holds, as the event loop would.
+    fn reveal_paced_draft(app: &mut App) {
+        let mut now = Instant::now();
+        while let Some(wait) = app.pace_due(now) {
+            now += wait.max(Duration::from_millis(1));
+            app.pace_draft(now);
+        }
+    }
+
+    fn following_app() -> (App, Connection, std::sync::mpsc::Receiver<Call>) {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("active".into());
+        app.phase = Phase::Ready;
+        app.following.subscribed();
+        app.following.polled(Instant::now());
+        (app, connection, calls)
+    }
+
+    #[test]
+    fn server_progress_fetches_events_without_waiting_for_the_poll() -> io::Result<()> {
+        let (mut app, connection, calls) = following_app();
+
+        app.tick(&connection)?;
+        assert!(
+            calls.try_recv().is_err(),
+            "the fallback poll is not due yet"
+        );
+
+        app.notice(Notice::Progress("active".into()), &connection)?;
+        assert!(matches!(
+            calls.try_recv().map_err(io::Error::other)?,
+            Call::Events { after: 0, .. }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn progress_for_another_session_is_ignored() -> io::Result<()> {
+        let (mut app, connection, calls) = following_app();
+
+        app.notice(Notice::Progress("elsewhere".into()), &connection)?;
+
+        assert!(calls.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn progress_during_a_read_triggers_one_more_read_when_it_returns() -> io::Result<()> {
+        let (mut app, connection, calls) = following_app();
+        app.notice(Notice::Progress("active".into()), &connection)?;
+        let first = calls.try_recv().map_err(io::Error::other)?;
+
+        app.notice(Notice::Progress("active".into()), &connection)?;
+        app.notice(Notice::Progress("active".into()), &connection)?;
+        assert!(calls.try_recv().is_err(), "one read at a time");
+
+        let page = serde_json::json!({
+            "through": 0, "more": false, "paused": false, "events": [], "edits": [], "commands": []
+        });
+        app.notice(Notice::Reply(first, page), &connection)?;
+        assert!(matches!(
+            calls.try_recv().map_err(io::Error::other)?,
+            Call::Events { .. }
+        ));
+        assert!(
+            calls.try_recv().is_err(),
+            "the missed progress needs only one read"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_that_cannot_push_keeps_the_timer_poll() -> io::Result<()> {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.session = Some("active".into());
+        app.phase = Phase::Ready;
+        app.following.subscribed();
+        app.following.polled(Instant::now());
+        app.notice(
+            Notice::Rejected(
+                Call::Subscribe {
+                    session: "active".into(),
+                },
+                rexy_protocol::RemoteError {
+                    code: -32601,
+                    message: "Unknown method".into(),
+                },
+            ),
+            &connection,
+        )?;
+
+        app.tick(&connection)?;
+
+        assert!(matches!(calls.try_recv(), Ok(Call::Events { .. })));
+        assert_eq!(app.error, None, "an unsupported push is not an error");
+        Ok(())
+    }
+
+    #[test]
+    fn a_large_draft_chunk_appears_in_steps_and_the_reply_replaces_it_whole() -> io::Result<()> {
+        let mut app = App::new(None, Ui::default());
+        let mut text = String::new();
+        for line in 0..40 {
+            writeln!(text, "streamed line {line}").map_err(io::Error::other)?;
+        }
+
+        app.update_draft(Some(text.clone()));
+        let first = app.draft.as_ref().map_or(0, |draft| draft.text.len());
+        let mut now = Instant::now();
+        let mut steps = 1;
+        while let Some(wait) = app.pace_due(now) {
+            now += wait.max(Duration::from_millis(1));
+            steps += usize::from(app.pace_draft(now));
+        }
+
+        assert!(
+            first > 0 && first < text.len(),
+            "first step shows {first} bytes"
+        );
+        assert!(steps > 3, "{steps} steps");
+        assert_eq!(
+            app.draft.as_ref().map(|draft| draft.text.as_str()),
+            Some(text.as_str())
+        );
+        app.update_draft(None);
+        assert!(app.draft.is_none());
+        assert_eq!(app.pace_due(now), None);
+        Ok(())
     }
 }

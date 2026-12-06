@@ -61,7 +61,7 @@ impl Transport {
             Self::Stdio => Server::serve(
                 server,
                 &mut BufReader::new(io::stdin().lock()),
-                &mut BufWriter::new(io::stdout().lock()),
+                &mut BufWriter::new(io::stdout()),
             ),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Socket(socket) => socket.serve(server, stop, watch),

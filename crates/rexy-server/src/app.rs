@@ -1,21 +1,27 @@
 use crate::{
-    commands::Commands, edits::Edits, extensions::Registry, models, shares::Shares,
+    commands::Commands,
+    edits::Edits,
+    extensions::Registry,
+    models,
+    progress::{Follow, Progress},
+    shares::Shares,
     workspace::Workspace,
 };
 use harness_runtime::model;
 use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
 use rexy_protocol::{
     read_frame, write_frame, Call, ContextRecord, ContextReport, Event, EventItem, EventPage,
-    Generation, ImprovementCall, QueueChange, QueuedPrompt, RemoteError, Reply, ReplyBody, Request,
-    ServerInfo, SessionSummary, SharedMessage, ToolOutcome, JSON_RPC, MAX_MESSAGE_BYTES, VERSION,
+    Generation, ImprovementCall, Notification, QueueChange, QueuedPrompt, RemoteError, Reply,
+    ReplyBody, Request, ServerInfo, SessionSummary, SharedMessage, ToolOutcome, JSON_RPC,
+    MAX_MESSAGE_BYTES, VERSION,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, Write},
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
-    thread::Thread,
+    sync::{mpsc::Receiver, Arc, Mutex, PoisonError},
+    thread::{self, Thread},
 };
 
 pub(crate) const ACTOR: &str = "rexy-user";
@@ -50,6 +56,25 @@ impl Drafts {
     }
 }
 
+/// Writes one progress notification per changed session until the connection
+/// ends and its `Follow` closes the channel. Sessions that changed while a
+/// write was slow collapse into one frame.
+fn push_progress(notices: &Receiver<String>, writer: &Mutex<&mut (impl Write + Send)>) {
+    loop {
+        let Ok(first) = notices.recv() else {
+            return;
+        };
+        let mut changed = std::collections::BTreeSet::from([first]);
+        changed.extend(notices.try_iter());
+        let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        for session in changed {
+            if write_frame(&mut **writer, &Notification::progress(&session)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
 pub(crate) struct Server {
     store: Store,
     commands: Commands,
@@ -73,6 +98,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) goals: Result<crate::goals::Goals, String>,
     pub(crate) improvements: Result<crate::improvements::Improvements, String>,
     pub(crate) local_improvement_review: bool,
+    pub(crate) progress: Arc<Progress>,
 }
 
 enum ReplyWork {
@@ -126,7 +152,31 @@ impl Server {
     pub(crate) fn serve(
         server: &Mutex<Self>,
         reader: &mut impl BufRead,
-        writer: &mut impl Write,
+        writer: &mut (impl Write + Send),
+    ) -> io::Result<()> {
+        let progress = server
+            .lock()
+            .map_err(|_| io::Error::other("The broker is unavailable"))?
+            .workspace
+            .progress
+            .clone();
+        let (follow, notices) = progress.subscribe();
+        let writer = Mutex::new(writer);
+        let shared_writer = &writer;
+        thread::scope(|scope| {
+            scope.spawn(move || push_progress(&notices, shared_writer));
+            let result = Self::answer(server, reader, &writer, &follow);
+            // Closing the outlet ends the notification thread without a delay.
+            drop(follow);
+            result
+        })
+    }
+
+    fn answer(
+        server: &Mutex<Self>,
+        reader: &mut impl BufRead,
+        writer: &Mutex<&mut (impl Write + Send)>,
+        follow: &Follow,
     ) -> io::Result<()> {
         let mut initialized = false;
         while let Some(frame) = read_frame(reader)? {
@@ -136,7 +186,10 @@ impl Server {
                         let mut server = server
                             .lock()
                             .map_err(|_| io::Error::other("The broker is unavailable"))?;
-                        (Some(request.id), server.request(&request, &mut initialized))
+                        (
+                            Some(request.id),
+                            server.request(&request, &mut initialized, follow),
+                        )
                     }
                     Err(_) => (None, Err(rpc_error(-32600, "Invalid request envelope"))),
                 },
@@ -146,8 +199,9 @@ impl Server {
                 Ok(result) => ReplyBody::Success { result },
                 Err(error) => ReplyBody::Failure { error },
             };
+            let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
             write_frame(
-                writer,
+                &mut **writer,
                 &Reply {
                     jsonrpc: JSON_RPC.into(),
                     id,
@@ -162,6 +216,7 @@ impl Server {
         &mut self,
         request: &Request,
         initialized: &mut bool,
+        follow: &Follow,
     ) -> Result<ReplyWork, RemoteError> {
         if request.jsonrpc != JSON_RPC {
             return Err(rpc_error(-32600, "Use JSON-RPC 2.0"));
@@ -195,6 +250,11 @@ impl Server {
         }
         if !*initialized {
             return Err(rpc_error(-32001, "Initialize the Rexy protocol first"));
+        }
+        if let Call::Subscribe { session } = &call {
+            self.require_owner(session)?;
+            follow.follow(session);
+            return Ok(ReplyWork::Value(json!({ "subscribed": true })));
         }
         if let Call::ModelCatalog { session } = call {
             self.require_owner(&session)?;
@@ -328,7 +388,7 @@ impl Server {
             | Call::SessionMode { .. }
             | Call::SessionVerification { .. }
             | Call::ModelSelect { .. }) => self.session_policy(call),
-            Call::Initialize { .. } | Call::ModelCatalog { .. } => {
+            Call::Initialize { .. } | Call::ModelCatalog { .. } | Call::Subscribe { .. } => {
                 Err(rpc_error(-32600, "Invalid session method"))
             }
         }
