@@ -285,12 +285,43 @@ pub(crate) fn estimate_tokens(bytes: usize) -> u32 {
         .saturating_add(64)
 }
 
-/// A provider failure with a stable diagnostic code and no raw response body.
-#[derive(Clone, Copy, Debug, thiserror::Error)]
+/// A provider failure with a stable diagnostic code and a bounded, credential-free detail.
+#[derive(Clone, Debug, thiserror::Error)]
 #[error("model provider error: {code}")]
 pub struct Error {
     /// Credential-free reason code.
     pub code: &'static str,
+    /// HTTP status and the provider's own error text, cropped. Never a request or header.
+    pub detail: Option<String>,
+    /// How long the provider asked the caller to wait before retrying.
+    pub retry_after: Option<std::time::Duration>,
+}
+
+impl Error {
+    /// Creates a failure that carries only its reason code.
+    #[must_use]
+    pub const fn new(code: &'static str) -> Self {
+        Self {
+            code,
+            detail: None,
+            retry_after: None,
+        }
+    }
+
+    /// Whether the same request may succeed later without any change by the user.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self.code,
+            "provider_rate_limit"
+                | "provider_unavailable"
+                | "provider_transport"
+                | "provider_response_failed"
+                | "provider_stream_error"
+                | "provider_stream_incomplete"
+                | "provider_deadline"
+        )
+    }
 }
 
 /// A provider for synchronous, bounded model calls.
@@ -371,8 +402,8 @@ impl Provider for Scripted {
     }
 
     fn complete(&mut self, _request: &Request, _timeout: Duration) -> Result<Response, Error> {
-        self.replies.pop_front().ok_or(Error {
-            code: "script_exhausted",
-        })
+        self.replies
+            .pop_front()
+            .ok_or(Error::new("script_exhausted"))
     }
 }

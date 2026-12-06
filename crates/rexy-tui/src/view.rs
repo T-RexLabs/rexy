@@ -1951,11 +1951,20 @@ fn result_view(frame: &mut Frame, app: &App, result: &crate::app::ResultView, ar
     );
 }
 
-fn feedback(app: &App) -> Option<(&str, Style)> {
+fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
     let surface = &app.ui.theme.surface;
     let error = app.error.as_deref().or(app.ui.error.as_deref());
     if let Some(error) = error {
-        return Some((error, activity_style(Tone::Error, &app.ui.theme.activity)));
+        return Some((
+            error.into(),
+            activity_style(Tone::Error, &app.ui.theme.activity),
+        ));
+    }
+    if let (Phase::Queued, Some(detail)) = (&app.phase, &app.suspension_detail) {
+        return Some((
+            detail.as_str().into(),
+            activity_style(Tone::Warning, &app.ui.theme.activity),
+        ));
     }
     if let Phase::Stopped(reason) = &app.phase {
         let description = match reason.as_str() {
@@ -1995,10 +2004,11 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
             }
             _ => "Request stopped. Press Ctrl+R to retry.",
         };
-        return Some((
-            description,
-            activity_style(Tone::Error, &app.ui.theme.activity),
-        ));
+        let text = match &app.suspension_detail {
+            Some(detail) => Cow::Owned(format!("{detail} {description}")),
+            None => Cow::Borrowed(description),
+        };
+        return Some((text, activity_style(Tone::Error, &app.ui.theme.activity)));
     }
     let edit_notice = if app.activity.notices {
         app.activity.edit_notice.as_deref()
@@ -2031,7 +2041,7 @@ fn feedback(app: &App) -> Option<(&str, Style)> {
         .as_deref()
         .or(sandbox_status)
         .or(edit_notice)
-        .map(|status| (status, muted(surface)))
+        .map(|status| (status.into(), muted(surface)))
 }
 
 fn footer(frame: &mut Frame, app: &App, area: Rect) {
@@ -3362,6 +3372,23 @@ mod tests {
             display.contains("The provider does not offer this model. Press Ctrl+L"),
             "{display}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_or_scheduled_retry_shows_the_providers_explanation() -> io::Result<()> {
+        let mut app = App::new(None, crate::ui::Ui::default());
+        app.phase = Phase::Stopped("provider_http_status".into());
+        app.suspension_detail = Some("HTTP 400: Unsupported parameter".into());
+        let display = screen(&app, 88, 24)?;
+        assert!(
+            display.contains("HTTP 400: Unsupported parameter"),
+            "{display}"
+        );
+        app.phase = Phase::Queued;
+        app.suspension_detail = Some("HTTP 503: overloaded; retrying automatically".into());
+        let display = screen(&app, 88, 24)?;
+        assert!(display.contains("HTTP 503: overloaded"), "{display}");
         Ok(())
     }
 

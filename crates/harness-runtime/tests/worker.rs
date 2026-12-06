@@ -216,11 +216,7 @@ fn upgrading_an_unanswered_interactive_request_keeps_the_original_record() -> Te
     let path = dir.path().join("harness.db");
     let mut store = Store::open(&path)?;
     store.submit(&submission(), 1)?;
-    let mut interrupted = Probe(|_: &Request| {
-        Err(model::Error {
-            code: "provider_deadline",
-        })
-    });
+    let mut interrupted = Probe(|_: &Request| Err(model::Error::new("provider_deadline")));
     let worker = Worker::new(Limits::default())?;
     assert_eq!(
         worker.run_next(&mut store, &mut interrupted, &mut Gateway::new(), &|| 2)?,
@@ -349,17 +345,14 @@ fn wait_in_the_second_model_call() -> TestResult {
     let mut provider = Probe(|_request: &Request| {
         if first {
             first = false;
-            enqueue(&mut client, "waiting", b"waiting").map_err(|_| model::Error {
-                code: "fixture_enqueue",
-            })?;
+            enqueue(&mut client, "waiting", b"waiting")
+                .map_err(|_| model::Error::new("fixture_enqueue"))?;
             return Ok(reply("first reply"));
         }
         println!("second model call recorded");
         let _ = io::stdout().flush();
         let _ = io::stdin().read_line(&mut String::new());
-        Err(model::Error {
-            code: "fixture_should_stop",
-        })
+        Err(model::Error::new("fixture_should_stop"))
     });
     Worker::new(Limits::default())?.run_next(
         &mut store,
@@ -1038,14 +1031,10 @@ fn recovered_pending_qualification_without_baseline_cannot_recapture_live_work()
                 .messages
                 .iter()
                 .find(|m| m.kind == "work_state")
-                .ok_or(model::Error {
-                    code: "missing_work_state",
-                })?
+                .ok_or(model::Error::new("missing_work_state"))?
                 .text,
         )
-        .map_err(|_| model::Error {
-            code: "invalid_work_state",
-        })?;
+        .map_err(|_| model::Error::new("invalid_work_state"))?;
         assert!(state["task_qualification"].is_null());
         assert_eq!(state["task_admission"]["code"], "task_baseline_lost");
         assert_eq!(state["task_admission"]["retrying"], false);

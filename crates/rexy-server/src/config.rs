@@ -314,9 +314,7 @@ impl Offline {
             .rev()
             .find(|message| message.kind == "message")
         else {
-            return Err(model::Error {
-                code: "offline_message_missing",
-            });
+            return Err(model::Error::new("offline_message_missing"));
         };
         let content = offline_content(request, message);
         let until = self.0.min(timeout);
@@ -334,9 +332,7 @@ impl Offline {
         }
         std::thread::sleep(until - halfway);
         if self.0 >= timeout {
-            return Err(model::Error {
-                code: "offline_timeout",
-            });
+            return Err(model::Error::new("offline_timeout"));
         }
         Ok(model::Response {
             schema: model::SCHEMA,

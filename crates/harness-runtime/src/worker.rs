@@ -11,7 +11,7 @@ use crate::{
         TurnProposal, TurnToolDefinition,
     },
 };
-use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store};
+use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store, Suspension};
 use projection::{
     add_progress, cap_history, tool_history, Budget, WindowPolicy, HISTORY_INDEX_BYTES,
     PROGRESS_BYTES,
@@ -56,6 +56,45 @@ impl Default for Limits {
         }
     }
 }
+
+/// Backoff for transient provider failures: rate limits, server errors, dropped connections
+/// and broken streams.
+///
+/// A failing call is repeated inside the activation with exponential backoff. When those
+/// repeats run out, the session wakes again later, a bounded number of times, without a user
+/// message. A model deadline is not repeated in place: the session wakes once, and the next
+/// call is a smaller request when the history can be compacted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProviderRetry {
+    /// Repeats inside one activation after the first failure.
+    pub attempts: u32,
+    /// Wait before the first repeat. Each later repeat doubles it.
+    pub base: Duration,
+    /// Longest wait before any repeat, including a wait the provider requested.
+    pub cap: Duration,
+    /// Times the session is scheduled to wake again after the repeats run out.
+    pub requeues: u32,
+    /// Wait before the first scheduled wake-up. Each later one doubles it.
+    pub requeue_delay: Duration,
+}
+
+impl Default for ProviderRetry {
+    fn default() -> Self {
+        Self {
+            attempts: 4,
+            base: Duration::from_secs(1),
+            cap: Duration::from_secs(30),
+            requeues: 3,
+            requeue_delay: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Reason recorded when the session is scheduled to retry a transient provider failure.
+pub const PROVIDER_RETRY_SCHEDULED: &str = "provider_retry_scheduled";
+
+/// How often a backoff wait looks for a stop or pause request.
+const BACKOFF_SLICE: Duration = Duration::from_millis(250);
 
 /// The observed result of checking the worker queue once.
 #[derive(Debug, Eq, PartialEq)]
@@ -373,6 +412,7 @@ pub struct Worker {
     history_bytes: usize,
     window: WindowPolicy,
     model_timeout_ms: Option<NonZeroU32>,
+    provider_retry: ProviderRetry,
     continuous: bool,
 }
 
@@ -398,6 +438,7 @@ impl Worker {
             history_bytes: usize::MAX,
             window: WindowPolicy::default(),
             model_timeout_ms: None,
+            provider_retry: ProviderRetry::default(),
             continuous: false,
         })
     }
@@ -444,6 +485,13 @@ impl Worker {
     #[must_use]
     pub fn with_model_timeout(mut self, millis: Option<NonZeroU32>) -> Self {
         self.model_timeout_ms = millis;
+        self
+    }
+
+    /// Sets how transient provider failures are repeated and rescheduled.
+    #[must_use]
+    pub fn with_provider_retry(mut self, retry: ProviderRetry) -> Self {
+        self.provider_retry = retry;
         self
     }
 
@@ -686,6 +734,7 @@ impl Worker {
                 .model_timeout_ms
                 .map_or(self.limits.duration_ms, NonZeroU32::get),
             continuous: self.continuous,
+            retry: self.provider_retry,
             turns_left: self.limits.model_calls,
             tokens_left: self.limits.tokens,
             tools_left: self.limits.tool_calls,
@@ -733,6 +782,7 @@ struct Run<'a, 'tool> {
     window: WindowPolicy,
     model_timeout_ms: u32,
     continuous: bool,
+    retry: ProviderRetry,
     turns_left: u32,
     tokens_left: u32,
     tools_left: u32,
@@ -834,9 +884,46 @@ struct TurnRequest {
     progress_bytes: usize,
 }
 
+enum Wait {
+    Elapsed,
+    PastDeadline,
+    Stopped(&'static str),
+}
+
+/// The provider's answer after transient failures were repeated.
+struct Settled {
+    response: Result<model::Response, model::Error>,
+    /// Start of the attempt that produced the response.
+    started: Instant,
+}
+
+/// What to do with the session after a provider failure.
+enum Recovery {
+    WakeLater {
+        delay: Duration,
+        reason: &'static str,
+        detail: String,
+    },
+    Stop {
+        detail: String,
+    },
+}
+
+/// A pseudo-random share of a thousand, from the clock's sub-second part.
+fn jitter_permille() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos() % 1_000)
+}
+
 enum Step {
     Continue,
     Stop(&'static str),
+    /// The provider failed this model input. Transient failures can be rescheduled.
+    ProviderFailed {
+        input: i64,
+        error: model::Error,
+    },
 }
 
 /// Reason recorded when the worker suspends for process shutdown.
@@ -911,13 +998,19 @@ impl Run<'_, '_> {
                 };
                 self.start_turn(request)?
             };
-            if let Step::Stop(reason) = step {
-                if reason == "unknown_action" {
-                    if let Some(host) = self.finalizer.as_deref_mut() {
-                        host.review_uncertain(self.store, &self.lease)?;
+            match step {
+                Step::Continue => {}
+                Step::Stop(reason) => {
+                    if reason == "unknown_action" {
+                        if let Some(host) = self.finalizer.as_deref_mut() {
+                            host.review_uncertain(self.store, &self.lease)?;
+                        }
                     }
+                    return self.suspend(reason);
                 }
-                return self.suspend(reason);
+                Step::ProviderFailed { input, error } => {
+                    return self.suspend_after_provider_failure(input, &error);
+                }
             }
         }
     }
@@ -985,6 +1078,90 @@ impl Run<'_, '_> {
                 .suspend_worker(&self.lease, reason, (self.clock)())?;
         }
         Ok(Outcome::Suspended(reason))
+    }
+
+    /// Ends the activation after a provider failure, either with a delayed wake-up or with
+    /// a suspension that carries the provider's explanation so the operator sees the cause.
+    fn suspend_after_provider_failure(
+        &mut self,
+        input: i64,
+        error: &model::Error,
+    ) -> Result<Outcome, Error> {
+        let now = (self.clock)();
+        match self.provider_recovery(input, error)? {
+            Recovery::WakeLater {
+                delay,
+                reason,
+                detail,
+            } => {
+                let wake = now.saturating_add(i64::try_from(delay.as_millis()).unwrap_or(i64::MAX));
+                self.store.defer_worker_until(
+                    &self.lease,
+                    &Suspension::with_detail(reason, &detail),
+                    now,
+                    wake,
+                )?;
+                Ok(Outcome::Suspended(reason))
+            }
+            Recovery::Stop { detail } => {
+                self.store.suspend_worker_with_detail(
+                    &self.lease,
+                    &Suspension::with_detail(error.code, &detail),
+                    now,
+                )?;
+                Ok(Outcome::Suspended(error.code))
+            }
+        }
+    }
+
+    /// Chooses between a delayed retry and a stop. A transient failure wakes the session
+    /// again while the budget for this model input lasts. A model deadline wakes it once, so
+    /// the next call is a smaller request. Anything else stops.
+    fn provider_recovery(&self, input: i64, error: &model::Error) -> Result<Recovery, Error> {
+        let session = self.lease.session();
+        let cause = error.detail.as_deref().unwrap_or(error.code);
+        if error.code == "provider_deadline" {
+            let used = self
+                .store
+                .count_suspensions(session, input, "provider_deadline")?;
+            if used == 0 && self.retry.attempts > 0 {
+                return Ok(Recovery::WakeLater {
+                    delay: self.retry.base,
+                    reason: "provider_deadline",
+                    detail: "The model request timed out; retrying once with a smaller request."
+                        .to_owned(),
+                });
+            }
+            return Ok(Recovery::Stop {
+                detail: cause.to_owned(),
+            });
+        }
+        if !error.is_transient() {
+            return Ok(Recovery::Stop {
+                detail: cause.to_owned(),
+            });
+        }
+        let used = self
+            .store
+            .count_suspensions(session, input, PROVIDER_RETRY_SCHEDULED)?;
+        if used >= self.retry.requeues {
+            return Ok(Recovery::Stop {
+                detail: format!(
+                    "{cause}; automatic retries are exhausted. Send any message to retry."
+                ),
+            });
+        }
+        let delay = self.retry.requeue_delay.saturating_mul(1 << used.min(16));
+        Ok(Recovery::WakeLater {
+            delay,
+            reason: PROVIDER_RETRY_SCHEDULED,
+            detail: format!(
+                "{cause}; retrying automatically in {} s ({} of {})",
+                delay.as_secs(),
+                used + 1,
+                self.retry.requeues
+            ),
+        })
     }
 
     fn finish(&mut self) -> Result<Outcome, Error> {
@@ -1501,7 +1678,12 @@ impl Run<'_, '_> {
                 response = self.request_model(input, request, remaining);
             }
         }
-        let duration_ms = u32::try_from(started.elapsed().as_millis()).ok();
+        let settled = match self.retry_transient(input, request, response, started)? {
+            Ok(settled) => settled,
+            Err(reason) => return Ok(Step::Stop(reason)),
+        };
+        let response = settled.response;
+        let duration_ms = u32::try_from(settled.started.elapsed().as_millis()).ok();
         let response = match response {
             Ok(response) => response,
             Err(error)
@@ -1516,7 +1698,7 @@ impl Run<'_, '_> {
                     .retry_model_context(&self.lease, input, (self.clock)())?;
                 return Ok(Step::Continue);
             }
-            Err(error) => return Ok(Step::Stop(error.code)),
+            Err(error) => return Ok(Step::ProviderFailed { input, error }),
         };
         if response.schema != model::SCHEMA
             || response.model.is_empty()
@@ -1547,6 +1729,88 @@ impl Run<'_, '_> {
             self.tokens_left -= u32::try_from(used).map_err(|_| Error::Limits)?;
         }
         Ok(Step::Continue)
+    }
+
+    /// Repeats a transient provider failure with exponential backoff and jitter. The wait
+    /// honors the provider's `Retry-After`, the run deadline and stop or pause requests,
+    /// and holds neither a transaction nor more lease than the renewal below covers.
+    fn retry_transient(
+        &mut self,
+        input: i64,
+        request: &Request,
+        mut response: Result<model::Response, model::Error>,
+        mut started: Instant,
+    ) -> Result<Result<Settled, &'static str>, Error> {
+        let mut repeats = 0;
+        while let Err(error) = &response {
+            // A deadline is retried with a smaller request after the run ends, not here.
+            if !error.is_transient()
+                || error.code == "provider_deadline"
+                || repeats >= self.retry.attempts
+            {
+                break;
+            }
+            let delay = self.backoff_delay(error, repeats);
+            match self.wait_for_retry(delay)? {
+                Wait::Elapsed => {}
+                Wait::PastDeadline => break,
+                Wait::Stopped(reason) => return Ok(Err(reason)),
+            }
+            self.store
+                .record_model_retry(&self.lease, input, (self.clock)())?;
+            repeats += 1;
+            self.renew_operation(self.model_timeout_ms)?;
+            let remaining = self.deadline.saturating_sub((self.clock)());
+            let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
+            if millis == 0 {
+                break;
+            }
+            if let Some(observer) = &mut self.on_draft {
+                observer(self.lease.session(), input, None);
+            }
+            started = Instant::now();
+            response = self.request_model(input, request, Duration::from_millis(millis));
+        }
+        Ok(Ok(Settled { response, started }))
+    }
+
+    /// Doubles from the base wait, adds up to a quarter in jitter, and never waits less
+    /// than the provider asked or more than the cap.
+    fn backoff_delay(&self, error: &model::Error, repeats: u32) -> Duration {
+        let doubled = self.retry.base.saturating_mul(1 << repeats.min(16));
+        let jitter = doubled.mul_f64(f64::from(jitter_permille()) / 4_000.0);
+        let delay = doubled.saturating_add(jitter);
+        error
+            .retry_after
+            .map_or(delay, |asked| delay.max(asked))
+            .min(self.retry.cap)
+    }
+
+    /// Sleeps in short slices so a stop or pause request ends the wait. Returns the stop
+    /// reason, or declines to wait when the delay would pass the run deadline.
+    fn wait_for_retry(&mut self, delay: Duration) -> Result<Wait, Error> {
+        let millis = i64::try_from(delay.as_millis()).map_err(|_| Error::Limits)?;
+        if self.continuous {
+            // The lease must outlive the wait and the next call.
+            self.renew_operation(
+                u32::try_from(millis)
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(self.model_timeout_ms),
+            )?;
+        } else if (self.clock)().saturating_add(millis) >= self.deadline {
+            return Ok(Wait::PastDeadline);
+        }
+        let until = Instant::now() + delay;
+        loop {
+            if let Some(reason) = self.stop_requested()? {
+                return Ok(Wait::Stopped(reason));
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(Wait::Elapsed);
+            }
+            std::thread::sleep(left.min(BACKOFF_SLICE));
+        }
     }
 
     fn request_model(

@@ -802,10 +802,12 @@ impl Store {
         Ok(self
             .connection
             .query_row(
-                "SELECT p.bytes = ?3 FROM events e JOIN payloads p ON p.digest = e.payload_digest
+                "SELECT CAST(p.bytes AS TEXT) = ?3
+                 OR substr(CAST(p.bytes AS TEXT), 1, length(?3) + 1) = ?3 || char(10)
+             FROM events e JOIN payloads p ON p.digest = e.payload_digest
              WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'run_suspended'
              ORDER BY e.sequence DESC LIMIT 1",
-                params![session, input, b"provider_deadline".as_slice()],
+                params![session, input, "provider_deadline"],
                 |row| row.get(0),
             )
             .optional()?
@@ -1109,7 +1111,21 @@ impl Store {
         reason: &str,
         now_ms: i64,
     ) -> Result<(), Error> {
-        self.pause_worker(lease, reason, now_ms, false)
+        self.pause_worker(lease, &Suspension::new(reason), now_ms, None)
+    }
+
+    /// Records a suspension with a credential-free explanation for the operator.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or database write fails.
+    pub fn suspend_worker_with_detail(
+        &mut self,
+        lease: &Lease,
+        suspension: &Suspension<'_>,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        self.pause_worker(lease, suspension, now_ms, None)
     }
 
     /// Records a suspension and schedules the ready session again in the same transaction.
@@ -1118,15 +1134,51 @@ impl Store {
     ///
     /// Returns an error if the lease or database write fails.
     pub fn defer_worker(&mut self, lease: &Lease, reason: &str, now_ms: i64) -> Result<(), Error> {
-        self.pause_worker(lease, reason, now_ms, true)
+        self.pause_worker(lease, &Suspension::new(reason), now_ms, Some(now_ms))
+    }
+
+    /// Records a suspension and schedules the session to wake at `ready_at_ms`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lease or database write fails.
+    pub fn defer_worker_until(
+        &mut self,
+        lease: &Lease,
+        suspension: &Suspension<'_>,
+        now_ms: i64,
+        ready_at_ms: i64,
+    ) -> Result<(), Error> {
+        self.pause_worker(lease, suspension, now_ms, Some(ready_at_ms))
+    }
+
+    /// Counts suspensions with this reason recorded after a sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the events cannot be read.
+    pub fn count_suspensions(
+        &self,
+        session: &str,
+        after_sequence: i64,
+        reason: &str,
+    ) -> Result<u32, Error> {
+        Ok(self.connection.query_row(
+            "SELECT COUNT(*) FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'run_suspended'
+             AND (CAST(p.bytes AS TEXT) = ?3
+                  OR substr(CAST(p.bytes AS TEXT), 1, length(?3) + 1) = ?3 || char(10))",
+            params![session, after_sequence, reason],
+            |row| row.get(0),
+        )?)
     }
 
     fn pause_worker(
         &mut self,
         lease: &Lease,
-        reason: &str,
+        suspension: &Suspension<'_>,
         now_ms: i64,
-        requeue: bool,
+        wake_at_ms: Option<i64>,
     ) -> Result<(), Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
@@ -1134,15 +1186,15 @@ impl Store {
             &transaction,
             lease,
             "run_suspended",
-            reason.as_bytes(),
+            suspension.encode().as_bytes(),
             now_ms,
         )?;
         close_run(&transaction, lease, RunOutcome::Suspended, now_ms)?;
-        if requeue {
+        if let Some(ready_at_ms) = wake_at_ms {
             queue_activation(
                 &transaction,
                 lease.session(),
-                now_ms,
+                ready_at_ms,
                 ActivationReason::WorkerDeferred,
             )?;
         }
@@ -1250,4 +1302,52 @@ fn close_turn(
         return Err(Error::TurnState);
     }
     Ok(())
+}
+
+/// Why a run paused, with an optional credential-free explanation.
+///
+/// The durable `run_suspended` payload is the reason, then a newline and the detail.
+/// A payload without a newline is a bare reason, as older runs recorded it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Suspension<'a> {
+    /// Stable reason code.
+    pub reason: &'a str,
+    /// Single-line explanation shown to the operator.
+    pub detail: Option<&'a str>,
+}
+
+impl<'a> Suspension<'a> {
+    /// A suspension with only a reason code.
+    #[must_use]
+    pub const fn new(reason: &'a str) -> Self {
+        Self {
+            reason,
+            detail: None,
+        }
+    }
+
+    /// A suspension that also explains itself.
+    #[must_use]
+    pub const fn with_detail(reason: &'a str, detail: &'a str) -> Self {
+        Self {
+            reason,
+            detail: Some(detail),
+        }
+    }
+
+    fn encode(&self) -> String {
+        match self.detail {
+            Some(detail) => format!("{}\n{}", self.reason, detail.replace(['\n', '\r'], " ")),
+            None => self.reason.to_owned(),
+        }
+    }
+
+    /// Splits a recorded payload into its reason and optional detail.
+    #[must_use]
+    pub fn parse(payload: &'a str) -> Self {
+        match payload.split_once('\n') {
+            Some((reason, detail)) => Self::with_detail(reason, detail),
+            None => Self::new(payload),
+        }
+    }
 }

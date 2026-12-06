@@ -157,9 +157,9 @@ fn fetch(request: ureq::Request) -> Result<Option<Page>, Error> {
         Err(error) => return Err(wire::http_error(error)),
     };
     let body = wire::response_bytes(response.into_reader())?;
-    serde_json::from_slice(&body).map(Some).map_err(|_| Error {
-        code: "provider_output_shape",
-    })
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|_| Error::new("provider_output_shape"))
 }
 
 fn listed(page: Page, label: impl Fn(&Entry) -> String) -> Vec<Listed> {
