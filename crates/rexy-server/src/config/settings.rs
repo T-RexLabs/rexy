@@ -144,7 +144,7 @@ pub(super) struct ModelSettings {
     /// default. Anthropic connections do not take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
-    /// Opt in only for an API key on the official OpenAI Responses endpoint.
+    /// Opt in only for an API key on the official `OpenAI` Responses endpoint.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     responses_websocket: bool,
     #[serde(default, skip_serializing)]
