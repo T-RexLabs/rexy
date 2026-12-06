@@ -1,7 +1,9 @@
 //! Built-in, bounded public web research through the hosted Exa MCP service.
 
 use super::mcp::Client;
-use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool, MAX_PAYLOAD_BYTES};
+use harness_runtime::gateway::{
+    Capability, ConcurrentRead, Outcome, ReadContext, TurnContext, TurnTool, MAX_PAYLOAD_BYTES,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -285,7 +287,24 @@ impl TurnTool for Tool {
         self.upstream(args).map(|_| ())
     }
 
+    fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
+        // Only the built-in service is known to offer public lookups. A substituted
+        // endpoint is not trusted to be free of side effects.
+        (self.endpoint == DEFAULT_ENDPOINT).then_some(self)
+    }
+
     fn execute(&mut self, context: &TurnContext<'_>, args: &Value) -> Outcome {
+        context.run_read(self, args)
+    }
+
+    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
+        // Do not silently repeat a web lookup after an interrupted dispatch.
+        Some(Outcome::Failed("web_interrupted"))
+    }
+}
+
+impl ConcurrentRead for Tool {
+    fn execute_read(&self, context: &ReadContext<'_>, args: &Value) -> Outcome {
         if context.pause_requested() {
             return Outcome::Failed("web_paused");
         }
@@ -298,11 +317,6 @@ impl TurnTool for Tool {
             Ok(value) => Outcome::Succeeded(value),
             Err(code) => Outcome::Failed(code),
         }
-    }
-
-    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
-        // Do not silently repeat a web lookup after an interrupted dispatch.
-        Some(Outcome::Failed("web_interrupted"))
     }
 }
 

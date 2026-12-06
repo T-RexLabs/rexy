@@ -2,7 +2,9 @@ pub(crate) mod git;
 mod improvement;
 
 use crate::{config::workspace_identity, Failure};
-use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
+use harness_runtime::gateway::{
+    Capability, ConcurrentRead, Outcome, ReadContext, TurnContext, TurnTool,
+};
 use harness_store::{Message, Store};
 use rexy_protocol::{HistoryFinding, HistoryQuery, HistoryRecord, HistoryResults, HistorySource};
 use rusqlite::{params, Connection, OpenFlags};
@@ -416,7 +418,17 @@ impl TurnTool for History {
             .map(|_| ())
     }
 
+    fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
+        Some(self)
+    }
+
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        context.run_read(self, arguments)
+    }
+}
+
+impl ConcurrentRead for History {
+    fn execute_read(&self, context: &ReadContext<'_>, arguments: &Value) -> Outcome {
         let Ok(query) = serde_json::from_value(arguments.clone()) else {
             return Outcome::Failed("invalid_history_query");
         };
@@ -454,7 +466,17 @@ impl TurnTool for ReadHistory {
             .map_err(|_| "invalid_history_source")
     }
 
+    fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
+        Some(self)
+    }
+
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        context.run_read(self, arguments)
+    }
+}
+
+impl ConcurrentRead for ReadHistory {
+    fn execute_read(&self, context: &ReadContext<'_>, arguments: &Value) -> Outcome {
         let Ok(reference) = serde_json::from_value(arguments.clone()) else {
             return Outcome::Failed("invalid_history_source");
         };

@@ -1,6 +1,17 @@
 use super::{record_outcome, Call, Capability, Error, Gateway, Outcome, MAX_PAYLOAD_BYTES};
 use harness_store::{Lease, Store, TurnAction, TurnActionIntent, TurnActionStart};
 use serde_json::Value;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+    time::Duration,
+};
+
+/// How often the coordinating thread refreshes the pause flag while reads run.
+const PAUSE_POLL: Duration = Duration::from_millis(20);
 
 /// Metadata for a tool acting on behalf of a saved model turn.
 pub struct TurnContext<'a> {
@@ -36,6 +47,63 @@ impl TurnContext<'_> {
     }
 }
 
+impl TurnContext<'_> {
+    /// Runs a concurrent read on the calling thread with the pause state sampled once.
+    ///
+    /// A tool's `execute` can call this to share its `execute_read` body. The gateway
+    /// dispatches such tools through `execute_read` instead.
+    #[must_use]
+    pub fn run_read(&self, tool: &dyn ConcurrentRead, arguments: &Value) -> Outcome {
+        let pause = AtomicBool::new(self.pause_requested());
+        let context = ReadContext {
+            action_id: self.action_id,
+            session: self.session,
+            input_sequence: self.input_sequence,
+            actor: self.actor,
+            deadline_ms: self.deadline_ms,
+            pause: &pause,
+        };
+        tool.execute_read(&context, arguments)
+    }
+}
+
+/// Metadata for a read-only call that may run beside other reads.
+///
+/// It carries no store handle: the store is not shared across threads, and a read must not
+/// need it. The worker thread refreshes the pause state while the read runs.
+pub struct ReadContext<'a> {
+    /// Durable action ID used to correlate dispatch and recovery.
+    pub action_id: &'a str,
+    /// Session on whose behalf this action runs.
+    pub session: &'a str,
+    /// Durable input sequence of the turn that supplied the action.
+    pub input_sequence: i64,
+    /// Initiating session owner.
+    pub actor: &'a str,
+    /// Worker deadline in Unix milliseconds. Return before it.
+    pub deadline_ms: i64,
+    pause: &'a AtomicBool,
+}
+
+impl ReadContext<'_> {
+    /// Returns whether the session owner requested a pause, or the pause state is unavailable.
+    ///
+    /// The value is refreshed on a short interval while the read runs.
+    #[must_use]
+    pub fn pause_requested(&self) -> bool {
+        self.pause.load(Ordering::Relaxed)
+    }
+}
+
+/// The execution half of a call that is safe to run concurrently with other reads.
+///
+/// Implement it only for a tool whose call has no side effects, writes nothing to the
+/// store, and needs no approval. Shared access across threads is why it requires `Sync`.
+pub trait ConcurrentRead: Sync {
+    /// Executes the read after its dispatch commits. It may run beside other reads.
+    fn execute_read(&self, context: &ReadContext<'_>, arguments: &Value) -> Outcome;
+}
+
 /// A host-registered adapter for ordinary model turns.
 pub trait TurnTool {
     /// Returns the tool name and version.
@@ -64,6 +132,12 @@ pub trait TurnTool {
     /// Returns a credential-free code for invalid input.
     fn validate(&self, arguments: &Value) -> Result<(), &'static str>;
 
+    /// Returns the concurrent execution half when this tool's calls are read-only and may
+    /// run beside other such calls. Tools default to sequential execution.
+    fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
+        None
+    }
+
     /// Executes the action after its dispatch commits.
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome;
 
@@ -84,6 +158,39 @@ pub(crate) type TurnPolicy<'a> =
 pub(crate) struct TurnGrant<'a> {
     pub(crate) input_sequence: i64,
     pub(crate) capability: Capability<'a>,
+}
+
+/// One saved call with the authority selected for it.
+pub(crate) struct TurnCall<'a> {
+    pub(crate) grant: TurnGrant<'a>,
+    pub(crate) call: Call<'a>,
+}
+
+/// Result of committing a call's dispatch intent.
+enum TurnStart {
+    /// The same call was recorded earlier; nothing is dispatched again.
+    Existing(TurnAction),
+    /// The intent is committed and the call may execute.
+    Dispatched { actor: String },
+}
+
+/// Progress of one call within a concurrent batch.
+enum TurnSlot {
+    /// The call ended before execution, with its recorded action or its error.
+    Settled(Result<TurnAction, Error>),
+    /// The intent is committed. A refusal is the failed outcome code to record instead
+    /// of executing.
+    Dispatched {
+        actor: String,
+        refusal: Option<&'static str>,
+    },
+}
+
+/// Owned inputs for one concurrent read.
+struct ReadJob<'a> {
+    reader: Option<&'a dyn ConcurrentRead>,
+    arguments: &'a Value,
+    context: ReadContext<'a>,
 }
 
 impl<'a> Gateway<'a> {
@@ -137,23 +244,25 @@ impl<'a> Gateway<'a> {
         Ok(input)
     }
 
-    pub(crate) fn execute_turn_tool(
-        &mut self,
+    /// Reports whether the pinned adapter's calls may run beside other reads.
+    pub(crate) fn is_concurrent_read(&self, pin: Capability<'_>) -> bool {
+        self.approved_turn_adapter(pin)
+            .is_some_and(|tool| tool.concurrent_read().is_some())
+    }
+
+    /// Validates the call and commits its dispatch intent.
+    ///
+    /// The gateway checks the call again at its authority boundary. The store write
+    /// transaction ends before this returns.
+    fn start_turn_action(
+        &self,
         store: &mut Store,
         lease: &Lease,
         grant: &TurnGrant<'_>,
         call: &Call<'_>,
         clock: &dyn Fn() -> i64,
-        deadline_ms: i64,
-    ) -> Result<TurnAction, Error> {
-        // The gateway checks the call again at its authority boundary.
+    ) -> Result<TurnStart, Error> {
         let input = self.validate_turn_tool(grant, call)?;
-        let tool = self
-            .turn_tools
-            .iter_mut()
-            .find(|tool| tool.capability() == grant.capability)
-            .ok_or(Error::Unavailable)?;
-
         let actor = store
             .session_owner(lease.session())?
             .ok_or(harness_store::Error::GoalUnavailable)?;
@@ -164,11 +273,204 @@ impl<'a> Gateway<'a> {
             capability: grant.capability,
             input: &input,
         };
-        if let TurnActionStart::Existing(action) =
-            store.begin_turn_action(lease, &intent, clock())?
-        {
-            return Ok(action);
+        Ok(match store.begin_turn_action(lease, &intent, clock())? {
+            TurnActionStart::Existing(action) => TurnStart::Existing(action),
+            TurnActionStart::Dispatch => TurnStart::Dispatched { actor },
+        })
+    }
+
+    /// Runs a contiguous batch of concurrent-read calls and records their results.
+    ///
+    /// Every intent commits, in call order, before any call executes. The calls then run
+    /// in parallel on scoped threads that borrow only the adapters and owned inputs, and
+    /// the results commit in call order after all of them return. No store transaction is
+    /// open while the reads run, and the store stays on the calling thread, which keeps the
+    /// pause state current for the readers. Each call yields its own result, so a refused
+    /// call does not affect the others.
+    pub(crate) fn execute_turn_reads(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        calls: &[TurnCall<'_>],
+        clock: &dyn Fn() -> i64,
+        deadline_ms: i64,
+    ) -> Vec<Result<TurnAction, Error>> {
+        let mut slots: Vec<TurnSlot> = calls
+            .iter()
+            .map(|call| {
+                match self.start_turn_action(store, lease, &call.grant, &call.call, clock) {
+                    Ok(TurnStart::Existing(action)) => TurnSlot::Settled(Ok(action)),
+                    Ok(TurnStart::Dispatched { actor }) => TurnSlot::Dispatched {
+                        actor,
+                        refusal: None,
+                    },
+                    Err(error) => TurnSlot::Settled(Err(error)),
+                }
+            })
+            .collect();
+
+        self.screen_dispatched(store, lease, calls, &mut slots, deadline_ms);
+        let outcomes = self.run_reads(store, lease, calls, &slots, deadline_ms);
+        calls
+            .iter()
+            .zip(slots)
+            .zip(outcomes)
+            .map(|((call, slot), outcome)| match slot {
+                TurnSlot::Settled(result) => result,
+                TurnSlot::Dispatched { refusal, .. } => {
+                    let outcome = refusal.map_or(outcome, Outcome::Failed);
+                    record_outcome(outcome, |record| {
+                        store.record_turn_action_outcome(lease, call.call.id, record, clock())
+                    })
+                }
+            })
+            .collect()
+    }
+
+    /// Applies the host policy and availability checks to each dispatched call, as the
+    /// sequential path does, before any call executes.
+    fn screen_dispatched(
+        &mut self,
+        store: &Store,
+        lease: &Lease,
+        calls: &[TurnCall<'_>],
+        slots: &mut [TurnSlot],
+        deadline_ms: i64,
+    ) {
+        for (call, slot) in calls.iter().zip(slots) {
+            let TurnSlot::Dispatched { actor, refusal } = slot else {
+                continue;
+            };
+            let context = TurnContext {
+                action_id: call.call.id,
+                session: lease.session(),
+                input_sequence: call.grant.input_sequence,
+                actor,
+                deadline_ms,
+                store,
+            };
+            *refusal = self
+                .turn_policy
+                .as_mut()
+                .and_then(|policy| policy(&context, call.call.name, &call.call.arguments));
+            if refusal.is_none()
+                && !self
+                    .approved_turn_adapter(call.grant.capability)
+                    .is_some_and(|tool| tool.available_for(store, lease.session()))
+            {
+                *refusal = Some("turn_tool_unavailable");
+            }
         }
+    }
+
+    /// Executes every accepted call on its own thread and returns outcomes by call index.
+    /// Calls that were settled or refused get a placeholder that the caller discards.
+    fn run_reads(
+        &self,
+        store: &Store,
+        lease: &Lease,
+        calls: &[TurnCall<'_>],
+        slots: &[TurnSlot],
+        deadline_ms: i64,
+    ) -> Vec<Outcome> {
+        let pause = AtomicBool::new(
+            store
+                .worker_pause_requested(lease.session())
+                .unwrap_or(true),
+        );
+        let jobs: Vec<Option<ReadJob<'_>>> = calls
+            .iter()
+            .zip(slots)
+            .map(|(call, slot)| {
+                let TurnSlot::Dispatched {
+                    actor,
+                    refusal: None,
+                } = slot
+                else {
+                    return None;
+                };
+                Some(ReadJob {
+                    reader: self
+                        .approved_turn_adapter(call.grant.capability)
+                        .and_then(TurnTool::concurrent_read),
+                    arguments: &call.call.arguments,
+                    context: ReadContext {
+                        action_id: call.call.id,
+                        session: lease.session(),
+                        input_sequence: call.grant.input_sequence,
+                        actor,
+                        deadline_ms,
+                        pause: &pause,
+                    },
+                })
+            })
+            .collect();
+
+        thread::scope(|scope| {
+            let (done, finished) = mpsc::channel();
+            let handles: Vec<_> =
+                jobs.iter()
+                    .map(|job| {
+                        let done = done.clone();
+                        job.as_ref().map(|job| {
+                            scope.spawn(move || {
+                                let outcome = job.reader.map_or(
+                                    Outcome::Failed("turn_tool_not_concurrent"),
+                                    |reader| reader.execute_read(&job.context, job.arguments),
+                                );
+                                // The receiver outlives every sender, so a failed send is moot.
+                                let _ = done.send(());
+                                outcome
+                            })
+                        })
+                    })
+                    .collect();
+            drop(done);
+
+            let mut running = handles.iter().flatten().count();
+            while running > 0 {
+                match finished.recv_timeout(PAUSE_POLL) {
+                    Ok(()) => running -= 1,
+                    Err(RecvTimeoutError::Timeout) => pause.store(
+                        store
+                            .worker_pause_requested(lease.session())
+                            .unwrap_or(true),
+                        Ordering::Relaxed,
+                    ),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.map_or(Outcome::Unknown("turn_tool_skipped"), |handle| {
+                        handle
+                            .join()
+                            .unwrap_or(Outcome::Unknown("turn_tool_panicked"))
+                    })
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn execute_turn_tool(
+        &mut self,
+        store: &mut Store,
+        lease: &Lease,
+        grant: &TurnGrant<'_>,
+        call: &Call<'_>,
+        clock: &dyn Fn() -> i64,
+        deadline_ms: i64,
+    ) -> Result<TurnAction, Error> {
+        let actor = match self.start_turn_action(store, lease, grant, call, clock)? {
+            TurnStart::Existing(action) => return Ok(action),
+            TurnStart::Dispatched { actor } => actor,
+        };
+        let tool = self
+            .turn_tools
+            .iter_mut()
+            .find(|tool| tool.capability() == grant.capability)
+            .ok_or(Error::Unavailable)?;
 
         let context = TurnContext {
             action_id: call.id,
