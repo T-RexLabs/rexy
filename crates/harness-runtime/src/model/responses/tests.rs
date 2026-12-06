@@ -785,3 +785,5 @@ fn append_only_replay_retains_opaque_reasoning_and_original_call_id() -> TestRes
     assert!(!other.to_string().contains("original_call"));
     Ok(())
 }
+
+mod full_prefix;
