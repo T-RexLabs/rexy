@@ -39,6 +39,16 @@ STEPS = [
             "revisions": {}, "preview": False,
         }},
     ]}),
+    ("deep-fixture", {"finish": "work", "progress": {
+        "objective": "Create the requested README", "findings": [],
+        "next_step": "Report the result",
+        "intent": {"profile": "feature", "constraints": [],
+                   "steps": ["Create the README", "Check its contents"],
+                   "acceptance": ["README contains the routed fixture heading"],
+                   "review": {"structure": ["README documents the fixture"],
+                              "coverage": [{"requirement": 0, "checked": True,
+                                            "evidence": [], "note": "Observed applied patch"}]}},
+    }, "calls": []}),
     ("deep-fixture", {"finish": "reply", "text": "Second routed reply."}),
     ("fixed-fixture", {"finish": "reply", "text": "Manual reply."}),
 ]
@@ -84,6 +94,11 @@ class Provider(BaseHTTPRequestHandler):
                 elif model == "fixed-fixture":
                     assert "workspace_edit" in names and "web_search" in names
 
+            if answer.get("progress", {}).get("intent", {}).get("review"):
+                answer = json.loads(json.dumps(answer))
+                records = native_provider.context(body)["messages"]
+                result = max(record["sequence"] for record in records if record["kind"] == "tool_result")
+                answer["progress"]["intent"]["review"]["coverage"][0]["evidence"] = [result]
             data, content_type = native_provider.respond(
                 body, answer, {"id": "route-fixture", "model": model},
                 {"prompt_tokens": 10, "completion_tokens": 1},
@@ -170,7 +185,7 @@ def run(root, client, server):
         assert routes == [(2,)], routes
         schemas = {name: (len(body["tools"]), len(json.dumps(body["tools"], separators=(",", ":")).encode()))
                    for name, body in [("inspect", provider.requests[1]), ("change", provider.requests[4]),
-                                      ("manual", provider.requests[6])]}
+                                      ("manual", provider.requests[-1])]}
         assert schemas["inspect"][1] < schemas["manual"][1]
         assert schemas["change"][1] < schemas["manual"][1]
         print("TUI selected Auto, narrowed Inspect tools across a tool call and restart, routed Deep with Change tools, and switched to manual.")
