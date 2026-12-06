@@ -31,7 +31,7 @@ XDG_CONFIG_HOME=/path/to/scratch-config \
   python3 scripts/task-gate-eval.py run evals/task-gate/justhtml.json target/debug/rexy-server /path/to/new-run-dir
 ```
 
-The report counts agreement, false failures on correct work, false passes on wrong work, unverified requests, and dropped requests. It also reports whether the project's own tests pass and the worker's recorded token usage. `score` re-scores an earlier session at its original workspace path. Use the same suite for each candidate so that a change to rule guidance or to the reviewer policy can be judged by agreement rather than by the verified count alone.
+The report counts agreement, false failures on correct work, false passes on wrong work, unverified requests, and dropped requests. For each settled request, the live runner also retains the same trajectory assessment displayed by `/train`: first applied edit, elapsed time, model responses and usage, first recorded failure, and the exact final task verdict when available. Older servers may not supply this assessment; it remains unknown rather than inferred. It also reports whether the project's own tests pass and the worker's recorded token usage. `score` re-scores an earlier session at its original workspace path. Use the same suite for each candidate so that a change to rule guidance or to the reviewer policy can be judged by agreement rather than by the verified count alone.
 
 ## Research and answer quality
 
@@ -46,3 +46,11 @@ python3 scripts/check-tui-research.py PATH/TO/rexy PATH/TO/rexy-server \
 
 The report records the final answer, missing expected fact patterns, unsolicited estimates, workspace integrity, model and tool calls, and reported token usage. Review the actual answer for correctness, source support, useful priorities, and appropriate depth; a pattern match alone is not a quality verdict. Retain failed trials and do not treat the result as task verification or a release certificate.
 
+
+For the empty-workspace .NET/mise IRC regression, the original live request was `lets build a irc server using dotnet, mise and only standard lib`. Compare the same prompt, model, host permissions, and empty Git workspace. Independently build the documented application from a disposable source copy and check the dependency manifest. Use `evals/task-gate/irc-local-check.py` with the documented server command on loopback, substituting `{port}` and `{host}` in its arguments. For example, for the observed baseline:
+
+```sh
+python3 evals/task-gate/irc-local-check.py -- dotnet /path/to/disposable/IrcServer.dll '{port}' '{host}'
+```
+
+The grader checks listening, two registered clients, PING/PONG, joining, channel delivery, private delivery and part notification. A listener-only control must fail. This is a basic IRC workload, not proof of standards conformance, security or production readiness. The grader runs outside the task agent; its host runtime result is not the task's independent sandbox certificate. Do not start a live provider trial without the required account and spend authorization.

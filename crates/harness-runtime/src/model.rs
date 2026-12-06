@@ -131,11 +131,42 @@ pub struct TurnProposal {
 pub struct WorkProgress {
     /// Current objective, as understood from the user's instructions.
     pub objective: String,
+    /// Advisory interpretation of the current request, never an authorization or contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<WorkIntent>,
     /// Findings associated with saved observations.
     #[serde(default)]
     pub findings: Vec<Finding>,
     /// The next action that would move the objective forward.
     pub next_step: String,
+}
+
+/// Task interpretation supplied alongside ordinary work, not in a separate model turn.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkIntent {
+    /// Relevant host-defined task guidance.
+    pub profile: task_profile::TaskProfile,
+    /// Constraints from the requester or environment, interpreted by the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<String>,
+    /// Observable outcomes to work toward; independent qualification remains authoritative.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance: Vec<String>,
+}
+
+impl WorkIntent {
+    /// Keeps advisory context bounded before projection or independent review.
+    #[must_use]
+    pub fn bounded(mut self) -> Self {
+        for items in [&mut self.constraints, &mut self.acceptance] {
+            items.truncate(8);
+            for item in items {
+                *item = item.chars().take(300).collect();
+            }
+        }
+        self
+    }
 }
 
 /// A model interpretation of a tool result.

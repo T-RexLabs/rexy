@@ -22,6 +22,8 @@ struct State {
     #[serde(skip_serializing_if = "Option::is_none")]
     task_profile: Option<TaskProfileSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    task_intent: Option<crate::model::WorkIntent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     task_admission: Option<AdmissionDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_draft: Option<TaskDraft>,
@@ -164,18 +166,26 @@ struct RepeatedResult {
 
 impl Run<'_, '_> {
     pub(super) fn work_state(&self, request: &Request) -> Result<Message, Error> {
-        let progress = self.saved_progress()?;
         let waiting = self.saved_prerequisite(request)?;
         let repeated_results = self.repeated_results()?;
         let current = self
             .store
             .latest_user_message(self.lease.session())?
             .map(|(sequence, _)| sequence);
+        let progress = self.saved_progress(current)?;
         let host_owned_verification = self
             .finalizer
             .as_deref()
             .is_some_and(super::Finalizer::host_owned_verification);
+        let host = self.gateway.host_status(self.store, self.lease.session());
+        let restricted = host.as_ref().is_some_and(|status| {
+            matches!(
+                status["workspace_mode"].as_str(),
+                Some("read_only" | "plan")
+            )
+        });
         let task_profile_source = if !host_owned_verification
+            && !restricted
             && request
                 .turn_tools
                 .iter()
@@ -185,9 +195,23 @@ impl Run<'_, '_> {
         } else {
             None
         };
-        let task_profile = match task_profile_source {
-            Some(source) => self.saved_task_profile(source)?,
-            None => None,
+        let task_intent = if host_owned_verification {
+            match current {
+                Some(source) => self.saved_work_intent(source)?,
+                None => None,
+            }
+        } else {
+            None
+        };
+        let task_profile = if host_owned_verification {
+            current
+                .zip(task_intent.as_ref())
+                .map(|(source, intent)| TaskProfileSelection::new(source, intent.profile))
+        } else {
+            match task_profile_source {
+                Some(source) => self.saved_task_profile(source)?,
+                None => None,
+            }
         };
         let task_admission = match current {
             Some(source) => self
@@ -197,22 +221,9 @@ impl Run<'_, '_> {
                 .transpose()?,
             None => None,
         };
-        let task_qualification = match current {
-            Some(source) => self
-                .store
-                .pending_task_qualification(self.lease.session(), source)?
-                .map(|pending| {
-                    QualificationProjection::project(
-                        self.store,
-                        self.lease.session(),
-                        pending,
-                        (self.context_window() as usize / 2).min(12_000),
-                    )
-                })
-                .transpose()?,
-            None => None,
-        };
-        let task_rules_available = task_admission.is_none()
+        let task_qualification = self.qualification_projection(current)?;
+        let task_rules_available = !restricted
+            && task_admission.is_none()
             && task_qualification.is_none()
             && self
                 .finalizer
@@ -229,7 +240,7 @@ impl Run<'_, '_> {
             _ => None,
         };
         let state = State {
-            goal_proposals_available: self.finalizer.is_some(),
+            goal_proposals_available: !restricted && self.finalizer.is_some(),
             task_rules_available,
             host_owned_verification,
             task_rule_schema: self
@@ -238,15 +249,38 @@ impl Run<'_, '_> {
                 .and_then(super::Finalizer::task_rule_schema),
             task_profile_source,
             task_profile,
+            task_intent,
             task_admission,
             task_draft,
             task_qualification,
             progress,
             waiting,
             repeated_results,
-            host: self.gateway.host_status(self.store, self.lease.session()),
+            host,
         };
         Ok(note(0, WORK_STATE, &serde_json::to_string(&state)?))
+    }
+
+    fn qualification_projection(
+        &self,
+        source: Option<i64>,
+    ) -> Result<Option<QualificationProjection>, Error> {
+        let result = match source {
+            Some(source) => self
+                .store
+                .pending_task_qualification(self.lease.session(), source)?
+                .map(|pending| {
+                    QualificationProjection::project(
+                        self.store,
+                        self.lease.session(),
+                        pending,
+                        (self.context_window() as usize / 2).min(12_000),
+                    )
+                })
+                .transpose()?,
+            None => None,
+        };
+        Ok(result)
     }
 
     /// Loads only a handled profile selection for the current user request.
@@ -271,7 +305,18 @@ impl Run<'_, '_> {
         Ok((source_sequence == source).then(|| TaskProfileSelection::new(source, profile)))
     }
 
-    fn saved_progress(&self) -> Result<Option<WorkProgress>, Error> {
+    fn saved_work_intent(&self, source: i64) -> Result<Option<crate::model::WorkIntent>, Error> {
+        let Some(bytes) = self.store.model_work_intent(self.lease.session(), source)? else {
+            return Ok(None);
+        };
+        let response: Response = serde_json::from_slice(&bytes)?;
+        let Content::Work { progress, .. } = response.content else {
+            return Err(Error::Protocol);
+        };
+        Ok(progress.intent.map(crate::model::WorkIntent::bounded))
+    }
+
+    fn saved_progress(&self, source: Option<i64>) -> Result<Option<WorkProgress>, Error> {
         let session = self.lease.session();
         let Some((sequence, bytes)) = self.store.model_work_response(session, "work")? else {
             return Ok(None);
@@ -282,6 +327,12 @@ impl Run<'_, '_> {
         };
         progress.objective = short(&progress.objective);
         progress.next_step = short(&progress.next_step);
+        // Steering is new authority. Retain findings, not the old intent.
+        progress.intent = if source.is_some_and(|source| source > sequence) {
+            None
+        } else {
+            progress.intent.map(crate::model::WorkIntent::bounded)
+        };
         progress.findings.truncate(8);
         let mut findings: Vec<crate::model::Finding> = Vec::new();
         for mut finding in std::mem::take(&mut progress.findings) {

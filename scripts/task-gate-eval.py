@@ -52,7 +52,7 @@ class Server:
         )
         self.counter = 0
 
-    def call(self, method, params):
+    def call(self, method, params, *, optional=False):
         self.counter += 1
         frame = {"jsonrpc": "2.0", "id": self.counter, "method": method, "params": params}
         self.process.stdin.write((json.dumps(frame) + "\n").encode())
@@ -65,6 +65,8 @@ class Server:
             if reply.get("id") != self.counter:
                 continue
             if "error" in reply:
+                if optional:
+                    return None
                 raise SystemExit(f"{method}: {reply['error']}")
             return reply["result"]
 
@@ -203,8 +205,20 @@ def category(truth, state):
     return "false_failure" if truth else "agree_failed"
 
 
-def score(suite, server, session, workspace, state):
+def assessment(server, session):
+    """Use the same read-only completed-request assessment as /train."""
+    result = server.call("workspace.improvements",
+                         {"session": session, "request": {"action": "training_list"}},
+                         optional=True)
+    return result.get("session_assessment") if result else None
+
+
+def score(suite, server, session, workspace, state, assessments=None):
     users, tasks, _ = history(server, session)
+    assessments = dict(assessments or {})
+    latest = assessment(server, session)
+    if latest:
+        assessments[latest["source_sequence"]] = latest
     env = environment(suite, workspace)
     cases = []
     for case in suite["cases"]:
@@ -226,6 +240,7 @@ def score(suite, server, session, workspace, state):
             "conditions": [condition["condition"] for condition in final["conditions"]]
             if final else [],
             "rejections": rejections(state, user["sequence"]) if user else [],
+            "trajectory": assessments.get(user["sequence"]) if user else None,
         })
     suite_failures = [failure for failure in (run_check(check, workspace, env)
                                               for check in suite.get("suite", [])) if failure]
@@ -255,6 +270,13 @@ def print_report(report):
     for case in report["cases"]:
         print(f"{case['category']:15} {case['name']:18} rexy={case['rexy']} "
               f"attempt={case['attempt']} correct={case['correct']}")
+        trajectory = case.get("trajectory")
+        if trajectory:
+            print(f"                first applied edit: {trajectory['first_applied_edit_ms']} ms; "
+                  f"elapsed: {trajectory['elapsed_ms']} ms; model responses: {trajectory['model_calls']}")
+            if trajectory.get("first_failure"):
+                failure = trajectory["first_failure"]
+                print(f"                first recorded failure: {failure['code']} (event {failure['sequence']})")
         for failure in case["failures"]:
             print(f"{'':15} host check: {failure}")
         for rejection in case["rejections"]:
@@ -290,20 +312,24 @@ def main():
         server = Server(args.server, workspace, state)
         server.call("initialize", {"version": PROTOCOL_VERSION})
         server.call("session.open", {"session": session})
-        cursor = 0
+        cursor, assessments = 0, {}
         for index, case in enumerate(suite["cases"]):
             started = time.time()
             server.call("session.send", {"session": session, "message_id": f"case{index}",
                                          "text": case["prompt"]})
             cursor = settle(server, session, case["prompt"], cursor, started + args.timeout)
+            observed = assessment(server, session)
+            if observed:
+                assessments[observed["source_sequence"]] = observed
             print(f"{case['name']}: settled after {time.time() - started:.0f}s", flush=True)
     else:
         workspace, state, session = Path(args.workspace).resolve(), Path(args.state_dir), args.session
         server = Server(args.server, workspace, state)
         server.call("initialize", {"version": PROTOCOL_VERSION})
         server.call("session.open", {"session": session})
+        assessments = {}
 
-    report = score(suite, server, session, workspace, state)
+    report = score(suite, server, session, workspace, state, assessments)
     server.close()
     print_report(report)
     if args.command == "run":

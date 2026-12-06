@@ -1916,6 +1916,22 @@ impl Run<'_, '_> {
         };
         let input_sequence = turn.input_sequence;
         let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
+        let grant = TurnGrant {
+            input_sequence,
+            capability: Capability {
+                name: &tool.name,
+                version: &tool.version,
+            },
+        };
+        let call = Call {
+            id,
+            name: &proposal.name,
+            arguments: proposal.arguments.clone(),
+        };
+        // Static validation must precede baseline capture and model review.
+        if let Err(error) = self.gateway.validate_turn_tool(&grant, &call) {
+            return self.resolve_dispatch(id, Err(error));
+        }
         if let Some(host) = self.finalizer.as_deref_mut() {
             if let Some(decision) = host.start_work_qualification(
                 self.store,
@@ -1968,18 +1984,6 @@ impl Run<'_, '_> {
                 return Ok(false);
             }
         }
-        let grant = TurnGrant {
-            input_sequence,
-            capability: Capability {
-                name: &tool.name,
-                version: &tool.version,
-            },
-        };
-        let call = Call {
-            id,
-            name: &proposal.name,
-            arguments: proposal.arguments.clone(),
-        };
         let result = self.gateway.execute_turn_tool(
             self.store,
             &self.lease,

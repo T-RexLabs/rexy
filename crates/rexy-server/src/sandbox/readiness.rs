@@ -15,7 +15,7 @@ const STARTING: &str = "Starting sandbox.";
 /// Probe results are published once. Pending checks permit requests but cannot authorize execution.
 pub(crate) struct Readiness {
     standard: OnceLock<SandboxInfo>,
-    development: Option<OnceLock<Result<(), String>>>,
+    development: Option<OnceLock<Result<Vec<String>, String>>>,
 }
 
 impl Readiness {
@@ -90,7 +90,7 @@ impl Readiness {
 
     pub(crate) fn host_status(&self, host_commands: bool) -> serde_json::Value {
         let info = self.info();
-        let verification = serde_json::json!({
+        let mut verification = serde_json::json!({
             "available": info.unavailable.is_none(),
             "starting": info.startup == SandboxStartup::Starting,
             "reason": info.unavailable,
@@ -102,6 +102,18 @@ impl Readiness {
             "network": "off",
             "workspace": "filtered snapshot",
         });
+        // The bundled guest profile and the readiness probe are different facts.
+        // Report the former immediately and actual development inventory once ready.
+        if cfg!(target_os = "macos") {
+            verification["toolchains"] = serde_json::json!({
+                "bundled_standard": ["bash", "cc", "python3"],
+                "bundled_development": ["cargo", "rustc", "mise", "go"],
+                "not_provisioned_by_bundled_images": ["dotnet", "node"],
+                "development_detected": self.development.as_ref()
+                    .and_then(OnceLock::get).and_then(|result| result.as_ref().ok()),
+                "note": "Host SDKs are not guest SDKs. Older development images may lack Go; a null detection means the readiness probe has not established an inventory.",
+            });
+        }
         let command = if host_commands {
             let unavailable = super::host_unavailable();
             serde_json::json!({

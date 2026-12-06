@@ -400,6 +400,31 @@ impl Store {
             .map(|(sequence, bytes, _)| (sequence, bytes)))
     }
 
+    /// Reads the latest handled advisory task interpretation for this user request,
+    /// including after the worker reports completion and receives a repair.
+    ///
+    /// # Errors
+    /// Returns an error if the saved model response cannot be read.
+    pub fn model_work_intent(&self, session: &str, source: i64) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT p.bytes FROM model_turns t
+             JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
+             JOIN payloads p ON p.digest = e.payload_digest
+             WHERE t.session_id = ?1 AND t.handled = 1 AND t.suppressed = 0
+             AND t.output_sequence > ?2 AND e.kind = 'model_output'
+             AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                 THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'work'
+                 AND json_type(CAST(p.bytes AS TEXT), '$.content.progress.intent') = 'object'
+                 ELSE 0 END
+             ORDER BY t.input_sequence DESC LIMIT 1",
+                params![session, source],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Reads the accepted profile selection for a user message, including after a repair.
     ///
     /// # Errors

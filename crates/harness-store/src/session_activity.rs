@@ -20,6 +20,20 @@ pub struct ActiveWork {
 }
 
 impl Store {
+    /// Reports whether foreground work is running or ready to run.
+    /// Background learning must not start a new automatic model call while this is true.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scheduler state cannot be read.
+    pub fn foreground_work_pending(&self, now_ms: i64) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE status = 'leased' AND expires_at_ms > ?1)
+             OR EXISTS(SELECT 1 FROM activations a WHERE a.status = 'pending' AND a.ready_at_ms <= ?1
+                AND NOT EXISTS(SELECT 1 FROM worker_pauses p WHERE p.session_id = a.session_id))",
+            [now_ms], |row| row.get(0),
+        )?)
+    }
+
     /// Reads the current work for an unexpired session lease.
     ///
     /// # Errors
