@@ -1,5 +1,5 @@
 use crate::workspace::{
-    self, Page, PathPattern, ReadPage, ReadPosition, ReadRange, SearchCursor, SearchOptions,
+    self, Page, PathPattern, Query, ReadPage, ReadPosition, ReadRange, SearchCursor, SearchOptions,
     SearchPage, Workspace,
 };
 use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
@@ -12,7 +12,11 @@ use std::{
 };
 
 const VERSION: &str = "1";
-const OUTPUT_BYTES: usize = 3_600;
+/// Serialized bytes of one result, well inside the gateway payload limit.
+const OUTPUT_BYTES: usize = 24 * 1024;
+/// Compiled size allowed for a model-supplied regular expression.
+const REGEX_SIZE_LIMIT: usize = 256 * 1024;
+const MAX_CONTEXT: usize = 10;
 
 pub(crate) const PINS: [Capability<'static>; 3] = [
     Capability {
@@ -61,12 +65,12 @@ impl TurnTool for Adapter {
 
     fn description(&self) -> &'static str {
         match self.kind {
-            Kind::List => "List files and subdirectories. Set pattern to find paths recursively, for example **/*.rs. If truncated, list narrower directories or use a more specific pattern.",
+            Kind::List => "List files and subdirectories, up to 500 items per call. Set pattern to find paths recursively, for example **/*.rs. If truncated, list narrower directories or use a more specific pattern.",
             Kind::Read => {
-                "Read compact numbered lines from a UTF-8 workspace file. Use first and count to target the relevant code or documentation. Continue with next.first, next.offset, and revision. Offset is a UTF-8 byte position within the first line. Request format=items for individual line objects."
+                "Read numbered lines from a UTF-8 workspace file up to 1 MiB. One call returns up to 2,000 lines and 24 KiB; read whole files or large sections instead of many small slices. Use first and count to target a range. Lines over 2,000 bytes are cut with a marker that names the offset to continue from. Continue with next.first, next.offset, and revision. Offset is a UTF-8 byte position within the first line. Request format=items for individual line objects."
             }
             Kind::Search => {
-                "Find exact strings in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives. Narrow results with pattern, e.g. **/*.rs, or suffix, e.g. .rs. Request up to five lines of context on each side. Recursive searches skip generated directories and Git-ignored untracked paths unless include_ignored=true. Continue with next as after using the same query and scope. Pages describe live files, not a pinned snapshot. incomplete=true means some text or scope was not covered, even if next is present. If truncated with no next, narrow the search or read the relevant file; do not treat missing matches as absence."
+                "Find text in a UTF-8 file or recursively in a directory. Use query for one string or queries for up to eight alternatives; set regex=true to treat them as Rust regular expressions (linear-time, one line at a time, use (?i) for case-insensitive). Returns up to 100 matches and 24 KiB per call. Narrow results with pattern, e.g. **/*.rs, or suffix, e.g. .rs. Request up to ten lines of context on each side. Recursive searches skip generated directories and Git-ignored untracked paths unless include_ignored=true. Continue with next as after using the same query and scope. Pages describe live files, not a pinned snapshot. incomplete=true means some text or scope was not covered, even if next is present. If truncated with no next, narrow the search or read the relevant file; do not treat missing matches as absence."
             }
         }
     }
@@ -83,7 +87,7 @@ impl TurnTool for Adapter {
                 "properties":{
                     "path":{"type":"string","description":"Workspace-relative file path."},
                     "first":{"type":"integer","minimum":1,"default":1},
-                    "count":{"type":"integer","minimum":1,"maximum":workspace::MAX_READ_LINES,"default":120},
+                    "count":{"type":"integer","minimum":1,"maximum":workspace::MAX_READ_LINES,"default":workspace::MAX_READ_LINES},
                     "offset":{"type":"integer","minimum":0,"default":0},
                     "format":{"type":"string","enum":["items","text"],"default":"text"},
                     "revision":{"type":"string","description":"Revision returned by the previous page."}
@@ -96,9 +100,10 @@ impl TurnTool for Adapter {
                     "path":{"type":"string","description":"Workspace-relative file or directory. Use . for the workspace root."},
                     "query":{"type":"string","minLength":1,"maxLength":256},
                     "queries":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":256}},
+                    "regex":{"type":"boolean","default":false,"description":"Treat query or queries as Rust regular expressions matched against each line."},
                     "suffix":{"type":"string","minLength":1,"maxLength":128},
                     "pattern":pattern,
-                    "context":{"type":"integer","minimum":0,"maximum":5},
+                    "context":{"type":"integer","minimum":0,"maximum":MAX_CONTEXT},
                     "include_ignored":{"type":"boolean","default":false},
                     "after":{"type":"object","required":["path","line"],"additionalProperties":false,"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1}}}
                 },
@@ -186,7 +191,7 @@ impl Kind {
                 format,
             } => workspace
                 .read(&path, &range, stop)
-                .and_then(|page| fit_read(page, &path, range.start.offset, format)),
+                .and_then(|page| fit_read(page, &path, format)),
             Arguments::Search { path, options } => {
                 workspace.search(&path, &options, stop).and_then(fit_search)
             }
@@ -249,7 +254,7 @@ impl Kind {
                 if queries.is_empty()
                     || queries.len() > 8
                     || queries.iter().any(|query| !valid(query, 256))
-                    || input.context > 5
+                    || input.context > MAX_CONTEXT
                     || input
                         .suffix
                         .as_ref()
@@ -269,10 +274,15 @@ impl Kind {
                 }) {
                     return Err(INVALID);
                 }
+                let query = if input.regex {
+                    Query::Pattern(compile(&queries)?)
+                } else {
+                    Query::Literals(queries)
+                };
                 Ok(Arguments::Search {
                     path: input.path,
                     options: SearchOptions {
-                        queries,
+                        query,
                         suffix: input.suffix,
                         context: input.context,
                         pattern: input
@@ -287,6 +297,20 @@ impl Kind {
             }
         }
     }
+}
+
+/// Compiles the alternatives as one bounded expression, reporting a precise code on failure.
+fn compile(queries: &[String]) -> Result<regex::Regex, &'static str> {
+    let combined = queries
+        .iter()
+        .map(|query| format!("(?:{query})"))
+        .collect::<Vec<_>>()
+        .join("|");
+    regex::RegexBuilder::new(&combined)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|_| "invalid_workspace_regex")
 }
 
 fn directory(path: &str) -> Result<(), &'static str> {
@@ -332,6 +356,8 @@ struct Search {
     path: String,
     query: Option<String>,
     queries: Option<Vec<String>>,
+    #[serde(default)]
+    regex: bool,
     suffix: Option<String>,
     pattern: Option<String>,
     #[serde(default)]
@@ -364,23 +390,30 @@ enum Arguments {
     },
 }
 
-fn fit_read(
-    mut page: ReadPage,
-    path: &str,
-    offset: usize,
-    format: ReadFormat,
-) -> Result<Value, workspace::Error> {
-    let mut raw_bytes = page.items.iter().map(|item| item.text.len()).sum::<usize>();
-    while raw_bytes > OUTPUT_BYTES && page.items.len() > 1 {
-        raw_bytes -= drop_last_line(&mut page)?;
+fn fit_read(mut page: ReadPage, path: &str, format: ReadFormat) -> Result<Value, workspace::Error> {
+    // Each serialized line costs at least its text plus this fixed framing, so
+    // this prunes the bulk of an oversized page without serializing it.
+    let framing = match format {
+        ReadFormat::Items => path.len() + 30,
+        ReadFormat::Text => 5,
+    };
+    let mut lower_bound = page
+        .items
+        .iter()
+        .map(|item| item.text.len() + framing)
+        .sum::<usize>();
+    while lower_bound > OUTPUT_BYTES && page.items.len() > 1 {
+        lower_bound -= drop_last_line(&mut page)? + framing;
     }
     loop {
         let value = read_value(&page, path, format)?;
         if fits(&value)? {
             return Ok(value);
         }
+        // A single line is capped far below the output limit, so a page that
+        // still does not fit has at least two lines.
         if page.items.len() <= 1 {
-            return fit_fragment(page, path, offset, format);
+            return Err(workspace::Error::Unavailable);
         }
         drop_last_line(&mut page)?;
     }
@@ -406,39 +439,6 @@ fn read_value(page: &ReadPage, path: &str, format: ReadFormat) -> Result<Value, 
 fn fits(value: &Value) -> Result<bool, workspace::Error> {
     let bytes = serde_json::to_vec(value).map_err(|_| workspace::Error::Unavailable)?;
     Ok(bytes.len() <= OUTPUT_BYTES)
-}
-
-fn fit_fragment(
-    mut page: ReadPage,
-    path: &str,
-    offset: usize,
-    format: ReadFormat,
-) -> Result<Value, workspace::Error> {
-    let item = page
-        .items
-        .first_mut()
-        .ok_or(workspace::Error::Unavailable)?;
-    let line = item.line;
-    let text = std::mem::take(&mut item.text);
-    let boundaries: Vec<_> = text
-        .char_indices()
-        .take_while(|(index, _)| *index <= OUTPUT_BYTES)
-        .map(|(index, _)| index)
-        .filter(|index| *index != 0)
-        .collect();
-    page.truncated = true;
-    let mut fragment = |end: usize| {
-        page.next = Some(ReadPosition {
-            first: line,
-            offset: offset + end,
-        });
-        page.items[0].text = text[..end].into();
-        read_value(&page, path, format)
-    };
-    let count =
-        boundaries.partition_point(|&end| fragment(end).and_then(|value| fits(&value)) == Ok(true));
-    let index = count.checked_sub(1).ok_or(workspace::Error::Unavailable)?;
-    fragment(boundaries[index])
 }
 
 fn text_read(page: &ReadPage, path: &str) -> Value {
@@ -593,14 +593,14 @@ mod tests {
     }
 
     #[test]
-    fn compact_read_returns_more_numbered_lines_with_the_same_byte_limit(
+    fn compact_read_returns_more_numbered_lines_than_the_item_format_within_the_byte_limit(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = "source_with_a_long_file_name.rs";
         let line = "    let ready = true;";
-        std::fs::write(root.path().join(path), format!("{line}\n").repeat(96))?;
+        std::fs::write(root.path().join(path), format!("{line}\n").repeat(700))?;
         let workspace = Workspace::open(root.path())?;
-        let args = Kind::Read.parse(&json!({"path": path, "count": 96, "format": "text"}))?;
+        let args = Kind::Read.parse(&json!({"path": path, "count": 700, "format": "text"}))?;
         let Arguments::Read {
             path,
             range,
@@ -614,7 +614,6 @@ mod tests {
                 .read(&path, &range, &|| false)
                 .map_err(workspace::Error::code)?,
             &path,
-            0,
             format,
         )
         .map_err(workspace::Error::code)?;
@@ -623,18 +622,17 @@ mod tests {
                 .read(&path, &range, &|| false)
                 .map_err(workspace::Error::code)?,
             &path,
-            0,
             ReadFormat::Items,
         )
         .map_err(workspace::Error::code)?;
-        let expected = (1..=96)
+        let expected = (1..=700)
             .map(|number| format!("{number}: {line}"))
             .collect::<Vec<_>>()
             .join("\n");
 
         assert_eq!(compact["text"], expected);
         assert_eq!(compact["first"], 1);
-        assert_eq!(compact["last"], 96);
+        assert_eq!(compact["last"], 700);
         assert!(compact["next"].is_null());
         assert_eq!(compact["revision"], items["revision"]);
         assert_eq!(items["truncated"], true);
@@ -646,13 +644,13 @@ mod tests {
     fn an_oversized_read_returns_the_first_page_with_a_continuation(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        std::fs::write(root.path().join("long.txt"), "line\n".repeat(300))?;
+        std::fs::write(root.path().join("long.txt"), "line\n".repeat(2_500))?;
         let workspace = Workspace::open(root.path())?;
         let Arguments::Read {
             path,
             range,
             format,
-        } = Kind::Read.parse(&json!({"path": "long.txt", "first": 1, "count": 260}))?
+        } = Kind::Read.parse(&json!({"path": "long.txt", "first": 1, "count": 3000}))?
         else {
             return Err("expected read arguments".into());
         };
@@ -661,7 +659,6 @@ mod tests {
                 .read(&path, &range, &|| false)
                 .map_err(workspace::Error::code)?,
             &path,
-            0,
             format,
         )
         .map_err(workspace::Error::code)?;
@@ -676,75 +673,173 @@ mod tests {
     }
 
     #[test]
-    fn read_cursor_recovers_utf8_and_resumes_after_the_output_cap(
+    fn a_long_line_is_cut_with_a_marker_whose_offset_resumes_on_a_character_boundary(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("notes.txt");
-        let long = format!("{}é{}", "a".repeat(319), "é".repeat(2400));
-        let quoted_line = "\"".repeat(200) + "\n";
-        let source = format!("{long}\n{}", quoted_line.repeat(20));
+        let long = format!("{}é{}", "a".repeat(1_999), "é".repeat(2_400));
+        let source = format!("{long}\nshort\n");
         std::fs::write(&path, &source)?;
-        let adapter = Workspace::open(root.path())?;
-        let mut position = ReadPosition {
-            first: 1,
-            offset: 0,
-        };
-        let mut expected_revision = None;
-        let mut lines = std::collections::BTreeMap::<usize, String>::new();
-        for _ in 0..16 {
-            let page = adapter
+        let workspace = Workspace::open(root.path())?;
+        let read = |first: usize, offset: usize, revision: Option<String>| {
+            workspace
                 .read(
                     "notes.txt",
                     &ReadRange {
-                        start: position,
+                        start: ReadPosition { first, offset },
                         count: 40,
-                        revision: expected_revision.clone(),
+                        revision,
                     },
                     &|| false,
                 )
-                .and_then(|page| fit_read(page, "notes.txt", position.offset, ReadFormat::Items))
-                .map_err(workspace::Error::code)?;
-            for item in page["items"].as_array().ok_or("missing lines")? {
-                let line = usize::try_from(item["line"].as_u64().ok_or("missing line")?)?;
-                lines
-                    .entry(line)
-                    .or_default()
-                    .push_str(item["text"].as_str().ok_or("missing text")?);
-            }
-            if page["next"].is_null() {
+                .and_then(|page| fit_read(page, "notes.txt", ReadFormat::Items))
+        };
+        let mut rebuilt = String::new();
+        let mut offset = 0;
+        let mut revision = None;
+        loop {
+            let page = read(1, offset, revision.clone()).map_err(workspace::Error::code)?;
+            let text = page["items"][0]["text"].as_str().ok_or("missing text")?;
+            revision = page["revision"].as_str().map(str::to_owned);
+            let Some((shown, marker)) = text.split_once('…') else {
+                rebuilt.push_str(text);
+                assert_eq!(page["items"][1]["text"], "short");
                 break;
-            }
-            position = ReadPosition {
-                first: usize::try_from(page["next"]["first"].as_u64().ok_or("missing first")?)?,
-                offset: usize::try_from(page["next"]["offset"].as_u64().ok_or("missing offset")?)?,
             };
-            if expected_revision.is_none() {
-                assert!(position.offset > 320 && long.is_char_boundary(position.offset));
-            }
-            expected_revision = Some(
-                page["revision"]
-                    .as_str()
-                    .ok_or("missing revision")?
-                    .to_owned(),
-            );
+            rebuilt.push_str(shown);
+            offset += shown.len();
+            assert!(marker.contains(&format!("first=1 offset={offset}")));
+            assert!(long.is_char_boundary(offset));
         }
-        assert_eq!(
-            lines.values().map(String::as_str).collect::<Vec<_>>(),
-            source.lines().collect::<Vec<_>>()
-        );
+        assert_eq!(rebuilt, long);
         std::fs::write(&path, "replacement")?;
         assert!(matches!(
-            adapter.read(
+            workspace.read(
                 "notes.txt",
                 &ReadRange {
-                    start: position,
+                    start: ReadPosition { first: 1, offset },
                     count: 1,
-                    revision: expected_revision
+                    revision
                 },
                 &|| false
             ),
             Err(workspace::Error::ReadChanged)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_five_hundred_line_file_is_returned_in_one_read() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let source = (1..=500)
+            .map(|number| format!("fn function_{number}() {{ /* body */ }}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        std::fs::write(root.path().join("big.rs"), &source)?;
+        let workspace = Workspace::open(root.path())?;
+        let page = Kind::Read.perform(&workspace, &json!({"path": "big.rs"}), &|| false)?;
+        assert_eq!(page["first"], 1);
+        assert_eq!(page["last"], 500);
+        assert_eq!(page["truncated"], false);
+        assert!(page["next"].is_null());
+        assert!(serde_json::to_vec(&page)?.len() <= OUTPUT_BYTES);
+        Ok(())
+    }
+
+    #[test]
+    fn regex_search_matches_alternatives_and_rejects_invalid_expressions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(
+            root.path().join("a.rs"),
+            "fn alpha() {}\nlet beta_2 = 1;\nFN gamma() {}\n",
+        )?;
+        let workspace = Workspace::open(root.path())?;
+        let found = |args: Value| -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+            let page = search_page(&workspace, &args)?;
+            page["items"]
+                .as_array()
+                .ok_or("items")?
+                .iter()
+                .map(|item| item["line"].as_u64().ok_or("line".into()))
+                .collect()
+        };
+        assert_eq!(
+            found(json!({"path":"a.rs","query":r"fn \w+\(\)","regex":true}))?,
+            [1]
+        );
+        assert_eq!(
+            found(json!({"path":"a.rs","query":r"(?i)fn \w+\(\)","regex":true}))?,
+            [1, 3]
+        );
+        assert_eq!(
+            found(json!({"path":"a.rs","queries":[r"beta_\d","gamma"],"regex":true}))?,
+            [2, 3]
+        );
+        assert!(found(json!({"path":"a.rs","query":r"fn \w+\(\)"}))?.is_empty());
+        assert_eq!(
+            Kind::Search
+                .parse(&json!({"path":"a.rs","query":"(unclosed","regex":true}))
+                .err(),
+            Some("invalid_workspace_regex")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn search_pages_hold_one_hundred_hits_and_ten_context_lines(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("hits.txt"), "needle\n".repeat(250))?;
+        let workspace = Workspace::open(root.path())?;
+        let mut args = json!({"path":".","query":"needle"});
+        let mut sizes = Vec::new();
+        loop {
+            let page = search_page(&workspace, &args)?;
+            sizes.push(page["items"].as_array().ok_or("items")?.len());
+            if page["next"].is_null() {
+                break;
+            }
+            args["after"] = page["next"].clone();
+        }
+        assert_eq!(sizes, [100, 100, 50]);
+        std::fs::write(
+            root.path().join("ctx.txt"),
+            (1..=30)
+                .map(|n| format!("row {n}\n"))
+                .collect::<Vec<_>>()
+                .concat(),
+        )?;
+        let page = search_page(
+            &workspace,
+            &json!({"path":"ctx.txt","query":"row 15","context":10}),
+        )?;
+        assert_eq!(
+            page["items"][0]["context"]
+                .as_str()
+                .ok_or("context")?
+                .lines()
+                .count(),
+            21
+        );
+        assert!(Kind::Search
+            .parse(&json!({"path":".","query":"row","context":11}))
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_listing_holds_five_hundred_items() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        for index in 0..520 {
+            std::fs::write(root.path().join(format!("f{index:03}.txt")), "")?;
+        }
+        let workspace = Workspace::open(root.path())?;
+        let page = Kind::List.perform(&workspace, &json!({"path":"."}), &|| false)?;
+        assert_eq!(page["items"].as_array().ok_or("items")?.len(), 500);
+        assert_eq!(page["truncated"], true);
+        assert!(serde_json::to_vec(&page)?.len() <= OUTPUT_BYTES);
         Ok(())
     }
 }

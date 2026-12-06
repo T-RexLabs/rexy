@@ -4,10 +4,12 @@ use harness_store::{Action, ActionIntent, ActionOutcome, ActionStart, GoalStatus
 use serde_json::{json, Value};
 use std::fmt;
 
+mod escaped;
 mod history;
 mod task_draft;
 mod turn;
 
+pub use escaped::{escaped_prefix, escaped_suffix};
 pub use history::{SavedToolResult, SAVED_TOOL_RESULT};
 pub use task_draft::{SavedTaskDraft, SAVED_TASK_DRAFT};
 pub(crate) use turn::TurnGrant;

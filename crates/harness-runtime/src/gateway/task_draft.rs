@@ -1,6 +1,6 @@
 //! Read-only retrieval of the current model-authored proposal while qualifying or retrying.
 
-use super::{Capability, Outcome, TurnContext, TurnTool};
+use super::{escaped_prefix, Capability, Outcome, TurnContext, TurnTool};
 use harness_store::Store;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -14,7 +14,7 @@ pub const SAVED_TASK_DRAFT: Capability<'static> = Capability {
 /// Reads a saved draft without admitting it or executing its rules.
 pub struct SavedTaskDraft;
 
-const PAGE_BYTES: usize = 1_400;
+const PAGE_BYTES: usize = 16 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,7 +61,7 @@ impl TurnTool for SavedTaskDraft {
     }
 
     fn description(&self) -> &'static str {
-        "Read the current pending or rejected model-authored task draft by its advertised response sequence and byte offset. Continue with next_offset. This is the exact saved proposal, not an accepted contract or an executable action."
+        "Read the current pending or rejected model-authored task draft by its advertised response sequence and byte offset. Each page holds up to 16 KiB; continue with next_offset. This is the exact saved proposal, not an accepted contract or an executable action."
     }
 
     fn argument_schema(&self) -> Value {
@@ -101,10 +101,7 @@ fn page(bytes: &[u8], sequence: i64, offset: usize) -> Result<Value, &'static st
     if offset > text.len() || !text.is_char_boundary(offset) {
         return Err("invalid_task_draft_offset");
     }
-    let mut end = offset.saturating_add(PAGE_BYTES).min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = offset + escaped_prefix(&text[offset..], PAGE_BYTES);
     Ok(json!({
         "sequence":sequence,"text":&text[offset..end],"offset":offset,
         "next_offset":(end < text.len()).then_some(end),
@@ -118,11 +115,13 @@ mod tests {
 
     #[test]
     fn pages_preserve_every_byte_and_reject_invalid_offsets() -> Result<(), &'static str> {
-        let text = format!("{{\"draft\":\"{}\"}}", "xé".repeat(1_500));
+        let text = format!("{{\"draft\":\"{}\"}}", "xé".repeat(10_000));
         let mut recovered = String::new();
         let mut offset = 0;
+        let mut pages = 0;
         loop {
             let value = page(text.as_bytes(), 4, offset)?;
+            pages += 1;
             recovered.push_str(value["text"].as_str().ok_or("missing page")?);
             let Some(next) = value["next_offset"].as_u64() else {
                 break;
@@ -130,6 +129,7 @@ mod tests {
             offset = usize::try_from(next).map_err(|_| "invalid offset")?;
         }
         assert_eq!(recovered, text);
+        assert_eq!(pages, 2);
         assert_eq!(
             page(text.as_bytes(), 4, text.len() + 1),
             Err("invalid_task_draft_offset")

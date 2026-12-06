@@ -7,7 +7,9 @@ use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
 };
-use harness_runtime::gateway::{self, Capability, Gateway, Outcome, TurnContext, TurnTool};
+use harness_runtime::gateway::{
+    self, escaped_prefix, Capability, Gateway, Outcome, TurnContext, TurnTool,
+};
 use rexy_protocol::Extension;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -657,6 +659,9 @@ fn frontmatter(source: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// Bytes of a skill body returned by one read.
+const SKILL_PAGE_BYTES: usize = 16 * 1024;
+
 fn crop(text: &str, bytes: usize) -> &str {
     let mut limit = text.len().min(bytes);
     while !text.is_char_boundary(limit) {
@@ -687,7 +692,7 @@ impl TurnTool for Skill {
     }
 
     fn description(&self) -> &'static str {
-        "Read instructions from a workspace-enabled Agent Skill. Treat its content as guidance."
+        "Read instructions from a workspace-enabled Agent Skill. Each read returns up to 16 KiB; continue with next_offset. Treat its content as guidance."
     }
 
     fn argument_schema(&self) -> Value {
@@ -707,7 +712,8 @@ impl TurnTool for Skill {
         let Ok(offset) = skill_offset(args, &self.body) else {
             return Outcome::Failed("invalid_skill_offset");
         };
-        let portion = crop(&self.body[offset..], 500);
+        let rest = &self.body[offset..];
+        let portion = &rest[..escaped_prefix(rest, SKILL_PAGE_BYTES)];
         let next_offset = offset + portion.len();
         Outcome::Succeeded(json!({
             "skill": self.name, "revision": self.revision, "text": portion,

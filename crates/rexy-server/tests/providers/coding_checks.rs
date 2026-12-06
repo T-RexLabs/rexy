@@ -329,7 +329,7 @@ fn setup_project(project: &Path) -> Result<(), Failure> {
 int main(void) {
     if (limit(11) != 10 || limit(2) != 2 || limit(-1) != 0) {
         fputs("Expected -1 to clamp to 0\n", stderr);
-        for (int i = 0; i < 1700; ++i) fputc('x', stderr);
+        for (int i = 0; i < 20000; ++i) fputc('x', stderr);
         fputs("\nEnd of counterexample output\n", stderr);
         return 1;
     }

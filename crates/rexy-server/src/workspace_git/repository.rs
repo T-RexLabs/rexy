@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-const MAX_OUTPUT: usize = 16_384;
+const MAX_OUTPUT: usize = 48 * 1024;
 const UNSUPPORTED: &str = "workspace_git_metadata_unavailable";
 
 pub(super) struct Repository {
