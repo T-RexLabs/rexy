@@ -75,6 +75,7 @@ impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F>
 
 fn response(content: Content, request_id: &str) -> Response {
     Response {
+        cache_trace: None,
         native_output: None,
         schema: model::SCHEMA,
         request_id: request_id.to_owned(),

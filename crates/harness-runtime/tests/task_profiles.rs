@@ -66,6 +66,7 @@ impl<F: FnMut(&Request) -> Response> Provider for Probe<F> {
 
 fn response(content: Content) -> Response {
     Response {
+        cache_trace: None,
         native_output: None,
         schema: model::SCHEMA,
         request_id: "fixture".into(),

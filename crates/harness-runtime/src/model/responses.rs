@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod continuation;
+
 const ENDPOINT: &str = "https://api.openai.com/v1/responses";
 const PLAN_PROVIDER: &str = "chatgpt-responses-v2";
 const API_PROVIDER: &str = "openai-responses-v2";
@@ -37,6 +39,7 @@ pub struct Responses {
     enforce_output_limit: bool,
     account_context_window: Option<u32>,
     reasoning_effort: Option<String>,
+    last_wire: Option<continuation::Snapshot>,
 }
 
 impl Responses {
@@ -69,6 +72,7 @@ impl Responses {
             enforce_output_limit: false,
             account_context_window: None,
             reasoning_effort: None,
+            last_wire: None,
         })
     }
 
@@ -122,6 +126,7 @@ impl Responses {
             enforce_output_limit: true,
             account_context_window: None,
             reasoning_effort: None,
+            last_wire: None,
         })
     }
 
@@ -237,6 +242,11 @@ impl Responses {
             return Err(Error::new("provider_response_format"));
         }
         let mut reply = read_stream(response.into_reader(), &catalog, on_draft)?;
+        reply.cache_trace = Some(continuation::Snapshot::trace(
+            self.last_wire.as_ref(),
+            &body,
+        ));
+        self.last_wire = continuation::Snapshot::of(&body, &reply);
         if request.response_cache == Some(ResponseCache::AppendOnly) {
             if let Some(native) = &mut reply.native_output {
                 native.selection = Some(self.selection.clone());
@@ -707,6 +717,7 @@ impl Completed {
             }
         };
         Ok(Response {
+            cache_trace: None,
             native_output: Self::native_output(self.output, &content),
             schema: SCHEMA,
             request_id: self.id,

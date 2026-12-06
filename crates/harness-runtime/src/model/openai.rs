@@ -360,6 +360,7 @@ fn finalize(record: Completion, catalog: &Catalog) -> Result<Response, Error> {
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
+        cache_trace: None,
         native_output: None,
         schema: SCHEMA,
         request_id: record.id,
