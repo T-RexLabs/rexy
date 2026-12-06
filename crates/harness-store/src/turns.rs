@@ -1111,7 +1111,7 @@ impl Store {
         reason: &str,
         now_ms: i64,
     ) -> Result<(), Error> {
-        self.pause_worker(lease, &Suspension::new(reason), now_ms, None)
+        self.pause_worker(lease, &Suspension::new(reason), now_ms, None, false)
     }
 
     /// Records a suspension with a credential-free explanation for the operator.
@@ -1125,7 +1125,20 @@ impl Store {
         suspension: &Suspension<'_>,
         now_ms: i64,
     ) -> Result<(), Error> {
-        self.pause_worker(lease, suspension, now_ms, None)
+        self.pause_worker(lease, suspension, now_ms, None, false)
+    }
+
+    /// Suspends a leased session and holds its queued work until explicit resume.
+    /// The inbox remains intact; reconciliation cannot claim it again.
+    /// # Errors
+    /// Returns an error if the lease or database write fails.
+    pub fn hold_worker(
+        &mut self,
+        lease: &Lease,
+        suspension: &Suspension<'_>,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        self.pause_worker(lease, suspension, now_ms, None, true)
     }
 
     /// Records a suspension and schedules the ready session again in the same transaction.
@@ -1134,7 +1147,7 @@ impl Store {
     ///
     /// Returns an error if the lease or database write fails.
     pub fn defer_worker(&mut self, lease: &Lease, reason: &str, now_ms: i64) -> Result<(), Error> {
-        self.pause_worker(lease, &Suspension::new(reason), now_ms, Some(now_ms))
+        self.pause_worker(lease, &Suspension::new(reason), now_ms, Some(now_ms), false)
     }
 
     /// Records a suspension and schedules the session to wake at `ready_at_ms`.
@@ -1149,7 +1162,7 @@ impl Store {
         now_ms: i64,
         ready_at_ms: i64,
     ) -> Result<(), Error> {
-        self.pause_worker(lease, suspension, now_ms, Some(ready_at_ms))
+        self.pause_worker(lease, suspension, now_ms, Some(ready_at_ms), false)
     }
 
     /// Counts suspensions with this reason recorded after a sequence.
@@ -1179,6 +1192,7 @@ impl Store {
         suspension: &Suspension<'_>,
         now_ms: i64,
         wake_at_ms: Option<i64>,
+        hold: bool,
     ) -> Result<(), Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
@@ -1190,6 +1204,13 @@ impl Store {
             now_ms,
         )?;
         close_run(&transaction, lease, RunOutcome::Suspended, now_ms)?;
+        if hold {
+            transaction.execute(
+                "INSERT INTO worker_pauses (session_id, requested_at_ms) VALUES (?1, ?2)
+                 ON CONFLICT (session_id) DO NOTHING",
+                params![lease.session(), now_ms],
+            )?;
+        }
         if let Some(ready_at_ms) = wake_at_ms {
             queue_activation(
                 &transaction,

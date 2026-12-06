@@ -711,6 +711,12 @@ impl Worker {
         }
         let provider = match provider_for(store, lease.session()) {
             Ok(provider) => provider,
+            Err(Error::ProviderUnavailable) => {
+                // A missing configured connection cannot recover through HTTP retries.
+                let reason = "provider_connection_unavailable";
+                store.hold_worker(&lease, &Suspension::new(reason), clock())?;
+                return Ok(Outcome::Suspended(reason));
+            }
             Err(error) => {
                 store.suspend_worker(&lease, "provider_unavailable", clock())?;
                 return Err(error);

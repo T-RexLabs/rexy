@@ -637,6 +637,30 @@ fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
 }
 
 #[test]
+fn a_held_connection_failure_preserves_the_stop_reason() -> io::Result<()> {
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    let reason = "provider_connection_unavailable";
+    let page = serde_json::from_value(serde_json::json!({
+        "through": 3, "more": false, "paused": true, "edits": [], "commands": [],
+        "events": [
+            {"sequence": 1, "kind": "started"},
+            {"sequence": 2, "kind": "suspended", "reason": reason},
+            {"sequence": 3, "kind": "ended"}
+        ]
+    }))?;
+    app.events(page, &connection)?;
+    assert!(matches!(&app.phase, Phase::Stopped(code) if code == reason));
+    let refresh = serde_json::from_value(serde_json::json!({
+        "through": 3, "more": false, "paused": true, "edits": [], "commands": [],
+        "events": []
+    }))?;
+    app.events(refresh, &connection)?;
+    assert!(matches!(&app.phase, Phase::Stopped(code) if code == reason));
+    Ok(())
+}
+
+#[test]
 fn latest_transcript_shows_reply_after_applied_edit() -> io::Result<()> {
     use ratatui_core::{backend::TestBackend, terminal::Terminal};
 

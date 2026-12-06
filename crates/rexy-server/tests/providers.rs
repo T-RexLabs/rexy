@@ -208,6 +208,74 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
 }
 
 #[test]
+fn unavailable_saved_connection_stops_until_explicit_reselection() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    let original = settings("openai", "chat/completions", listener.local_addr()?.port());
+    fs::write(&config, &original)?;
+    let session = json!({"session":"shared"});
+    {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", session.clone())?;
+        call(
+            "model.select",
+            json!({"session":"shared","model":"switched-model"}),
+        )?;
+    }
+    // An update to the provider prompt changes the revision, just as a new
+    // adapter version does. The saved connection must not silently fall back.
+    fs::write(
+        &config,
+        original.replacen("return {", "return { instructions = 'Updated rules', ", 1),
+    )?;
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    let opened = call("session.open", session.clone())?;
+    assert_eq!(opened["model_provider"], "Unavailable connection");
+    assert_eq!(opened["model"], "switched-model");
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"hello"}),
+    )?;
+    let stopped = wait_for_reply(&mut call, "provider_connection_unavailable")?;
+    let through = stopped["through"].clone();
+    // The worker polls once per second. A stopped request must not be claimed
+    // again by reconciliation, even though its inbox message is still waiting.
+    thread::sleep(Duration::from_millis(2200));
+    let later = call(
+        "session.events",
+        json!({"session":"shared","after":through}),
+    )?;
+    assert_eq!(later["through"], through);
+    assert_eq!(later["paused"], true);
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+
+    let fixture = thread::spawn(move || reply_with_model(&listener, "openai", "switched-model"));
+    let catalog = call("model.catalog", session.clone())?;
+    let choices = catalog["models"]
+        .as_array()
+        .ok_or("Missing model choices")?;
+    let connection = choices.first().ok_or("Missing connection")?["connection"].clone();
+    let selected = call(
+        "model.select",
+        json!({
+            "session":"shared","model":"switched-model","connection":connection
+        }),
+    )?;
+    assert_eq!(selected["changed"], true);
+    call("session.resume", session)?;
+    let page = wait_for_reply(&mut call, "reply from openai")?;
+    assert_eq!(page["model"], "switched-model");
+    fixture
+        .join()
+        .map_err(|_| "Provider fixture worker failed")??;
+    Ok(())
+}
+
+#[test]
 fn exported_api_connection_uses_its_own_base_url_and_key() -> Result<(), Failure> {
     discovered_api_connection(false)
 }
