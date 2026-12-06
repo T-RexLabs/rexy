@@ -365,6 +365,15 @@ pub enum Call {
         /// Requested change.
         change: QueueChange,
     },
+    /// Follow one session: the server sends a [`Notification`] on this
+    /// connection when the session has new events or a new draft. A later call
+    /// replaces the followed session. Servers that predate this method reject
+    /// it as unknown, and the client keeps polling.
+    #[serde(rename = "session.subscribe")]
+    Subscribe {
+        /// Session to follow.
+        session: String,
+    },
     /// Read the next page of durable session events.
     #[serde(rename = "session.events")]
     Events {
@@ -590,6 +599,44 @@ pub enum ReplyBody {
         /// Credential-free reason for the rejection.
         error: RemoteError,
     },
+}
+
+/// Method name of the notification that reports session progress.
+pub const PROGRESS: &str = "session.progress";
+
+/// A server-initiated JSON-RPC message without an ID. It is sent only to a
+/// connection that called [`Call::Subscribe`], so clients that never subscribe
+/// see only correlated replies. A client ignores methods it does not know.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Notification {
+    /// JSON-RPC envelope version.
+    pub jsonrpc: String,
+    /// Notification method, [`PROGRESS`] for session progress.
+    pub method: String,
+    /// What changed.
+    pub params: Progress,
+}
+
+/// A hint that a followed session has changed. It carries no data, so the
+/// client reads the change with [`Call::Events`].
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Progress {
+    /// Session with new events or a new draft.
+    pub session: String,
+}
+
+impl Notification {
+    /// Builds the progress notification for `session`.
+    #[must_use]
+    pub fn progress(session: &str) -> Self {
+        Self {
+            jsonrpc: JSON_RPC.into(),
+            method: PROGRESS.into(),
+            params: Progress {
+                session: session.into(),
+            },
+        }
+    }
 }
 
 /// A structured JSON-RPC error.

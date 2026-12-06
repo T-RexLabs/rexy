@@ -1,4 +1,6 @@
-use rexy_protocol::{read_frame, write_frame, Call, RemoteError, Reply, ReplyBody, JSON_RPC};
+use rexy_protocol::{
+    read_frame, write_frame, Call, Notification, RemoteError, Reply, ReplyBody, JSON_RPC, PROGRESS,
+};
 use serde_json::Value;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use std::path::PathBuf;
@@ -24,8 +26,13 @@ use std::{
 pub(crate) enum Notice {
     Reply(Call, Value),
     Rejected(Call, RemoteError),
+    /// The server reports new events or a new draft in this session.
+    Progress(String),
     Closed(String),
 }
+
+/// Longest wait for the reply to one call on an attached socket or pipe.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Connection {
     owner: Option<Owner>,
@@ -110,7 +117,6 @@ impl Connection {
             }
             let stream = UnixStream::connect(&path)?;
             rexy_protocol::local::require_same_user(&stream)?;
-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             stream.set_write_timeout(Some(Duration::from_secs(5)))?;
             Self::attached(
                 stream.try_clone()?,
@@ -168,15 +174,20 @@ impl Connection {
         output: impl Read + Send + 'static,
         owner: Owner,
     ) -> io::Result<Self> {
-        let (requests, notices) = transport(input, output, |error| match error.kind() {
-            io::ErrorKind::BrokenPipe
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::UnexpectedEof => "The server connection closed".into(),
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
-                "The server did not respond".into()
-            }
-            _ => error.to_string(),
-        })?;
+        let (requests, notices) = transport(
+            input,
+            output,
+            |error| match error.kind() {
+                io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::UnexpectedEof => "The server connection closed".into(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                    "The server did not respond".into()
+                }
+                _ => error.to_string(),
+            },
+            Some(REPLY_TIMEOUT),
+        )?;
         Ok(Self {
             owner: Some(owner),
             requests: Some(requests),
@@ -263,24 +274,29 @@ impl Connection {
                     }
                 }
             })?;
-        transport(input, output, move |error| {
-            if matches!(
-                error.kind(),
-                io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
-            ) {
-                let _ = stderr_reader.join();
-            }
-            let detail = diagnostics
-                .lock()
-                .ok()
-                .map(|text| text.trim().to_owned())
-                .unwrap_or_default();
-            if detail.is_empty() {
-                error.to_string()
-            } else {
-                detail
-            }
-        })
+        transport(
+            input,
+            output,
+            move |error| {
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+                ) {
+                    let _ = stderr_reader.join();
+                }
+                let detail = diagnostics
+                    .lock()
+                    .ok()
+                    .map(|text| text.trim().to_owned())
+                    .unwrap_or_default();
+                if detail.is_empty() {
+                    error.to_string()
+                } else {
+                    detail
+                }
+            },
+            None,
+        )
     }
 
     pub(crate) fn send(&self, call: Call) -> io::Result<()> {
@@ -349,23 +365,59 @@ impl Drop for Connection {
     }
 }
 
+/// What the server sent that is not a reply to a call.
+enum Inbound {
+    Reply(Reply),
+    Progress(String),
+    /// A notification this client does not know.
+    Ignored,
+}
+
+/// Starts the threads that exchange frames with the server.
+///
+/// One thread writes calls and waits for each reply. Another reads every
+/// frame, so a notification is delivered while no call is outstanding.
 fn transport(
     mut input: impl Write + Send + 'static,
     output: impl Read + Send + 'static,
     closed: impl FnOnce(&io::Error) -> String + Send + 'static,
+    reply_timeout: Option<Duration>,
 ) -> io::Result<(Sender<Call>, Receiver<Notice>)> {
     // The transport answers one call at a time. Callers bound their own polls,
     // so a slow reply queues later calls instead of failing them.
     let (request_tx, request_rx) = mpsc::channel();
     let (notice_tx, notice_rx) = mpsc::channel();
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let progress_tx = notice_tx.clone();
+    thread::Builder::new()
+        .name("rexy-transport-read".into())
+        .spawn(move || {
+            let mut output = BufReader::new(output);
+            loop {
+                let inbound = read_inbound(&mut output);
+                let delivered = match inbound {
+                    Ok(Inbound::Reply(reply)) => reply_tx.send(Ok(reply)).is_ok(),
+                    Ok(Inbound::Progress(session)) => {
+                        progress_tx.send(Notice::Progress(session)).is_ok()
+                    }
+                    Ok(Inbound::Ignored) => true,
+                    Err(error) => {
+                        let _ = reply_tx.send(Err(error));
+                        false
+                    }
+                };
+                if !delivered {
+                    return;
+                }
+            }
+        })?;
     thread::Builder::new()
         .name("rexy-transport".into())
         .spawn(move || {
-            let mut output = BufReader::new(output);
             let mut id = 0_u64;
             while let Ok(call) = request_rx.recv() {
                 id += 1;
-                let exchange = exchange(id, &call, &mut input, &mut output);
+                let exchange = exchange(id, &call, &mut input, &reply_rx, reply_timeout);
                 let notice = match exchange {
                     Ok(ReplyBody::Success { result }) => Notice::Reply(call, result),
                     Ok(ReplyBody::Failure { error }) => Notice::Rejected(call, error),
@@ -383,20 +435,41 @@ fn transport(
     Ok((request_tx, notice_rx))
 }
 
+fn read_inbound(output: &mut impl io::BufRead) -> io::Result<Inbound> {
+    let frame = read_frame(output)?.ok_or_else(closed_reader)?;
+    let value: Value = serde_json::from_slice(&frame)?;
+    if value.get("method").is_none() {
+        return Ok(Inbound::Reply(serde_json::from_value(value)?));
+    }
+    match serde_json::from_value::<Notification>(value) {
+        Ok(notification) if notification.method == PROGRESS => {
+            Ok(Inbound::Progress(notification.params.session))
+        }
+        _ => Ok(Inbound::Ignored),
+    }
+}
+
 fn exchange(
     id: u64,
     call: &Call,
     input: &mut impl io::Write,
-    output: &mut impl io::BufRead,
+    replies: &Receiver<io::Result<Reply>>,
+    timeout: Option<Duration>,
 ) -> io::Result<ReplyBody> {
     let mut request = serde_json::to_value(call)?;
     request["jsonrpc"] = JSON_RPC.into();
     request["id"] = id.into();
     write_frame(input, &request)?;
-    let frame = read_frame(output)?.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::UnexpectedEof, "Server closed the connection")
-    })?;
-    let reply: Reply = serde_json::from_slice(&frame)?;
+    let received = match timeout {
+        Some(timeout) => replies.recv_timeout(timeout).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                io::Error::new(io::ErrorKind::TimedOut, "The server did not respond")
+            }
+            mpsc::RecvTimeoutError::Disconnected => closed_reader(),
+        })?,
+        None => replies.recv().map_err(|_| closed_reader())?,
+    };
+    let reply = received?;
     if reply.id != Some(id) || reply.jsonrpc != JSON_RPC {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -404,4 +477,101 @@ fn exchange(
         ));
     }
     Ok(reply.body)
+}
+
+fn closed_reader() -> io::Error {
+    io::Error::new(io::ErrorKind::UnexpectedEof, "Server closed the connection")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    /// The server's end of a transport under test.
+    struct Peer {
+        writer: UnixStream,
+        reader: BufReader<UnixStream>,
+        requests: Sender<Call>,
+        notices: Receiver<Notice>,
+    }
+
+    fn linked(timeout: Duration) -> Result<Peer> {
+        let (client, server) = UnixStream::pair()?;
+        let (requests, notices) = transport(
+            client.try_clone()?,
+            client,
+            ToString::to_string,
+            Some(timeout),
+        )?;
+        Ok(Peer {
+            writer: server.try_clone()?,
+            reader: BufReader::new(server),
+            requests,
+            notices,
+        })
+    }
+
+    fn next(notices: &Receiver<Notice>) -> Result<Notice> {
+        Ok(notices.recv_timeout(Duration::from_secs(2))?)
+    }
+
+    #[test]
+    fn a_notification_arrives_while_no_call_is_outstanding() -> Result {
+        let mut peer = linked(Duration::from_secs(2))?;
+        let sent = Instant::now();
+
+        write_frame(&mut peer.writer, &Notification::progress("s"))?;
+
+        assert!(matches!(next(&peer.notices)?, Notice::Progress(session) if session == "s"));
+        assert!(sent.elapsed() < Duration::from_millis(500));
+        Ok(())
+    }
+
+    #[test]
+    fn a_notification_between_a_call_and_its_reply_does_not_break_the_reply() -> Result {
+        let mut peer = linked(Duration::from_secs(2))?;
+        peer.requests.send(Call::List)?;
+        let frame = read_frame(&mut peer.reader)?.ok_or("The call was not written")?;
+        let request: Value = serde_json::from_slice(&frame)?;
+
+        write_frame(&mut peer.writer, &Notification::progress("s"))?;
+        write_frame(
+            &mut peer.writer,
+            &serde_json::json!({"jsonrpc": "2.0", "method": "future.thing", "params": {}}),
+        )?;
+        write_frame(
+            &mut peer.writer,
+            &serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": ["a"]}),
+        )?;
+
+        let mut progress = 0;
+        let mut replies = 0;
+        for _ in 0..2 {
+            match next(&peer.notices)? {
+                Notice::Progress(_) => progress += 1,
+                Notice::Reply(Call::List, result) => {
+                    assert_eq!(result, serde_json::json!(["a"]));
+                    replies += 1;
+                }
+                _ => return Err("unexpected notice".into()),
+            }
+        }
+        assert_eq!((progress, replies), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn a_reply_that_never_comes_closes_the_connection() -> Result {
+        let peer = linked(Duration::from_millis(100))?;
+
+        peer.requests.send(Call::List)?;
+
+        assert!(
+            matches!(next(&peer.notices)?, Notice::Closed(reason) if reason.contains("respond"))
+        );
+        Ok(())
+    }
 }

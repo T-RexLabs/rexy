@@ -15,6 +15,7 @@ mod lua_check;
 mod mode;
 mod models;
 mod policy;
+mod progress;
 mod sandbox;
 mod session_title;
 mod shares;
@@ -189,6 +190,18 @@ fn serve_workspace(
     let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
+    let progress = Arc::new(progress::Progress::new());
+    let worker_progress = progress.clone();
+    let progress_store = Store::open_read_only(&config.database)?;
+    let wake_dispatcher = progress.clone();
+    let dispatcher = {
+        let (progress, stop) = (progress.clone(), stop.clone());
+        thread::Builder::new()
+            .name("rexy-progress".into())
+            .spawn(move || {
+                progress.run(&stop, |session| progress_store.event_cursor(session).ok());
+            })?
+    };
     let _probe = sandbox::Probe::start(&readiness, &stop)?;
     let command_worker = commands.worker(workspace.clone(), stop.clone(), history.clone())?;
     let worker_stop = stop.clone();
@@ -250,6 +263,7 @@ fn serve_workspace(
                         stopping: &|| worker_stop.load(Ordering::Relaxed),
                         on_draft: Some(&mut |session, input, text| {
                             worker_drafts.set(session, input, text);
+                            worker_progress.touch(session);
                         }),
                     },
                     ContextOptions {
@@ -288,6 +302,7 @@ fn serve_workspace(
         handle.thread().clone(),
         drafts,
         app::WorkspaceContext {
+            progress,
             memory,
             history,
             identity: memory_scope,
@@ -310,6 +325,10 @@ fn serve_workspace(
         Err(_) => Ok(()),
     };
     let stopped = stop_workers(&stop, command_worker, handle);
+    wake_dispatcher.wake();
+    dispatcher
+        .join()
+        .map_err(|_| "progress dispatcher stopped unexpectedly")?;
     if let Some(worker) = automation? {
         worker.thread().unpark();
         worker

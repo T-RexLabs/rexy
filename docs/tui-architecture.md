@@ -16,8 +16,17 @@ sequenceDiagram
     W->>D: Claim session and load history
     W->>A: Call model and dispatch eligible tools
     W->>D: Save tool outcomes and reply
-    S-->>T: Send progress and return saved events
+    W-->>S: Publish the streamed draft and append events
+    S-->>T: Notify that the session changed
+    T->>S: Read events after the cursor
+    S-->>T: Return saved events and the current draft
 ```
+
+## Progress and streamed text
+
+After it opens a session, the client calls `session.subscribe`. From then on the server sends a `session.progress` notification, a JSON-RPC message without an ID, on that connection when the session has new events or a new draft. The worker's draft updates trigger it directly, and a scan of the session's event cursor catches events that any writer appended. A coalescer limits each session to one notification per 25 ms, so a fast token stream cannot flood the socket. A notification carries only the session ID. The client reads the change with `session.events`, so one read returns saved events and the current draft together. Only subscribed connections receive notifications, and a client ignores notification methods it does not know. A server that predates `session.subscribe` rejects it as an unknown method, and the client keeps polling every 200 ms. While the subscription is active, the poll is only a fallback and runs once per second.
+
+The client shows the draft through a pacer instead of as each chunk lands. While the backlog is short, the pacer reveals one line, or at most 72 bytes, every 50 ms. When the oldest unrevealed text is older than 120 ms, or the backlog is eight units deep, it reveals half the backlog on each tick until it catches up. When the reply is saved, the draft ends and the saved reply replaces it in full. A scrolled-up transcript still does not move when new text arrives, and Ctrl+End follows the latest text. The event loop collects all redraw requests of one iteration into a single frame and spaces the frames it draws for those requests by about 8 ms, while key presses are drawn at once. [Pacer](../crates/rexy-tui/src/pacing.rs) · [Frame coalescing](../crates/rexy-tui/src/redraw.rs) · [Subscription state](../crates/rexy-tui/src/follow.rs) · [Server notifier](../crates/rexy-server/src/progress.rs) · [Push test](../crates/rexy-server/tests/broker.rs)
 
 On Linux and macOS, the client asks a per-user supervisor, `rexy-server supervise`, for the workspace server. The supervisor starts one server for each workspace and provider mode, returns setup issues to the client, and stops servers that have no clients or work. Each client attaches to that server over a Unix socket, so terminals on a workspace share its sessions. With `--standalone`, and on Windows, the client launches a private `rexy-server` and communicates over standard input and output. With `--attach`, the client connects to an existing broker over a Unix socket or a Windows named pipe. All paths use the same local JSON-RPC messages. A draft can stay in the client before submission. After submission, the server owns the accepted message and its history, so a client can reopen the session. A separately launched broker can continue a run after its clients detach. [Client connection](../crates/rexy-tui/src/connection.rs) · [Local protocol](../crates/rexy-protocol/src/lib.rs) · [Supervisor](../crates/rexy-server/src/supervise/unix.rs) · [Supervisor test](../crates/rexy-server/tests/supervisor.rs) · [Broker recovery test](../crates/rexy-server/tests/broker.rs)
 
