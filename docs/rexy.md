@@ -516,7 +516,7 @@ The worker retrieves up to four matching memories by default and records the exa
 
 ## Skills, plugins, and MCP
 
-Start Rexy with `--workspace-config` to load trusted guidance from the workspace root's `AGENTS.md` and discover `.agents/skills/<name>/SKILL.md`. The workspace guidance includes its file revision. Restart Rexy to load changes. Run `/extensions` to see the skill catalog. The skill directory name must match its `name` field.
+Start Rexy with `--workspace-config` to load trusted project guidance and discover `.agents/skills/<name>/SKILL.md`. Rexy reads `AGENTS.md` from the Git repository root (or the workspace when there is no repository) down to the workspace directory, deeper files last so they take precedence. A directory without `AGENTS.md` may supply `CLAUDE.md` instead. Each file appears under a heading with its repository-relative path and revision. Each file is cut at 32 KiB and the total at 64 KiB, keeping the deepest files first, and a cut is marked in the text. Files in directories below the workspace are not loaded. Restart Rexy to load changes. Run `/extensions` to see the skill catalog. The skill directory name must match its `name` field.
 
 Use the `extensions` table to register skill paths, plugins, and MCP servers explicitly. Paths can point to a directory in the current workspace or to an absolute directory you manage. An explicit skill takes precedence over a discovered skill of the same name. Plugins and MCP servers use the explicit configuration path.
 

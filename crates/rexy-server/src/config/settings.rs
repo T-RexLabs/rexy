@@ -236,16 +236,12 @@ impl Settings {
             }
         }
         if use_workspace {
-            use std::fmt::Write as _;
-            let workspace = crate::workspace::Workspace::open(workspace)?;
-            if let Some(file) = workspace.image("AGENTS.md")? {
-                let revision = crate::workspace::text_revision(&file.text);
-                let instructions = settings.instructions.get_or_insert_with(String::new);
-                write!(
-                    instructions,
-                    "\n\nProject guidance from AGENTS.md ({revision})\n{}",
-                    file.text
-                )?;
+            let guidance = super::instructions::render(workspace)?;
+            if !guidance.is_empty() {
+                settings
+                    .instructions
+                    .get_or_insert_with(String::new)
+                    .push_str(&guidance);
             }
         }
         if let Some(checks) = &settings.checks {
@@ -865,6 +861,24 @@ mod tests {
         )?;
         std::fs::write(&config, "return {}")?;
         assert!(Settings::load(Some(&user), &project, true)?.host().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn project_guidance_loads_only_for_a_trusted_workspace() -> Result<(), Failure> {
+        let directory = tempfile::tempdir()?;
+        let repo = directory.path().canonicalize()?;
+        std::fs::create_dir_all(repo.join(".git"))?;
+        std::fs::create_dir_all(repo.join("app"))?;
+        std::fs::write(repo.join("AGENTS.md"), "root rules")?;
+        std::fs::write(repo.join("app/AGENTS.md"), "app rules")?;
+        let user = directory.path().join("user.lua");
+        std::fs::write(&user, "return { instructions = 'User default' }")?;
+        let trusted = Settings::load(Some(&user), &repo.join("app"), true)?;
+        let text = trusted.instructions.as_deref().unwrap_or_default();
+        assert!(text.contains("root rules") && text.contains("app rules"));
+        let untrusted = Settings::load(Some(&user), &repo.join("app"), false)?;
+        assert_eq!(untrusted.instructions.as_deref(), Some("User default"));
         Ok(())
     }
 

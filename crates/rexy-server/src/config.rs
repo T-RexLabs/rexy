@@ -1,3 +1,4 @@
+mod instructions;
 mod settings;
 mod setup;
 
