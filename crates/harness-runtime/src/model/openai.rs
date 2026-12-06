@@ -214,10 +214,10 @@ fn chat_tool(tool: &NativeTool) -> Value {
 fn chat_message(message: &NativeMessage) -> Value {
     match message {
         NativeMessage::User(text) => json!({"role": "user", "content": text}),
-        NativeMessage::Assistant { text, calls } if calls.is_empty() => {
+        NativeMessage::Assistant { text, calls, .. } if calls.is_empty() => {
             json!({"role": "assistant", "content": text})
         }
-        NativeMessage::Assistant { text, calls } => json!({
+        NativeMessage::Assistant { text, calls, .. } => json!({
             "role": "assistant",
             "content": text,
             "tool_calls": calls.iter().map(chat_call).collect::<Vec<_>>(),
@@ -360,6 +360,7 @@ fn finalize(record: Completion, catalog: &Catalog) -> Result<Response, Error> {
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
+        native_output: None,
         schema: SCHEMA,
         request_id: record.id,
         model: record.model,

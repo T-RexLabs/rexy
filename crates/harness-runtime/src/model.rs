@@ -289,6 +289,17 @@ pub struct Usage {
     pub cache_write_tokens: Option<u32>,
 }
 
+/// Provider-owned response data retained for stateless continuation only.
+/// It grants no permission and is never the source of an action or its outcome.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeOutput {
+    /// The exact provider and model identity that emitted the items.
+    pub selection: Option<Selection>,
+    /// The provider's original response items, including opaque reasoning.
+    pub items: Vec<Value>,
+}
+
 /// One finalized model response stored in the event log.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -301,6 +312,9 @@ pub struct Response {
     pub model: String,
     /// Response body and finish reason.
     pub content: Content,
+    /// Opaque provider response history, independent of interpreted content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_output: Option<NativeOutput>,
     /// Measured token consumption.
     pub usage: Usage,
 }

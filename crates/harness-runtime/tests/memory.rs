@@ -111,6 +111,7 @@ fn run(
     let mut provider = Scripted::new(
         "memory-test",
         [Response {
+            native_output: None,
             schema: model::SCHEMA,
             request_id: "fixture".to_owned(),
             model: "memory-test".to_owned(),

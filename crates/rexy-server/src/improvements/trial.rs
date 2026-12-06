@@ -522,6 +522,7 @@ mod tests {
                 },
             );
             Ok(model::Response {
+                native_output: None,
                 schema: model::SCHEMA,
                 request_id: self.calls.to_string(),
                 model: "fixture".into(),

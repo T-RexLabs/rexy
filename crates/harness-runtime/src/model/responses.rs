@@ -1,7 +1,8 @@
 use super::{
     catalog,
     native::{self, Catalog, NativeCall, NativeMessage, NativeReply, NativeTool},
-    wire, Content, Error, Provider, Request, Response, ResponseCache, Selection, Usage, SCHEMA,
+    wire, Content, Error, NativeOutput, Provider, Request, Response, ResponseCache, Selection,
+    Usage, SCHEMA,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -16,6 +17,9 @@ const ENDPOINT: &str = "https://api.openai.com/v1/responses";
 const PLAN_PROVIDER: &str = "chatgpt-responses-v2";
 const API_PROVIDER: &str = "openai-responses-v2";
 const MAX_TEXT_BYTES: usize = 262_144;
+/// Retaining opaque response history must not turn an otherwise valid response
+/// into an oversized durable model record.
+const MAX_NATIVE_BYTES: usize = 256 * 1024;
 /// Most distinct tool calls one reply may carry.
 const MAX_CALLS: usize = 64;
 
@@ -170,6 +174,9 @@ impl Responses {
             "stream": true,
             "prompt_cache_key": cache_key(&request.session),
         });
+        if request.response_cache == Some(ResponseCache::AppendOnly) {
+            body["include"] = json!(["reasoning.encrypted_content"]);
+        }
         if request.response_cache == Some(ResponseCache::ExplicitPrefix) {
             body["prompt_cache_options"] = json!({"mode": "explicit"});
         }
@@ -229,7 +236,15 @@ impl Responses {
         {
             return Err(Error::new("provider_response_format"));
         }
-        read_stream(response.into_reader(), &catalog, on_draft)
+        let mut reply = read_stream(response.into_reader(), &catalog, on_draft)?;
+        if request.response_cache == Some(ResponseCache::AppendOnly) {
+            if let Some(native) = &mut reply.native_output {
+                native.selection = Some(self.selection.clone());
+            }
+        } else {
+            reply.native_output = None;
+        }
+        Ok(reply)
     }
 }
 
@@ -295,7 +310,11 @@ fn explicit_boundaries(input: &mut [Value]) {
 fn items(message: &NativeMessage) -> Vec<Value> {
     match message {
         NativeMessage::User(text) => vec![user_item(text)],
-        NativeMessage::Assistant { text, calls } => {
+        NativeMessage::Assistant {
+            response_items: Some(items),
+            ..
+        } => items.clone(),
+        NativeMessage::Assistant { text, calls, .. } => {
             let text = text.as_deref().filter(|text| !text.trim().is_empty());
             text.map(|text| {
                 json!({
@@ -418,7 +437,7 @@ struct Completed {
     id: String,
     model: String,
     #[serde(default)]
-    output: Vec<Output>,
+    output: Vec<Value>,
     status: String,
     usage: TokenUsage,
 }
@@ -654,11 +673,31 @@ fn outcome(output: Vec<Output>, streamed: Stream) -> Result<Outcome, Error> {
 }
 
 impl Completed {
+    fn native_output(items: Vec<Value>, content: &Content) -> Option<NativeOutput> {
+        if items.is_empty()
+            || matches!(content, Content::Blocked)
+            || serde_json::to_vec(&items).ok()?.len() > MAX_NATIVE_BYTES
+        {
+            return None;
+        }
+        Some(NativeOutput {
+            selection: None,
+            items,
+        })
+    }
+
     fn finish(self, streamed: Stream, catalog: &Catalog) -> Result<Response, Error> {
         if self.status != "completed" {
             return Err(shape());
         }
-        let content = match outcome(self.output, streamed)? {
+        let parsed = self
+            .output
+            .iter()
+            .cloned()
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<Output>, _>>()
+            .map_err(|_| shape())?;
+        let content = match outcome(parsed, streamed)? {
             Outcome::Refused => Content::Blocked,
             Outcome::Reply(reply) => {
                 if reply.text.len() > MAX_TEXT_BYTES {
@@ -668,6 +707,7 @@ impl Completed {
             }
         };
         Ok(Response {
+            native_output: Self::native_output(self.output, &content),
             schema: SCHEMA,
             request_id: self.id,
             model: self.model,

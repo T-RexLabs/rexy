@@ -56,6 +56,7 @@ fn enqueue(store: &mut Store, id: &str, payload: &[u8]) -> Result<(), harness_st
 
 fn response(content: Content, request_id: &str) -> Response {
     Response {
+        native_output: None,
         schema: model::SCHEMA,
         request_id: request_id.to_owned(),
         model: "fixture-model".to_owned(),

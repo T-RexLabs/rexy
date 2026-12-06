@@ -336,6 +336,7 @@ impl Offline {
             return Err(model::Error::new("offline_timeout"));
         }
         Ok(model::Response {
+            native_output: None,
             schema: model::SCHEMA,
             request_id: format!(
                 "offline-{}",

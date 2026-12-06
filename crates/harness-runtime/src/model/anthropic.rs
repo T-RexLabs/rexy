@@ -180,7 +180,7 @@ fn text_block(text: &str) -> Vec<Value> {
 fn blocks(message: &NativeMessage) -> (&'static str, Vec<Value>) {
     match message {
         NativeMessage::User(text) => ("user", text_block(text)),
-        NativeMessage::Assistant { text, calls } => {
+        NativeMessage::Assistant { text, calls, .. } => {
             let mut content = text_block(text.as_deref().unwrap_or_default());
             content.extend(calls.iter().map(tool_use));
             ("assistant", content)
@@ -329,6 +329,7 @@ fn finalize(
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
+        native_output: None,
         schema: SCHEMA,
         request_id: id,
         model,

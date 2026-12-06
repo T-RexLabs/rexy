@@ -292,7 +292,9 @@ fn intent_and_result_pairs_render_as_native_calls_and_results() -> Result<(), St
     let asked = request(paired_history());
     let Conversation { stable, tail } = conversation(&asked, &Catalog::of(&asked));
     assert!(tail.is_empty());
-    let [NativeMessage::User(first), NativeMessage::Assistant { text: None, calls }, NativeMessage::ToolResult {
+    let [NativeMessage::User(first), NativeMessage::Assistant {
+        text: None, calls, ..
+    }, NativeMessage::ToolResult {
         call_id: first_id,
         text: first_text,
     }, NativeMessage::ToolResult {

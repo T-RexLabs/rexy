@@ -124,6 +124,7 @@ impl<F: FnMut(&Request) -> Content> Provider for Probe<F> {
     }
     fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
         Ok(Response {
+            native_output: None,
             schema: model::SCHEMA,
             request_id: "fixture".into(),
             model: "fixture".into(),
