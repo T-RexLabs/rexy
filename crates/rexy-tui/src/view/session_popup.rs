@@ -642,14 +642,15 @@ fn context_facts(report: &rexy_protocol::ContextReport) -> Vec<String> {
     if let Some(tokens) = report.input_tokens {
         facts.insert(0, format!("{tokens} input tokens"));
     }
-    if report
-        .records
-        .iter()
-        .any(|record| record.kind == "context_summary")
-    {
+    if report.records.iter().any(|record| is_summary(&record.kind)) {
         facts.push("Earlier context compacted".into());
     }
     facts
+}
+
+/// Excerpt compaction saves `context_summary`; model-written compaction saves `conversation_summary`.
+fn is_summary(kind: &str) -> bool {
+    matches!(kind, "context_summary" | "conversation_summary")
 }
 
 fn context_stats(values: &[String], width: usize) -> Vec<Line<'static>> {
@@ -672,7 +673,7 @@ fn context_stats(values: &[String], width: usize) -> Vec<Line<'static>> {
 
 fn context_record(app: &App, record: &ContextRecord, width: u16, focused: bool) -> Line<'static> {
     let surface = &app.ui.theme.surface;
-    let (label, text) = if record.kind == "context_summary" {
+    let (label, text) = if is_summary(&record.kind) {
         ("", "Earlier context summary".into())
     } else if record.kind == "work_state" {
         ("", "Working notes and prerequisites".into())
