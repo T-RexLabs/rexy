@@ -72,6 +72,7 @@ fn request(messages: Vec<Message>) -> Request {
         turn_tools: vec![turn_tool("workspace.read"), turn_tool(MCP_TOOL)],
         memory: Vec::new(),
         max_output_tokens: 1,
+        response_cache: None,
     }
 }
 

@@ -56,6 +56,7 @@ fn request(provider: &Responses, messages: Vec<Message>) -> Request {
         }],
         memory: Vec::new(),
         max_output_tokens: 48,
+        response_cache: provider.response_cache(),
     }
 }
 
@@ -130,6 +131,100 @@ fn plan_windows_use_the_account_capacity_not_the_api_capacity() -> TestResult {
     assert_eq!(plan.max_output_tokens(), Some(128_000));
     let api = Responses::with_api_key("gpt-6.2-astra", "synthetic-key", "")?;
     assert_eq!(api.context_window(), Some(1_050_000));
+    Ok(())
+}
+
+#[test]
+fn cache_layout_is_pinned_per_request_and_plan_omits_unsupported_controls() -> TestResult {
+    let plan = Responses::configured(
+        "gpt-6.2-astra".into(),
+        "registration",
+        "fixture instruction",
+        |_| Ok("synthetic-access".into()),
+    )?;
+    let mut asked = request(&plan, vec![message(1, "message", "a question")]);
+    assert_eq!(asked.response_cache, Some(ResponseCache::DeveloperPrefix));
+    let body = body_of(&plan, &asked);
+    assert_eq!(body["input"][0]["role"], "developer");
+    assert!(body["input"][0]["content"][0]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("fixture instruction")));
+    assert!(body.get("prompt_cache_options").is_none());
+    assert!(body["input"][0]["content"][0]
+        .get("prompt_cache_breakpoint")
+        .is_none());
+    asked.response_cache = None;
+    let saved = serde_json::to_vec(&asked)?;
+    assert_eq!(
+        serde_json::from_slice::<Request>(&saved)?.response_cache,
+        None
+    );
+    let legacy = body_of(&plan, &asked);
+    assert_eq!(legacy["input"][0]["role"], "user");
+    assert!(legacy["instructions"]
+        .as_str()
+        .is_some_and(|text| text.contains("fixture instruction")));
+    Ok(())
+}
+
+#[test]
+fn explicit_cache_markers_preserve_completed_tool_batches_and_exclude_the_tail() -> TestResult {
+    let api = Responses::with_api_key("gpt-6.2-astra", "synthetic-key", "fixture instruction")?;
+    let mut messages = vec![
+        message(1, "message", "read files"),
+        intent(2, "one"),
+        intent(3, "two"),
+        result(4, "one"),
+        result(5, "two"),
+    ];
+    messages.push(message(
+        0,
+        "work_state",
+        r#"{"goal_proposals_available":false}"#,
+    ));
+    let first = body_of(&api, &request(&api, messages.clone()));
+    assert_eq!(first["prompt_cache_options"]["mode"], "explicit");
+    let input = first["input"].as_array().ok_or("missing input")?;
+    assert_eq!(input[0]["role"], "developer");
+    assert_eq!(
+        input[0]["content"][0]["prompt_cache_breakpoint"]["mode"],
+        "explicit"
+    );
+    let output: Vec<_> = input
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .collect();
+    assert_eq!(output.len(), 2);
+    assert!(output[0]["output"][0]
+        .get("prompt_cache_breakpoint")
+        .is_none());
+    assert_eq!(
+        output[1]["output"][0]["prompt_cache_breakpoint"]["mode"],
+        "explicit"
+    );
+    assert!(input.last().ok_or("missing tail")?["content"][0]
+        .get("prompt_cache_breakpoint")
+        .is_none());
+
+    messages.pop();
+    messages.extend([
+        intent(6, "three"),
+        result(7, "three"),
+        message(
+            0,
+            "work_state",
+            r#"{"goal_proposals_available":false,"new":true}"#,
+        ),
+    ]);
+    let later = body_of(&api, &request(&api, messages));
+    let later_input = later["input"].as_array().ok_or("missing input")?;
+    // The preceding complete turn is still an exact prefix including markers.
+    assert_eq!(&input[..input.len() - 1], &later_input[..input.len() - 1]);
+    assert!(later_input.last().ok_or("missing tail")?["content"][0]
+        .get("prompt_cache_breakpoint")
+        .is_none());
+    assert_eq!(first["tools"], later["tools"]);
+    assert_eq!(first["prompt_cache_key"], later["prompt_cache_key"]);
     Ok(())
 }
 
@@ -451,7 +546,7 @@ fn cached_input_tokens_are_reported() -> TestResult {
         &json!([{"type": "message", "role": "assistant",
             "content": [{"type": "output_text", "text": "ready"}]}]),
         &json!({"input_tokens": 900, "output_tokens": 5,
-            "input_tokens_details": {"cached_tokens": 640}}),
+            "input_tokens_details": {"cached_tokens": 640, "cache_write_tokens": 180}}),
     )];
     let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |_| {})?;
     assert_eq!(
@@ -461,6 +556,7 @@ fn cached_input_tokens_are_reported() -> TestResult {
         ),
         (900, 640)
     );
+    assert_eq!(response.usage.cache_write_tokens, Some(180));
     Ok(())
 }
 

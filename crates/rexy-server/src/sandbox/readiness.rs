@@ -16,6 +16,10 @@ const STARTING: &str = "Starting sandbox.";
 pub(crate) struct Readiness {
     standard: OnceLock<SandboxInfo>,
     development: Option<OnceLock<Result<Vec<String>, String>>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    workspace: std::path::PathBuf,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    host_toolchains: OnceLock<serde_json::Value>,
 }
 
 impl Readiness {
@@ -27,10 +31,14 @@ impl Readiness {
                 Ok(()) => Self {
                     standard: OnceLock::new(),
                     development: super::development_enabled().then(OnceLock::new),
+                    workspace: workspace.to_owned(),
+                    host_toolchains: OnceLock::new(),
                 },
                 Err(reason) => Self {
                     standard: OnceLock::from(super::info("Apple Virtualization", Some(reason))),
                     development: None,
+                    workspace: workspace.to_owned(),
+                    host_toolchains: OnceLock::new(),
                 },
             }
         }
@@ -40,6 +48,10 @@ impl Readiness {
             Self {
                 standard: OnceLock::from(super::status()),
                 development: None,
+                #[cfg(target_os = "linux")]
+                workspace: workspace.to_owned(),
+                #[cfg(target_os = "linux")]
+                host_toolchains: OnceLock::new(),
             }
         }
     }
@@ -116,14 +128,26 @@ impl Readiness {
         }
         let command = if host_commands {
             let unavailable = super::host_unavailable();
-            serde_json::json!({
+            let status = serde_json::json!({
                 "available": unavailable.is_none(),
                 "starting": false,
                 "reason": unavailable,
                 "sandbox": "host",
                 "workspace": "live",
                 "automatic_review_network": "off",
-            })
+            });
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let status = if unavailable.is_none() {
+                let mut status = status;
+                status["toolchains"] = self
+                    .host_toolchains
+                    .get_or_init(|| super::host::toolchain_inventory(&self.workspace))
+                    .clone();
+                status
+            } else {
+                status
+            };
+            status
         } else {
             verification.clone()
         };
@@ -263,6 +287,10 @@ mod tests {
         let readiness = Readiness {
             standard: OnceLock::new(),
             development: Some(OnceLock::new()),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            workspace: std::path::PathBuf::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            host_toolchains: OnceLock::new(),
         };
         assert_eq!(readiness.info().startup, SandboxStartup::Starting);
         assert!(readiness.can_offer_commands());
@@ -300,6 +328,10 @@ mod tests {
         let readiness = Readiness {
             standard: OnceLock::from(super::super::info("fixture", Some("missing guest".into()))),
             development: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            workspace: std::path::PathBuf::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            host_toolchains: OnceLock::new(),
         };
         assert!(!readiness.can_offer_commands());
         assert!(!readiness.ready());

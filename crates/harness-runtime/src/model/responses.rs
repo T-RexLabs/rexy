@@ -1,7 +1,7 @@
 use super::{
     catalog,
     native::{self, Catalog, NativeCall, NativeMessage, NativeReply, NativeTool},
-    wire, Content, Error, Provider, Request, Response, Selection, Usage, SCHEMA,
+    wire, Content, Error, Provider, Request, Response, ResponseCache, Selection, Usage, SCHEMA,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -146,18 +146,33 @@ impl Responses {
     /// the history itself.
     fn body(&self, request: &Request, catalog: &Catalog) -> Value {
         let conversation = native::conversation(request, catalog);
+        let instructions = native::prompt::system(&self.prompt, request);
         let mut input: Vec<Value> = conversation.stable.iter().flat_map(items).collect();
+        let top_level = if request.response_cache.is_some() {
+            input.insert(0, developer_item(&instructions));
+            // The plan endpoint expects an instructions field. The reusable
+            // authority text now lives in a developer message, not the tail.
+            "Follow the developer instructions in the input."
+        } else {
+            &instructions
+        };
+        if request.response_cache == Some(ResponseCache::ExplicitPrefix) {
+            explicit_boundaries(&mut input);
+        }
         if !conversation.tail.is_empty() {
             input.push(user_item(&conversation.tail.join("\n\n")));
         }
         let mut body = json!({
             "model": self.selection.model,
-            "instructions": native::prompt::system(&self.prompt, request),
+            "instructions": top_level,
             "input": input,
             "store": false,
             "stream": true,
             "prompt_cache_key": cache_key(&request.session),
         });
+        if request.response_cache == Some(ResponseCache::ExplicitPrefix) {
+            body["prompt_cache_options"] = json!({"mode": "explicit"});
+        }
         if !catalog.definitions().is_empty() {
             body["tools"] = catalog.definitions().iter().map(function_tool).collect();
             body["tool_choice"] = json!("auto");
@@ -243,6 +258,38 @@ fn user_item(text: &str) -> Value {
     })
 }
 
+fn developer_item(text: &str) -> Value {
+    json!({
+        "type": "message",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": text}],
+    })
+}
+
+/// Mark the developer prefix and the three most recent eligible history ends.
+/// Keep tool outputs in the same structured form even when a marker ages out.
+/// A call batch is eligible only after all of its consecutive results.
+fn explicit_boundaries(input: &mut [Value]) {
+    let mut eligible = Vec::new();
+    for index in 0..input.len() {
+        if input[index]["type"] == "function_call_output" {
+            let text = input[index]["output"].take();
+            input[index]["output"] = json!([{"type": "input_text", "text": text}]);
+            if input
+                .get(index + 1)
+                .is_none_or(|next| next["type"] != "function_call_output")
+            {
+                eligible.push((index, "output"));
+            }
+        } else if input[index]["role"] == "user" {
+            eligible.push((index, "content"));
+        }
+    }
+    for (index, field) in eligible.into_iter().rev().take(3).chain([(0, "content")]) {
+        input[index][field][0]["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
+    }
+}
+
 /// Renders one conversation message as input items. A blank assistant text renders
 /// no item, since the endpoint rejects empty text parts.
 fn items(message: &NativeMessage) -> Vec<Value> {
@@ -285,6 +332,20 @@ impl Provider for Responses {
 
     fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
         wire::estimate_native(&self.prompt, request)
+    }
+
+    fn response_cache(&self) -> Option<ResponseCache> {
+        let model = self.selection.model.as_str();
+        ["gpt-6.2-", "gpt-6.1-", "gpt-6-", "gpt-5.6-"]
+            .iter()
+            .any(|prefix| model.starts_with(prefix))
+            .then_some(if self.enforce_output_limit {
+                ResponseCache::ExplicitPrefix
+            } else {
+                // The ChatGPT plan connection rejects the newer API's
+                // prompt_cache_options parameter, including for GPT-6.2.
+                ResponseCache::DeveloperPrefix
+            })
     }
 
     fn context_window(&self) -> Option<u32> {
@@ -374,6 +435,8 @@ struct TokenUsage {
 struct InputDetails {
     #[serde(default)]
     cached_tokens: u32,
+    #[serde(default)]
+    cache_write_tokens: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -613,6 +676,7 @@ impl Completed {
                 input_tokens: self.usage.input_tokens,
                 output_tokens: self.usage.output_tokens,
                 cached_input_tokens: self.usage.input_tokens_details.cached_tokens,
+                cache_write_tokens: self.usage.input_tokens_details.cache_write_tokens,
             },
         })
     }

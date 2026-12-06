@@ -967,6 +967,7 @@ impl Provider for Offline {
                 input_tokens: 0,
                 output_tokens: 0,
                 cached_input_tokens: 0,
+                cache_write_tokens: None,
             },
         })
     }

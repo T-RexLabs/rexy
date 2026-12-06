@@ -94,6 +94,16 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+/// A Responses wire layout pinned to the saved request, not its retry time.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseCache {
+    /// Stable developer instructions followed by conversation input.
+    DeveloperPrefix,
+    /// Explicit cache boundaries before the changing request tail.
+    ExplicitPrefix,
+}
+
 /// Exact provider input stored before a model call.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +126,9 @@ pub struct Request {
     pub memory: Vec<harness_store::MemoryItem>,
     /// Provider output token limit for this call.
     pub max_output_tokens: u32,
+    /// Optional cache layout; earlier requests retain their original rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_cache: Option<ResponseCache>,
 }
 
 /// A model-proposed action with no granted authority of its own.
@@ -269,6 +282,9 @@ pub struct Usage {
     /// Input tokens served from the provider prompt cache, included in `input_tokens`.
     #[serde(default)]
     pub cached_input_tokens: u32,
+    /// Input tokens written to the prompt cache, if reported by the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u32>,
 }
 
 /// One finalized model response stored in the event log.
@@ -349,6 +365,11 @@ pub trait Provider {
     /// Providers without an estimator may return `None`. Actual usage is still
     /// checked after the call. This method must not make network requests.
     fn estimate_input_tokens(&self, _request: &Request) -> Option<u32> {
+        None
+    }
+
+    /// Selects a cache wire layout for a newly admitted conversation request.
+    fn response_cache(&self) -> Option<ResponseCache> {
         None
     }
 

@@ -1360,6 +1360,7 @@ impl Run<'_, '_> {
             turn_tools,
             memory: Vec::new(),
             max_output_tokens: self.tokens_left.min(self.window.reply_limit(self.provider)),
+            response_cache: self.provider.response_cache(),
         };
         Ok(Some(TurnRequest {
             through: next_through,

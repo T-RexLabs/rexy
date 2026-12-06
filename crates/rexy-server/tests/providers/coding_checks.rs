@@ -504,3 +504,143 @@ fn result(body: &Value, tool: &str) -> Result<Value, Failure> {
         .next()
         .ok_or_else(|| format!("Missing {tool} result in {projection}").into())
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn host_rejects_an_incomplete_mise_go_and_uses_only_the_validated_installation(
+) -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    let tools = prepare_mise_fixture(root.path(), &project)?;
+    fs::write(project.join("mise.toml"), "[tools]\ngo = \"1.25.14\"\n")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replace(
+            "host = false",
+            r#"host = true, network = false, commands = { allow = { "go build *" } }"#,
+        ),
+    )?;
+    let path = std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))?;
+    let (_server, mut call) =
+        connect_configured(root.path(), &project, &config, false, |command| {
+            command.env("PATH", path);
+        })?;
+    call("initialize", json!({"version": VERSION}))?;
+    if call("permissions.list", Value::Null)?["host"] != true {
+        if std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some() {
+            return Err("Host confinement is unavailable".into());
+        }
+        return Ok(());
+    }
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"bad","text":"Build using the configured Go."}),
+    )?;
+    let (connection, _, body) = read_provider_request(&listener)?;
+    let state = work_state(&model_projection(&body)?)?;
+    let versions = state["host"]["command"]["toolchains"]["mise_go"]
+        .as_array()
+        .ok_or("Missing toolchain inventory")?;
+    assert!(versions
+        .iter()
+        .any(|entry| entry["version"] == "1.25.14" && entry["state"] == "invalid"));
+    assert!(versions
+        .iter()
+        .any(|entry| entry["version"] == "1.27.3" && entry["state"] == "ready"));
+    let calls = json!([{"name":"workspace.command","arguments":{"argv":["go","build","."],"preview":false}}]);
+    send_tools(connection, &calls)?;
+    let (connection, _, body) = read_provider_request(&listener)?;
+    let failed = result(&body, "workspace.command")?;
+    assert_eq!(failed["state"], "failed");
+    assert!(failed["output"]["stderr"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("host_go_invalid:")));
+    assert!(!project.join("build-marker").exists());
+    send_reply(connection, "Missing toolchain detected.")?;
+    wait_for_reply(&mut call, "Missing toolchain detected.")?;
+    wait_for_first_run_end(&mut call)?;
+
+    // The operator changes only the selected version. The next host command
+    // must resolve it afresh, without using the fallback executable on PATH.
+    fs::write(project.join("mise.toml"), "[tools]\ngo = \"1.27.3\"\n")?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"good","text":"Build again using the corrected config."}),
+    )?;
+    let (connection, _, _) = read_provider_request(&listener)?;
+    send_tools(connection, &calls)?;
+    let (connection, _, body) = read_provider_request(&listener)?;
+    let passed = result(&body, "workspace.command")?;
+    assert_eq!(passed["state"], "succeeded", "{passed}");
+    assert_eq!(
+        fs::read_to_string(project.join("build-marker"))?,
+        "validated\n"
+    );
+    send_reply(connection, "Configured build passed.")?;
+    wait_for_reply(&mut call, "Configured build passed.")?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn prepare_mise_fixture(root: &Path, project: &Path) -> Result<std::path::PathBuf, Failure> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tools = root.join("tools");
+    let bad = root.join("go-1.25.14");
+    let good = root.join("go-1.27.3");
+    for path in [
+        project,
+        &tools,
+        &bad,
+        &good.join("bin"),
+        &good.join("src/runtime"),
+    ] {
+        fs::create_dir_all(path)?;
+    }
+    fs::write(good.join("src/runtime/proc.go"), "fixture")?;
+    let executable = |path: &Path, script: &str| -> Result<(), Failure> {
+        fs::write(path, script)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    };
+    executable(&good.join("bin/go"), "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'go version go1.27.3 fixture/arch'; else echo validated > build-marker; fi\n")?;
+    executable(&good.join("bin/gofmt"), "#!/bin/sh\nexit 0\n")?;
+    executable(
+        &tools.join("go"),
+        "#!/bin/sh\necho fallback > build-marker\n",
+    )?;
+    let missing = json!({"version":"1.25.14","installed":true,"install_path":bad});
+    let ready = json!({"version":"1.27.3","installed":true,"install_path":good});
+    for (name, value) in [
+        ("installed.json", json!([missing, ready])),
+        ("bad.json", json!([missing])),
+        ("good.json", json!([ready])),
+    ] {
+        fs::write(tools.join(name), serde_json::to_vec(&value)?)?;
+    }
+    executable(
+        &tools.join("mise"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+test "$MISE_SAFE" = 1
+test "$MISE_AUTO_INSTALL" = false
+case "$1 $2" in
+  "ls --installed") cat '{tools}/installed.json';;
+  "ls --current") if grep -q 1.25.14 mise.toml; then cat '{tools}/bad.json'; else cat '{tools}/good.json'; fi;;
+  "which go") printf '%s\n' '{good}/bin/go';;
+  *) exit 1;;
+esac
+"#,
+            tools = tools.display(),
+            good = good.display()
+        ),
+    )?;
+    Ok(tools)
+}

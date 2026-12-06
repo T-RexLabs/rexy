@@ -134,6 +134,7 @@ pub(super) fn decide(
         turn_tools: Vec::new(),
         memory: Vec::new(),
         max_output_tokens: MAX_OUTPUT_TOKENS,
+        response_cache: None,
     };
     let Ok(response) = provider.complete(&request, timeout) else {
         return Review::unavailable();

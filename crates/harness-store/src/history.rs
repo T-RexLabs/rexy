@@ -631,6 +631,14 @@ pub struct ConversationUsage {
     pub output_tokens: u64,
     /// Responses with a positive output-token measurement.
     pub output_measurements: u64,
+    /// Input tokens reported as cache reads.
+    pub cached_input_tokens: u64,
+    /// Responses containing a valid saved cache-read count.
+    pub cached_input_measurements: u64,
+    /// Input tokens reported as cache writes.
+    pub cache_write_tokens: u64,
+    /// Responses containing a valid saved cache-write count.
+    pub cache_write_measurements: u64,
 }
 
 impl Store {
@@ -657,15 +665,24 @@ impl Store {
              ), usage AS (
                  SELECT
                    CASE WHEN json_valid(response) THEN json_extract(response, '$.usage.input_tokens') END AS input,
-                   CASE WHEN json_valid(response) THEN json_extract(response, '$.usage.output_tokens') END AS output
+                   CASE WHEN json_valid(response) THEN json_extract(response, '$.usage.output_tokens') END AS output,
+                   CASE WHEN json_valid(response) THEN json_extract(response, '$.usage.cached_input_tokens') END AS cached,
+                   CASE WHEN json_valid(response) THEN json_extract(response, '$.usage.cache_write_tokens') END AS written
                  FROM responses WHERE response IS NOT NULL
              ), measured AS (
                  SELECT
                    CASE WHEN typeof(input) = 'integer' AND input BETWEEN 1 AND 4294967295 THEN input END AS input,
-                   CASE WHEN typeof(output) = 'integer' AND output BETWEEN 1 AND 4294967295 THEN output END AS output
+                   CASE WHEN typeof(output) = 'integer' AND output BETWEEN 1 AND 4294967295 THEN output END AS output,
+                   CASE WHEN typeof(input) = 'integer' AND input BETWEEN 1 AND 4294967295
+                     AND typeof(cached) = 'integer' AND cached BETWEEN 0 AND input THEN cached END AS cached,
+                   CASE WHEN typeof(input) = 'integer' AND input BETWEEN 1 AND 4294967295
+                     AND typeof(written) = 'integer' AND written BETWEEN 0 AND input
+                     AND (cached IS NULL OR (typeof(cached) = 'integer' AND cached BETWEEN 0 AND input - written))
+                     THEN written END AS written
                  FROM usage
              )
-             SELECT count(*), coalesce(sum(input), 0), count(input), coalesce(sum(output), 0), count(output)
+             SELECT count(*), coalesce(sum(input), 0), count(input), coalesce(sum(output), 0), count(output),
+               coalesce(sum(cached), 0), count(cached), coalesce(sum(written), 0), count(written)
              FROM measured",
             [session],
             |row| {
@@ -679,6 +696,10 @@ impl Store {
                     input_measurements: measured(2)?,
                     output_tokens: measured(3)?,
                     output_measurements: measured(4)?,
+                    cached_input_tokens: measured(5)?,
+                    cached_input_measurements: measured(6)?,
+                    cache_write_tokens: measured(7)?,
+                    cache_write_measurements: measured(8)?,
                 })
             },
         )?)

@@ -286,6 +286,10 @@ fn settle(
             (CommandState::Succeeded, "Command completed.")
         }
         Termination::Exited => (CommandState::Failed, COMMAND_EXIT_ERROR),
+        Termination::Prerequisite => (
+            CommandState::Failed,
+            "Host toolchain prerequisite unavailable.",
+        ),
         Termination::Cancelled => (CommandState::Cancelled, "Command cancelled."),
         Termination::TimedOut => (CommandState::Failed, "Command exceeded its time limit."),
         Termination::OutputLimit => (CommandState::Failed, "Command exceeded its output limit."),

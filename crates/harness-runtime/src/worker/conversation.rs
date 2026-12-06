@@ -132,6 +132,7 @@ impl Run<'_, '_> {
             turn_tools,
             memory: Vec::new(),
             max_output_tokens: output_limit,
+            response_cache: self.provider.response_cache(),
         };
         request.messages.push(self.work_state(&request)?);
         let compaction = match self.extend_conversation(
