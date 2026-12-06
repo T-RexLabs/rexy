@@ -491,6 +491,13 @@ fn history_dialog_and_search_field_stay_in_place_while_filtering() -> io::Result
 
 #[test]
 fn context_dialog_shows_saved_content_and_keeps_the_composer_in_view() -> io::Result<()> {
+    for summary in ["context_summary", "conversation_summary"] {
+        context_dialog_shows_summary(summary)?;
+    }
+    Ok(())
+}
+
+fn context_dialog_shows_summary(summary: &str) -> io::Result<()> {
     let mut app = App::new(None, crate::ui::Ui::default());
     app.phase = Phase::Ready;
     app.composer.insert("Preserve this draft");
@@ -511,7 +518,7 @@ fn context_dialog_shows_saved_content_and_keeps_the_composer_in_view() -> io::Re
             records: vec![
                 rexy_protocol::ContextRecord {
                     sequence: 1,
-                    kind: "context_summary".into(),
+                    kind: summary.into(),
                     truncated: false,
                 },
                 rexy_protocol::ContextRecord {
