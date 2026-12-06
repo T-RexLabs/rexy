@@ -658,3 +658,16 @@ fn an_empty_request_still_has_a_message_to_send() {
     let rendered = conversation(&empty, &Catalog::of(&empty));
     assert_eq!(rendered.stable.len(), 1);
 }
+
+#[test]
+fn plain_work_supplies_code_intent_without_independent_verification() {
+    let mut asked = request(vec![state(&json!({"host":{"workspace_mode":"work"}}))]);
+    asked.turn_tools.push(turn_tool("workspace.edit"));
+    let plain = prompt::system(prompt::BASE, &asked);
+    assert!(plain.contains("Code with Intent (v1)"));
+    assert!(plain.contains("Go: follow normal Go layout"));
+    assert!(!plain.contains("propose_task"));
+    asked.messages = vec![state(&json!({"host":{"workspace_mode":"read_only"}}))];
+    let read_only = prompt::system(prompt::BASE, &asked);
+    assert!(!read_only.contains("Code with Intent (v1)"));
+}
