@@ -13,6 +13,8 @@ pub mod routing;
 pub mod task_profile;
 pub mod triage;
 mod wire;
+/// Advisory work review and coverage records.
+pub mod work_review;
 
 pub use anthropic::Anthropic;
 pub use openai::OpenAi;
@@ -186,6 +188,9 @@ pub struct WorkIntent {
     /// Observable outcomes to work toward; independent qualification remains authoritative.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acceptance: Vec<String>,
+    /// Structural and coverage review submitted after the checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<work_review::WorkReview>,
 }
 
 impl WorkIntent {
@@ -212,6 +217,9 @@ impl WorkIntent {
             for item in items {
                 *item = item.chars().take(300).collect();
             }
+        }
+        if let Some(review) = &mut self.review {
+            review.bound();
         }
         self
     }

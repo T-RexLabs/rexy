@@ -156,7 +156,14 @@ impl Catalog {
         }
         Ok(match progress {
             // Notes without an action cannot continue the work, so the text is the answer.
-            Some(_) if turn.is_empty() && !reply.text.trim().is_empty() => {
+            Some(ref progress)
+                if turn.is_empty()
+                    && !reply.text.trim().is_empty()
+                    && progress
+                        .intent
+                        .as_ref()
+                        .is_none_or(|intent| intent.review.is_none()) =>
+            {
                 return reply_text(reply.text);
             }
             Some(progress) => Content::Work {

@@ -50,6 +50,23 @@ const RECENT: &str = "AND e.sequence > COALESCE((
 ), 0)";
 
 impl Store {
+    /// Returns the most recent potential workspace change or command result after a request.
+    /// # Errors
+    /// Returns an error if storage cannot read the action history.
+    pub fn latest_development_result(
+        &self,
+        session: &str,
+        source: i64,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT MAX(e.sequence) FROM events e JOIN actions a ON a.id = e.action_id
+             AND a.session_id = e.session_id WHERE e.session_id = ?1 AND e.sequence > ?2
+             AND e.kind = 'tool_result' AND a.tool IN ('workspace.edit','workspace.apply_patch',
+             'workspace.replace','workspace.command','workspace.command_result','workspace.command_stop')",
+            params![session, source], |row| row.get(0),
+        )?)
+    }
+
     /// Reads a bounded tool result recorded in the given session.
     ///
     /// # Errors

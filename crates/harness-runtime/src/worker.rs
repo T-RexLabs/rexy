@@ -3,6 +3,7 @@
 mod compaction;
 mod conversation;
 mod projection;
+mod review;
 mod tools;
 mod work;
 
@@ -1924,7 +1925,22 @@ impl Run<'_, '_> {
         content: &Content,
     ) -> Result<Step, Error> {
         let (followup, step) = match content {
-            Content::Reply { .. } | Content::Waiting { .. } => (false, Step::Continue),
+            Content::Reply { .. } => {
+                if let Some(step) = self.review_reply(turn)? {
+                    return Ok(step);
+                }
+                (false, Step::Continue)
+            }
+            Content::Waiting { .. } => (false, Step::Continue),
+            Content::Work { progress, calls }
+                if calls.is_empty()
+                    && progress
+                        .intent
+                        .as_ref()
+                        .is_some_and(|intent| intent.review.is_some()) =>
+            {
+                (true, Step::Continue)
+            }
             Content::GoalRequest { source_sequence } => {
                 return self.handle_goal_proposal(turn, request, *source_sequence, None);
             }

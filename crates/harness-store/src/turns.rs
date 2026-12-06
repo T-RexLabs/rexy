@@ -104,7 +104,7 @@ const CONTEXT_SELECT: &str = concat!(
       LEFT JOIN goals action_goal ON action_goal.id = a.goal_id
       WHERE e.session_id = ?1 AND e.kind IN (
          'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
-         'tool_rejected', 'goal_proposal_rejected', 'related_finding'
+         'tool_rejected', 'goal_proposal_rejected', 'related_finding', 'work_review_required'
       ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
              OR a.attempt_number = action_goal.current_attempt)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
@@ -378,7 +378,7 @@ impl Store {
              LEFT JOIN goals g ON g.id = a.goal_id
              WHERE e.session_id = ?1 AND e.sequence > ?2 AND (
                  (delivery.sequence IS NOT NULL AND e.sequence <= ?5)
-                 OR (delivery.sequence IS NULL AND e.kind IN ('tool_rejected','goal_proposal_rejected','related_finding'))
+                 OR (delivery.sequence IS NULL AND e.kind IN ('tool_rejected','goal_proposal_rejected','related_finding','work_review_required'))
                  OR (e.kind IN ('tool_intent','tool_result') AND
                      (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt))
                  OR (e.kind = 'model_output' AND EXISTS (
@@ -448,6 +448,26 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Reads the first handled work plan for a user request so a later review
+    /// cannot silently remove its original acceptance outcomes.
+    /// # Errors
+    /// Returns an error if storage cannot read the response.
+    pub fn initial_work_plan(&self, session: &str, source: i64) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT p.bytes FROM model_turns t JOIN events e ON e.session_id = t.session_id
+               AND e.sequence = t.output_sequence JOIN payloads p ON p.digest = e.payload_digest
+             WHERE t.session_id = ?1 AND t.handled = 1 AND t.suppressed = 0
+               AND t.output_sequence > ?2 AND e.kind = 'model_output'
+               AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                 THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'work'
+                 AND json_array_length(CAST(p.bytes AS TEXT), '$.content.progress.intent.steps') >= 2
+                 AND json_array_length(CAST(p.bytes AS TEXT), '$.content.progress.intent.acceptance') > 0
+                 ELSE 0 END
+             ORDER BY t.input_sequence LIMIT 1",
+            params![session, source], |row| row.get(0),
+        ).optional()?)
     }
 
     /// Reads the accepted profile selection for a user message, including after a repair.
@@ -991,6 +1011,42 @@ impl Store {
         close_turn(&transaction, lease, input_sequence, followup)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Suppresses a premature ordinary work reply and records the review diagnostic.
+    /// Returns whether one repair may be attempted for this user request.
+    /// # Errors
+    /// Returns an error for a stale lease or storage failure.
+    pub fn reject_work_reply(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        source: i64,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let retry = !transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND sequence > ?2
+               AND kind = 'work_review_required')",
+            params![lease.session(), source],
+            |row| row.get::<_, bool>(0),
+        )?;
+        close_turn(&transaction, lease, input, retry)?;
+        transaction.execute(
+            "UPDATE model_turns SET suppressed = 1 WHERE session_id = ?1 AND input_sequence = ?2",
+            params![lease.session(), input],
+        )?;
+        let payload = serde_json::json!({"code":"work_review_required", "source_sequence":source, "retrying":retry});
+        append_worker_record(
+            &transaction,
+            lease,
+            "work_review_required",
+            payload.to_string().as_bytes(),
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(retry)
     }
 
     /// Records a rejected goal proposal and closes the model turn atomically.

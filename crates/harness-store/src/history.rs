@@ -60,6 +60,8 @@ pub enum EventKind {
     ToolResult,
     /// The gateway rejected a proposed tool call before dispatch.
     ToolRejected,
+    /// An ordinary work reply lacked the required advisory quality review.
+    WorkReviewRequired,
     /// Qualification started against a pinned pre-change baseline.
     TaskQualificationStarted,
     /// The host declined a goal proposed by the model.
@@ -99,6 +101,7 @@ impl EventKind {
             "tool_intent" => Ok(Self::ToolIntent),
             "tool_result" => Ok(Self::ToolResult),
             "tool_rejected" => Ok(Self::ToolRejected),
+            "work_review_required" => Ok(Self::WorkReviewRequired),
             "task_qualification_started" => Ok(Self::TaskQualificationStarted),
             "goal_proposal_rejected" => Ok(Self::GoalProposalRejected),
             "run_suspended" => Ok(Self::RunSuspended),
