@@ -665,7 +665,10 @@ fn plain_work_supplies_code_intent_without_independent_verification() {
     asked.turn_tools.push(turn_tool("workspace.edit"));
     let plain = prompt::system(prompt::BASE, &asked);
     assert!(plain.contains("Code with Intent (v1)"));
-    assert!(plain.contains("Go: follow normal Go layout"));
+    assert!(plain.contains("Use the project's established quality checks"));
+    for language_specific in ["Go:", "Rust:", "gofmt", "Clippy", "40 statements"] {
+        assert!(!plain.contains(language_specific), "{language_specific}");
+    }
     assert!(!plain.contains("propose_task"));
     asked.messages = vec![state(&json!({"host":{"workspace_mode":"read_only"}}))];
     let read_only = prompt::system(prompt::BASE, &asked);
