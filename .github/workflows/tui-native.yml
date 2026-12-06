@@ -49,9 +49,17 @@ jobs:
           mkdir -p build/verification
           make tui-native-acceptance 2>&1 | tee build/verification/linux-native.log
 
+      - name: Check native request ordering across tool turns
+        shell: bash
+        run: |
+          set -o pipefail
+          make tui-native-prefix 2>&1 | tee build/verification/linux-native-prefix.log
+
       - name: Retain native acceptance evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: linux-native-evidence-${{ github.run_attempt }}
-          path: build/verification/linux-native.log
+          path: |
+            build/verification/linux-native.log
+            build/verification/linux-native-prefix.log

@@ -364,7 +364,8 @@ impl Store {
                        SELECT admitted.id FROM goals admitted WHERE admitted.request_id = CAST(e.message_id AS INTEGER)
                     ) END),
                     CASE WHEN e.kind = 'tool_intent' THEN CAST(json_object(
-                        'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT)
+                        'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT),
+                        'turn_input_sequence', a.turn_input_sequence
                     ) AS BLOB) ELSE ",
             clipped_payload!(),
             " END,

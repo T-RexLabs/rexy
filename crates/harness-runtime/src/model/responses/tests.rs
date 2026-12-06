@@ -231,6 +231,90 @@ fn the_rendered_prefix_is_stable_across_two_turns_of_one_session() -> TestResult
 }
 
 #[test]
+fn chatgpt_plan_keeps_completed_tool_turns_as_an_exact_input_prefix() -> TestResult {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    let fixture = thread::spawn(move || -> std::io::Result<Vec<Value>> {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let mut connection = loop {
+                match listener.accept() {
+                    Ok((connection, _)) => {
+                        connection.set_nonblocking(false)?;
+                        break connection;
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            let (headers, body) = read_responses_request(&connection)?;
+            assert!(headers.starts_with("post /v1/responses "));
+            assert!(headers.contains("authorization: bearer synthetic-access"));
+            requests.push(body);
+            let event = completed(
+                &json!([{"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"ready"}]}]),
+                &usage(),
+            );
+            let body = format!("data: {event}\n\n");
+            write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
+        }
+        Ok(requests)
+    });
+    let mut provider = Responses::configured("fixture-model".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    provider.endpoint = endpoint;
+    let first = vec![
+        message(1, "message", "Read the README"),
+        intent(3, "act-1"),
+        result(4, "act-1"),
+        message(5, "work_state", r#"{"step":1}"#),
+    ];
+    let mut second = first[..3].to_vec();
+    second.extend([
+        intent(7, "act-2"),
+        result(8, "act-2"),
+        message(9, "work_state", r#"{"step":2}"#),
+    ]);
+    for messages in [first, second] {
+        let asked = request(&provider, messages);
+        let response = provider.complete(&asked, Duration::from_secs(3))?;
+        assert_eq!(
+            response.content,
+            Content::Reply {
+                text: "ready".into()
+            }
+        );
+    }
+    let requests = fixture
+        .join()
+        .map_err(|_| "Responses prefix fixture panicked")??;
+    let before = &requests[0];
+    let after = &requests[1];
+    let earlier = before["input"].as_array().ok_or("Missing input")?;
+    let later = after["input"].as_array().ok_or("Missing input")?;
+    assert_eq!(&later[..3], &earlier[..3]);
+    assert_eq!(later[3]["type"], "function_call");
+    assert_eq!(later[4]["type"], "function_call_output");
+    assert_eq!(before["tools"], after["tools"]);
+    assert_eq!(before["instructions"], after["instructions"]);
+    assert_eq!(before["prompt_cache_key"], after["prompt_cache_key"]);
+    Ok(())
+}
+
+#[test]
 fn a_streamed_function_call_assembles_from_argument_deltas() -> TestResult {
     let events = [
         json!({"type": "response.output_item.added", "output_index": 0,

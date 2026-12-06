@@ -23,6 +23,8 @@ Run `cargo test --workspace` while editing for quick feedback. Run the complete 
 
 If you use mise to activate your development tools, run `mise exec -- make check build doctor` from the workspace root. Rustup selects the Rust version in `rust-toolchain.toml`.
 
+On macOS or Linux with Python 3, Git and tmux, run `mise exec -- make tui-native-prefix`. The fixture starts Rexy in an empty, newly initialized Git repository, creates a small project through real workspace edits, makes sequential tool turns and multi-call batches, and reopens the session. A loopback provider compares the actual request's stable messages, tool definitions and cache key on every transition. The check uses no live account; it establishes append-only native request ordering, not a provider's measured cache hit rate. To retain the workspace, wire payloads and terminal captures, run `python3 scripts/check-tui-native-prefix.py target/debug/rexy target/debug/rexy-server --root PATH` with a new directory.
+
 On macOS or Linux with a ready native sandbox, Python 3, and tmux, run `mise exec -- make tui-recovery`. The test uses an offline session in a temporary workspace. It restarts the server while a queue edit is open and checks the composer cursor, the queued follow-up, and the saved command output.
 
 On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-daily`. It uses temporary state and an offline provider for prompt recall and reviewed nested file creation and reversal, line breaks, and deferred follow-ups versus steering. A separate configured client checks explicit project trust across a switch, a restart, and revocation without requesting a model response.
