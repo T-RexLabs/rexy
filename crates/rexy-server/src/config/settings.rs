@@ -135,7 +135,8 @@ pub(super) struct ModelSettings {
     endpoint: Option<String>,
     credential_env: Option<String>,
     account: Option<String>,
-    /// `reasoning_effort` for `OpenAI` Chat connections; unset keeps the model's default.
+    /// `reasoning_effort` for `OpenAI` and `ChatGPT` connections; unset keeps the model's
+    /// default. Anthropic connections do not take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
     #[serde(default, skip_serializing)]
@@ -565,13 +566,18 @@ impl ModelSettings {
             if self.endpoint.is_some() || self.credential_env.is_some() || self.env_file.is_some() {
                 return Err("ChatGPT plan usage requires the official Responses endpoint and a signed-in account.".into());
             }
-            return crate::auth::provider(self.model, self.account.as_deref(), instructions);
+            return crate::auth::provider(
+                self.model,
+                self.account.as_deref(),
+                self.reasoning_effort.as_deref(),
+                instructions,
+            );
         }
         if self.account.is_some() {
             return Err("Select a ChatGPT provider to set an account label.".into());
         }
         if self.reasoning_effort.is_some() && !matches!(self.provider, Backend::Openai) {
-            return Err("reasoning_effort applies to OpenAI Chat connections only.".into());
+            return Err("reasoning_effort applies to OpenAI and ChatGPT connections only.".into());
         }
         let Access {
             credential,

@@ -422,10 +422,11 @@ async fn gateway_chat(
     );
     assert_eq!(body["model"], "gateway-chat");
     assert_eq!(body["stream"], true);
-    let reply = json!({"finish":"reply","text":"Reply from the custom gateway"});
+    assert!(body.get("text").is_none());
+    assert_eq!(body["input"][0]["role"], "user");
     let completed = json!({"type":"response.completed","response":{
         "id":"gateway-reply","model":"gateway-chat","status":"completed",
-        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":reply.to_string()}]}],
+        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reply from the custom gateway"}]}],
         "usage":{"input_tokens":8,"output_tokens":4}
     }});
     (

@@ -103,7 +103,7 @@ impl OpenAi {
     pub fn with_reasoning_effort(mut self, effort: Option<&str>) -> Result<Self, Error> {
         self.reasoning_effort = match effort {
             None => None,
-            Some(value) if valid_effort(value) => Some(value.to_owned()),
+            Some(value) if wire::valid_effort(value) => Some(value.to_owned()),
             Some(_) => return Err(Error::new("provider_configuration")),
         };
         Ok(self)
@@ -191,14 +191,6 @@ impl OpenAi {
         }
         Ok(response)
     }
-}
-
-fn valid_effort(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 16
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 /// A cache routing key that groups one session's requests without exposing its ID.
