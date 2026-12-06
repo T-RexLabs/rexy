@@ -175,6 +175,7 @@ impl Tasks {
 
         let verification_environment = context
             .iter()
+            .rev()
             .find(|message| message.kind == "work_state")
             .and_then(|message| serde_json::from_str::<serde_json::Value>(&message.text).ok())
             .and_then(|state| {

@@ -1442,6 +1442,9 @@ impl Run<'_, '_> {
                 return Ok(Step::Stop(reason));
             }
         }
+        if self.continuous {
+            self.append_saved_context(&mut request)?;
+        }
         let Some(payload) = encode(&request)? else {
             return Ok(Step::Stop("projection_size_limit"));
         };
@@ -1976,6 +1979,7 @@ impl Run<'_, '_> {
         let advertised = request
             .messages
             .iter()
+            .rev()
             .find(|message| message.kind == work::WORK_STATE)
             .and_then(|message| serde_json::from_str::<serde_json::Value>(&message.text).ok())
             .and_then(|state| {

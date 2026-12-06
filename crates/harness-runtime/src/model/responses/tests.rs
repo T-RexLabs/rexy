@@ -143,7 +143,7 @@ fn cache_layout_is_pinned_per_request_and_plan_omits_unsupported_controls() -> T
         |_| Ok("synthetic-access".into()),
     )?;
     let mut asked = request(&plan, vec![message(1, "message", "a question")]);
-    assert_eq!(asked.response_cache, Some(ResponseCache::DeveloperPrefix));
+    assert_eq!(asked.response_cache, Some(ResponseCache::AppendOnly));
     let body = body_of(&plan, &asked);
     assert_eq!(body["input"][0]["role"], "developer");
     assert!(body["input"][0]["content"][0]["text"]

@@ -1,7 +1,8 @@
 use super::compaction::{CheckpointKind, Compaction, CONVERSATION_SUMMARY};
 use super::{Error, Run, TurnRequest};
 use crate::model::{
-    Message, Provider, Request, Response, Selection, ToolDefinition, TurnToolDefinition, SCHEMA,
+    Message, Provider, Request, Response, ResponseCache, Selection, ToolDefinition,
+    TurnToolDefinition, SCHEMA,
 };
 use harness_store::ContextRecord;
 use serde::{Deserialize, Serialize};
@@ -159,6 +160,36 @@ impl Run<'_, '_> {
         })))
     }
 
+    /// Retains the last delivered request as a prefix when the projected records
+    /// still agree. Compaction, provider changes and changed retrieved memory
+    /// deliberately establish a new prefix.
+    pub(super) fn append_saved_context(&self, request: &mut Request) -> Result<(), Error> {
+        if request.response_cache != Some(ResponseCache::AppendOnly) {
+            return Ok(());
+        }
+        // The fresh projection starts with its synthetic work state. Place the
+        // state after the records it describes, including on the first call.
+        let mut current = request.clone();
+        current
+            .messages
+            .sort_by_key(|item| item.kind == super::work::WORK_STATE);
+        if let Some(previous) = self.store.latest_model_turn(self.lease.session())? {
+            let saved: Request = self.read_record(previous.input_sequence)?;
+            if previous.output_sequence.is_some() {
+                append_context(&saved, &mut current);
+            }
+        }
+        // History is useful only while it fits within the same bounded request.
+        // The fresh projection remains authoritative if retaining it would
+        // exceed either the model window or the durable record limit.
+        if fits_window(self.provider, &current, self.context_window())
+            && super::encode(&current)?.is_some()
+        {
+            *request = current;
+        }
+        Ok(())
+    }
+
     /// Saves the shrunk request as the session's checkpoint so later requests
     /// append to it instead of rebuilding from the log.
     fn save_checkpoint(
@@ -278,6 +309,61 @@ impl Run<'_, '_> {
     }
 }
 
+/// Synthetic notes are not durable conversation records. Preserve their last
+/// rendered occurrence and append a new snapshot only when it changes.
+fn transient(message: &Message) -> bool {
+    matches!(
+        message.kind.as_str(),
+        "work_state"
+            | "model_triage"
+            | "context_overflow_retry"
+            | "output_limit_retry"
+            | "model_deadline_retry"
+            | "tool_progress"
+            | "tool_history"
+    )
+}
+
+fn append_context(saved: &Request, current: &mut Request) {
+    if saved.selection != current.selection
+        || saved.response_cache != current.response_cache
+        || saved.tools != current.tools
+        || saved.turn_tools != current.turn_tools
+        || !saved.memory.is_empty()
+        || !current.memory.is_empty()
+    {
+        return;
+    }
+    // Retry and triage notes are scoped to the request that supplied them. Do
+    // not resurrect a removed note to get a cache hit.
+    let other_notes = |item: &&Message| transient(item) && item.kind != super::work::WORK_STATE;
+    if !saved
+        .messages
+        .iter()
+        .filter(other_notes)
+        .eq(current.messages.iter().filter(other_notes))
+    {
+        return;
+    }
+    let mut records = current.messages.iter().filter(|item| !transient(item));
+    if !saved
+        .messages
+        .iter()
+        .filter(|item| !transient(item))
+        .all(|item| records.next() == Some(item))
+    {
+        return;
+    }
+    let mut messages = saved.messages.clone();
+    messages.extend(records.cloned());
+    for note in current.messages.iter().filter(|item| transient(item)) {
+        if messages.iter().rev().find(|item| item.kind == note.kind) != Some(note) {
+            messages.push(note.clone());
+        }
+    }
+    current.messages = messages;
+}
+
 fn to_message(record: ContextRecord) -> Message {
     Message {
         sequence: record.sequence,
@@ -343,6 +429,18 @@ pub(super) fn reduce_timed_out_request(
         .map(|message| message.sequence)
         .collect();
     let mut reduced = request.clone();
+    if let Some(latest) = reduced
+        .messages
+        .iter()
+        .rposition(|item| item.kind == super::work::WORK_STATE)
+    {
+        let mut index = 0;
+        reduced.messages.retain(|item| {
+            let keep = item.kind != super::work::WORK_STATE || index == latest;
+            index += 1;
+            keep
+        });
+    }
     if !matches!(
         compact(provider, &mut reduced, window, &protected, Mode::Force),
         Ok(true)
@@ -506,7 +604,58 @@ fn append_excerpt(text: &mut String, entries: &mut HashSet<i64>, line: &str, cap
 
 #[cfg(test)]
 mod tests {
-    use super::{Checkpoint, CheckpointKind};
+    use super::{append_context, note, Checkpoint, CheckpointKind};
+    use crate::model::{Request, ResponseCache, Selection, SCHEMA};
+
+    fn request(messages: Vec<crate::model::Message>) -> Request {
+        Request {
+            schema: SCHEMA,
+            session: "session".to_owned(),
+            selection: Selection {
+                provider: "fixture".to_owned(),
+                model: "model".to_owned(),
+            },
+            messages,
+            tools: Vec::new(),
+            turn_tools: Vec::new(),
+            memory: Vec::new(),
+            max_output_tokens: 100,
+            response_cache: Some(ResponseCache::AppendOnly),
+        }
+    }
+
+    #[test]
+    fn saved_state_is_retained_in_order_and_only_changes_are_appended() {
+        let user = note(1, "message", "Build a project");
+        let original = note(0, "work_state", "first");
+        let latest = note(0, "work_state", "second");
+        let result = note(4, "tool_result", "saved");
+        let saved = request(vec![user.clone(), original.clone()]);
+        let mut current = request(vec![user.clone(), result.clone(), latest.clone()]);
+        append_context(&saved, &mut current);
+        assert_eq!(
+            current.messages,
+            vec![user.clone(), original, result.clone(), latest.clone()]
+        );
+        let mut next = request(vec![user, result, latest]);
+        append_context(&current, &mut next);
+        assert_eq!(next, current);
+    }
+
+    #[test]
+    fn a_changed_projection_does_not_restore_removed_records() {
+        let saved = request(vec![
+            note(1, "message", "old"),
+            note(0, "work_state", "first"),
+        ]);
+        let mut current = request(vec![
+            note(2, "message", "new"),
+            note(0, "work_state", "second"),
+        ]);
+        let expected = current.clone();
+        append_context(&saved, &mut current);
+        assert_eq!(current, expected);
+    }
 
     #[test]
     fn a_checkpoint_saved_before_summaries_loads_as_an_excerpt_checkpoint(

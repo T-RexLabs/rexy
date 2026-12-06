@@ -14,6 +14,7 @@ pub(super) fn work_state(request: &Request) -> Option<serde_json::Value> {
     request
         .messages
         .iter()
+        .rev()
         .find(|item| item.kind == "work_state")
         .and_then(|state| serde_json::from_str(&state.text).ok())
 }

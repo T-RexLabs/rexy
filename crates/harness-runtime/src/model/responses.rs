@@ -344,7 +344,7 @@ impl Provider for Responses {
             } else {
                 // The ChatGPT plan connection rejects the newer API's
                 // prompt_cache_options parameter, including for GPT-6.2.
-                ResponseCache::DeveloperPrefix
+                ResponseCache::AppendOnly
             })
     }
 

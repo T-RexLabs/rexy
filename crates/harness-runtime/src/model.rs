@@ -100,6 +100,8 @@ fn is_false(value: &bool) -> bool {
 pub enum ResponseCache {
     /// Stable developer instructions followed by conversation input.
     DeveloperPrefix,
+    /// Developer instructions and chronologically appended host state.
+    AppendOnly,
     /// Explicit cache boundaries before the changing request tail.
     ExplicitPrefix,
 }
