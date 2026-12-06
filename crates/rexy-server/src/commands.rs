@@ -1,6 +1,7 @@
 //! Durable command approval and execution for the Rexy host.
 
 mod automatic;
+mod background;
 mod output;
 mod review;
 mod store;
@@ -33,7 +34,7 @@ const MAX_ARG_BYTES: usize = 1_600;
 /// ledger stores snapshots as 64 characters.
 const HOST_SNAPSHOT: &str = "hosthosthosthosthosthosthosthosthosthosthosthosthosthosthosthost";
 
-pub(crate) const PINS: [Capability<'static>; 2] = [
+pub(crate) const PINS: [Capability<'static>; 3] = [
     Capability {
         name: "workspace.command",
         version: "1",
@@ -42,7 +43,16 @@ pub(crate) const PINS: [Capability<'static>; 2] = [
         name: "workspace.command_result",
         version: "1",
     },
+    Capability {
+        name: "workspace.command_stop",
+        version: "1",
+    },
 ];
+
+/// Waits for every background command to settle after the server stops them.
+pub(crate) fn join_background() {
+    background::join_all();
+}
 
 pub(crate) type ProjectChecks = BTreeMap<String, ProjectCheck>;
 
@@ -253,6 +263,7 @@ fn register(
         settings,
     ))?;
     gateway.register_turn_tool(tools::ResultTool::new(Ledger::open(path)?))?;
+    gateway.register_turn_tool(tools::StopTool::new(Ledger::open(path)?))?;
     Ok(())
 }
 
@@ -291,6 +302,8 @@ struct Arguments {
     external_input: Option<String>,
     https_origin: Option<String>,
     resume: Option<bool>,
+    #[serde(default)]
+    background: bool,
 }
 
 fn root() -> String {
@@ -338,10 +351,25 @@ impl Arguments {
                     || args.outputs[..index].contains(path)
             })
             || (args.directory != "." && !crate::workspace::valid_path(&args.directory))
+            || (args.background && !args.runs_in_background())
         {
             return Err("invalid_command_arguments");
         }
         Ok(args)
+    }
+}
+
+impl Arguments {
+    /// A background command runs now on the host: it cannot wait for a
+    /// preview, change a staged copy, publish outputs or use special access.
+    fn runs_in_background(&self) -> bool {
+        self.preview == Some(false)
+            && self.edit_id.is_none()
+            && !self.verification
+            && self.outputs.is_empty()
+            && self.external_input.is_none()
+            && self.https_origin.is_none()
+            && self.resume != Some(false)
     }
 }
 

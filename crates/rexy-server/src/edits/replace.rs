@@ -3,36 +3,149 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::io;
 
+/// The most replacements one call may carry.
+pub(super) const MAX_ENTRIES: usize = 32;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Arguments {
+struct Raw {
     path: String,
     revision: String,
-    expected_text: String,
-    replacement: String,
+    expected_text: Option<String>,
+    replacement: Option<String>,
+    edits: Option<Vec<Entry>>,
     #[serde(rename = "preview")]
     _preview: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    expected_text: String,
+    replacement: String,
+}
+
+pub(super) struct Arguments {
+    path: String,
+    revision: String,
+    entries: Vec<Entry>,
+    /// The call used the single `expected_text` form, whose diagnostics carry no index.
+    single_form: bool,
+}
+
+/// Why one entry of a replacement call was refused.
+#[derive(Clone, Copy)]
+enum EntryFailure {
+    Invalid,
+    NotFound,
+    Ambiguous,
+    NoChange,
+}
+
+macro_rules! entry_table {
+    ($prefix:literal) => {
+        entry_table!($prefix; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
+    };
+    ($prefix:literal; $($index:literal)*) => { [$(concat!($prefix, $index)),*] };
+}
+
+const INVALID_CODES: [&str; MAX_ENTRIES] = entry_table!("invalid_replace_entry_");
+const NOT_FOUND_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_text_not_found_entry_");
+const AMBIGUOUS_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_text_ambiguous_entry_");
+const NO_CHANGE_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_has_no_change_entry_");
+
+/// Finds the only occurrence of `expected`, counting overlapping matches.
+fn unique_match(text: &str, expected: &str) -> Result<usize, EntryFailure> {
+    let start = text.find(expected).ok_or(EntryFailure::NotFound)?;
+    // Start the next search one character later so overlapping matches count.
+    let width = expected
+        .chars()
+        .next()
+        .ok_or(EntryFailure::Invalid)?
+        .len_utf8();
+    if text[start + width..].contains(expected) {
+        return Err(EntryFailure::Ambiguous);
+    }
+    Ok(start)
+}
+
+fn valid_revision(revision: &str) -> bool {
+    revision.len() == 64
+        && revision
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 impl Arguments {
     pub(super) fn parse(value: &Value) -> Result<Self, &'static str> {
-        let args: Self =
+        let raw: Raw =
             serde_json::from_value(value.clone()).map_err(|_| "invalid_replace_arguments")?;
-        if !workspace::valid_path(&args.path)
-            || args.path.chars().any(crate::review_character_is_hidden)
-            || args.revision.len() != 64
-            || !args
-                .revision
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            || args.expected_text.is_empty()
-            || !workspace::valid_text(&args.expected_text)
-            || !workspace::valid_text(&args.replacement)
-            || args.expected_text.len() + args.replacement.len() > workspace::MAX_EDIT_BYTES
+        let (entries, single_form) = match (raw.expected_text, raw.replacement, raw.edits) {
+            (Some(expected_text), Some(replacement), None) => (
+                vec![Entry {
+                    expected_text,
+                    replacement,
+                }],
+                true,
+            ),
+            (None, None, Some(edits)) if !edits.is_empty() && edits.len() <= MAX_ENTRIES => {
+                (edits, false)
+            }
+            _ => return Err("invalid_replace_arguments"),
+        };
+        let args = Self {
+            path: raw.path,
+            revision: raw.revision,
+            entries,
+            single_form,
+        };
+        args.check()?;
+        Ok(args)
+    }
+
+    /// Names the failing entry in a static diagnostic, or the plain code for the single form.
+    fn diagnostic(&self, failure: EntryFailure, index: usize) -> &'static str {
+        if self.single_form {
+            return match failure {
+                EntryFailure::Invalid => "invalid_replace_arguments",
+                EntryFailure::NotFound => "edit_text_not_found",
+                EntryFailure::Ambiguous => "edit_text_ambiguous",
+                EntryFailure::NoChange => "edit_has_no_change",
+            };
+        }
+        let table = match failure {
+            EntryFailure::Invalid => &INVALID_CODES,
+            EntryFailure::NotFound => &NOT_FOUND_CODES,
+            EntryFailure::Ambiguous => &AMBIGUOUS_CODES,
+            EntryFailure::NoChange => &NO_CHANGE_CODES,
+        };
+        table
+            .get(index)
+            .copied()
+            .unwrap_or("invalid_replace_arguments")
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        if !workspace::valid_path(&self.path)
+            || self.path.chars().any(crate::review_character_is_hidden)
+            || !valid_revision(&self.revision)
         {
             return Err("invalid_replace_arguments");
         }
-        Ok(args)
+        let mut total = 0;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if entry.expected_text.is_empty()
+                || !workspace::valid_text(&entry.expected_text)
+                || !workspace::valid_text(&entry.replacement)
+            {
+                return Err(self.diagnostic(EntryFailure::Invalid, index));
+            }
+            total += entry.expected_text.len() + entry.replacement.len();
+        }
+        if total > workspace::MAX_EDIT_BYTES {
+            return Err("invalid_replace_arguments");
+        }
+        Ok(())
     }
 
     pub(super) fn patch(self, workspace: &Workspace) -> Result<Patch, &'static str> {
@@ -49,30 +162,7 @@ impl Arguments {
         if workspace::text_revision(&before.text) != self.revision {
             return Err("edit_revision_changed");
         }
-        let start = before
-            .text
-            .find(&self.expected_text)
-            .ok_or("edit_text_not_found")?;
-        // Start the next search one character later so overlapping matches count.
-        let width = self
-            .expected_text
-            .chars()
-            .next()
-            .ok_or("invalid_replace_arguments")?
-            .len_utf8();
-        if before.text[start + width..].contains(&self.expected_text) {
-            return Err("edit_text_ambiguous");
-        }
-        if self.expected_text == self.replacement {
-            return Err("edit_has_no_change");
-        }
-        if before.text.len() - self.expected_text.len() + self.replacement.len()
-            > workspace::MAX_REPLACEMENT_FILE_BYTES
-        {
-            return Err("edit_file_too_large");
-        }
-        let mut text = before.text.clone();
-        text.replace_range(start..start + self.expected_text.len(), &self.replacement);
+        let text = self.apply(&before.text)?;
         let after = Image {
             text,
             executable: before.executable,
@@ -82,6 +172,28 @@ impl Arguments {
             before: Some(before),
             after: Some(after),
         })
+    }
+
+    /// Applies every entry in order to the evolving text, or fails naming the entry.
+    fn apply(&self, original: &str) -> Result<String, &'static str> {
+        let mut text = original.to_owned();
+        for (index, entry) in self.entries.iter().enumerate() {
+            let start = unique_match(&text, &entry.expected_text)
+                .map_err(|failure| self.diagnostic(failure, index))?;
+            if entry.expected_text == entry.replacement {
+                return Err(self.diagnostic(EntryFailure::NoChange, index));
+            }
+            if text.len() - entry.expected_text.len() + entry.replacement.len()
+                > workspace::MAX_REPLACEMENT_FILE_BYTES
+            {
+                return Err("edit_file_too_large");
+            }
+            text.replace_range(start..start + entry.expected_text.len(), &entry.replacement);
+        }
+        if text == original {
+            return Err("edit_has_no_change");
+        }
+        Ok(text)
     }
 }
 
@@ -122,6 +234,79 @@ mod tests {
             "aaa\r\n ligne\r\n"
         );
         Ok(())
+    }
+
+    #[test]
+    fn applies_three_replacements_atomically_and_names_the_failing_entry(
+    ) -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let workspace = Workspace::open(root.path())?;
+        let original = "alpha\nbeta\ngamma\nbeta\n";
+        fs::write(root.path().join("file.txt"), original)?;
+        let call = |edits: Value| json!({"path":"file.txt","revision":workspace::text_revision(original),"edits":edits});
+
+        let patch = Arguments::parse(&call(json!([
+            {"expected_text":"alpha","replacement":"one"},
+            {"expected_text":"gamma","replacement":"three"},
+            {"expected_text":"one\nbeta","replacement":"one\ntwo"},
+        ])))?
+        .patch(&workspace)?;
+        assert_eq!(
+            patch.after.ok_or("Missing replacement")?.text,
+            "one\ntwo\nthree\nbeta\n"
+        );
+
+        for (edits, error) in [
+            (
+                json!([
+                    {"expected_text":"alpha","replacement":"one"},
+                    {"expected_text":"gamma","replacement":"three"},
+                    {"expected_text":"beta","replacement":"two"},
+                ]),
+                "edit_text_ambiguous_entry_2",
+            ),
+            (
+                json!([
+                    {"expected_text":"alpha","replacement":"one"},
+                    {"expected_text":"alpha","replacement":"two"},
+                ]),
+                "edit_text_not_found_entry_1",
+            ),
+            (
+                json!([{"expected_text":"alpha","replacement":"alpha"}]),
+                "edit_has_no_change_entry_0",
+            ),
+        ] {
+            let result = Arguments::parse(&call(edits))?.patch(&workspace);
+            assert!(result.is_err_and(|actual| actual == error));
+        }
+        assert_eq!(fs::read_to_string(root.path().join("file.txt"))?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_mixed_empty_and_oversized_edit_lists() {
+        let entry = json!({"expected_text":"a","replacement":"b"});
+        let revision = workspace::text_revision("a");
+        for edits in [
+            json!([]),
+            Value::Array(vec![entry.clone(); MAX_ENTRIES + 1]),
+            json!([{"expected_text":"","replacement":"b"}]),
+            json!([{"expected_text":"a","replacement":"b".repeat(workspace::MAX_EDIT_BYTES)}]),
+        ] {
+            let value = json!({"path":"file.txt","revision":revision,"edits":edits});
+            assert!(Arguments::parse(&value).is_err());
+        }
+        let mixed = json!({
+            "path":"file.txt","revision":revision,
+            "expected_text":"a","replacement":"b","edits":[entry.clone()]
+        });
+        assert!(Arguments::parse(&mixed).is_err());
+        let full = json!({
+            "path":"file.txt","revision":revision,
+            "edits":vec![entry; MAX_ENTRIES]
+        });
+        assert!(Arguments::parse(&full).is_ok());
     }
 
     #[test]

@@ -6,10 +6,7 @@
 //! secret-named environment variables, and turn the network off when the
 //! operator's permissions say so.
 
-use super::{
-    output::RunOutput,
-    process::{capture_group, Overflow},
-};
+use super::{output::RunOutput, process::capture_group_with_progress};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -79,6 +76,16 @@ pub(super) fn execute(
     timeout: Duration,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<RunOutput> {
+    execute_with_progress(command, timeout, stopping, &|_, _| ())
+}
+
+/// Runs the command and reports the output kept so far while it runs.
+pub(super) fn execute_with_progress(
+    command: &HostCommand<'_>,
+    timeout: Duration,
+    stopping: &impl Fn() -> bool,
+    progress: &impl Fn(&str, &str),
+) -> io::Result<RunOutput> {
     // Seatbelt and Bubblewrap match resolved paths, such as /private/var on macOS.
     let workspace = command.workspace.canonicalize()?;
     let directory = workspace.join(command.directory).canonicalize()?;
@@ -103,12 +110,12 @@ pub(super) fn execute(
         .env("MISE_STATE_DIR", tool_state.path().join("mise-state"))
         .env("MISE_CACHE_DIR", tool_state.path().join("mise-cache"))
         .env("GOCACHE", tool_state.path().join("go-cache"));
-    Ok(capture_group(
+    Ok(capture_group_with_progress(
         process,
         timeout.min(MAX_RUNTIME),
         OUTPUT_BYTES,
-        Overflow::KeepLatest,
         stopping,
+        progress,
     )?
     .into_text())
 }

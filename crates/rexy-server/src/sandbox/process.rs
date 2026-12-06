@@ -47,20 +47,26 @@ pub(super) fn capture(
 }
 
 /// Runs the command in its own process group and stops the whole group when
-/// it finishes, so background children do not outlive it.
-pub(super) fn capture_group(
+/// it finishes, so background children do not outlive it. Keeps the latest
+/// output and reports the output kept so far while the command runs.
+pub(super) fn capture_group_with_progress(
     command: Command,
     timeout: Duration,
     limit: usize,
-    overflow: Overflow,
     stopping: &impl Fn() -> bool,
+    progress: &impl Fn(&str, &str),
 ) -> io::Result<RawOutput> {
     let launch = Launch {
         group: true,
-        overflow,
+        overflow: Overflow::KeepLatest,
         ..Launch::default()
     };
-    Process::new(command, launch)?.collect(timeout, limit, stopping, &|_| false)
+    Process::new(command, launch)?.collect_with_progress(
+        timeout,
+        limit,
+        (stopping, &|_| false),
+        progress,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -123,11 +129,21 @@ impl Process {
     }
 
     fn collect(
-        mut self,
+        self,
         timeout: Duration,
         limit: usize,
         stopping: &impl Fn() -> bool,
         observe: &impl Fn(&[u8]) -> bool,
+    ) -> io::Result<RawOutput> {
+        self.collect_with_progress(timeout, limit, (stopping, observe), &|_, _| ())
+    }
+
+    fn collect_with_progress(
+        mut self,
+        timeout: Duration,
+        limit: usize,
+        (stopping, observe): (&impl Fn() -> bool, &impl Fn(&[u8]) -> bool),
+        progress: &impl Fn(&str, &str),
     ) -> io::Result<RawOutput> {
         let mut stdout = Pipe::new(
             self.child
@@ -146,11 +162,13 @@ impl Process {
             self.launch.overflow,
         )?;
         let deadline = Instant::now() + timeout;
+        let mut reported = Reported::default();
         let (termination, status) = loop {
             let output_limited = stdout.read_available()? | stderr.read_available()?;
             if output_limited {
                 break (Termination::OutputLimit, None);
             }
+            reported.offer(&stdout, &stderr, progress);
             if let Some(status) = self.child.try_wait()? {
                 self.finished = true;
                 break (Termination::Exited, Some(status));
@@ -214,6 +232,44 @@ impl Drop for Process {
     }
 }
 
+/// How often kept output is offered to a progress observer.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Throttles progress reports to changed output.
+struct Reported {
+    at: Instant,
+    received: usize,
+}
+
+impl Default for Reported {
+    fn default() -> Self {
+        Self {
+            at: Instant::now(),
+            received: 0,
+        }
+    }
+}
+
+impl Reported {
+    fn offer<O: Read + AsFd, E: Read + AsFd>(
+        &mut self,
+        stdout: &Pipe<O>,
+        stderr: &Pipe<E>,
+        progress: &impl Fn(&str, &str),
+    ) {
+        let received = stdout.received + stderr.received;
+        if received == self.received || self.at.elapsed() < PROGRESS_INTERVAL {
+            return;
+        }
+        self.at = Instant::now();
+        self.received = received;
+        progress(
+            &String::from_utf8_lossy(&stdout.kept()),
+            &String::from_utf8_lossy(&stderr.kept()),
+        );
+    }
+}
+
 struct Pipe<R> {
     reader: R,
     bytes: Vec<u8>,
@@ -221,6 +277,8 @@ struct Pipe<R> {
     overflow: Overflow,
     /// Bytes dropped from the front under `Overflow::KeepLatest`.
     dropped: usize,
+    /// Bytes read from the stream so far.
+    received: usize,
 }
 
 impl<R: Read + AsFd> Pipe<R> {
@@ -233,17 +291,26 @@ impl<R: Read + AsFd> Pipe<R> {
             limit,
             overflow,
             dropped: 0,
+            received: 0,
         })
     }
 
     /// The kept output, starting with a note when earlier output was dropped.
+    fn kept(&self) -> Vec<u8> {
+        let mut bytes = if self.dropped == 0 {
+            Vec::new()
+        } else {
+            format!("[{} earlier bytes omitted]\n", self.dropped).into_bytes()
+        };
+        bytes.extend_from_slice(&self.bytes);
+        bytes
+    }
+
     fn into_bytes(self) -> Vec<u8> {
         if self.dropped == 0 {
             return self.bytes;
         }
-        let mut bytes = format!("[{} earlier bytes omitted]\n", self.dropped).into_bytes();
-        bytes.extend(self.bytes);
-        bytes
+        self.kept()
     }
 
     fn read_available(&mut self) -> io::Result<bool> {
@@ -252,12 +319,14 @@ impl<R: Read + AsFd> Pipe<R> {
             match self.reader.read(&mut chunk) {
                 Ok(0) => return Ok(false),
                 Ok(size) if self.overflow == Overflow::KeepLatest => {
+                    self.received += size;
                     self.bytes.extend_from_slice(&chunk[..size]);
                     let excess = self.bytes.len().saturating_sub(self.limit);
                     self.bytes.drain(..excess);
                     self.dropped += excess;
                 }
                 Ok(size) => {
+                    self.received += size;
                     let allowed = (self.limit - self.bytes.len()).min(size);
                     self.bytes.extend_from_slice(&chunk[..allowed]);
                     if size > allowed {

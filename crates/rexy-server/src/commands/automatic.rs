@@ -1,4 +1,4 @@
-use super::{detail, output as render, Arguments, Ledger};
+use super::{background, detail, output as render, Arguments, Ledger};
 use crate::{
     edits::Edits,
     sandbox,
@@ -97,7 +97,7 @@ pub(super) fn run_on_host(
     args: &Arguments,
     host: &super::Host,
     workspace: &std::path::Path,
-    access: &crate::access::Access,
+    access: &Arc<crate::access::Access>,
     review: Option<&str>,
 ) -> Result<Outcome, crate::Failure> {
     let git = crate::workspace_history::git::observe(workspace, &args.directory);
@@ -121,6 +121,15 @@ pub(super) fn run_on_host(
     let Some(command) = ledger.claim_automatic(id)? else {
         return result(ledger, context.session, id);
     };
+    if args.background {
+        let launch = background::Launch {
+            workspace: workspace.to_path_buf(),
+            network: host.network,
+            access: access.clone(),
+        };
+        background::start(ledger, command, launch)?;
+        return result(ledger, context.session, id);
+    }
     let next = Cell::new(Instant::now());
     let cancelled = Cell::new(false);
     let stopping = || {
@@ -151,12 +160,16 @@ pub(super) fn result(ledger: &Ledger, session: &str, id: i64) -> Result<Outcome,
     if command.state == CommandState::Interrupted {
         return Ok(Outcome::Unknown("command_interrupted"));
     }
-    Ok(Outcome::Succeeded(json!({
+    let mut result = json!({
         "command_id": id, "state": command.state, "approval_required": false,
         "policy": command.policy,
         "snapshot": command.snapshot,
         "output": ledger.output(session, id)?.as_ref().map(render::summary),
-    })))
+    });
+    if ledger.is_background(id)? {
+        result["background"] = json!(true);
+    }
+    Ok(Outcome::Succeeded(result))
 }
 
 struct Publication(Vec<Patch>);

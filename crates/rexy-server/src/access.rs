@@ -249,6 +249,9 @@ impl FileTool {
             Workspace::external_file(path).map_err(|_| "invalid_external_path")?;
         let mut scoped = value.clone();
         scoped["path"] = json!(name);
+        if self.write() && value.get("edits").is_some() {
+            return Err("external_edit_single_only");
+        }
         if self.write() {
             crate::edits::validate_replacement(&scoped)?;
         }
