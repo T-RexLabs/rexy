@@ -23,8 +23,8 @@ const USER_KINDS: [&str; 5] = ["message", "request", "timer", "goal_retry", "chi
 
 /// Renders the request's messages and memory as a native conversation.
 ///
-/// Records keep their saved order. A tool call and its result become a native
-/// pair only when both survive in the context; a lone half stays visible as
+/// Completed model turns keep their order. A tool call and its result become a
+/// native pair only when both survive in the context; a lone half stays visible as
 /// tagged text, because a provider rejects a call without its result. The
 /// `work_state` record and other per-turn notes come last.
 pub(in crate::model) fn conversation(request: &Request, catalog: &Catalog) -> Conversation {
@@ -126,8 +126,37 @@ impl Builder {
         self.tail.push(text);
     }
 
-    /// Renders a run of tool records: complete pairs natively, the rest as text.
+    /// Splits adjacent tool records at the model turn that proposed each action.
+    /// Older checkpoints lack that identity; a new intent after a result then
+    /// starts a new batch, so completed history is never extended retroactively.
     fn tool_run(&mut self, run: &[&Message], catalog: &Catalog) {
+        let mut start = 0;
+        let mut turn = None;
+        let mut saw_result = false;
+        for (index, message) in run.iter().enumerate() {
+            if message.kind == "tool_result" {
+                saw_result = true;
+                continue;
+            }
+            let source = serde_json::from_str::<SavedIntent>(&message.text)
+                .ok()
+                .and_then(|intent| intent.turn_input_sequence);
+            let new_batch = match (turn, source) {
+                (None, None) => saw_result,
+                (previous, current) => previous != current,
+            };
+            if index > start && new_batch {
+                self.tool_batch(&run[start..index], catalog);
+                start = index;
+                saw_result = false;
+            }
+            turn = source;
+        }
+        self.tool_batch(&run[start..], catalog);
+    }
+
+    /// Renders one proposed batch: complete pairs natively, the rest as text.
+    fn tool_batch(&mut self, run: &[&Message], catalog: &Catalog) {
         let pairs: Vec<Pair> = run
             .iter()
             .filter_map(|message| pair_of(message, run, catalog))
@@ -171,6 +200,8 @@ struct Pair {
 struct SavedIntent {
     name: String,
     arguments: String,
+    #[serde(default)]
+    turn_input_sequence: Option<i64>,
 }
 
 /// Builds the native pair for an intent record that has a matching result in the run.

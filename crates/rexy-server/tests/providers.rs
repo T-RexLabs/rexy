@@ -208,6 +208,74 @@ fn model_selection_routes_the_next_turn_and_survives_reopen() -> Result<(), Fail
 }
 
 #[test]
+fn unavailable_saved_connection_stops_until_explicit_reselection() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    let original = settings("openai", "chat/completions", listener.local_addr()?.port());
+    fs::write(&config, &original)?;
+    let session = json!({"session":"shared"});
+    {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", session.clone())?;
+        call(
+            "model.select",
+            json!({"session":"shared","model":"switched-model"}),
+        )?;
+    }
+    // An update to the provider prompt changes the revision, just as a new
+    // adapter version does. The saved connection must not silently fall back.
+    fs::write(
+        &config,
+        original.replacen("return {", "return { instructions = 'Updated rules', ", 1),
+    )?;
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    let opened = call("session.open", session.clone())?;
+    assert_eq!(opened["model_provider"], "Unavailable connection");
+    assert_eq!(opened["model"], "switched-model");
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"hello"}),
+    )?;
+    let stopped = wait_for_reply(&mut call, "provider_connection_unavailable")?;
+    let through = stopped["through"].clone();
+    // The worker polls once per second. A stopped request must not be claimed
+    // again by reconciliation, even though its inbox message is still waiting.
+    thread::sleep(Duration::from_millis(2200));
+    let later = call(
+        "session.events",
+        json!({"session":"shared","after":through}),
+    )?;
+    assert_eq!(later["through"], through);
+    assert_eq!(later["paused"], true);
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+
+    let fixture = thread::spawn(move || reply_with_model(&listener, "openai", "switched-model"));
+    let catalog = call("model.catalog", session.clone())?;
+    let choices = catalog["models"]
+        .as_array()
+        .ok_or("Missing model choices")?;
+    let connection = choices.first().ok_or("Missing connection")?["connection"].clone();
+    let selected = call(
+        "model.select",
+        json!({
+            "session":"shared","model":"switched-model","connection":connection
+        }),
+    )?;
+    assert_eq!(selected["changed"], true);
+    call("session.resume", session)?;
+    let page = wait_for_reply(&mut call, "reply from openai")?;
+    assert_eq!(page["model"], "switched-model");
+    fixture
+        .join()
+        .map_err(|_| "Provider fixture worker failed")??;
+    Ok(())
+}
+
+#[test]
 fn exported_api_connection_uses_its_own_base_url_and_key() -> Result<(), Failure> {
     discovered_api_connection(false)
 }
@@ -2373,6 +2441,11 @@ fn inventory_result() -> String {
 
 #[test]
 fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Result<(), Failure> {
+    context_overflow_fixture(24_000)?;
+    context_overflow_fixture(24_500)
+}
+
+fn context_overflow_fixture(window: u32) -> Result<(), Failure> {
     const REPLY: &str = "The inspection finished.";
     const FOLLOWUP: &str = "What was the conclusion?";
     const RECAP: &str = "The previous inspection finished successfully.";
@@ -2384,7 +2457,10 @@ fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Re
     let config = root.path().join("user.lua");
     let mut lua = settings("openai", "chat/completions", listener.local_addr()?.port());
     assert_eq!(lua.pop(), Some('}'));
-    lua.push_str(", worker = { tool_calls = 2, tokens = 8192, context_tokens = 24000 } }");
+    write!(
+        lua,
+        ", worker = {{ tool_calls = 2, tokens = 8192, context_tokens = {window} }} }}"
+    )?;
     fs::write(&config, lua)?;
     let fixture = thread::spawn(move || -> Result<(), Failure> {
         serve_inspection_calls(&listener)?;
@@ -2394,13 +2470,20 @@ fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Re
         let messages = after_restart["messages"]
             .as_array()
             .ok_or("Missing restarted context")?;
-        assert_eq!(
-            messages
-                .iter()
-                .find(|item| item["kind"] == "conversation_summary"),
-            recovered["messages"].as_array().and_then(|items| items
-                .iter()
-                .find(|item| item["kind"] == "conversation_summary"))
+        let previous_summary = recovered["messages"]
+            .as_array()
+            .and_then(|items| {
+                items.iter().find(|item| {
+                    matches!(
+                        item["kind"].as_str(),
+                        Some("conversation_summary" | "context_summary")
+                    )
+                })
+            })
+            .ok_or("Missing compacted context before restart")?;
+        assert!(
+            messages.contains(previous_summary),
+            "the saved compacted context must survive restart"
         );
         assert!(after_restart.to_string().contains(REPLY));
         assert!(!after_restart.to_string().contains("context_overflow_retry"));
@@ -2516,15 +2599,20 @@ fn recover_fixture_context(listener: &TcpListener, reply: &str) -> Result<Value,
     drop(connection);
     let (connection, recovered) = read_work_request(listener)?;
     assert_inspection_progress(&work_state(&recovered)?);
-    // The session already summarized as it grew, so recovery has little left to remove;
-    // it must still explain the retry and keep the summary.
+    // A forced retry may use deterministic excerpts when there is not enough
+    // headroom for a useful model-written summary.
     assert!(!previous.to_string().contains("context_overflow_retry"));
+    assert!(
+        recovered.to_string().len() < previous.to_string().len(),
+        "the provider context retry must reduce the rejected projection"
+    );
     let messages = recovered["messages"]
         .as_array()
         .ok_or("Missing reduced context")?;
-    assert!(messages
-        .iter()
-        .any(|item| item["kind"] == "conversation_summary"));
+    assert!(messages.iter().any(|item| matches!(
+        item["kind"].as_str(),
+        Some("conversation_summary" | "context_summary")
+    )));
     assert!(messages
         .iter()
         .any(|item| item["kind"] == "context_overflow_retry"));

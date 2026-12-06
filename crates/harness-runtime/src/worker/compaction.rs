@@ -10,7 +10,10 @@ use super::work::WORK_STATE;
 use super::{Error, Run};
 use crate::model::{Content, Message, Request, Response};
 use serde::Deserialize;
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 /// Kind of the model-written summary that stands in for summarized records.
 pub(super) const CONVERSATION_SUMMARY: &str = "conversation_summary";
@@ -26,6 +29,13 @@ const CLEAR_START_PERCENT: u32 = 60;
 const CLEAR_TARGET_PERCENT: u32 = 40;
 /// Share of the usable window at which the model summarizes the conversation.
 const SUMMARY_PERCENT: u32 = 85;
+/// A summary must leave room below the trigger for new work.
+const SUMMARY_TARGET_PERCENT: u32 = 70;
+/// Even a forced reduction must save a meaningful share before calling the model.
+const SUMMARY_MIN_SAVINGS_PERCENT: u32 = 10;
+/// A small window cannot afford a summary that grows to the ordinary reply limit.
+const SUMMARY_OUTPUT_DIVISOR: u32 = 16;
+const MIN_SUMMARY_OUTPUT_TOKENS: u32 = 128;
 /// Most recent tool results that stay in full, within their share of the window.
 const KEEP_RECENT_RESULTS: usize = 8;
 /// Fewest recent tool results that stay in full whatever their size.
@@ -63,7 +73,7 @@ pub(super) struct Compaction {
     /// Last record the checkpoint covers; its cursor is set where it is saved.
     pub(super) through: i64,
     pub(super) kind: CheckpointKind,
-    /// The model response that produced the summary.
+    /// The summary response, including its usage if the result was discarded.
     pub(super) summary: Option<Response>,
     /// Why a summary was not written when one was due.
     pub(super) fallback: Option<&'static str>,
@@ -86,7 +96,26 @@ impl Compaction {
 enum Summarized {
     Nothing,
     Written(Response),
-    Failed(&'static str),
+    Failed {
+        code: &'static str,
+        response: Option<Response>,
+    },
+}
+
+impl Summarized {
+    fn failed(code: &'static str) -> Self {
+        Self::Failed {
+            code,
+            response: None,
+        }
+    }
+
+    fn discarded(code: &'static str, response: Response) -> Self {
+        Self::Failed {
+            code,
+            response: Some(response),
+        }
+    }
 }
 
 fn percent(tokens: u32, share: u32) -> u32 {
@@ -201,40 +230,59 @@ fn split_recent(
     protected: &[i64],
     budget: u32,
 ) -> (Vec<Message>, Vec<Message>) {
+    let mut action_costs = HashMap::<&str, u32>::new();
+    let mut protected_actions = HashSet::new();
+    for message in messages {
+        if let Some(id) = message.action_id.as_deref() {
+            let cost = action_costs.entry(id).or_default();
+            *cost = cost.saturating_add(tokens_of(message.text.len()));
+            if protected.contains(&message.sequence) {
+                protected_actions.insert(id);
+            }
+        }
+    }
+
     let mut keep = vec![false; messages.len()];
+    let mut kept_actions = protected_actions;
     let mut remaining = budget;
     let mut exhausted = false;
     for (index, message) in messages.iter().enumerate().rev() {
         let summary = message.kind == EXCERPT_SUMMARY || message.kind == CONVERSATION_SUMMARY;
-        let cost = tokens_of(message.text.len());
-        if message.kind == WORK_STATE || (!summary && protected.contains(&message.sequence)) {
+        if summary {
+            continue;
+        }
+        let action = message.action_id.as_deref();
+        if message.kind == WORK_STATE
+            || protected.contains(&message.sequence)
+            || action.is_some_and(|id| kept_actions.contains(id))
+        {
             keep[index] = true;
-        } else if !summary && !exhausted && cost <= remaining {
+            continue;
+        }
+        // Pay for the entire call/result pair before retaining either record.
+        let cost = action
+            .and_then(|id| action_costs.get(id).copied())
+            .unwrap_or_else(|| tokens_of(message.text.len()));
+        if !exhausted && cost <= remaining {
             keep[index] = true;
             remaining -= cost;
-        } else if !summary {
+            if let Some(id) = action {
+                kept_actions.insert(id);
+            }
+        } else {
             exhausted = true;
         }
     }
-    let kept_actions: Vec<&str> = messages
-        .iter()
-        .zip(&keep)
-        .filter(|(_, kept)| **kept)
-        .filter_map(|(message, _)| message.action_id.as_deref())
-        .collect();
-    let pairs: Vec<bool> = messages
-        .iter()
-        .map(|message| {
-            message
-                .action_id
-                .as_deref()
-                .is_some_and(|id| kept_actions.contains(&id))
-        })
-        .collect();
+
     let mut older = Vec::new();
     let mut recent = Vec::new();
-    for ((message, kept), paired) in messages.iter().zip(keep).zip(pairs) {
-        if kept || paired {
+    for (message, kept) in messages.iter().zip(keep) {
+        if kept
+            || message
+                .action_id
+                .as_deref()
+                .is_some_and(|id| kept_actions.contains(id))
+        {
             recent.push(message.clone());
         } else {
             older.push(message.clone());
@@ -339,12 +387,18 @@ impl Run<'_, '_> {
         let mut summarized = false;
         let mut fallback = None;
         if force || current > percent(usable, SUMMARY_PERCENT) {
-            match self.summarize_conversation(request, window, protected)? {
+            match self.summarize_conversation(request, window, protected, force)? {
                 Summarized::Written(response) => {
                     summarized = true;
                     Compaction::record(&mut done, CheckpointKind::Summary).summary = Some(response);
                 }
-                Summarized::Failed(code) => fallback = Some(code),
+                Summarized::Failed { code, response } => {
+                    fallback = Some(code);
+                    if let Some(response) = response {
+                        Compaction::record(&mut done, CheckpointKind::Excerpt).summary =
+                            Some(response);
+                    }
+                }
                 Summarized::Nothing => {}
             }
         }
@@ -374,30 +428,47 @@ impl Run<'_, '_> {
         request: &mut Request,
         window: u32,
         protected: &[i64],
+        force: bool,
     ) -> Result<Summarized, Error> {
-        let budget = RECENT_TOKENS.min(usable(window, request) / 4);
+        // A rejected request must shrink even when its local estimate is well
+        // below the configured window. Protect active messages, not a second
+        // large allocation for recent tool results that are already saved.
+        let budget = if force {
+            0
+        } else {
+            RECENT_TOKENS.min(usable(window, request) / 4)
+        };
         let (older, recent) = split_recent(&request.messages, protected, budget);
         if older.is_empty() {
             return Ok(Summarized::Nothing);
         }
+        let (target, output_budget) =
+            summary_budget(self.provider, request, window, &older, &recent, force);
+        if output_budget < MIN_SUMMARY_OUTPUT_TOKENS {
+            return Ok(Summarized::failed("summary_insufficient_headroom"));
+        }
+
         let mut call = request.clone();
-        call.max_output_tokens = SUMMARY_OUTPUT_TOKENS.min(request.max_output_tokens);
+        call.max_output_tokens = output_budget;
         let latest = request
             .messages
             .iter()
             .map(|message| message.sequence)
             .max()
             .unwrap_or_default();
+        let instruction = format!(
+            "{INSTRUCTION} Keep the summary under {output_budget} tokens. Compress any earlier summary; do not repeat the recent records or copy full tool output."
+        );
         call.messages
-            .push(note(latest, SUMMARY_REQUEST, INSTRUCTION));
+            .push(note(latest, SUMMARY_REQUEST, &instruction));
         if !fits_window(self.provider, &call, window) {
-            return Ok(Summarized::Failed("summary_request_too_large"));
+            return Ok(Summarized::failed("summary_request_too_large"));
         }
         self.renew_operation(self.model_timeout_ms)?;
         let remaining = self.deadline.saturating_sub((self.clock)());
         let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
         if millis == 0 {
-            return Ok(Summarized::Failed("time_limit"));
+            return Ok(Summarized::failed("time_limit"));
         }
         // Streaming matches the worker's other calls; the summary has no draft to show.
         let timeout = Duration::from_millis(millis);
@@ -406,15 +477,58 @@ impl Run<'_, '_> {
             .complete_with_progress(&call, timeout, &mut |_| {})
         {
             Ok(response) => response,
-            Err(error) => return Ok(Summarized::Failed(error.code)),
+            Err(error) => return Ok(Summarized::failed(error.code)),
         };
         let text = match &response.content {
-            Content::Reply { text } if !text.trim().is_empty() => text.clone(),
-            Content::Limit => return Ok(Summarized::Failed("summary_output_limit")),
-            _ => return Ok(Summarized::Failed("summary_not_text")),
+            Content::Reply { text } if !text.trim().is_empty() => text,
+            Content::Limit => return Ok(Summarized::discarded("summary_output_limit", response)),
+            _ => return Ok(Summarized::discarded("summary_not_text", response)),
         };
-        let summary = summary_message(&older, &text);
-        request.messages = std::iter::once(summary).chain(recent).collect();
+        // Some plans do not enforce a request's output limit. Check visible text
+        // and the complete reduced projection before replacing any history.
+        let summary = summary_message(&older, text);
+        let mut reduced = request.clone();
+        reduced.messages = std::iter::once(summary).chain(recent).collect();
+        if tokens_of(text.len()) > output_budget || estimate(self.provider, &reduced) > target {
+            return Ok(Summarized::discarded(
+                "summary_insufficient_reduction",
+                response,
+            ));
+        }
+        *request = reduced;
         Ok(Summarized::Written(response))
     }
+}
+
+/// Budgets the summary against the complete request that remains after compaction.
+/// A model call is not useful if its output cannot leave meaningful headroom.
+fn summary_budget(
+    provider: &dyn crate::model::Provider,
+    request: &Request,
+    window: u32,
+    older: &[Message],
+    recent: &[Message],
+    force: bool,
+) -> (u32, u32) {
+    let usable = usable(window, request);
+    let initial = estimate(provider, request);
+    let mut reduced = request.clone();
+    reduced.messages = std::iter::once(summary_message(older, ""))
+        .chain(recent.iter().cloned())
+        .collect();
+    let retained = estimate(provider, &reduced);
+    let savings = if force {
+        // Only the removable history is available to shrink; fixed
+        // instructions and tools cannot contribute to the requested savings.
+        (initial.saturating_sub(retained) / 2).max(MIN_SUMMARY_OUTPUT_TOKENS)
+    } else {
+        percent(usable, SUMMARY_MIN_SAVINGS_PERCENT)
+    };
+    let target = percent(usable, SUMMARY_TARGET_PERCENT).min(initial.saturating_sub(savings));
+    let budget = target
+        .saturating_sub(retained)
+        .min(usable / SUMMARY_OUTPUT_DIVISOR)
+        .min(SUMMARY_OUTPUT_TOKENS)
+        .min(request.max_output_tokens);
+    (target, budget)
 }

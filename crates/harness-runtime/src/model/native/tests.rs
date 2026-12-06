@@ -30,6 +30,17 @@ fn intent(sequence: i64, action: &str, tool: &str, arguments: &str) -> Message {
     }
 }
 
+fn intent_in_turn(sequence: i64, action: &str, tool: &str, arguments: &str, turn: i64) -> Message {
+    Message {
+        action_id: Some(action.to_owned()),
+        ..message(
+            sequence,
+            "tool_intent",
+            &json!({"name": tool, "arguments": arguments, "turn_input_sequence": turn}).to_string(),
+        )
+    }
+}
+
 fn result(sequence: i64, action: &str, text: &str) -> Message {
     Message {
         action_id: Some(action.to_owned()),
@@ -267,9 +278,9 @@ fn goal_tools_carry_their_goal_in_the_native_name() {
 fn paired_history() -> Vec<Message> {
     vec![
         message(1, "message", "Read the README"),
-        intent(3, "act-1", "workspace.read", r#"{"path":"README.md"}"#),
+        intent_in_turn(3, "act-1", "workspace.read", r#"{"path":"README.md"}"#, 2),
         result(4, "act-1", "# Rexy"),
-        intent(5, "act/2", MCP_TOOL, r#"{"path":"x"}"#),
+        intent_in_turn(5, "act/2", MCP_TOOL, r#"{"path":"x"}"#, 2),
         result(6, "act/2", "issues"),
         message(7, "message", "Thanks"),
     ]
@@ -416,6 +427,77 @@ fn the_cached_prefix_is_identical_across_consecutive_turns() {
     assert_eq!(second.stable[..first.stable.len()], first.stable[..]);
 }
 
+#[test]
+fn appending_another_tool_turn_does_not_reopen_the_completed_batch() {
+    let first = request(vec![
+        message(1, "message", "Read the README"),
+        intent(3, "act-1", "workspace.read", r#"{"path":"README.md"}"#),
+        result(4, "act-1", "# Rexy"),
+    ]);
+    let mut second = first.clone();
+    second.messages.extend([
+        intent(7, "act-2", "workspace.read", r#"{"path":"Cargo.toml"}"#),
+        result(8, "act-2", "[workspace]"),
+    ]);
+
+    let before = conversation(&first, &Catalog::of(&first));
+    let after = conversation(&second, &Catalog::of(&second));
+    assert!(
+        after.stable.starts_with(&before.stable),
+        "{:?}",
+        after.stable
+    );
+    assert_eq!(after.stable.len(), before.stable.len() + 2);
+}
+
+#[test]
+fn a_new_turn_keeps_parallel_and_sequential_calls_in_their_original_batches() {
+    let first = request(vec![
+        message(1, "message", "Work"),
+        intent_in_turn(3, "act-1", "workspace.read", "{}", 2),
+        result(4, "act-1", "first"),
+        intent_in_turn(5, "act-2", "workspace.read", "{}", 2),
+        result(6, "act-2", "second"),
+    ]);
+    let mut second = first.clone();
+    second.messages.extend([
+        intent_in_turn(9, "act-3", "workspace.read", "{}", 7),
+        intent_in_turn(10, "act-4", "workspace.read", "{}", 7),
+        result(11, "act-3", "third"),
+        result(12, "act-4", "fourth"),
+    ]);
+    let before = conversation(&first, &Catalog::of(&first));
+    let after = conversation(&second, &Catalog::of(&second));
+    assert!(after.stable.starts_with(&before.stable));
+    assert_eq!(before.stable.len(), 4);
+    assert_eq!(after.stable.len(), 7);
+    for index in [1, 4] {
+        assert!(
+            matches!(&after.stable[index], NativeMessage::Assistant { calls, .. } if calls.len() == 2)
+        );
+    }
+}
+
+#[test]
+fn an_old_checkpoint_keeps_parallel_calls_together_and_new_turns_separate() {
+    let first = request(vec![
+        message(1, "message", "Work"),
+        intent(3, "act-1", "workspace.read", "{}"),
+        intent(4, "act-2", "workspace.read", "{}"),
+        result(5, "act-1", "first"),
+        result(6, "act-2", "second"),
+    ]);
+    let mut second = first.clone();
+    second.messages.extend([
+        intent_in_turn(9, "act-3", "workspace.read", "{}", 7),
+        result(10, "act-3", "third"),
+    ]);
+    let before = conversation(&first, &Catalog::of(&first));
+    let after = conversation(&second, &Catalog::of(&second));
+    assert!(after.stable.starts_with(&before.stable));
+    assert_eq!(before.stable.len(), 4);
+    assert_eq!(after.stable.len(), 6);
+}
 #[test]
 fn control_tools_map_to_their_finishes() {
     let asked = request(vec![state(&json!({

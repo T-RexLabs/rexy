@@ -238,7 +238,7 @@ impl App {
         self.conversation = if page.more { None } else { page.conversation };
         if page.more {
             self.refresh(connection)?;
-        } else if self.paused {
+        } else if self.paused && !matches!(self.phase, Phase::Stopped(_)) {
             self.phase = match self.phase {
                 Phase::Running | Phase::Pausing => Phase::Pausing,
                 _ => Phase::Paused,

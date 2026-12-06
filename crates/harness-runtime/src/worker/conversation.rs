@@ -33,7 +33,7 @@ struct Checkpoint {
     /// How the saved messages were shrunk. Checkpoints saved before this field existed are excerpts.
     #[serde(default)]
     kind: CheckpointKind,
-    /// The durable record of the model call that wrote the summary.
+    /// The durable summary response, including one discarded for exceeding its budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     summary_response: Option<Response>,
     /// Why the model did not write a summary when one was due.

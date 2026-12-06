@@ -52,6 +52,9 @@ pub(super) fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
             "provider_endpoint_not_found" => {
                 "The provider URL was not found. Check OPENAI_BASE_URL or ANTHROPIC_BASE_URL."
             }
+            "provider_connection_unavailable" => {
+                "Connection unavailable. Press Ctrl+L to select a connection, then Ctrl+R."
+            }
             "provider_unavailable" => "The provider had a server error. Press Ctrl+R to retry.",
             "provider_http_status" => "The provider rejected the request. Press Ctrl+R to retry.",
             "provider_response_failed" | "provider_transport" => {
@@ -70,7 +73,7 @@ pub(super) fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
             "model_request_budget" => "Request exceeds the run budget. Check worker.tokens.",
             "time_limit" => "An operation reached its time limit. Press Ctrl+R to continue.",
             "provider_selection_changed" => {
-                "The saved request uses a different model configuration."
+                "The saved request uses a different model configuration. Select a model with Ctrl+L, then retry."
             }
             _ => "Request stopped. Press Ctrl+R to retry.",
         };
