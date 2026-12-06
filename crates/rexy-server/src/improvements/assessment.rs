@@ -1,6 +1,7 @@
 //! Derive learning inputs from the completed request's actual durable trajectory.
 //! No model call, new goal, or promotion occurs here.
 
+use super::trajectory::Trajectory;
 use crate::Failure;
 use harness_store::{Event, EventKind, Store};
 use rexy_protocol::EventItem;
@@ -29,7 +30,7 @@ pub(crate) fn completed(store: &Store, session: &str) -> Result<Option<Value>, F
     else {
         return Ok(None);
     };
-    let mut summary = Summary::default();
+    let mut summary = Summary::new(start.at_ms);
     for event in &events {
         if event.sequence > end.sequence {
             break;
@@ -37,39 +38,47 @@ pub(crate) fn completed(store: &Store, session: &str) -> Result<Option<Value>, F
         summary.observe(store, session, source, start.at_ms, event)?;
     }
     let terminal: Value = serde_json::from_slice(&store.payload(&end.payload_digest)?)?;
-    Ok(Some(json!({
+    let settle_ms = end.at_ms.saturating_sub(start.at_ms);
+    let mut assessment = json!({
         "session": session,
         "source_sequence": source,
         "request_excerpt": String::from_utf8_lossy(&request).chars().take(512).collect::<String>(),
         "end_sequence": end.sequence,
         "run_status": terminal["status"],
-        "elapsed_ms": end.at_ms.saturating_sub(start.at_ms),
-        "first_applied_edit_ms": summary.first_edit,
-        "model_calls": summary.model_calls,
-        "input_tokens": summary.input_tokens,
-        "output_tokens": summary.output_tokens,
+        "elapsed_ms": settle_ms,
         "slowest_model_response_ms": summary.slowest_model,
         "tool_results": summary.tool_results,
         "first_failure": summary.first_failure,
         "task_outcome": summary.task_outcome,
         "note": "Recorded facts, not an independent quality grade. A succeeded run is not proof of a verified task.",
-    })))
+    });
+    if let Value::Object(fields) = &mut assessment {
+        summary.trajectory.write_into(fields, settle_ms);
+    }
+    Ok(Some(assessment))
 }
 
-#[derive(Default)]
 struct Summary {
-    first_edit: Option<i64>,
+    trajectory: Trajectory,
     model_input: Option<i64>,
     slowest_model: Option<i64>,
-    model_calls: u64,
-    input_tokens: u64,
-    output_tokens: u64,
     tool_results: u64,
     first_failure: Option<Value>,
     task_outcome: Option<Value>,
 }
 
 impl Summary {
+    fn new(start_ms: i64) -> Self {
+        Self {
+            trajectory: Trajectory::starting_at(start_ms),
+            model_input: None,
+            slowest_model: None,
+            tool_results: 0,
+            first_failure: None,
+            task_outcome: None,
+        }
+    }
+
     fn observe(
         &mut self,
         store: &Store,
@@ -78,17 +87,11 @@ impl Summary {
         start_ms: i64,
         event: &Event,
     ) -> Result<(), Failure> {
+        self.trajectory
+            .observe(event.kind, event.at_ms, &trajectory_payload(store, event)?);
         match event.kind {
             EventKind::ModelInput => self.model_input = Some(event.at_ms),
             EventKind::ModelOutput => {
-                let value = payload(store, event)?;
-                self.model_calls += 1;
-                self.input_tokens = self
-                    .input_tokens
-                    .saturating_add(value["usage"]["input_tokens"].as_u64().unwrap_or_default());
-                self.output_tokens = self
-                    .output_tokens
-                    .saturating_add(value["usage"]["output_tokens"].as_u64().unwrap_or_default());
                 if let Some(start) = self.model_input.take() {
                     let elapsed = event.at_ms.saturating_sub(start);
                     self.slowest_model = Some(
@@ -100,10 +103,6 @@ impl Summary {
             EventKind::ToolResult => {
                 self.tool_results += 1;
                 let value = payload(store, event)?;
-                if value["state"] == "applied" {
-                    self.first_edit
-                        .get_or_insert(event.at_ms.saturating_sub(start_ms));
-                }
                 if value["state"] == "failed" {
                     self.failure(
                         event,
@@ -190,4 +189,15 @@ impl Summary {
 fn payload(store: &Store, event: &Event) -> Result<Value, Failure> {
     // Some non-task adapters return plain text rather than JSON.
     Ok(serde_json::from_slice(&store.payload(&event.payload_digest)?).unwrap_or(Value::Null))
+}
+
+/// The payload as the trajectory reads it: a suspension stores its reason as plain text.
+fn trajectory_payload(store: &Store, event: &Event) -> Result<Value, Failure> {
+    match event.kind {
+        EventKind::RunSuspended => Ok(Value::String(
+            String::from_utf8_lossy(&store.payload(&event.payload_digest)?).into_owned(),
+        )),
+        EventKind::ModelOutput | EventKind::ToolResult => payload(store, event),
+        _ => Ok(Value::Null),
+    }
 }

@@ -158,6 +158,7 @@ impl From<TokenUsage> for Usage {
                 .saturating_add(usage.cache_creation.unwrap_or_default())
                 .saturating_add(usage.cache_read.unwrap_or_default()),
             output_tokens: usage.output,
+            cached_input_tokens: usage.cache_read.unwrap_or_default(),
         }
     }
 }

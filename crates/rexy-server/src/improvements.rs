@@ -5,6 +5,7 @@ mod automation;
 mod draft;
 mod replay;
 mod training;
+mod trajectory;
 mod trial;
 
 use crate::{app::rpc_error, config::ModelProfile, extensions::Registry, now_ms, Failure};

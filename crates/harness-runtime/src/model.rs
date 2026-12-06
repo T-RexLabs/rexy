@@ -244,13 +244,16 @@ pub enum Content {
 }
 
 /// Token counts reported by the provider.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Usage {
     /// Input tokens for this request.
     pub input_tokens: u32,
     /// Output tokens for this request.
     pub output_tokens: u32,
+    /// Input tokens served from the provider prompt cache, included in `input_tokens`.
+    #[serde(default)]
+    pub cached_input_tokens: u32,
 }
 
 /// One finalized model response stored in the event log.
