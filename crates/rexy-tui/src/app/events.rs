@@ -185,6 +185,7 @@ impl App {
     ) -> io::Result<()> {
         self.update_workspace_policy(&mut page);
         self.current_model = page.model;
+        self.context_window_tokens = page.context_window_tokens;
         self.current_provider = page.model_provider;
         self.pending_findings = page.pending_findings;
         if !page.more {
@@ -323,7 +324,10 @@ impl App {
                 self.activity.paused_elapsed_ms = event.turn_elapsed_ms;
                 self.phase = Phase::Paused;
             }
-            EventItem::Suspended { reason, .. } if reason == "shutdown_requested" => {
+            EventItem::Suspended { reason, .. }
+                if matches!(reason.as_str(), "shutdown_requested" | "next_model_route") =>
+            {
+                self.suspension_detail = None;
                 self.phase = Phase::Queued;
             }
             EventItem::Suspended { reason, detail } => {

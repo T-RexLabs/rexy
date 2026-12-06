@@ -37,6 +37,9 @@ use std::io::{self, BufRead, Read, Write};
 pub const JSON_RPC: &str = "2.0";
 /// Rexy application protocol version.
 pub const VERSION: u32 = 7;
+
+/// Reserved model-picker entry for explicitly enabled semantic routing.
+pub const AUTO_MODEL: &str = "rexy:auto";
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
 /// Embedded startup can continue after the operator chooses a model provider.
@@ -769,6 +772,9 @@ pub struct EventPage {
     /// Selected connection label, when supplied by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
+    /// Total context tokens for the selected work model, including its reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u32>,
     /// Cursor to use on the next request.
     pub through: i64,
     /// Whether the client should request the next page immediately.
@@ -816,7 +822,7 @@ pub enum QueueChange {
     Withdraw,
 }
 
-/// Usage reported for the saved conversation and compaction responses.
+/// Usage reported for saved conversation, compaction and routing responses.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct UsageReport {
     /// Number of saved responses.

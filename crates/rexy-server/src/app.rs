@@ -716,7 +716,7 @@ impl Server {
         let model = self
             .workspace
             .models
-            .selected(&self.store, session)
+            .display_selected(&self.store, session)
             .map_err(|error| store_error(&error))?;
         let provider = self
             .workspace
@@ -1388,12 +1388,17 @@ impl Server {
             model: self
                 .workspace
                 .models
-                .selected(&self.store, session)
+                .display_selected(&self.store, session)
                 .map_err(|error| store_error(&error))?,
             model_provider: self
                 .workspace
                 .models
                 .label(&self.store, session)
+                .map_err(|error| store_error(&error))?,
+            context_window_tokens: self
+                .workspace
+                .models
+                .context_window(&self.store, session)
                 .map_err(|error| store_error(&error))?,
             through,
             more,

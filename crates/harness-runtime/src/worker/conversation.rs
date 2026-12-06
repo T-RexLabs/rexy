@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 const PAGE: u32 = 128;
-const DEFAULT_WINDOW: u32 = 32_768;
 const SUMMARY: &str = "context_summary";
 pub(super) const OVERFLOW_RETRY: &str = "context_overflow_retry";
 const DEADLINE_RETRY: &str = "model_deadline_retry";
@@ -274,7 +273,7 @@ impl Run<'_, '_> {
     }
 
     pub(super) fn context_window(&self) -> u32 {
-        self.window.window(self.provider).unwrap_or(DEFAULT_WINDOW)
+        self.window.effective_window(self.provider.context_window())
     }
 }
 

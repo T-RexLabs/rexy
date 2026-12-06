@@ -67,11 +67,16 @@ impl App {
                 .command_approval_status()
                 .unwrap_or_else(|| self.phase.label().into()),
         };
+        let context = self
+            .context_window_tokens
+            .map_or_else(String::new, |tokens| {
+                format!("\nContext window: {tokens} tokens")
+            });
         Some(format!(
-            "Rexy {} ({} {})\nProtocol: {}\nWorkspace: {}\nSession: {}\nProvider: {}\nModel: {}\nMode: {}\nStatus: {}\nLast event: {}",
+            "Rexy {} ({} {})\nProtocol: {}\nWorkspace: {}\nSession: {}\nProvider: {}\nModel: {}{}\nMode: {}\nStatus: {}\nLast event: {}",
             env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH,
             info.version, one_line(workspace), one_line(session),
-            one_line(self.provider_label().unwrap_or("Unknown")), one_line(model), mode,
+            one_line(self.provider_label().unwrap_or("Unknown")), one_line(model), context, mode,
             status, self.cursor,
         ))
     }

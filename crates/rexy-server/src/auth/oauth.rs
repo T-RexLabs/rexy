@@ -347,6 +347,9 @@ pub(super) struct Model {
     #[serde(default)]
     pub(super) display_name: String,
     visibility: String,
+    // Use the current account window, not the optional maximum expansion.
+    #[serde(default)]
+    pub(super) context_window: Option<u32>,
 }
 
 fn post_json<T: DeserializeOwned>(
@@ -577,6 +580,21 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].slug, "fixture-model");
         assert_eq!(models[0].display_name, "Fixture Model");
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_preserves_account_context_and_does_not_assume_maximum() -> Result<(), Failure> {
+        let models = read_catalog(br#"{"models":[
+            {"slug":"gpt-6.2-astra","visibility":"list","context_window":272000,"max_context_window":872000},
+            {"slug":"gpt-6.2-sol","visibility":"list","context_window":500000,"max_context_window":872000},
+            {"slug":"unknown","visibility":"list","max_context_window":872000},
+            {"slug":"hidden","visibility":"hidden","context_window":1000000}
+        ]}"#.as_slice())?;
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].context_window, Some(272_000));
+        assert_eq!(models[1].context_window, Some(500_000));
+        assert_eq!(models[2].context_window, None);
         Ok(())
     }
 

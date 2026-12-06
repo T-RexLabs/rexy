@@ -1,10 +1,10 @@
 use crate::{app, config::ModelProfile};
 use harness_runtime::{
-    model::{Provider, Selection},
+    model::{routing, Message, Provider, Request, Selection},
     worker,
 };
-use harness_store::{Error, Store};
-use rexy_protocol::{ConnectionModel, ModelChoices, RemoteError};
+use harness_store::{Error, Lease, Store};
+use rexy_protocol::{ConnectionModel, ModelChoices, RemoteError, AUTO_MODEL};
 use std::{path::Path, time::Duration};
 
 #[derive(Clone)]
@@ -19,10 +19,16 @@ pub(crate) struct State {
     default: Selection,
     connections: Vec<Connection>,
     unavailable: Vec<String>,
+    window: worker::WindowPolicy,
 }
 
 impl State {
-    pub(crate) fn new(default: Selection, profile: Option<ModelProfile>, workspace: &Path) -> Self {
+    pub(crate) fn new(
+        default: Selection,
+        profile: Option<ModelProfile>,
+        workspace: &Path,
+        window: worker::WindowPolicy,
+    ) -> Self {
         let mut connections = Vec::new();
         let mut unavailable = Vec::new();
         if let Some(profile) = profile {
@@ -61,6 +67,7 @@ impl State {
             default,
             connections,
             unavailable,
+            window,
         }
     }
 
@@ -87,6 +94,11 @@ impl State {
         let identity = self.identity(store, session).ok()?;
         let profile = &self.connection(&identity)?.profile;
         let model = self.current(store, session).ok()?;
+        let model = if model == AUTO_MODEL {
+            profile.default_model().to_owned()
+        } else {
+            model
+        };
         profile
             .with_instructions(instructions.into())
             .connect(Some(&model))
@@ -119,6 +131,61 @@ impl State {
         store.session_model(session, &identity)
     }
 
+    /// Presents the explicit model choice and most recent routed model.
+    pub(crate) fn display_selected(
+        &self,
+        store: &Store,
+        session: &str,
+    ) -> Result<Option<String>, Error> {
+        let selected = self.selected(store, session)?;
+        if selected.as_deref() != Some(AUTO_MODEL) {
+            return Ok(selected);
+        }
+        let last = store.latest_model_route(session)?;
+        let decision = last
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<routing::Decision>(bytes).ok());
+        Ok(Some(decision.map_or_else(
+            || "Auto".into(),
+            |decision| {
+                let mut label =
+                    format!("Auto · {:?} · {}", decision.tier, decision.selection.model);
+                if decision.tools != routing::ToolProfile::General {
+                    use std::fmt::Write as _;
+                    let _ = write!(label, " · {:?}", decision.tools);
+                }
+                label
+            },
+        )))
+    }
+
+    /// Reports the total window for the selected or most recent routed work model.
+    pub(crate) fn context_window(
+        &self,
+        store: &Store,
+        session: &str,
+    ) -> Result<Option<u32>, Error> {
+        let identity = self.identity(store, session)?;
+        let Some(connection) = self.connection(&identity) else {
+            return Ok(None);
+        };
+        let mut model = self.current(store, session)?;
+        if model == AUTO_MODEL {
+            let last = store.latest_model_route(session)?;
+            let Some(decision) = last
+                .as_deref()
+                .and_then(|bytes| serde_json::from_slice::<routing::Decision>(bytes).ok())
+                .filter(|decision| decision.selection.provider == identity)
+            else {
+                return Ok(None);
+            };
+            model = decision.selection.model;
+        }
+        Ok(Some(self.window.effective_window(
+            connection.profile.reported_context_window(&model),
+        )))
+    }
+
     pub(crate) fn label(&self, store: &Store, session: &str) -> Result<Option<String>, Error> {
         if self.connections.is_empty() {
             return Ok(None);
@@ -134,6 +201,7 @@ impl State {
     pub(crate) fn default_model(&self, store: &Store, session: &str) -> Result<String, Error> {
         Ok(store
             .session_model(session, &self.default.provider)?
+            .filter(|model| model != AUTO_MODEL)
             .unwrap_or_else(|| self.default.model.clone()))
     }
 
@@ -187,6 +255,29 @@ impl State {
                 "The selected connection is unavailable.",
             ));
         }
+        if model == AUTO_MODEL {
+            if identity != self.default.provider
+                || self
+                    .connection(identity)
+                    .and_then(|connection| connection.profile.routing())
+                    .is_none()
+            {
+                return Err(app::rpc_error(
+                    -32602,
+                    "Automatic routing is not configured for this connection.",
+                ));
+            }
+            if store
+                .latest_model_turn(session)
+                .map_err(|error| app::store_error(&error))?
+                .is_some_and(|turn| !turn.handled || turn.followup)
+            {
+                return Err(app::rpc_error(
+                    -32002,
+                    "Finish the current request before selecting Auto.",
+                ));
+            }
+        }
         if model.is_empty()
             || model.len() > 256
             || model
@@ -227,7 +318,30 @@ impl Catalog {
             };
             let unavailable = !matches!(&listed, Ok(Some(models)) if !models.is_empty());
             let mut models = listed.ok().flatten().unwrap_or_default();
-            if connection.identity == self.choices.current_connection
+            models.retain(|model| model.id != AUTO_MODEL);
+            if let Some(policy) = connection.profile.routing() {
+                for model in [
+                    connection.profile.default_model(),
+                    &policy.fast,
+                    &policy.balanced,
+                    &policy.deep,
+                ] {
+                    if !models.iter().any(|entry| entry.id == model) {
+                        models.push(rexy_protocol::ChatGptModel {
+                            id: model.to_owned(),
+                            label: model.to_owned(),
+                        });
+                    }
+                }
+                self.choices.models.push(ConnectionModel {
+                    id: AUTO_MODEL.into(),
+                    label: "Auto · semantic routing".into(),
+                    connection: connection.identity.clone(),
+                    provider: connection.label.clone(),
+                });
+            }
+            if self.choices.current != AUTO_MODEL
+                && connection.identity == self.choices.current_connection
                 && !models.iter().any(|model| model.id == self.choices.current)
             {
                 models.insert(
@@ -281,22 +395,102 @@ impl Pool {
         }
     }
 
+    /// Resolves the approved connection and model before request projection.
     pub(crate) fn route(
         &mut self,
-        store: &Store,
-        session: &str,
-    ) -> Result<&mut dyn Provider, worker::Error> {
-        self.route_with_guidance(store, session, None)
+        store: &mut Store,
+        lease: &Lease,
+        deadline: i64,
+        guidance: Option<(String, String)>,
+    ) -> Result<worker::ProviderRoute<'_>, worker::Error> {
+        let session = lease.session();
+        let identity = self.state.identity(store, session)?;
+        let selected = self.state.current(store, session)?;
+        let (model, source, tools) = if selected == AUTO_MODEL {
+            let (model, source, tools) = self.auto_route(store, lease, &identity, deadline)?;
+            (model, Some(source), tools)
+        } else {
+            (selected, None, routing::ToolProfile::General)
+        };
+        let provider = self.connect_selected(&identity, &model, guidance)?;
+        Ok(worker::ProviderRoute {
+            provider,
+            source,
+            tools,
+        })
     }
 
-    pub(crate) fn route_with_guidance(
+    fn auto_route(
+        &self,
+        store: &mut Store,
+        lease: &Lease,
+        identity: &str,
+        deadline: i64,
+    ) -> Result<(String, i64, routing::ToolProfile), worker::Error> {
+        let profile = &self
+            .state
+            .connection(identity)
+            .ok_or(worker::Error::ProviderUnavailable)?
+            .profile;
+        if profile.routing().is_none() {
+            return Err(worker::Error::RoutingUnavailable);
+        }
+        store.import_inbox(lease, crate::now_ms())?;
+        let settled = store.settled_model_source(lease.session())?;
+        let active = store.active_model_route(lease.session())?;
+        if let Some(record) = &active {
+            if let Some(digest) = &record.response_digest {
+                let decision: routing::Decision = serde_json::from_slice(&store.payload(digest)?)?;
+                if decision.selection.provider != identity {
+                    return Err(worker::Error::RoutingUnavailable);
+                }
+                return Ok((
+                    decision.selection.model,
+                    record.source_sequence,
+                    decision.tools,
+                ));
+            }
+        } else if let Some(turn) = store
+            .latest_model_turn(lease.session())?
+            .filter(|turn| !turn.handled || turn.followup)
+        {
+            // Non-user work can also have a saved model request. Resolve that
+            // call before routing a newly delivered message.
+            let request: Request = serde_json::from_slice(
+                &store.event_payload(lease.session(), turn.input_sequence)?,
+            )?;
+            return Ok((
+                request.selection.model,
+                turn.source_through,
+                routing::ToolProfile::General,
+            ));
+        }
+
+        let source = if let Some(record) = &active {
+            record.source_sequence
+        } else if let Some((source, _)) = store
+            .latest_user_message(lease.session())?
+            .filter(|(source, _)| *source > settled)
+        {
+            source
+        } else {
+            return Ok((
+                self.state.default.model.clone(),
+                settled,
+                routing::ToolProfile::General,
+            ));
+        };
+
+        let decision = classify_route(store, lease, identity, deadline, source, profile, active)?;
+        Ok((decision.selection.model, source, decision.tools))
+    }
+
+    fn connect_selected(
         &mut self,
-        store: &Store,
-        session: &str,
+        identity: &str,
+        model: &str,
         guidance: Option<(String, String)>,
     ) -> Result<&mut dyn Provider, worker::Error> {
-        let identity = self.state.identity(store, session)?;
-        let model = self.state.current(store, session)?;
         if identity == self.state.default.provider
             && model == self.state.default.model
             && guidance.is_none()
@@ -304,7 +498,7 @@ impl Pool {
             return Ok(self.default.as_mut());
         }
         let revision = guidance.as_ref().map(|(revision, _)| revision.as_str());
-        if self.connection.as_deref() != Some(&identity)
+        if self.connection.as_deref() != Some(identity)
             || self.revision.as_deref() != revision
             || self
                 .selected
@@ -313,14 +507,14 @@ impl Pool {
         {
             let profile = self
                 .state
-                .connection(&identity)
+                .connection(identity)
                 .map(|connection| &connection.profile)
                 .ok_or(worker::Error::ProviderUnavailable)?;
             let managed;
             let profile = if let Some((_, instructions)) = guidance.as_ref() {
                 // Guidance changes the request revision, not the selected connection.
                 let base = profile
-                    .connect_conversation(Some(&model))
+                    .connect_conversation(Some(model))
                     .map_err(|_| worker::Error::ProviderUnavailable)?;
                 if base.selection().provider != identity {
                     return Err(worker::Error::ProviderUnavailable);
@@ -331,13 +525,13 @@ impl Pool {
                 profile
             };
             let provider = profile
-                .connect_conversation(Some(&model))
+                .connect_conversation(Some(model))
                 .map_err(|_| worker::Error::ProviderUnavailable)?;
             if guidance.is_none() && provider.selection().provider != identity {
                 return Err(worker::Error::ProviderUnavailable);
             }
             self.selected = Some(provider);
-            self.connection = Some(identity);
+            self.connection = Some(identity.to_owned());
             self.revision = guidance.map(|(revision, _)| revision);
         }
         self.selected
@@ -345,4 +539,74 @@ impl Pool {
             .map(|provider| provider as &mut dyn Provider)
             .ok_or(worker::Error::ProviderUnavailable)
     }
+}
+
+/// Replays or admits the exact classifier input and commits its result before
+/// selecting a work provider. No storage transaction spans the provider call.
+fn classify_route(
+    store: &mut Store,
+    lease: &Lease,
+    identity: &str,
+    deadline: i64,
+    source: i64,
+    profile: &ModelProfile,
+    active: Option<harness_store::RouteRecord>,
+) -> Result<routing::Decision, worker::Error> {
+    let policy = profile.routing().ok_or(worker::Error::RoutingUnavailable)?;
+    let saved = active
+        .map(|record| {
+            let bytes = store.payload(&record.request_digest)?;
+            Ok::<routing::Input, worker::Error>(serde_json::from_slice(&bytes)?)
+        })
+        .transpose()?;
+    let version = saved
+        .as_ref()
+        .map_or(routing::ClassifierVersion::ModelAndTools, |input| {
+            input.version
+        });
+    let mut classifier = profile
+        .connect_router(&policy.classifier, version)
+        .map_err(|_| worker::Error::RoutingUnavailable)?;
+    let input = if let Some(input) = saved {
+        if input.connection != identity || &input.policy != policy {
+            return Err(worker::Error::RoutingUnavailable);
+        }
+        input
+    } else {
+        let bytes = store.event_payload(lease.session(), source)?;
+        let length = bytes.len().min(8192);
+        let input = routing::Input {
+            classifier: classifier.selection(),
+            version,
+            connection: identity.to_owned(),
+            policy: policy.clone(),
+            max_output_tokens: routing::CLASSIFIER_OUTPUT_LIMIT,
+            message: Message {
+                sequence: source,
+                kind: "message".into(),
+                goal_id: None,
+                text: String::from_utf8_lossy(&bytes[..length]).into_owned(),
+                truncated: length < bytes.len(),
+                action_id: None,
+                action_state: None,
+            },
+        };
+        store.begin_model_route(lease, source, &serde_json::to_vec(&input)?, crate::now_ms())?;
+        input
+    };
+    let remaining = deadline.saturating_sub(crate::now_ms()).min(10_000);
+    let millis = u64::try_from(remaining).map_err(|_| worker::Error::RoutingUnavailable)?;
+    if millis == 0 || store.worker_pause_requested(lease.session())? {
+        return Err(worker::Error::RoutingUnavailable);
+    }
+    let decision = input
+        .classify(classifier.as_mut(), Duration::from_millis(millis))
+        .map_err(|_| worker::Error::RoutingUnavailable)?;
+    store.finish_model_route(
+        lease,
+        source,
+        &serde_json::to_vec(&decision)?,
+        crate::now_ms(),
+    )?;
+    Ok(decision)
 }

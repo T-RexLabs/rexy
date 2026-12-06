@@ -155,6 +155,7 @@ fn serve_workspace(
         config.provider.selection(),
         config.model_profile,
         &config.workspace_path,
+        worker.window_policy(),
     );
     if !config.offline {
         config.commands.reviewer = Some(models.clone());
@@ -249,10 +250,16 @@ fn serve_workspace(
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
                 let running = worker_activity.start();
-                let outcome = worker.run_next_configured_gateway(
+                let outcome = worker.run_next_with_provider_route(
                     &mut worker_store,
-                    |store, session| {
-                        route_provider(&mut providers, store, session, routes.borrow().as_ref())
+                    |store, lease, deadline| {
+                        route_provider(
+                            &mut providers,
+                            store,
+                            lease,
+                            deadline,
+                            routes.borrow().as_ref(),
+                        )
                     },
                     &mut gateway,
                     &now_ms,
@@ -371,18 +378,16 @@ fn start_improvement_worker(
 
 fn route_provider<'a>(
     providers: &'a mut models::Pool,
-    store: &Store,
-    session: &str,
+    store: &mut Store,
+    lease: &harness_store::Lease,
+    deadline: i64,
     routes: Option<&improvements::Routes>,
-) -> Result<&'a mut dyn harness_runtime::model::Provider, harness_runtime::worker::Error> {
-    if let Some(routes) = routes {
-        let guidance = routes
-            .instruction(session)
-            .map_err(|_| harness_runtime::worker::Error::ProviderUnavailable)?;
-        providers.route_with_guidance(store, session, Some(guidance))
-    } else {
-        providers.route(store, session)
-    }
+) -> Result<harness_runtime::worker::ProviderRoute<'a>, harness_runtime::worker::Error> {
+    let guidance = routes
+        .map(|routes| routes.instruction(lease.session()))
+        .transpose()
+        .map_err(|_| harness_runtime::worker::Error::ProviderUnavailable)?;
+    providers.route(store, lease, deadline, guidance)
 }
 
 fn configure_tools(

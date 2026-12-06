@@ -174,24 +174,10 @@ pub(crate) fn account_models(
     account: &str,
     timeout: Duration,
 ) -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
-    let until = Instant::now() + timeout;
-    let vault = vault::Vault::local()?;
-    let Some(identity) = signed_in_identity(&vault, account, until)? else {
+    let Some(models) = load_account_models(account, timeout)? else {
         return Ok(None);
     };
-    let agent = agent();
-    let token = active_token(
-        &vault,
-        &agent,
-        account,
-        &identity,
-        until.saturating_duration_since(Instant::now()),
-    )?;
-    let remaining = until.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err("The ChatGPT model list timed out.".into());
-    }
-    let models = oauth::models(&agent, &token, remaining)?
+    let models = models
         .into_iter()
         .filter(|model| {
             !model.slug.is_empty()
@@ -217,11 +203,53 @@ pub(crate) fn account_models(
     Ok(Some(models))
 }
 
+/// Reads the account's current model windows. A missing window stays unknown.
+pub(crate) fn account_context_windows(
+    account: &str,
+    timeout: Duration,
+) -> Result<std::collections::BTreeMap<String, u32>, Failure> {
+    Ok(load_account_models(account, timeout)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|model| {
+            Some((
+                model.slug,
+                model.context_window.filter(|tokens| *tokens > 0)?,
+            ))
+        })
+        .collect())
+}
+
+fn load_account_models(
+    account: &str,
+    timeout: Duration,
+) -> Result<Option<Vec<oauth::Model>>, Failure> {
+    let until = Instant::now() + timeout;
+    let vault = vault::Vault::local()?;
+    let Some(identity) = signed_in_identity(&vault, account, until)? else {
+        return Ok(None);
+    };
+    let agent = agent();
+    let token = active_token(
+        &vault,
+        &agent,
+        account,
+        &identity,
+        until.saturating_duration_since(Instant::now()),
+    )?;
+    let remaining = until.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("The ChatGPT model list timed out.".into());
+    }
+    Ok(Some(oauth::models(&agent, &token, remaining)?))
+}
+
 pub(crate) fn provider(
     model: String,
     account: Option<&str>,
     reasoning_effort: Option<&str>,
     instructions: &str,
+    context_window: Option<u32>,
 ) -> Result<Box<dyn Provider + Send>, Failure> {
     let account = account.unwrap_or(DEFAULT_ACCOUNT).to_owned();
     let vault = vault::Vault::local()?;
@@ -232,6 +260,7 @@ pub(crate) fn provider(
         active_token(&vault, &agent, &account, &identity, timeout)
             .map_err(|_| model::Error::new("chatgpt_account_needs_attention"))
     })?
+    .with_account_context_window(context_window)
     .with_reasoning_effort(reasoning_effort)?;
     Ok(Box::new(provider))
 }

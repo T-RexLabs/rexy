@@ -10,7 +10,9 @@ mod history;
 mod task_draft;
 mod turn;
 
-pub use discovery::{loaded_tools, LoadedTool, ToolSearch, MAX_LOADED_TOOLS, TOOL_SEARCH};
+pub use discovery::{
+    loaded_tools, loaded_tools_for_route, LoadedTool, ToolSearch, MAX_LOADED_TOOLS, TOOL_SEARCH,
+};
 pub use escaped::{escaped_prefix, escaped_suffix};
 pub use history::{SavedToolResult, SAVED_TOOL_RESULT};
 pub use task_draft::{SavedTaskDraft, SAVED_TASK_DRAFT};

@@ -120,6 +120,20 @@ fn the_provider_revisions_name_the_native_wire_format() -> TestResult {
 }
 
 #[test]
+fn plan_windows_use_the_account_capacity_not_the_api_capacity() -> TestResult {
+    let plan = Responses::configured("gpt-6.2-astra".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    assert_eq!(plan.context_window(), None);
+    let plan = plan.with_account_context_window(Some(272_000));
+    assert_eq!(plan.context_window(), Some(272_000));
+    assert_eq!(plan.max_output_tokens(), Some(128_000));
+    let api = Responses::with_api_key("gpt-6.2-astra", "synthetic-key", "")?;
+    assert_eq!(api.context_window(), Some(1_050_000));
+    Ok(())
+}
+
+#[test]
 fn the_body_has_native_function_tools_a_cache_key_and_no_json_mode() -> TestResult {
     let provider = api_provider()?;
     let asked = request(&provider, vec![message(1, "message", "Read the README")]);

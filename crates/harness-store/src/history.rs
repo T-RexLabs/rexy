@@ -621,7 +621,7 @@ pub(crate) fn payload_digest(payload: &[u8]) -> String {
 /// Measured usage for model responses stored in a session (not its inherited history).
 #[derive(Debug, Eq, PartialEq)]
 pub struct ConversationUsage {
-    /// Number of saved model responses, including tool proposals, summaries and suppressed replies.
+    /// Number of saved model responses, including tool proposals, summaries, routing classifications and suppressed replies.
     pub responses: u64,
     /// Total positive input-token measurements.
     pub input_tokens: u64,
@@ -650,6 +650,10 @@ impl Store {
                    END AS response
                  FROM events e JOIN payloads p ON p.digest = e.payload_digest
                  WHERE e.session_id = ?1 AND e.kind IN ('model_output', 'context_compacted')
+                 UNION ALL
+                 SELECT CAST(p.bytes AS TEXT)
+                 FROM model_routes r JOIN payloads p ON p.digest = r.response_digest
+                 WHERE r.session_id = ?1
              ), usage AS (
                  SELECT
                    CASE WHEN json_valid(response) THEN json_extract(response, '$.usage.input_tokens') END AS input,

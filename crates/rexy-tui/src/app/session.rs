@@ -41,6 +41,7 @@ impl App {
             profile.map(|(_, id)| format!("Training profile {id} is active in this session."));
         self.submission = Submission::Idle;
         self.current_model = None;
+        self.context_window_tokens = None;
         self.current_provider = None;
         self.models = None;
         self.cursor = 0;

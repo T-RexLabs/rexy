@@ -42,7 +42,7 @@ impl Tool for Numbered {
     }
 }
 
-struct Probe<F>(F, u32);
+struct Probe<F>(F, u32, Option<u32>);
 
 impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F> {
     fn selection(&self) -> Selection {
@@ -50,6 +50,10 @@ impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F>
             provider: "scripted".to_owned(),
             model: "fixture-model".to_owned(),
         }
+    }
+
+    fn context_window(&self) -> Option<u32> {
+        self.2
     }
 
     fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
@@ -153,6 +157,17 @@ impl Session {
         overhead: u32,
         answer: &mut dyn FnMut(&Request) -> Result<Response, model::Error>,
     ) -> Result<Outcome, Box<dyn std::error::Error>> {
+        self.run_with_reported_window(NonZeroU32::new(window), None, numbered, overhead, answer)
+    }
+
+    fn run_with_reported_window(
+        &mut self,
+        cap: Option<NonZeroU32>,
+        reported: Option<u32>,
+        numbered: usize,
+        overhead: u32,
+        answer: &mut dyn FnMut(&Request) -> Result<Response, model::Error>,
+    ) -> Result<Outcome, Box<dyn std::error::Error>> {
         let mut gateway = Gateway::new();
         gateway.register(Numbered(numbered))?;
         let limits = Limits {
@@ -164,10 +179,10 @@ impl Session {
         };
         Ok(Worker::new(limits)?
             .with_continuous_context()
-            .with_context_token_limit(NonZeroU32::new(window))
+            .with_context_token_limit(cap)
             .run_next(
                 &mut self.store,
-                &mut Probe(answer, overhead),
+                &mut Probe(answer, overhead, reported),
                 &mut gateway,
                 &|| 2,
             )?)
@@ -290,6 +305,40 @@ fn old_tool_results_become_stubs_and_the_prefix_stays_identical_between_requests
     for pair in steady {
         let first = stable_prefix(&pair[0]);
         assert_eq!(first, stable_prefix(&pair[1])[..first.len()]);
+    }
+    Ok(())
+}
+
+/// The same tool workload must not compact early with the actual account window.
+#[test]
+fn account_capacity_avoids_premature_compaction_without_disabling_the_guard() -> TestResult {
+    for (reported, cap, should_compact) in [
+        (None, None, true),
+        (Some(272_000), None, false),
+        (Some(272_000), NonZeroU32::new(32_768), true),
+    ] {
+        let mut session = Session::start()?;
+        let call = session.read_call();
+        let mut issued = 0;
+        let mut answer = |request: &Request| {
+            assert!(!asks_for_summary(request));
+            if issued < 48 {
+                issued += 1;
+                Ok(call.clone())
+            } else {
+                Ok(reply("done"))
+            }
+        };
+        assert_eq!(
+            session.run_with_reported_window(cap, reported, 0, 1, &mut answer)?,
+            Outcome::Finished
+        );
+        let saved = checkpoints(&session.store)?;
+        assert_eq!(
+            !saved.is_empty(),
+            should_compact,
+            "reported={reported:?}, cap={cap:?}"
+        );
     }
     Ok(())
 }

@@ -9,6 +9,7 @@ pub mod catalog;
 mod native;
 mod openai;
 mod responses;
+pub mod routing;
 pub mod task_profile;
 pub mod triage;
 mod wire;

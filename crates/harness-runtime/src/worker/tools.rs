@@ -1,6 +1,6 @@
 //! Chooses which of a session's pinned tools each model request offers.
 //!
-//! Core tools are always offered. Extension tools are offered directly while there
+//! Manual and general routes always offer core tools. Extension tools are offered directly while there
 //! are few, and are otherwise deferred behind `tool_search`. A deferred tool that a
 //! search loaded follows the stable list in load order, so the tools before it keep
 //! their bytes and the provider can reuse its cache of them.
@@ -8,7 +8,7 @@
 use super::{Error, Run, MAX_TOOL_DEFINITIONS};
 use crate::{
     gateway::{self, Capability, Exposure, TurnTool},
-    model::TurnToolDefinition,
+    model::{routing::ToolProfile, TurnToolDefinition},
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ pub(super) const NOT_LOADED: &str = "tool_not_loaded";
 
 /// Tells the model how to reach a deferred tool.
 pub(super) const NOT_LOADED_HINT: &str =
-    "This extension tool is not loaded. Call tool_search with keywords for it; the tool is offered from your next step.";
+    "This tool is not loaded. Call tool_search with keywords for it; the tool is offered from your next step.";
 
 /// The session's offered tools, grouped by how they reach the model.
 #[derive(Default)]
@@ -40,6 +40,16 @@ impl Run<'_, '_> {
         let Some(pinned) = self.pinned_definitions()? else {
             return Ok(None);
         };
+        if let (Some(source), Some(search)) = (self.discovery_source(), pinned.search.as_ref()) {
+            let loaded = gateway::loaded_tools_for_route(self.store, self.lease.session(), source)?;
+            return Ok(Some(routed_definitions(
+                pinned.core,
+                pinned.extension,
+                search.clone(),
+                self.tool_profile,
+                &loaded,
+            )));
+        }
         let Pinned {
             mut core,
             extension,
@@ -57,6 +67,12 @@ impl Run<'_, '_> {
         core.extend(direct);
         core.extend(deferred.into_iter().map(deferred_stub));
         Ok(Some(core))
+    }
+
+    /// Scope discovery results to this classified request, not the whole session.
+    pub(super) fn discovery_source(&self) -> Option<i64> {
+        self.route_source
+            .filter(|_| self.tool_profile != ToolProfile::General)
     }
 
     fn pinned_definitions(&self) -> Result<Option<Pinned>, Error> {
@@ -93,6 +109,33 @@ impl Run<'_, '_> {
         }
         Ok(Some(pinned))
     }
+}
+
+/// Exposes one stable initial profile, followed by discovery and tools explicitly
+/// loaded for this request. Keep the deferred identities for saved native calls.
+fn routed_definitions(
+    core: Vec<TurnToolDefinition>,
+    extension: Vec<TurnToolDefinition>,
+    mut search: TurnToolDefinition,
+    profile: ToolProfile,
+    loaded: &[gateway::LoadedTool],
+) -> Vec<TurnToolDefinition> {
+    let (mut offered, mut deferred): (Vec<_>, Vec<_>) = core
+        .into_iter()
+        .partition(|tool| profile.includes(&tool.name));
+    deferred.extend(extension);
+    if deferred.is_empty() {
+        return offered;
+    }
+    search.description = format!(
+        "Search the available tools omitted from this request's initial profile. Pass keywords in query and an optional limit (default 5). The result lists matches and loads them for this request; use a loaded tool from the next step. This profile defers {} tools. Search only when a needed tool is absent.",
+        deferred.len()
+    );
+    offered.push(search);
+    let (direct, deferred) = split_loaded(deferred, loaded, room(&offered));
+    offered.extend(direct);
+    offered.extend(deferred.into_iter().map(deferred_stub));
+    offered
 }
 
 fn describe(adapter: &dyn TurnTool, store: &harness_store::Store, session: &str) -> String {

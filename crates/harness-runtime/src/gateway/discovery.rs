@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
-/// Finds extension tools by keyword and loads them for the rest of the session.
+/// Finds deferred tools by keyword and loads them for the applicable discovery scope.
 pub const TOOL_SEARCH: Capability<'static> = Capability {
     name: "tool_search",
     version: "1",
@@ -89,12 +89,21 @@ impl TurnTool for ToolSearch {
         let Ok(input) = parse(arguments) else {
             return Outcome::Failed("invalid_tool_search");
         };
-        let Ok(loaded) = loaded_tools(context.store(), context.session) else {
+        let Ok(loaded) = loaded_for(context.store(), context.session, context.discovery_source)
+        else {
             return Outcome::Failed("tool_search_unavailable");
         };
         let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
         let found = rank(context.extension_tools(), &input.query, limit);
-        Outcome::Succeeded(report(&found, &loaded, context.extension_tools().len()))
+        let mut result = report(&found, &loaded, context.extension_tools().len());
+        if let Some(source) = context.discovery_source {
+            result["route_source"] = json!(source);
+            result["searchable_tools"] = json!(context.extension_tools().len());
+            if let Some(fields) = result.as_object_mut() {
+                fields.remove("extension_tools");
+            }
+        }
+        Outcome::Succeeded(result)
     }
 
     fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
@@ -102,18 +111,42 @@ impl TurnTool for ToolSearch {
     }
 }
 
-/// Lists the tools earlier searches loaded in this session, in load order.
+/// Lists the tools earlier session-scoped searches loaded, in load order.
 ///
 /// # Errors
 ///
 /// Returns an error if the saved results cannot be read.
 pub fn loaded_tools(store: &Store, session: &str) -> Result<Vec<LoadedTool>, harness_store::Error> {
+    loaded_for(store, session, None)
+}
+
+/// Reads only tools loaded for this classified request, in load order.
+/// # Errors
+/// Returns a database error if the saved results cannot be read.
+pub fn loaded_tools_for_route(
+    store: &Store,
+    session: &str,
+    source: i64,
+) -> Result<Vec<LoadedTool>, harness_store::Error> {
+    loaded_for(store, session, Some(source))
+}
+
+fn loaded_for(
+    store: &Store,
+    session: &str,
+    source: Option<i64>,
+) -> Result<Vec<LoadedTool>, harness_store::Error> {
     let mut seen = HashSet::new();
     let mut loaded = Vec::new();
-    for output in store.succeeded_tool_outputs(session, TOOL_SEARCH.name)? {
+    for output in
+        store.succeeded_tool_outputs_since(session, TOOL_SEARCH.name, source.unwrap_or_default())?
+    {
         let Ok(result) = serde_json::from_slice::<SavedSearch>(&output) else {
             continue;
         };
+        if result.route_source != source {
+            continue;
+        }
         for tool in result.loaded {
             if seen.insert(tool.name.clone()) {
                 loaded.push(tool);
@@ -125,6 +158,8 @@ pub fn loaded_tools(store: &Store, session: &str) -> Result<Vec<LoadedTool>, har
 
 #[derive(Deserialize)]
 struct SavedSearch {
+    #[serde(default)]
+    route_source: Option<i64>,
     #[serde(default)]
     loaded: Vec<LoadedTool>,
 }
@@ -158,7 +193,7 @@ fn report(found: &[&ToolSummary], loaded: &[LoadedTool], total: usize) -> Value 
         "note": if skipped > 0 {
             format!("The limit of {MAX_LOADED_TOOLS} loaded tools was reached, so {skipped} match(es) stay unloaded.")
         } else if found.is_empty() {
-            "No extension tool matched. Try different keywords.".to_owned()
+            "No tool matched. Try different keywords.".to_owned()
         } else {
             "Loaded tools are offered from your next step.".to_owned()
         },
@@ -179,7 +214,8 @@ fn clip(text: &str, chars: usize) -> String {
 
 /// Orders tools by BM25 relevance to the query and keeps the best `limit`.
 ///
-/// A tool's name counts more than its description. Tools with no matching word are
+/// An exact canonical name wins; otherwise a tool's name counts more than its
+/// description. Tools with no matching word are
 /// not returned.
 fn rank<'a>(tools: &'a [ToolSummary], query: &str, limit: usize) -> Vec<&'a ToolSummary> {
     let words = unique_words(query);
@@ -202,7 +238,13 @@ fn rank<'a>(tools: &'a [ToolSummary], query: &str, limit: usize) -> Vec<&'a Tool
             (score > 0.0).then_some((score, index))
         })
         .collect();
-    scored.sort_by(|left, right| right.0.total_cmp(&left.0).then(left.1.cmp(&right.1)));
+    let exact = |index: usize| tools[index].name.eq_ignore_ascii_case(query.trim());
+    scored.sort_by(|left, right| {
+        exact(right.1)
+            .cmp(&exact(left.1))
+            .then(right.0.total_cmp(&left.0))
+            .then(left.1.cmp(&right.1))
+    });
     scored
         .into_iter()
         .take(limit)

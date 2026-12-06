@@ -49,22 +49,32 @@ pub(super) fn tool_history(
 
 /// How the worker decides a model's context window and reply size.
 #[derive(Clone, Copy, Default)]
-pub(super) struct WindowPolicy {
+pub struct WindowPolicy {
     /// Operator cap on one request; a smaller model window still wins.
-    pub cap: Option<u32>,
+    pub(super) cap: Option<u32>,
     /// Window to assume when the provider does not report one.
-    pub unknown_window: Option<u32>,
+    pub(super) unknown_window: Option<u32>,
     /// Reply limit to assume when the provider does not report one.
-    pub unknown_output: Option<u32>,
+    pub(super) unknown_output: Option<u32>,
 }
 
 impl WindowPolicy {
     /// The window to budget against, or `None` when nothing bounds it.
-    pub fn window(self, provider: &dyn Provider) -> Option<u32> {
+    pub(super) fn window(self, provider: &dyn Provider) -> Option<u32> {
+        self.window_for(provider.context_window())
+    }
+
+    fn window_for(self, reported: Option<u32>) -> Option<u32> {
         self.cap
             .into_iter()
-            .chain(provider.context_window().or(self.unknown_window))
+            .chain(reported.or(self.unknown_window))
             .min()
+    }
+
+    /// Effective total window of a continuous request, including the reply.
+    #[must_use]
+    pub fn effective_window(self, reported: Option<u32>) -> u32 {
+        self.window_for(reported).unwrap_or(32_768)
     }
 
     fn model_output(self, provider: &dyn Provider) -> Option<u32> {
@@ -74,7 +84,7 @@ impl WindowPolicy {
     /// Reply tokens a request asks for before the window is considered: the
     /// model limit up to the interactive cap, or a conservative size for an
     /// unknown model.
-    pub fn reply_limit(self, provider: &dyn Provider) -> u32 {
+    pub(super) fn reply_limit(self, provider: &dyn Provider) -> u32 {
         self.model_output(provider)
             .map_or(UNKNOWN_MODEL_OUTPUT, |limit| {
                 limit.min(INTERACTIVE_OUTPUT_CAP)
@@ -82,14 +92,14 @@ impl WindowPolicy {
     }
 
     /// Reply tokens to request first, never above a quarter of the window.
-    pub fn output_cap(self, provider: &dyn Provider, window: u32) -> u32 {
+    pub(super) fn output_cap(self, provider: &dyn Provider, window: u32) -> u32 {
         self.reply_limit(provider).min((window / 4).max(1))
     }
 
     /// Reply tokens for the retry after a reply hit its limit. It exceeds the
     /// first request whenever the window leaves room: the model limit when
     /// known, otherwise double, and up to half the window.
-    pub fn retry_output_cap(self, provider: &dyn Provider, window: u32) -> u32 {
+    pub(super) fn retry_output_cap(self, provider: &dyn Provider, window: u32) -> u32 {
         let first = self.output_cap(provider, window);
         self.model_output(provider)
             .unwrap_or_else(|| first.saturating_mul(2))
