@@ -13,6 +13,8 @@ pub(super) const WORK_STATE: &str = "work_state";
 #[derive(Serialize)]
 struct State {
     goal_proposals_available: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    planning_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_rules_available: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -223,7 +225,8 @@ impl Run<'_, '_> {
         } else {
             None
         };
-        let task_intent = if host_owned_verification {
+        let planning_required = !restricted && !verifying && self.requires_work_plan(current);
+        let task_intent = if host_owned_verification || !verifying {
             match current {
                 Some(source) => self.saved_work_intent(source)?,
                 None => None,
@@ -231,7 +234,7 @@ impl Run<'_, '_> {
         } else {
             None
         };
-        let task_profile = if host_owned_verification {
+        let task_profile = if host_owned_verification || !verifying {
             current
                 .zip(task_intent.as_ref())
                 .map(|(source, intent)| TaskProfileSelection::new(source, intent.profile))
@@ -269,6 +272,7 @@ impl Run<'_, '_> {
         };
         let state = State {
             goal_proposals_available: !restricted && self.finalizer.is_some(),
+            planning_required,
             task_rules_available: verifying.then_some(task_rules_available),
             host_owned_verification: verifying.then_some(host_owned_verification),
             task_rule_schema: self
@@ -288,6 +292,50 @@ impl Run<'_, '_> {
             host,
         };
         Ok(note(0, WORK_STATE, &serde_json::to_string(&state)?))
+    }
+
+    /// The route is tied to the current user request and does not widen tool authority.
+    fn requires_work_plan(&self, current: Option<i64>) -> bool {
+        self.route_requires_plan && current.is_some() && current == self.route_source
+    }
+
+    /// Refuse the first edit of substantial plain work until an advisory plan
+    /// is recorded, including one proposed alongside this tool call.
+    pub(super) fn planning_allows(
+        &self,
+        proposal: &crate::model::TurnProposal,
+        output: i64,
+    ) -> Result<bool, Error> {
+        if self.finalizer.is_some()
+            || !matches!(
+                proposal.name.as_str(),
+                "workspace.edit"
+                    | "workspace.apply_patch"
+                    | "workspace.replace"
+                    | "workspace.command"
+            )
+        {
+            return Ok(true);
+        }
+        let current = self
+            .store
+            .latest_user_message(self.lease.session())?
+            .map(|(sequence, _)| sequence);
+        if !self.requires_work_plan(current) {
+            return Ok(true);
+        }
+        let response: Response = self.read_record(output)?;
+        if let Content::Work { progress, .. } = response.content {
+            if let Some(intent) = progress.intent {
+                return Ok(intent.bounded().has_plan());
+            }
+        }
+        Ok(match current {
+            Some(source) => self
+                .saved_work_intent(source)?
+                .is_some_and(|intent| intent.has_plan()),
+            None => false,
+        })
     }
 
     fn qualification_projection(
@@ -334,7 +382,10 @@ impl Run<'_, '_> {
         Ok((source_sequence == source).then(|| TaskProfileSelection::new(source, profile)))
     }
 
-    fn saved_work_intent(&self, source: i64) -> Result<Option<crate::model::WorkIntent>, Error> {
+    pub(super) fn saved_work_intent(
+        &self,
+        source: i64,
+    ) -> Result<Option<crate::model::WorkIntent>, Error> {
         let Some(bytes) = self.store.model_work_intent(self.lease.session(), source)? else {
             return Ok(None);
         };

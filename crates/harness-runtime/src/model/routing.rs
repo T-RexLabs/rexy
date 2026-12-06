@@ -188,6 +188,15 @@ pub struct Decision {
     pub usage: Usage,
 }
 
+impl Decision {
+    /// Require a durable plan for substantial potential implementation, not for
+    /// direct answers, research or ordinary changes.
+    #[must_use]
+    pub fn requires_plan(&self) -> bool {
+        self.tier == Tier::Deep && matches!(self.tools, ToolProfile::Change | ToolProfile::General)
+    }
+}
+
 impl Input {
     /// Builds an isolated request with no workspace context, tools or memory.
     #[must_use]

@@ -27,7 +27,13 @@ STEPS = [
     ]}),
     ("fast-fixture", {"finish": "reply", "text": "First routed reply."}),
     ("router-fixture", {"finish": "reply", "text": "deep change"}),
-    ("deep-fixture", {"finish": "turn_tools", "calls": [
+    ("deep-fixture", {"finish": "work", "progress": {
+        "objective": "Create the requested README", "findings": [],
+        "next_step": "Write the README",
+        "intent": {"profile": "feature", "constraints": [],
+                   "steps": ["Create the README", "Check its contents"],
+                   "acceptance": ["README contains the routed fixture heading"]},
+    }, "calls": [
         {"name": "workspace.apply_patch", "arguments": {
             "patch": "*** Begin Patch\n*** Add File: README.md\n+# Routed fixture\n*** End Patch",
             "revisions": {}, "preview": False,

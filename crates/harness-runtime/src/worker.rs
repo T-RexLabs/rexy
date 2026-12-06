@@ -779,6 +779,7 @@ impl Worker {
             provider: route.provider,
             route_source: route.source,
             tool_profile: route.tools,
+            route_requires_plan: route.requires_plan,
             gateway,
             finalizer,
             clock,
@@ -811,6 +812,8 @@ pub struct ProviderRoute<'run> {
     pub source: Option<i64>,
     /// Advisory profile for initial tool exposure.
     pub tools: model::routing::ToolProfile,
+    /// Whether the advisory semantic route requires a plan before edits.
+    pub requires_plan: bool,
 }
 
 impl<'run> ProviderRoute<'run> {
@@ -820,6 +823,7 @@ impl<'run> ProviderRoute<'run> {
             provider,
             source: None,
             tools: model::routing::ToolProfile::General,
+            requires_plan: false,
         }
     }
 }
@@ -852,6 +856,7 @@ struct Run<'a, 'tool> {
     provider: &'a mut dyn Provider,
     route_source: Option<i64>,
     tool_profile: model::routing::ToolProfile,
+    route_requires_plan: bool,
     gateway: &'a mut Gateway<'tool>,
     finalizer: Option<&'a mut dyn Finalizer>,
     clock: &'a dyn Fn() -> i64,
@@ -2413,6 +2418,9 @@ impl Run<'_, '_> {
         };
         let input_sequence = turn.input_sequence;
         let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
+        if !self.planning_allows(proposal, output_sequence)? {
+            return Ok(Screen::Refused("work_plan_required"));
+        }
         let TurnCall { grant, call } =
             turn_call(id, input_sequence, tool, proposal, self.discovery_source());
         // Static validation must precede baseline capture and model review.
