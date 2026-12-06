@@ -278,7 +278,8 @@ impl Store {
                    AND t.output_sequence = e.sequence AND t.source_through <= ?2
                    AND t.handled = 1 AND t.followup = 0
              ) AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
-                    THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting')
+                    THEN (json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting')
+                             OR json_type(CAST(p.bytes AS TEXT), '$.native_output') = 'object')
                     ELSE 0 END
              ORDER BY e.sequence DESC LIMIT 2"
         ))?;

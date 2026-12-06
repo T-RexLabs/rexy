@@ -198,6 +198,7 @@ impl<F: FnMut(&Request) -> Response> Provider for Scripted<F> {
 
 fn response(content: Content) -> Response {
     Response {
+        native_output: None,
         schema: model::SCHEMA,
         request_id: "fixture".into(),
         model: "fixture".into(),

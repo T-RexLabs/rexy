@@ -52,6 +52,8 @@ pub(super) enum NativeMessage {
         text: Option<String>,
         /// Calls whose results follow immediately.
         calls: Vec<NativeCall>,
+        /// Original items from a compatible Responses call, when safely paired.
+        response_items: Option<Vec<Value>>,
     },
     /// The saved result of one earlier call.
     ToolResult {

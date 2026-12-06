@@ -2,6 +2,7 @@
 
 use super::{names, Catalog, Conversation, NativeCall, NativeMessage};
 use crate::model::{Message, Request, ResponseCache};
+mod replay;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashSet, fmt::Write as _};
@@ -36,6 +37,21 @@ pub(in crate::model) fn conversation(request: &Request, catalog: &Catalog) -> Co
     let mut out = Builder::default();
     let mut index = 0;
     while index < stable.len() {
+        if append_only && stable[index].kind == "model_output" {
+            let end = index
+                + 1
+                + stable[index + 1..]
+                    .iter()
+                    .take_while(|item| is_tool_record(item))
+                    .count();
+            if let Some(turn) =
+                replay::completed_turn(request, stable[index], &stable[index + 1..end], catalog)
+            {
+                out.stable.extend(turn);
+                index = end;
+                continue;
+            }
+        }
         if is_tool_record(stable[index]) {
             let end = index
                 + stable[index..]
@@ -78,6 +94,7 @@ impl Builder {
         self.stable.push(NativeMessage::Assistant {
             text: Some(text),
             calls: Vec::new(),
+            response_items: None,
         });
     }
 
@@ -177,6 +194,7 @@ impl Builder {
             self.stable.push(NativeMessage::Assistant {
                 text: None,
                 calls: pairs.iter().map(|pair| pair.call.clone()).collect(),
+                response_items: None,
             });
             for pair in &pairs {
                 self.stable.push(NativeMessage::ToolResult {

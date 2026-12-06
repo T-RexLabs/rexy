@@ -743,3 +743,45 @@ fn read_responses_request(connection: &TcpStream) -> std::io::Result<(String, Va
     let body: Value = serde_json::from_slice(&bytes)?;
     Ok((headers, body))
 }
+
+#[test]
+fn append_only_replay_retains_opaque_reasoning_and_original_call_id() -> TestResult {
+    let provider = Responses::configured("gpt-6.2-astra".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    let raw = json!([
+        {"type":"reasoning","id":"rs_1","encrypted_content":"opaque","summary":[]},
+        {"type":"function_call","id":"fc_1","call_id":"original_call","name":"workspace_read","arguments":"{\"path\":\"README.md\"}","status":"completed"}
+    ]);
+    let first = request(&provider, vec![message(1, "message", "Read README")]);
+    let tool_name = Catalog::of(&first).native_name(None, "workspace.read");
+    let mut raw = raw;
+    raw[1]["name"] = json!(tool_name);
+    let events = [completed(&raw, &usage())];
+    let mut response = read_stream(
+        stream_of(&events).as_bytes(),
+        &Catalog::of(&first),
+        &mut |_| {},
+    )?;
+    let native = response
+        .native_output
+        .as_mut()
+        .ok_or("missing native items")?;
+    native.selection = Some(provider.selection());
+    assert_eq!(json!(native.items), raw);
+    let output = message(2, "model_output", &serde_json::to_string(&response)?);
+    let call = intent(3, "model:fixture:2:0");
+    let result = result(4, "model:fixture:2:0");
+    let mut next = first.clone();
+    next.messages.extend([output, call, result]);
+    let body = body_of(&provider, &next);
+    let items = body["input"].as_array().ok_or("missing input")?;
+    assert_eq!(&items[2..4], raw.as_array().ok_or("raw must be array")?);
+    assert_eq!(items[4]["call_id"], "original_call");
+    // Change provider identity and confirm opaque response data is not reused.
+    next.selection.provider = "other-account".into();
+    let other = body_of(&provider, &next);
+    assert!(!other.to_string().contains("opaque"));
+    assert!(!other.to_string().contains("original_call"));
+    Ok(())
+}
