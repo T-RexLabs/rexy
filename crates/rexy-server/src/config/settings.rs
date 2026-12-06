@@ -1,6 +1,6 @@
 use crate::Failure;
 use harness_runtime::model::{
-    catalog, routing::Policy, triage::Classifier, Anthropic, OpenAi, Provider,
+    catalog, routing::Policy, triage::Classifier, Anthropic, OpenAi, Provider, Responses,
 };
 use rexy_lua::mlua::LuaSerdeExt;
 use serde::{Deserialize, Serialize};
@@ -144,6 +144,9 @@ pub(super) struct ModelSettings {
     /// default. Anthropic connections do not take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
+    /// Opt in only for an API key on the official OpenAI Responses endpoint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    responses_websocket: bool,
     #[serde(default, skip_serializing)]
     env_file: Option<PathBuf>,
 }
@@ -331,6 +334,7 @@ impl Settings {
                 credential_env: None,
                 account: None,
                 reasoning_effort: None,
+                responses_websocket: false,
                 env_file: None,
             },
         };
@@ -428,6 +432,7 @@ impl ModelProfile {
         let mut settings = self.settings.clone();
         model.clone_into(&mut settings.model);
         settings.reasoning_effort = None;
+        settings.responses_websocket = false;
         let context_window = self.load_context_window(&settings.model);
         settings.connect_with_context(version.instructions(), context_window)
     }
@@ -603,6 +608,7 @@ impl TriageSettings {
             credential_env: self.credential_env,
             account: self.account,
             reasoning_effort: None,
+            responses_websocket: false,
             env_file: None,
         };
         match self.mode {
@@ -633,6 +639,7 @@ impl ModelSettings {
             credential_env: None,
             account: None,
             reasoning_effort: None,
+            responses_websocket: false,
             env_file,
         }
     }
@@ -648,6 +655,14 @@ impl ModelSettings {
     ) -> Result<Box<dyn Provider + Send>, Failure> {
         if self.model == rexy_protocol::AUTO_MODEL {
             return Err("The automatic routing entry is not a provider model ID.".into());
+        }
+        if self.responses_websocket
+            && (!matches!(self.provider, Backend::Openai) || self.endpoint.is_some())
+        {
+            return Err(
+                "responses_websocket requires an OpenAI API key and the default official endpoint."
+                    .into(),
+            );
         }
         if matches!(self.provider, Backend::Chatgpt) {
             if self.endpoint.is_some() || self.credential_env.is_some() || self.env_file.is_some() {
@@ -671,6 +686,13 @@ impl ModelSettings {
             credential,
             endpoint,
         } = self.access()?;
+        if self.responses_websocket {
+            return Ok(Box::new(
+                Responses::with_api_key(self.model, credential, instructions)?
+                    .with_websocket()?
+                    .with_reasoning_effort(self.reasoning_effort.as_deref())?,
+            ));
+        }
         let provider: Box<dyn Provider + Send> = match self.provider {
             Backend::Openai => Box::new(
                 OpenAi::configured(self.model, credential, endpoint.as_deref(), instructions)?

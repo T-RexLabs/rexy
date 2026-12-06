@@ -14,6 +14,7 @@ use std::{
 };
 
 mod continuation;
+mod websocket;
 
 const ENDPOINT: &str = "https://api.openai.com/v1/responses";
 const PLAN_PROVIDER: &str = "chatgpt-responses-v2";
@@ -40,6 +41,9 @@ pub struct Responses {
     account_context_window: Option<u32>,
     reasoning_effort: Option<String>,
     last_wire: Option<continuation::Snapshot>,
+    websocket_preferred: bool,
+    websocket_disabled: bool,
+    websocket: Option<websocket::Connection>,
 }
 
 impl Responses {
@@ -73,7 +77,22 @@ impl Responses {
             account_context_window: None,
             reasoning_effort: None,
             last_wire: None,
+            websocket_preferred: false,
+            websocket_disabled: false,
+            websocket: None,
         })
+    }
+
+    /// Enables the documented API-key WebSocket transport on the official
+    /// Responses endpoint. A plan token or custom gateway cannot opt in.
+    /// # Errors
+    /// Rejects unsupported connection types.
+    pub fn with_websocket(mut self) -> Result<Self, Error> {
+        if !self.enforce_output_limit || self.endpoint != ENDPOINT {
+            return Err(wire::invalid_configuration());
+        }
+        self.websocket_preferred = true;
+        Ok(self)
     }
 
     /// Sets the context capacity reported by the signed-in account. The API
@@ -127,6 +146,9 @@ impl Responses {
             account_context_window: None,
             reasoning_effort: None,
             last_wire: None,
+            websocket_preferred: false,
+            websocket_disabled: false,
+            websocket: None,
         })
     }
 
@@ -219,6 +241,70 @@ impl Responses {
         }
         let catalog = Catalog::of(request);
         let body = self.body(request, &catalog);
+        let deadline = started + timeout;
+        let (mut reply, trace) = if let Some(result) =
+            self.try_websocket(&body, &catalog, &token, deadline, on_draft)?
+        {
+            result
+        } else {
+            let duration = deadline.saturating_duration_since(Instant::now());
+            if duration.is_zero() {
+                return Err(Error::new("provider_deadline"));
+            }
+            let reply = self.http(&body, &catalog, &token, duration, on_draft)?;
+            let trace = continuation::Snapshot::trace(self.last_wire.as_ref(), &body);
+            (reply, trace)
+        };
+        reply.cache_trace = Some(trace);
+        self.last_wire = continuation::Snapshot::of(&body, &reply);
+        if request.response_cache == Some(ResponseCache::AppendOnly) {
+            if let Some(native) = &mut reply.native_output {
+                native.selection = Some(self.selection.clone());
+            }
+        } else {
+            reply.native_output = None;
+        }
+        Ok(reply)
+    }
+    fn try_websocket(
+        &mut self,
+        body: &Value,
+        catalog: &Catalog,
+        token: &str,
+        deadline: Instant,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<Option<(Response, super::CacheTrace)>, Error> {
+        if !self.websocket_preferred || self.websocket_disabled || body.get("include").is_none() {
+            return Ok(None);
+        }
+        let key = body["prompt_cache_key"].as_str().ok_or_else(shape)?;
+        let mut connection = self
+            .websocket
+            .take()
+            .filter(|connection| connection.matches(key));
+        if connection.is_none() {
+            if let Ok(opened) = websocket::Connection::open(&self.endpoint, token, key, deadline) {
+                connection = Some(opened);
+            } else {
+                // No request was submitted. Only then may HTTP take over.
+                self.websocket_disabled = true;
+                return Ok(None);
+            }
+        }
+        let mut connection = connection.ok_or_else(shape)?;
+        let result = connection.complete(body, catalog, deadline, on_draft)?;
+        self.websocket = Some(connection);
+        Ok(Some(result))
+    }
+
+    fn http(
+        &self,
+        body: &Value,
+        catalog: &Catalog,
+        token: &str,
+        duration: Duration,
+        on_draft: &mut dyn FnMut(&str),
+    ) -> Result<Response, Error> {
         let response = self
             .agent
             .post(&self.endpoint)
@@ -241,20 +327,7 @@ impl Responses {
         {
             return Err(Error::new("provider_response_format"));
         }
-        let mut reply = read_stream(response.into_reader(), &catalog, on_draft)?;
-        reply.cache_trace = Some(continuation::Snapshot::trace(
-            self.last_wire.as_ref(),
-            &body,
-        ));
-        self.last_wire = continuation::Snapshot::of(&body, &reply);
-        if request.response_cache == Some(ResponseCache::AppendOnly) {
-            if let Some(native) = &mut reply.native_output {
-                native.selection = Some(self.selection.clone());
-            }
-        } else {
-            reply.native_output = None;
-        }
-        Ok(reply)
+        read_stream(response.into_reader(), catalog, on_draft)
     }
 }
 
@@ -368,7 +441,7 @@ impl Provider for Responses {
         ["gpt-6.2-", "gpt-6.1-", "gpt-6-", "gpt-5.6-"]
             .iter()
             .any(|prefix| model.starts_with(prefix))
-            .then_some(if self.enforce_output_limit {
+            .then_some(if self.enforce_output_limit && !self.websocket_preferred {
                 ResponseCache::ExplicitPrefix
             } else {
                 // The ChatGPT plan connection rejects the newer API's
@@ -601,9 +674,21 @@ fn read_stream(
     on_draft: &mut dyn FnMut(&str),
 ) -> Result<Response, Error> {
     let mut events = wire::Events::new(reader);
+    consume_events(
+        || serde_json::from_slice(events.next()?).map_err(|_| shape()),
+        catalog,
+        on_draft,
+    )
+}
+
+fn consume_events(
+    mut next: impl FnMut() -> Result<Event, Error>,
+    catalog: &Catalog,
+    on_draft: &mut dyn FnMut(&str),
+) -> Result<Response, Error> {
     let mut stream = Stream::default();
     loop {
-        match serde_json::from_slice(events.next()?).map_err(|_| shape())? {
+        match next()? {
             Event::Delta { delta } => stream.push_text(&delta, on_draft)?,
             Event::ItemAdded { output_index, item } => {
                 stream.open_call(output_index, item, on_draft)?;
@@ -628,7 +713,9 @@ fn read_stream(
 }
 
 fn stream_failure(code: Option<&str>) -> Error {
-    Error::new(if wire::is_context_overflow(code) {
+    Error::new(if code == Some("previous_response_not_found") {
+        "provider_previous_response_missing"
+    } else if wire::is_context_overflow(code) {
         "provider_context_overflow"
     } else {
         "provider_response_failed"
