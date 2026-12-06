@@ -67,6 +67,13 @@ impl Ledger {
         self
     }
 
+    /// Opens another connection to this ledger for a thread of its own.
+    pub(super) fn reopen(&self) -> rusqlite::Result<Self> {
+        let mut ledger = Self::open(&self.database)?;
+        ledger.history.clone_from(&self.history);
+        Ok(ledger)
+    }
+
     pub(super) fn dispatch_findings(&self) -> Result<(), crate::Failure> {
         if let Some(history) = &self.history {
             history.dispatch_pending(&self.connection, &self.database.with_extension("sqlite3"))?;
@@ -134,7 +141,14 @@ impl Ledger {
             let resume = command.resume.unwrap_or_else(|| {
                 crate::sandbox::on_host(policy) && command.preview == Some(false)
             });
-            if resume && !crate::sandbox::automatic(policy) {
+            // A background command always wakes the session when it settles.
+            if command.background {
+                transaction.execute(
+                    "INSERT INTO command_background VALUES (?1, ?2)",
+                    params![id, super::background::owner()],
+                )?;
+            }
+            if command.background || (resume && !crate::sandbox::automatic(policy)) {
                 transaction.execute("INSERT INTO command_resumptions VALUES (?1)", [id])?;
             }
             Some(id)
@@ -397,6 +411,7 @@ impl Ledger {
         self.connection.execute(
             "UPDATE commands SET state = 'interrupted', resolved_at = ?2
              WHERE id = ?1 AND state IN ('pending','running')
+               AND id NOT IN (SELECT command FROM command_background)
                AND (policy = ?3 OR substr(policy, 1, length(?4)) = ?4 OR substr(policy, 1, length(?5)) = ?5 OR substr(policy, 1, length(?6)) = ?6)",
             params![
                 id,
@@ -410,18 +425,57 @@ impl Ledger {
         Ok(())
     }
 
+    /// Settles commands that a stopped process left running. A background
+    /// command belongs to the process that started it, so this process's own
+    /// background commands stay running.
     pub(super) fn recover_running(&mut self) -> rusqlite::Result<()> {
         self.connection.execute(
             "UPDATE commands SET state = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'interrupted' END,
-                 resolved_at = ?1 WHERE state = 'running' AND policy <> ?2
-                 AND substr(policy, 1, length(?3)) <> ?3 AND substr(policy, 1, length(?4)) <> ?4 AND substr(policy, 1, length(?5)) <> ?5",
+                 resolved_at = ?1 WHERE state = 'running' AND (
+                 id IN (SELECT command FROM command_background WHERE owner <> ?6)
+                 OR (id NOT IN (SELECT command FROM command_background) AND policy <> ?2
+                 AND substr(policy, 1, length(?3)) <> ?3 AND substr(policy, 1, length(?4)) <> ?4 AND substr(policy, 1, length(?5)) <> ?5))",
             params![
                 crate::now_ms(),
                 crate::sandbox::AUTOMATIC_POLICY,
                 crate::sandbox::DEVELOPMENT_POLICY_PREFIX,
                 crate::sandbox::HOST_AUTOMATIC_PREFIX,
-                    crate::sandbox::VERIFICATION_POLICY_PREFIX
+                crate::sandbox::VERIFICATION_POLICY_PREFIX,
+                super::background::owner()
             ],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn is_background(&self, id: i64) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM command_background WHERE command = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+    }
+
+    /// Records the request to stop a background command of this session and
+    /// reports whether the command was still waiting to run or running.
+    pub(super) fn request_stop(&self, session: &str, id: i64) -> rusqlite::Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE commands SET cancel_requested = 1,
+                 state = CASE WHEN state = 'approved' THEN 'cancelled' ELSE state END,
+                 resolved_at = CASE WHEN state = 'approved' THEN ?3 ELSE resolved_at END
+             WHERE session = ?1 AND id = ?2 AND state IN ('approved','running')
+               AND id IN (SELECT command FROM command_background)",
+            params![session, id, crate::now_ms()],
+        )?;
+        Ok(changed != 0)
+    }
+
+    /// Saves the output a running command has produced so far.
+    pub(super) fn record_progress(&self, id: i64, output: &CommandOutput) -> rusqlite::Result<()> {
+        let output = serde_json::to_string(output)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+        self.connection.execute(
+            "UPDATE commands SET output = ?2 WHERE id = ?1 AND state = 'running'",
+            params![id, output],
         )?;
         Ok(())
     }
@@ -738,6 +792,7 @@ mod tests {
             external_input: None,
             https_origin: None,
             resume: None,
+            background: false,
         };
         let snap = "a".repeat(64);
         let id = ledger
@@ -865,6 +920,7 @@ mod tests {
             external_input: None,
             https_origin: None,
             resume: None,
+            background: false,
         };
         let snapshot = "a".repeat(64);
         let mut ids = Vec::new();
@@ -990,6 +1046,7 @@ mod tests {
             external_input: None,
             https_origin: None,
             resume: None,
+            background: false,
         };
         let snap = "a".repeat(64);
         let id = ledger

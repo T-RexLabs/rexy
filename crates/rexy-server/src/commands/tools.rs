@@ -52,7 +52,7 @@ impl Propose {
         if arguments.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "check" | "preview" | "edit_id" | "resume" | "verification"
+                "check" | "preview" | "edit_id" | "resume" | "verification" | "background"
             )
         }) {
             return Err("invalid_command_arguments");
@@ -183,6 +183,9 @@ impl Propose {
     fn admit(&self, args: &Arguments, work: bool) -> Result<(), &'static str> {
         if !work {
             return Err("workspace_command_requires_work");
+        }
+        if args.background && self.settings.host.is_none() {
+            return Err("workspace_background_requires_host");
         }
         if args.https_origin.is_some() && !self.access.https_grants {
             return Err("workspace_https_unavailable");
@@ -398,7 +401,7 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files, and .git is read-only. Read-only commands and those the operator allows run now; eligible other commands receive independent review with network off. Host toolchains use disposable Go and mise state/cache directories. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS use this route for local TCP integration tests; the provisioned development guest has Go, Rust and private VM loopback but no host or external network access. Use the provisioned guest capabilities; check an individual tool if its availability is uncertain. Run builds that create workspace files on the host, or put guest build output in /tmp. Commands that need approval report approval_required and the reason. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files, and .git is read-only. Read-only commands and those the operator allows run now; eligible other commands receive independent review with network off. Host toolchains use disposable Go and mise state/cache directories. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS use this route for local TCP integration tests; the provisioned development guest has Go, Rust and private VM loopback but no host or external network access. Use the provisioned guest capabilities; check an individual tool if its availability is uncertain. Run builds that create workspace files on the host, or put guest build output in /tmp. Commands that need approval report approval_required and the reason. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with no host or external network access. Provisioned guests can run private loopback tests. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools and private Cargo cache. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
@@ -414,6 +417,7 @@ impl TurnTool for Propose {
                 "directory":{"type":"string","description":"Workspace-relative directory, or . for the root."},
                 "preview":{"type":"boolean"},
                 "verification":{"type":"boolean","description":"With preview=false, run in the independent task-verification sandbox on a filtered snapshot, with no host or external network access. A provisioned development guest supports private loopback tests. Does not publish changes or grant permission. Use for independent project checks and local TCP tests."},
+                "background":{"type":"boolean","description":"With preview=false, start the command and return at once with state running. Read progress with workspace.command_result, stop it with workspace.command_stop. The session is woken when it settles. Host commands only, with the usual 10 minute limit; not with verification, edit_id, outputs, external_input or https_origin."},
                 "resume":{"type":"boolean","description":"Resume this session with the saved outcome if review is required. Defaults to true for an ordinary host command that needs approval, and false for explicit previews. Direct execution returns its result immediately."},
                 "outputs":{"type":"array","maxItems":8,"items":{"type":"string"}},
                 "external_input":{"type":"string"},
@@ -507,10 +511,18 @@ impl ResultTool {
             .as_ref()
             .map(|output| request.render(output))
             .transpose()?;
-        Ok(json!({
+        let mut result = json!({
             "command_id":id, "state":command.state, "snapshot":command.snapshot,
             "policy":command.policy, "edit_id":command.edit_id, "output":output,
-        }))
+        });
+        if self
+            .ledger
+            .is_background(id)
+            .map_err(|_| "command_storage")?
+        {
+            result["background"] = json!(true);
+        }
+        Ok(result)
     }
 }
 
@@ -520,7 +532,7 @@ impl TurnTool for ResultTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a command's saved state, execution policy, snapshot, exit code, diagnostics, and output. Each stream shows up to 8 KiB, keeping its start and end and marking omitted bytes. To read more, pass stream=stdout or stderr and the next byte offset for that stream; each page is up to 16 KiB."
+        "Read a command's saved state, execution policy, snapshot, exit code, diagnostics, and output. For a background command still running, the state is running and the output is what it has produced so far. Each stream shows up to 8 KiB, keeping its start and end and marking omitted bytes. To read more, pass stream=stdout or stderr and the next byte offset for that stream; each page is up to 16 KiB."
     }
 
     fn argument_schema(&self) -> Value {
@@ -550,4 +562,97 @@ impl TurnTool for ResultTool {
     fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
         Some(Outcome::Failed("command_result_interrupted"))
     }
+}
+
+/// How long a stop request waits for the command to settle before reporting.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
+pub(super) struct StopTool {
+    ledger: Ledger,
+}
+
+impl StopTool {
+    pub(super) fn new(ledger: Ledger) -> Self {
+        Self { ledger }
+    }
+
+    fn stop(&self, session: &str, id: i64) -> Result<Value, &'static str> {
+        let command = self
+            .ledger
+            .get(session, id)
+            .map_err(|_| "command_storage")?
+            .ok_or("command_unavailable")?;
+        if !self
+            .ledger
+            .is_background(id)
+            .map_err(|_| "command_storage")?
+        {
+            return Err("command_not_background");
+        }
+        let requested = self
+            .ledger
+            .request_stop(session, id)
+            .map_err(|_| "command_storage")?;
+        let mut state = command.state;
+        let waiting = Instant::now();
+        while requested && state == rexy_protocol::CommandState::Running {
+            if waiting.elapsed() >= STOP_WAIT {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            state = self
+                .ledger
+                .get(session, id)
+                .map_err(|_| "command_storage")?
+                .map_or(state, |command| command.state);
+        }
+        if requested && state == rexy_protocol::CommandState::Approved {
+            state = rexy_protocol::CommandState::Cancelled;
+        }
+        Ok(json!({"command_id":id, "state":state, "stop_requested":requested}))
+    }
+}
+
+impl TurnTool for StopTool {
+    fn capability(&self) -> Capability<'_> {
+        PINS[2]
+    }
+
+    fn description(&self) -> &'static str {
+        "Stop a background command of this session that is running. The stop is recorded and the command is terminated with its whole process group; the result reports the state it reached, normally cancelled, and workspace.command_result keeps the output it produced. A command that already settled is reported unchanged with stop_requested=false."
+    }
+
+    fn argument_schema(&self) -> Value {
+        json!({
+            "type":"object","additionalProperties":false,"required":["id"],
+            "properties":{"id":{"type":"integer","minimum":1}}
+        })
+    }
+
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
+        stop_id(arguments).map(|_| ())
+    }
+
+    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        match stop_id(arguments).and_then(|id| self.stop(context.session, id)) {
+            Ok(result) => Outcome::Succeeded(result),
+            Err(error) => Outcome::Failed(error),
+        }
+    }
+
+    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
+        Some(Outcome::Failed("command_stop_interrupted"))
+    }
+}
+
+fn stop_id(arguments: &Value) -> Result<i64, &'static str> {
+    let object = arguments
+        .as_object()
+        .filter(|object| object.len() == 1)
+        .ok_or("invalid_command_stop_arguments")?;
+    object
+        .get("id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or("invalid_command_stop_arguments")
 }

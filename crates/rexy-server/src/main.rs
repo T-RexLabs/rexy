@@ -480,8 +480,12 @@ fn stop_workers(
     commands
         .join()
         .map_err(|_| "command worker stopped unexpectedly")?;
-    runs.join()
-        .map_err(|_| "worker thread stopped unexpectedly")??;
+    let runs = runs
+        .join()
+        .map_err(|_| "worker thread stopped unexpectedly");
+    // The worker may start a background command until it stops.
+    commands::join_background();
+    runs??;
     Ok(())
 }
 

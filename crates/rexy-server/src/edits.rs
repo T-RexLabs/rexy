@@ -547,7 +547,7 @@ impl TurnTool for Propose {
             return patch::DESCRIPTION;
         }
         if self.capability == REPLACE_PIN {
-            return "Replace one exact passage in an existing UTF-8 workspace file. Read the relevant excerpt and pass its revision, exact expected text and replacement. Set preview to false to apply now, or true for a requested preview. Files may be up to 256 KiB, with 16 KiB combined expected and replacement text.";
+            return "Replace exact passages in an existing UTF-8 workspace file. Read the relevant excerpt and pass its revision with either one expected_text and replacement, or an edits array of up to 32 {expected_text, replacement} entries applied in order to one file as one edit. Each expected_text must match exactly once in the text left by the earlier entries; otherwise the whole call fails and names the failing entry index, and nothing is changed. Set preview to false to apply now, or true for a requested preview. Files may be up to 256 KiB, with 16 KiB combined expected and replacement text across all entries.";
         }
         "Create, replace, or delete a UTF-8 workspace file up to 16 KiB. Missing parent directories are created only when a creation is applied. Pass full content or null to delete, and the revision from workspace.read for an existing file. Set preview to false to apply now, or true for a requested preview. Prefer workspace.replace for a local change."
     }
@@ -559,12 +559,23 @@ impl TurnTool for Propose {
         if self.capability == REPLACE_PIN {
             return json!({
                 "type":"object","additionalProperties":false,
-                "required":["path","revision","expected_text","replacement","preview"],
+                "required":["path","revision","preview"],
                 "properties": {
                     "path":{"type":"string"},
                     "revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                     "expected_text":{"type":"string","minLength":1},
                     "replacement":{"type":"string"},
+                    "edits":{
+                        "type":"array","minItems":1,"maxItems":replace::MAX_ENTRIES,
+                        "items":{
+                            "type":"object","additionalProperties":false,
+                            "required":["expected_text","replacement"],
+                            "properties":{
+                                "expected_text":{"type":"string","minLength":1},
+                                "replacement":{"type":"string"}
+                            }
+                        }
+                    },
                     "preview":{"type":"boolean"}
                 }
             });

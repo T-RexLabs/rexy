@@ -70,3 +70,8 @@ CREATE TABLE IF NOT EXISTS saved_command_rules (
     rule TEXT PRIMARY KEY,
     created_at INTEGER NOT NULL
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS command_background (
+    command INTEGER PRIMARY KEY REFERENCES commands(id),
+    owner TEXT NOT NULL
+) STRICT;

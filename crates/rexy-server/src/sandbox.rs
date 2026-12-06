@@ -216,6 +216,17 @@ pub(crate) fn on_host(policy: &str) -> bool {
 }
 
 /// Runs a command on the host in the live workspace.
+pub(crate) fn run_on_host(
+    workspace: &std::path::Path,
+    command: &rexy_protocol::CommandSummary,
+    network: bool,
+    stopping: &impl Fn() -> bool,
+) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
+    run_on_host_with_progress(workspace, command, network, stopping, &|_, _| ())
+}
+
+/// Runs a command on the host and reports the stdout and stderr kept so far
+/// while it runs.
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
     expect(
@@ -223,11 +234,12 @@ pub(crate) fn on_host(policy: &str) -> bool {
         reason = "other platforms have no host backend"
     )
 )]
-pub(crate) fn run_on_host(
+pub(crate) fn run_on_host_with_progress(
     workspace: &std::path::Path,
     command: &rexy_protocol::CommandSummary,
     network: bool,
     stopping: &impl Fn() -> bool,
+    progress: &impl Fn(&str, &str),
 ) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -237,11 +249,16 @@ pub(crate) fn run_on_host(
             argv: &command.argv,
             network,
         };
-        Ok(settle(host::execute(&host, host::MAX_RUNTIME, stopping)?))
+        Ok(settle(host::execute_with_progress(
+            &host,
+            host::MAX_RUNTIME,
+            stopping,
+            progress,
+        )?))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (workspace, command, network, stopping);
+        let _ = (workspace, command, network, stopping, progress);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Host commands are unavailable on this platform",
