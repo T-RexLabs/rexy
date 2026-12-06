@@ -621,7 +621,7 @@ pub(crate) fn payload_digest(payload: &[u8]) -> String {
 /// Measured usage for model responses stored in a session (not its inherited history).
 #[derive(Debug, Eq, PartialEq)]
 pub struct ConversationUsage {
-    /// Number of saved model responses, including tool proposals and suppressed replies.
+    /// Number of saved model responses, including tool proposals, summaries and suppressed replies.
     pub responses: u64,
     /// Total positive input-token measurements.
     pub input_tokens: u64,
@@ -641,12 +641,20 @@ impl Store {
     /// Returns an error if storage cannot read the response records.
     pub fn conversation_usage(&self, session: &str) -> Result<ConversationUsage, Error> {
         Ok(self.connection.query_row(
-            "WITH usage AS (
-                 SELECT
-                   CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN json_extract(CAST(p.bytes AS TEXT), '$.usage.input_tokens') END AS input,
-                   CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN json_extract(CAST(p.bytes AS TEXT), '$.usage.output_tokens') END AS output
+            "WITH responses AS (
+                 SELECT CASE
+                   WHEN e.kind = 'model_output' THEN CAST(p.bytes AS TEXT)
+                   WHEN json_valid(CAST(p.bytes AS TEXT)) THEN
+                     CASE WHEN json_type(CAST(p.bytes AS TEXT), '$.summary_response') = 'object'
+                       THEN json_extract(CAST(p.bytes AS TEXT), '$.summary_response') END
+                   END AS response
                  FROM events e JOIN payloads p ON p.digest = e.payload_digest
-                 WHERE e.session_id = ?1 AND e.kind = 'model_output'
+                 WHERE e.session_id = ?1 AND e.kind IN ('model_output', 'context_compacted')
+             ), usage AS (
+                 SELECT
+                   CASE WHEN json_valid(response) THEN json_extract(response, '$.usage.input_tokens') END AS input,
+                   CASE WHEN json_valid(response) THEN json_extract(response, '$.usage.output_tokens') END AS output
+                 FROM responses WHERE response IS NOT NULL
              ), measured AS (
                  SELECT
                    CASE WHEN typeof(input) = 'integer' AND input BETWEEN 1 AND 4294967295 THEN input END AS input,

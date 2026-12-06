@@ -2462,13 +2462,20 @@ fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Re
         let messages = after_restart["messages"]
             .as_array()
             .ok_or("Missing restarted context")?;
-        assert_eq!(
-            messages
-                .iter()
-                .find(|item| item["kind"] == "conversation_summary"),
-            recovered["messages"].as_array().and_then(|items| items
-                .iter()
-                .find(|item| item["kind"] == "conversation_summary"))
+        let previous_summary = recovered["messages"]
+            .as_array()
+            .and_then(|items| {
+                items.iter().find(|item| {
+                    matches!(
+                        item["kind"].as_str(),
+                        Some("conversation_summary" | "context_summary")
+                    )
+                })
+            })
+            .ok_or("Missing compacted context before restart")?;
+        assert!(
+            messages.contains(previous_summary),
+            "the saved compacted context must survive restart"
         );
         assert!(after_restart.to_string().contains(REPLY));
         assert!(!after_restart.to_string().contains("context_overflow_retry"));
@@ -2584,15 +2591,16 @@ fn recover_fixture_context(listener: &TcpListener, reply: &str) -> Result<Value,
     drop(connection);
     let (connection, recovered) = read_work_request(listener)?;
     assert_inspection_progress(&work_state(&recovered)?);
-    // The session already summarized as it grew, so recovery has little left to remove;
-    // it must still explain the retry and keep the summary.
+    // A forced retry may use deterministic excerpts when there is not enough
+    // headroom for a useful model-written summary.
     assert!(!previous.to_string().contains("context_overflow_retry"));
     let messages = recovered["messages"]
         .as_array()
         .ok_or("Missing reduced context")?;
-    assert!(messages
-        .iter()
-        .any(|item| item["kind"] == "conversation_summary"));
+    assert!(messages.iter().any(|item| matches!(
+        item["kind"].as_str(),
+        Some("conversation_summary" | "context_summary")
+    )));
     assert!(messages
         .iter()
         .any(|item| item["kind"] == "context_overflow_retry"));

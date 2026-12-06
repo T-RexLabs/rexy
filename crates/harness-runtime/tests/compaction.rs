@@ -31,14 +31,18 @@ impl Tool for Numbered {
     fn validate(&self, _: &Value) -> Result<(), &'static str> {
         Ok(())
     }
-    fn execute(&mut self, _: &Context<'_>, _: &Value) -> harness_runtime::gateway::Outcome {
+    fn execute(&mut self, _: &Context<'_>, arguments: &Value) -> harness_runtime::gateway::Outcome {
         self.0 += 1;
-        let output = format!("RESULT-{}-{}", self.0, "x".repeat(RESULT_BYTES));
+        let bytes = arguments["size"]
+            .as_u64()
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .unwrap_or(RESULT_BYTES);
+        let output = format!("RESULT-{}-{}", self.0, "x".repeat(bytes));
         harness_runtime::gateway::Outcome::Succeeded(json!({ "output": output }))
     }
 }
 
-struct Probe<F>(F);
+struct Probe<F>(F, u32);
 
 impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F> {
     fn selection(&self) -> Selection {
@@ -46,6 +50,18 @@ impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F>
             provider: "scripted".to_owned(),
             model: "fixture-model".to_owned(),
         }
+    }
+
+    fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
+        if self.1 == 0 {
+            return None;
+        }
+        let bytes = serde_json::to_vec(request).ok()?;
+        Some(
+            u32::try_from(bytes.len().saturating_mul(4).div_ceil(13))
+                .ok()?
+                .saturating_add(self.1),
+        )
     }
 
     fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
@@ -127,6 +143,16 @@ impl Session {
         numbered: usize,
         answer: &mut dyn FnMut(&Request) -> Result<Response, model::Error>,
     ) -> Result<Outcome, Box<dyn std::error::Error>> {
+        self.run_with_overhead(window, numbered, 0, answer)
+    }
+
+    fn run_with_overhead(
+        &mut self,
+        window: u32,
+        numbered: usize,
+        overhead: u32,
+        answer: &mut dyn FnMut(&Request) -> Result<Response, model::Error>,
+    ) -> Result<Outcome, Box<dyn std::error::Error>> {
         let mut gateway = Gateway::new();
         gateway.register(Numbered(numbered))?;
         let limits = Limits {
@@ -139,7 +165,12 @@ impl Session {
         Ok(Worker::new(limits)?
             .with_continuous_context()
             .with_context_token_limit(NonZeroU32::new(window))
-            .run_next(&mut self.store, &mut Probe(answer), &mut gateway, &|| 2)?)
+            .run_next(
+                &mut self.store,
+                &mut Probe(answer, overhead),
+                &mut gateway,
+                &|| 2,
+            )?)
     }
 
     fn follow_up(&mut self, id: &str) -> TestResult {
@@ -313,6 +344,154 @@ fn crossing_the_summary_threshold_makes_one_call_and_keeps_recent_records_verbat
     assert!(recent.iter().all(|message| !message.truncated));
     let newest = recent.last().ok_or("no recent result")?;
     assert!(newest.text.contains(&"x".repeat(RESULT_BYTES)));
+    Ok(())
+}
+
+/// A realistic summary grows with the requested budget, and a work session
+/// keeps adding both sizeable edit arguments and read results.
+#[test]
+fn repeated_compaction_leaves_headroom_for_work() -> TestResult {
+    let mut session = Session::start()?;
+    let read = response(
+        Content::Tools {
+            calls: vec![Proposal {
+                goal_id: session.goal,
+                name: READ.name.to_owned(),
+                arguments: json!({"path": "src/lib.rs", "size": 8_000}),
+            }],
+        },
+        "read",
+    );
+    let edit = response(
+        Content::Tools {
+            calls: vec![Proposal {
+                goal_id: session.goal,
+                name: READ.name.to_owned(),
+                arguments: json!({"path": "src/lib.rs", "text": "e".repeat(8_000), "size": 80}),
+            }],
+        },
+        "edit",
+    );
+    let mut work = 0;
+    let mut summary_positions = Vec::new();
+    let mut summary_budgets = Vec::new();
+    let mut answer = |request: &Request| {
+        if asks_for_summary(request) {
+            summary_positions.push(work);
+            summary_budgets.push(request.max_output_tokens);
+            let tokens = request.max_output_tokens.min(3_000);
+            let text = format!(
+                "{} {}",
+                SUMMARY_TEXT,
+                "detail ".repeat(tokens.saturating_sub(64) as usize * 3 / 7)
+            );
+            let mut result = reply(&text);
+            result.usage.output_tokens = tokens;
+            return Ok(result);
+        }
+        if work == 40 {
+            return Ok(reply("done"));
+        }
+        work += 1;
+        Ok(if work % 4 == 0 {
+            edit.clone()
+        } else {
+            read.clone()
+        })
+    };
+    assert_eq!(
+        session.run_with_overhead(32_768, 0, 7_000, &mut answer)?,
+        Outcome::Finished
+    );
+    eprintln!("summary positions: {summary_positions:?}; budgets: {summary_budgets:?}");
+    assert!(!summary_positions.is_empty());
+    assert!(
+        summary_budgets.iter().all(|budget| *budget <= 1_536),
+        "small windows should not request a near-window-sized summary: {summary_budgets:?}"
+    );
+    assert!(
+        summary_positions.len() <= 4,
+        "the matched 40-step trajectory must not spend seven calls on summaries: {summary_positions:?}"
+    );
+    assert!(
+        summary_positions
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] >= 6),
+        "summaries must leave room for ordinary work: {summary_positions:?}"
+    );
+    let usage = session.store.conversation_usage(SESSION)?;
+    assert_eq!(
+        usage.responses,
+        u64::try_from(work + 1 + summary_positions.len())?
+    );
+    Ok(())
+}
+
+#[test]
+fn a_summary_that_ignores_the_output_budget_is_discarded() -> TestResult {
+    let mut session = Session::start()?;
+    let call = session.read_call();
+    let oversized = "oversized summary ".repeat(1_000);
+    let mut requests = Vec::new();
+    let mut issued = 0;
+    let mut answer = |request: &Request| {
+        requests.push(request.clone());
+        if asks_for_summary(request) {
+            let mut result = reply(&oversized);
+            result.usage.output_tokens = 5_000;
+            return Ok(result);
+        }
+        if issued < SUMMARY_CALLS {
+            issued += 1;
+            Ok(call.clone())
+        } else {
+            Ok(reply("done"))
+        }
+    };
+    assert_eq!(session.run(9_000, 0, &mut answer)?, Outcome::Finished);
+    assert!(requests
+        .iter()
+        .filter(|request| !asks_for_summary(request))
+        .flat_map(|request| &request.messages)
+        .all(|message| !message.text.contains(&oversized)));
+    let saved = checkpoints(&session.store)?;
+    let discarded = saved
+        .iter()
+        .find(|checkpoint| checkpoint["fallback"] == "summary_insufficient_reduction")
+        .ok_or("oversized response was not accounted for")?;
+    assert_eq!(discarded["kind"], "excerpt");
+    assert_eq!(
+        discarded["summary_response"]["usage"]["output_tokens"],
+        5_000
+    );
+    Ok(())
+}
+
+#[test]
+fn insufficient_headroom_uses_excerpts_without_a_summary_call() -> TestResult {
+    let mut session = Session::start()?;
+    let call = session.read_call();
+    let mut issued = 0;
+    let mut answer = |request: &Request| {
+        assert!(
+            !asks_for_summary(request),
+            "fixed request overhead leaves no summary budget"
+        );
+        if issued < 12 {
+            issued += 1;
+            Ok(call.clone())
+        } else {
+            Ok(reply("done"))
+        }
+    };
+    assert_eq!(
+        session.run_with_overhead(9_000, 0, 4_700, &mut answer)?,
+        Outcome::Finished
+    );
+    let saved = checkpoints(&session.store)?;
+    assert!(saved
+        .iter()
+        .any(|checkpoint| checkpoint["fallback"] == "summary_insufficient_headroom"));
     Ok(())
 }
 

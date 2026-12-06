@@ -41,6 +41,26 @@ fn session_usage_counts_saved_responses_and_marks_missing_measurements(
         ),
         (5, 19, 2, 7, 2)
     );
+    for checkpoint in [
+        br#"{"kind":"clearing"}"#.as_slice(),
+        br#"{"kind":"summary","summary_response":{"usage":{"input_tokens":55,"output_tokens":4}}}"#,
+        br#"{"kind":"excerpt","fallback":"summary_insufficient_reduction","summary_response":{"usage":{"input_tokens":13,"output_tokens":2}}}"#,
+        br#"{"kind":"excerpt","fallback":"provider_http_status"}"#,
+        b"not JSON",
+    ] {
+        store.save_context_checkpoint(&lease, checkpoint, 5)?;
+    }
+    let usage = store.conversation_usage("main")?;
+    assert_eq!(
+        (
+            usage.responses,
+            usage.input_tokens,
+            usage.input_measurements,
+            usage.output_tokens,
+            usage.output_measurements
+        ),
+        (7, 87, 4, 13, 4)
+    );
     assert_eq!(store.conversation_usage("other")?.responses, 0);
     Ok(())
 }

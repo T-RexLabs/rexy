@@ -816,7 +816,7 @@ pub enum QueueChange {
     Withdraw,
 }
 
-/// Usage reported for the saved main conversation responses.
+/// Usage reported for the saved conversation and compaction responses.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct UsageReport {
     /// Number of saved responses.
