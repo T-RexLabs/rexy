@@ -6,6 +6,7 @@ use std::{collections::VecDeque, time::Duration};
 
 mod anthropic;
 pub mod catalog;
+mod native;
 mod openai;
 mod responses;
 pub mod task_profile;
