@@ -105,13 +105,7 @@ pub(super) fn estimate_input(prompt: &str, request: &Request) -> Option<u32> {
     let bytes = context
         .len()
         .saturating_add(instructions(prompt, request).len());
-    // Requests contain JSON, code, and prose. Allow three bytes per token
-    // plus framing overhead. The provider's reported usage remains authoritative.
-    Some(
-        u32::try_from(bytes.div_ceil(3))
-            .unwrap_or(u32::MAX)
-            .saturating_add(64),
-    )
+    Some(super::estimate_tokens(bytes))
 }
 
 pub(super) fn prompt(extra: &str) -> String {

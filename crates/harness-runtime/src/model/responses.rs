@@ -1,4 +1,4 @@
-use super::{wire, Error, Provider, Request, Response, Selection, Usage, SCHEMA};
+use super::{catalog, wire, Error, Provider, Request, Response, Selection, Usage, SCHEMA};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -178,6 +178,14 @@ impl Provider for Responses {
 
     fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
         wire::estimate_input(&self.prompt, request)
+    }
+
+    fn context_window(&self) -> Option<u32> {
+        catalog::limits(&self.selection.model).map(|known| known.context_window)
+    }
+
+    fn max_output_tokens(&self) -> Option<u32> {
+        catalog::limits(&self.selection.model).map(|known| known.max_output_tokens)
     }
 
     fn enforces_output_limit(&self) -> bool {

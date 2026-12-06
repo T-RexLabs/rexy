@@ -2,7 +2,10 @@ use crate::model::{Message, Provider, Request};
 use harness_store::{ContextRecord, ToolObservation};
 use std::fmt::Write as _;
 
-pub(super) const MAX_OUTPUT_TOKENS: u32 = 4_096;
+/// Largest reply requested in interactive work, even from a model that allows more.
+const INTERACTIVE_OUTPUT_CAP: u32 = 32_000;
+/// Reply size assumed for a model whose limit is unknown.
+const UNKNOWN_MODEL_OUTPUT: u32 = 16_384;
 pub(super) const PROGRESS_BYTES: usize = 2_400;
 pub(super) const HISTORY_INDEX_BYTES: usize = 3_200;
 const PROGRESS_KIND: &str = "tool_progress";
@@ -44,10 +47,61 @@ pub(super) fn tool_history(
     })
 }
 
+/// How the worker decides a model's context window and reply size.
+#[derive(Clone, Copy, Default)]
+pub(super) struct WindowPolicy {
+    /// Operator cap on one request; a smaller model window still wins.
+    pub cap: Option<u32>,
+    /// Window to assume when the provider does not report one.
+    pub unknown_window: Option<u32>,
+    /// Reply limit to assume when the provider does not report one.
+    pub unknown_output: Option<u32>,
+}
+
+impl WindowPolicy {
+    /// The window to budget against, or `None` when nothing bounds it.
+    pub fn window(self, provider: &dyn Provider) -> Option<u32> {
+        self.cap
+            .into_iter()
+            .chain(provider.context_window().or(self.unknown_window))
+            .min()
+    }
+
+    fn model_output(self, provider: &dyn Provider) -> Option<u32> {
+        provider.max_output_tokens().or(self.unknown_output)
+    }
+
+    /// Reply tokens a request asks for before the window is considered: the
+    /// model limit up to the interactive cap, or a conservative size for an
+    /// unknown model.
+    pub fn reply_limit(self, provider: &dyn Provider) -> u32 {
+        self.model_output(provider)
+            .map_or(UNKNOWN_MODEL_OUTPUT, |limit| {
+                limit.min(INTERACTIVE_OUTPUT_CAP)
+            })
+    }
+
+    /// Reply tokens to request first, never above a quarter of the window.
+    pub fn output_cap(self, provider: &dyn Provider, window: u32) -> u32 {
+        self.reply_limit(provider).min((window / 4).max(1))
+    }
+
+    /// Reply tokens for the retry after a reply hit its limit. It exceeds the
+    /// first request whenever the window leaves room: the model limit when
+    /// known, otherwise double, and up to half the window.
+    pub fn retry_output_cap(self, provider: &dyn Provider, window: u32) -> u32 {
+        let first = self.output_cap(provider, window);
+        self.model_output(provider)
+            .unwrap_or_else(|| first.saturating_mul(2))
+            .max(first)
+            .min((window / 2).max(1))
+    }
+}
+
 pub(super) struct Budget {
     pub run_tokens: u32,
     pub remaining: u32,
-    pub context_tokens: Option<u32>,
+    pub window: WindowPolicy,
 }
 
 impl Budget {
@@ -64,6 +118,7 @@ impl Budget {
         let context = self.context_limit(provider);
         let full = context.min(self.run_tokens);
         let reserve = (full / 8).clamp(1, 1_024);
+        let reply_limit = self.window.reply_limit(provider);
         loop {
             let estimate = provider.estimate_input_tokens(request);
             let input = estimate.unwrap_or(0);
@@ -72,7 +127,7 @@ impl Budget {
                 if output < reserve && estimate.is_some() {
                     return Err("token_limit");
                 }
-                request.max_output_tokens = output.min(MAX_OUTPUT_TOKENS);
+                request.max_output_tokens = output.min(reply_limit);
                 return Ok(());
             }
             let removed = request
@@ -122,11 +177,7 @@ impl Budget {
     }
 
     fn context_limit(&self, provider: &dyn Provider) -> u32 {
-        self.context_tokens
-            .into_iter()
-            .chain(provider.context_window())
-            .min()
-            .unwrap_or(u32::MAX)
+        self.window.window(provider).unwrap_or(u32::MAX)
     }
 
     fn limit_reason(&self, context: u32) -> &'static str {

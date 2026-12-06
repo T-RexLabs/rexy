@@ -1,4 +1,4 @@
-use super::{Error, Run, TurnRequest, MAX_OUTPUT_TOKENS};
+use super::{Error, Run, TurnRequest};
 use crate::model::{
     Message, Provider, Request, Selection, ToolDefinition, TurnToolDefinition, SCHEMA,
 };
@@ -12,8 +12,6 @@ const SUMMARY: &str = "context_summary";
 pub(super) const OVERFLOW_RETRY: &str = "context_overflow_retry";
 const DEADLINE_RETRY: &str = "model_deadline_retry";
 pub(super) const OUTPUT_LIMIT_RETRY: &str = "output_limit_retry";
-/// Output allowance for the retry after a reply reached its limit.
-const OUTPUT_LIMIT_RETRY_TOKENS: u32 = 16_384;
 
 /// Recovery the next request performs for the preceding model call.
 #[derive(Clone, Copy, Default)]
@@ -100,9 +98,9 @@ impl Run<'_, '_> {
             checkpoint.map_or_else(|| (0, Vec::new()), |value| (value.through, value.messages));
         let window = self.context_window();
         let output_limit = if retry.output_limit {
-            OUTPUT_LIMIT_RETRY_TOKENS
+            self.window.retry_output_cap(self.provider, window)
         } else {
-            MAX_OUTPUT_TOKENS
+            self.window.output_cap(self.provider, window)
         };
         let mut request = Request {
             schema: SCHEMA,
@@ -112,7 +110,7 @@ impl Run<'_, '_> {
             tools,
             turn_tools,
             memory: Vec::new(),
-            max_output_tokens: output_limit.min((window / 4).max(1)),
+            max_output_tokens: output_limit,
         };
         request.messages.push(self.work_state(&request)?);
         let replaced = match self.extend_conversation(
@@ -224,11 +222,7 @@ impl Run<'_, '_> {
     }
 
     pub(super) fn context_window(&self) -> u32 {
-        self.context_tokens
-            .into_iter()
-            .chain(self.provider.context_window())
-            .min()
-            .unwrap_or(DEFAULT_WINDOW)
+        self.window.window(self.provider).unwrap_or(DEFAULT_WINDOW)
     }
 }
 
@@ -258,11 +252,8 @@ pub(super) fn note(sequence: i64, kind: &str, text: &str) -> Message {
 
 fn estimate(provider: &dyn Provider, request: &Request) -> u32 {
     provider.estimate_input_tokens(request).unwrap_or_else(|| {
-        serde_json::to_vec(request).map_or(u32::MAX, |bytes| {
-            u32::try_from(bytes.len().div_ceil(3))
-                .unwrap_or(u32::MAX)
-                .saturating_add(64)
-        })
+        serde_json::to_vec(request)
+            .map_or(u32::MAX, |bytes| crate::model::estimate_tokens(bytes.len()))
     })
 }
 

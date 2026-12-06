@@ -13,7 +13,7 @@ use crate::{
 };
 use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store};
 use projection::{
-    add_progress, cap_history, tool_history, Budget, HISTORY_INDEX_BYTES, MAX_OUTPUT_TOKENS,
+    add_progress, cap_history, tool_history, Budget, WindowPolicy, HISTORY_INDEX_BYTES,
     PROGRESS_BYTES,
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -364,11 +364,14 @@ pub trait Finalizer {
     ) -> Result<bool, Error>;
 }
 
+/// Largest per-record context a host can configure.
+const MAX_CONTEXT_BYTES_PER_RECORD: u32 = 256 * 1024;
+
 /// Runs one session at a time with bounded model and tool work.
 pub struct Worker {
     limits: Limits,
     history_bytes: usize,
-    context_tokens: Option<NonZeroU32>,
+    window: WindowPolicy,
     model_timeout_ms: Option<NonZeroU32>,
     continuous: bool,
 }
@@ -383,7 +386,7 @@ impl Worker {
         if limits.context_records == 0
             || limits.context_records > 64
             || limits.context_bytes_per_record == 0
-            || limits.context_bytes_per_record > 4_096
+            || limits.context_bytes_per_record > MAX_CONTEXT_BYTES_PER_RECORD
             || limits.model_calls == 0
             || limits.tokens == 0
             || limits.duration_ms == 0
@@ -393,7 +396,7 @@ impl Worker {
         Ok(Self {
             limits,
             history_bytes: usize::MAX,
-            context_tokens: None,
+            window: WindowPolicy::default(),
             model_timeout_ms: None,
             continuous: false,
         })
@@ -411,7 +414,20 @@ impl Worker {
     /// A smaller provider-reported context window takes precedence.
     #[must_use]
     pub fn with_context_token_limit(mut self, tokens: Option<NonZeroU32>) -> Self {
-        self.context_tokens = tokens;
+        self.window.cap = tokens.map(NonZeroU32::get);
+        self
+    }
+
+    /// Sets the context window and reply limit to assume for a model that the
+    /// provider cannot describe. Models the provider knows keep their own values.
+    #[must_use]
+    pub fn with_unknown_model_limits(
+        mut self,
+        context_tokens: Option<NonZeroU32>,
+        output_tokens: Option<NonZeroU32>,
+    ) -> Self {
+        self.window.unknown_window = context_tokens.map(NonZeroU32::get);
+        self.window.unknown_output = output_tokens.map(NonZeroU32::get);
         self
     }
 
@@ -665,7 +681,7 @@ impl Worker {
             deadline,
             limits: self.limits,
             history_bytes: self.history_bytes,
-            context_tokens: self.context_tokens.map(NonZeroU32::get),
+            window: self.window,
             model_timeout_ms: self
                 .model_timeout_ms
                 .map_or(self.limits.duration_ms, NonZeroU32::get),
@@ -714,7 +730,7 @@ struct Run<'a, 'tool> {
     deadline: i64,
     limits: Limits,
     history_bytes: usize,
-    context_tokens: Option<u32>,
+    window: WindowPolicy,
     model_timeout_ms: u32,
     continuous: bool,
     turns_left: u32,
@@ -1065,7 +1081,7 @@ impl Run<'_, '_> {
             tools,
             turn_tools,
             memory: Vec::new(),
-            max_output_tokens: self.tokens_left.min(MAX_OUTPUT_TOKENS),
+            max_output_tokens: self.tokens_left.min(self.window.reply_limit(self.provider)),
         };
         Ok(Some(TurnRequest {
             through: next_through,
@@ -1443,7 +1459,7 @@ impl Run<'_, '_> {
         Budget {
             run_tokens: self.limits.tokens,
             remaining: self.tokens_left,
-            context_tokens: self.context_tokens,
+            window: self.window,
         }
     }
 

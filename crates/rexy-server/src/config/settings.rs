@@ -106,6 +106,8 @@ pub(crate) struct WorkerSettings {
     pub(crate) tool_calls: Option<NonZeroU32>,
     pub(crate) tokens: Option<NonZeroU32>,
     pub(crate) context_tokens: Option<NonZeroU32>,
+    pub(crate) model_context_tokens: Option<NonZeroU32>,
+    pub(crate) model_output_tokens: Option<NonZeroU32>,
     pub(crate) model_timeout_ms: Option<NonZeroU32>,
 }
 

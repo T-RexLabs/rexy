@@ -466,12 +466,16 @@ fn stop_workers(
     Ok(())
 }
 
+/// Source bytes of one earlier message or tool result that the model sees.
+/// Larger records keep their start and end around an omission marker.
+const CONTEXT_BYTES_PER_RECORD: u32 = 32 * 1024;
+
 fn worker_for(
     run_budget_ms: Option<u32>,
     settings: config::WorkerSettings,
 ) -> Result<Worker, Failure> {
     let mut limits = Limits {
-        context_bytes_per_record: u32::try_from(rexy_protocol::MAX_MESSAGE_BYTES)?,
+        context_bytes_per_record: CONTEXT_BYTES_PER_RECORD,
         ..Limits::default()
     };
     if let Some(budget) = run_budget_ms {
@@ -482,7 +486,9 @@ fn worker_for(
     if settings.tokens.is_some() || settings.tool_calls.is_some() {
         eprintln!("Rexy ignores the legacy worker.tokens and worker.tool_calls settings in interactive sessions");
     }
-    let worker = Worker::new(limits)?.with_context_token_limit(settings.context_tokens);
+    let worker = Worker::new(limits)?
+        .with_context_token_limit(settings.context_tokens)
+        .with_unknown_model_limits(settings.model_context_tokens, settings.model_output_tokens);
     Ok(if run_budget_ms.is_some() {
         worker.with_history_byte_limit(16 * 1024)
     } else {

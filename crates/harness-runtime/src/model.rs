@@ -272,6 +272,19 @@ pub struct Response {
     pub usage: Usage,
 }
 
+/// Estimates tokens for request bytes without a tokenizer.
+///
+/// Measured JSON-heavy requests used about 3.4 bytes per token, and code and
+/// prose use more. Assuming 3.25 bytes per token stays slightly above that
+/// measurement, so estimates remain safe without wasting a tenth of the window
+/// as the former three bytes per token did. The overflow retry and the
+/// provider's reported usage remain the authority.
+pub(crate) fn estimate_tokens(bytes: usize) -> u32 {
+    u32::try_from(bytes.saturating_mul(4).div_ceil(13))
+        .unwrap_or(u32::MAX)
+        .saturating_add(64)
+}
+
 /// A provider failure with a stable diagnostic code and no raw response body.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("model provider error: {code}")]
@@ -295,6 +308,12 @@ pub trait Provider {
 
     /// Reports the selected model's total context window, when known.
     fn context_window(&self) -> Option<u32> {
+        None
+    }
+
+    /// Reports the most tokens one reply from the selected model can contain,
+    /// when known.
+    fn max_output_tokens(&self) -> Option<u32> {
         None
     }
 
