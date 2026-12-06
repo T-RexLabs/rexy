@@ -40,6 +40,7 @@ impl App {
             };
             self.local_notice(format!("Model changed to {model}.{retry}"));
             self.current_model = Some(model);
+            self.context_window_tokens = None;
         }
     }
 

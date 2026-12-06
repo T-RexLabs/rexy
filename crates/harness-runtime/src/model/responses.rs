@@ -31,6 +31,7 @@ pub struct Responses {
     access_token: AccessToken,
     agent: ureq::Agent,
     enforce_output_limit: bool,
+    account_context_window: Option<u32>,
     reasoning_effort: Option<String>,
 }
 
@@ -62,8 +63,17 @@ impl Responses {
             access_token: Box::new(access_token),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
             enforce_output_limit: false,
+            account_context_window: None,
             reasoning_effort: None,
         })
+    }
+
+    /// Sets the context capacity reported by the signed-in account. The API
+    /// capacity is not a substitute for missing plan metadata.
+    #[must_use]
+    pub fn with_account_context_window(mut self, tokens: Option<u32>) -> Self {
+        self.account_context_window = tokens.filter(|tokens| *tokens > 0);
+        self
     }
 
     /// Configures the API-key Responses endpoint with a bounded output budget.
@@ -106,6 +116,7 @@ impl Responses {
             access_token: Box::new(move |_| Ok(credential.clone())),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
             enforce_output_limit: true,
+            account_context_window: None,
             reasoning_effort: None,
         })
     }
@@ -277,7 +288,11 @@ impl Provider for Responses {
     }
 
     fn context_window(&self) -> Option<u32> {
-        catalog::limits(&self.selection.model).map(|known| known.context_window)
+        if self.enforce_output_limit {
+            catalog::limits(&self.selection.model).map(|known| known.context_window)
+        } else {
+            self.account_context_window
+        }
     }
 
     fn max_output_tokens(&self) -> Option<u32> {

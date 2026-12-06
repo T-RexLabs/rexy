@@ -1395,6 +1395,11 @@ impl Server {
                 .models
                 .label(&self.store, session)
                 .map_err(|error| store_error(&error))?,
+            context_window_tokens: self
+                .workspace
+                .models
+                .context_window(&self.store, session)
+                .map_err(|error| store_error(&error))?,
             through,
             more,
             paused,

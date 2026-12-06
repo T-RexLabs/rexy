@@ -19,10 +19,16 @@ pub(crate) struct State {
     default: Selection,
     connections: Vec<Connection>,
     unavailable: Vec<String>,
+    window: worker::WindowPolicy,
 }
 
 impl State {
-    pub(crate) fn new(default: Selection, profile: Option<ModelProfile>, workspace: &Path) -> Self {
+    pub(crate) fn new(
+        default: Selection,
+        profile: Option<ModelProfile>,
+        workspace: &Path,
+        window: worker::WindowPolicy,
+    ) -> Self {
         let mut connections = Vec::new();
         let mut unavailable = Vec::new();
         if let Some(profile) = profile {
@@ -61,6 +67,7 @@ impl State {
             default,
             connections,
             unavailable,
+            window,
         }
     }
 
@@ -149,6 +156,33 @@ impl State {
                 }
                 label
             },
+        )))
+    }
+
+    /// Reports the total window for the selected or most recent routed work model.
+    pub(crate) fn context_window(
+        &self,
+        store: &Store,
+        session: &str,
+    ) -> Result<Option<u32>, Error> {
+        let identity = self.identity(store, session)?;
+        let Some(connection) = self.connection(&identity) else {
+            return Ok(None);
+        };
+        let mut model = self.current(store, session)?;
+        if model == AUTO_MODEL {
+            let last = store.latest_model_route(session)?;
+            let Some(decision) = last
+                .as_deref()
+                .and_then(|bytes| serde_json::from_slice::<routing::Decision>(bytes).ok())
+                .filter(|decision| decision.selection.provider == identity)
+            else {
+                return Ok(None);
+            };
+            model = decision.selection.model;
+        }
+        Ok(Some(self.window.effective_window(
+            connection.profile.reported_context_window(&model),
         )))
     }
 

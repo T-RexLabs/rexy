@@ -42,7 +42,7 @@ fn automatic_routing_pins_tool_followups_and_recovery_then_routes_the_next_reque
     assert_eq!(source.pop(), Some('}'));
     source.push_str(
         r#", routing = { classifier = "router-fixture", fast = "fast-fixture",
-        balanced = "balanced-fixture", deep = "deep-fixture" }}"#,
+        balanced = "balanced-fixture", deep = "gpt-6.2-astra" }}"#,
     );
     fs::write(&config, source)?;
     let (server, mut call) = connect(root.path(), &workspace, &config, false)?;
@@ -60,7 +60,7 @@ fn automatic_routing_pins_tool_followups_and_recovery_then_routes_the_next_reque
     let (socket, _, request) = read_provider_request(&listener)?;
     classifier_reply(socket, &request, "deep inspect")?;
     let (socket, _, request) = read_provider_request(&listener)?;
-    assert_eq!(request["model"], "deep-fixture");
+    assert_eq!(request["model"], "gpt-6.2-astra");
     let names = native_tool_names(&request)?;
     assert!(names.contains(&"workspace_read"));
     assert!(names.contains(&"tool_search"));
@@ -68,11 +68,11 @@ fn automatic_routing_pins_tool_followups_and_recovery_then_routes_the_next_reque
     assert!(!names.contains(&"web_search"));
     let initial_tools = request["tools"].clone();
     let tool = json!({"finish":"turn_tools","calls":[{"name":"workspace.read","arguments":{"path":"note.txt"}}]});
-    write_openai_stream(socket, "deep-fixture", &tool.to_string())?;
+    write_openai_stream(socket, "gpt-6.2-astra", &tool.to_string())?;
 
     // Kill the server after it has saved the tool-followup request, before its reply.
     let (socket, _, request) = read_provider_request(&listener)?;
-    assert_eq!(request["model"], "deep-fixture");
+    assert_eq!(request["model"], "gpt-6.2-astra");
     assert_eq!(request["tools"], initial_tools);
     drop(server);
     drop(call);
@@ -81,11 +81,12 @@ fn automatic_routing_pins_tool_followups_and_recovery_then_routes_the_next_reque
     call("initialize", json!({"version": VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
     let (socket, _, retry) = read_provider_request(&listener)?;
-    assert_eq!(retry["model"], "deep-fixture");
+    assert_eq!(retry["model"], "gpt-6.2-astra");
     assert_eq!(retry["tools"], initial_tools);
-    write_openai_stream(socket, "deep-fixture", "Routed reply")?;
+    write_openai_stream(socket, "gpt-6.2-astra", "Routed reply")?;
     let page = wait_for_reply(&mut call, "Routed reply")?;
-    assert_eq!(page["model"], "Auto · Deep · deep-fixture · Inspect");
+    assert_eq!(page["model"], "Auto · Deep · gpt-6.2-astra · Inspect");
+    assert_eq!(page["context_window_tokens"], 1_050_000);
     wait_for_first_run_end(&mut call)?;
     let usage = call("session.usage", json!({"session":"shared"}))?;
     assert_eq!(usage["input_tokens"], 11);
@@ -104,6 +105,7 @@ fn automatic_routing_pins_tool_followups_and_recovery_then_routes_the_next_reque
     write_openai_stream(socket, "balanced-fixture", "Balanced reply")?;
     let page = wait_for_reply(&mut call, "Balanced reply")?;
     assert_eq!(page["model"], "Auto · Uncertain · balanced-fixture");
+    assert_eq!(page["context_window_tokens"], 32_768);
     Ok(())
 }
 
@@ -119,7 +121,7 @@ fn routing_is_opt_in_and_manual_model_selection_bypasses_the_classifier() -> Res
     source.pop();
     source.push_str(
         r#", routing = { classifier = "router-fixture", fast = "fast-fixture",
-        balanced = "balanced-fixture", deep = "deep-fixture" }}"#,
+        balanced = "balanced-fixture", deep = "deep-fixture" }, worker = { context_tokens = 500000 }}"#,
     );
     fs::write(&config, source)?;
     let (_server, mut call) = connect(root.path(), &workspace, &config, false)?;
@@ -132,7 +134,7 @@ fn routing_is_opt_in_and_manual_model_selection_bypasses_the_classifier() -> Res
     assert_eq!(
         call(
             "model.select",
-            json!({"session":"shared","model":"manual-fixture"})
+            json!({"session":"shared","model":"gpt-6.2-sol"})
         )?["changed"],
         true
     );
@@ -141,10 +143,11 @@ fn routing_is_opt_in_and_manual_model_selection_bypasses_the_classifier() -> Res
         json!({"session":"shared","message_id":"one","text":"Simple question"}),
     )?;
     let (socket, _, request) = read_provider_request(&listener)?;
-    assert_eq!(request["model"], "manual-fixture");
-    write_openai_stream(socket, "manual-fixture", "Manual reply")?;
+    assert_eq!(request["model"], "gpt-6.2-sol");
+    write_openai_stream(socket, "gpt-6.2-sol", "Manual reply")?;
     let page = wait_for_reply(&mut call, "Manual reply")?;
-    assert_eq!(page["model"], "manual-fixture");
+    assert_eq!(page["model"], "gpt-6.2-sol");
+    assert_eq!(page["context_window_tokens"], 500_000);
     Ok(())
 }
 

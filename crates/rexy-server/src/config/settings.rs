@@ -5,11 +5,13 @@ use harness_runtime::model::{
 use rexy_lua::mlua::LuaSerdeExt;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     env,
     fs::File,
     io::{self, Read},
     num::NonZeroU32,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -356,6 +358,7 @@ impl Settings {
             instructions,
             personal_instructions: self.personal_instructions.unwrap_or_default(),
             connections: self.connections,
+            account_windows: Arc::default(),
         })
     }
 
@@ -371,6 +374,8 @@ pub(crate) struct ModelProfile {
     instructions: String,
     personal_instructions: String,
     connections: Vec<ModelSettings>,
+    // Shared across work, routing and reviewer providers for this connection.
+    account_windows: Arc<OnceLock<BTreeMap<String, u32>>>,
 }
 
 impl ModelProfile {
@@ -398,6 +403,7 @@ impl ModelProfile {
             instructions,
             personal_instructions: self.personal_instructions.clone(),
             connections: self.connections.clone(),
+            account_windows: self.account_windows.clone(),
         }
     }
 
@@ -422,7 +428,8 @@ impl ModelProfile {
         let mut settings = self.settings.clone();
         model.clone_into(&mut settings.model);
         settings.reasoning_effort = None;
-        settings.connect(version.instructions())
+        let context_window = self.load_context_window(&settings.model);
+        settings.connect_with_context(version.instructions(), context_window)
     }
 
     pub(crate) fn connect_conversation(
@@ -452,7 +459,29 @@ impl ModelProfile {
         if let Some(model) = model {
             model.clone_into(&mut settings.model);
         }
-        settings.connect(instructions)
+        let context_window = self.load_context_window(&settings.model);
+        settings.connect_with_context(instructions, context_window)
+    }
+
+    fn load_context_window(&self, model: &str) -> Option<u32> {
+        if let Some(account) = self.chatgpt_account().filter(|_| model != "default") {
+            // One bounded lookup per connection profile, not per model request.
+            // On failure the worker uses its configured unknown-model policy.
+            self.account_windows.get_or_init(|| {
+                crate::auth::account_context_windows(account, Duration::from_secs(5))
+                    .unwrap_or_default()
+            });
+        }
+        self.reported_context_window(model)
+    }
+
+    /// Reads the same cached capacity used to construct the work provider.
+    /// Does not make a remote request while projecting session events.
+    pub(crate) fn reported_context_window(&self, model: &str) -> Option<u32> {
+        if self.chatgpt_account().is_some() {
+            return self.account_windows.get()?.get(model).copied();
+        }
+        catalog::limits(model).map(|limits| limits.context_window)
     }
 
     /// Additional connections already authorized by the local operator.
@@ -511,6 +540,7 @@ impl ModelProfile {
                 instructions: self.instructions.clone(),
                 personal_instructions: self.personal_instructions.clone(),
                 connections: Vec::new(),
+                account_windows: Arc::default(),
             })
             .collect()
     }
@@ -608,6 +638,14 @@ impl ModelSettings {
     }
 
     pub(super) fn connect(self, instructions: &str) -> Result<Box<dyn Provider + Send>, Failure> {
+        self.connect_with_context(instructions, None)
+    }
+
+    fn connect_with_context(
+        self,
+        instructions: &str,
+        context_window: Option<u32>,
+    ) -> Result<Box<dyn Provider + Send>, Failure> {
         if self.model == rexy_protocol::AUTO_MODEL {
             return Err("The automatic routing entry is not a provider model ID.".into());
         }
@@ -620,6 +658,7 @@ impl ModelSettings {
                 self.account.as_deref(),
                 self.reasoning_effort.as_deref(),
                 instructions,
+                context_window,
             );
         }
         if self.account.is_some() {
@@ -982,6 +1021,31 @@ mod tests {
         std::fs::write(&path, dotenv)?;
         let settings = ModelSettings::for_setup(Backend::Openai, "model".to_owned(), Some(path));
         Ok((directory, settings))
+    }
+
+    #[test]
+    fn conversation_profiles_share_account_windows_but_not_api_limits() -> Result<(), Failure> {
+        let settings = Settings {
+            conversation: Some(ModelSettings::for_setup(
+                Backend::Chatgpt,
+                "gpt-6.2-astra".into(),
+                None,
+            )),
+            ..Settings::default()
+        };
+        let profile = settings.model_profile(None)?;
+        assert_eq!(profile.reported_context_window("gpt-6.2-astra"), None);
+        profile.account_windows.get_or_init(|| {
+            BTreeMap::from([
+                ("gpt-6.2-astra".into(), 272_000),
+                ("gpt-6.2-sol".into(), 500_000),
+            ])
+        });
+        let managed = profile.with_instructions("new instructions".into());
+        assert_eq!(managed.load_context_window("gpt-6.2-sol"), Some(500_000));
+        assert_eq!(profile.load_context_window("gpt-6.2-astra"), Some(272_000));
+        assert_eq!(profile.reported_context_window("gpt-6-luna"), None);
+        Ok(())
     }
 
     #[test]

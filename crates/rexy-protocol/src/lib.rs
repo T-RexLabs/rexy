@@ -772,6 +772,9 @@ pub struct EventPage {
     /// Selected connection label, when supplied by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
+    /// Total context tokens for the selected work model, including its reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u32>,
     /// Cursor to use on the next request.
     pub through: i64,
     /// Whether the client should request the next page immediately.

@@ -14,9 +14,9 @@ use crate::{
     },
 };
 use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store, Suspension};
+pub use projection::WindowPolicy;
 use projection::{
-    add_progress, cap_history, tool_history, Budget, WindowPolicy, HISTORY_INDEX_BYTES,
-    PROGRESS_BYTES,
+    add_progress, cap_history, tool_history, Budget, HISTORY_INDEX_BYTES, PROGRESS_BYTES,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
@@ -477,6 +477,12 @@ impl Worker {
         self.window.unknown_window = context_tokens.map(NonZeroU32::get);
         self.window.unknown_output = output_tokens.map(NonZeroU32::get);
         self
+    }
+
+    /// The request window policy shared with the session information display.
+    #[must_use]
+    pub fn window_policy(&self) -> WindowPolicy {
+        self.window
     }
 
     /// Continues across model and tool calls with renewable operation deadlines.

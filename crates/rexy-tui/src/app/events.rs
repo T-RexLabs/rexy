@@ -185,6 +185,7 @@ impl App {
     ) -> io::Result<()> {
         self.update_workspace_policy(&mut page);
         self.current_model = page.model;
+        self.context_window_tokens = page.context_window_tokens;
         self.current_provider = page.model_provider;
         self.pending_findings = page.pending_findings;
         if !page.more {

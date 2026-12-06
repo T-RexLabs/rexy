@@ -78,6 +78,9 @@ pub(super) fn workspace_view(
         ),
         Line::raw(format!("Model  {}", clean(model.unwrap_or(&info.model)))),
     ];
+    if let Some(tokens) = app.context_window_tokens {
+        lines.push(Line::raw(format!("Context window  {tokens} tokens")));
+    }
     lines.push(Line::raw(match info.project_config {
         Some(true) => "Project settings  enabled",
         Some(false) => "Project settings  disabled (use --workspace-config or --trust-workspace)",

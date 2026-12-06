@@ -1799,7 +1799,12 @@ fn workspace_view_wraps_sandbox_reason_on_a_narrow_terminal() -> io::Result<()> 
     });
     assert!(screen(&app, 44, 13)?.contains("Checks unavailable · F1 Workspace"));
     app.show_workspace = true;
-    let display = screen(&app, 44, 13)?;
+    app.context_window_tokens = Some(272_000);
+    let display = screen(&app, 44, 16)?;
+    assert!(
+        display.contains("Context window  272000 tokens"),
+        "{display}"
+    );
     assert!(
         display.contains("Sandbox  Bubblewrap unavailable"),
         "{display}"

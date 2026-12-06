@@ -155,6 +155,7 @@ fn serve_workspace(
         config.provider.selection(),
         config.model_profile,
         &config.workspace_path,
+        worker.window_policy(),
     );
     if !config.offline {
         config.commands.reviewer = Some(models.clone());

@@ -1189,10 +1189,15 @@ fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
         state: rexy_protocol::CommandState::Pending,
         permission: None,
     };
+    app.context_window_tokens = Some(272_000);
     app.commands.update(vec![command.clone()]);
     let summary = app
         .session_info()
         .ok_or_else(|| io::Error::other("missing summary"))?;
+    assert!(
+        summary.contains("Context window: 272000 tokens"),
+        "{summary}"
+    );
     assert!(
         summary.contains("Status: Waiting for command approval\n"),
         "{summary}"
