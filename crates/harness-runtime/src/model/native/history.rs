@@ -1,7 +1,7 @@
 //! Renders the saved conversation of a request as native messages.
 
 use super::{names, Catalog, Conversation, NativeCall, NativeMessage};
-use crate::model::{Message, Request};
+use crate::model::{Message, Request, ResponseCache};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashSet, fmt::Write as _};
@@ -28,10 +28,11 @@ const USER_KINDS: [&str; 5] = ["message", "request", "timer", "goal_retry", "chi
 /// tagged text, because a provider rejects a call without its result. The
 /// `work_state` record and other per-turn notes come last.
 pub(in crate::model) fn conversation(request: &Request, catalog: &Catalog) -> Conversation {
+    let append_only = request.response_cache == Some(ResponseCache::AppendOnly);
     let (tail, stable): (Vec<&Message>, Vec<&Message>) = request
         .messages
         .iter()
-        .partition(|message| TAIL_KINDS.contains(&message.kind.as_str()));
+        .partition(|message| !append_only && TAIL_KINDS.contains(&message.kind.as_str()));
     let mut out = Builder::default();
     let mut index = 0;
     while index < stable.len() {
