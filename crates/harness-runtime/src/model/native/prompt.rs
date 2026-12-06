@@ -5,6 +5,7 @@
 //! changes within a turn: only the workspace mode and the verification workflow
 //! select between sections, and both change rarely in a session.
 
+use super::code_intent;
 use crate::model::{wire, Request};
 use std::borrow::Cow;
 
@@ -79,6 +80,14 @@ pub(in crate::model) fn system<'a>(base: &'a str, request: &Request) -> Cow<'a, 
     if state.is_some() {
         sections.push(WORK_COMMON);
         sections.extend(workflow(state.as_ref(), mode));
+        if !restricted
+            && request
+                .turn_tools
+                .iter()
+                .any(|tool| tool.name.starts_with("workspace."))
+        {
+            sections.push(code_intent::POLICY);
+        }
     }
     if sections.len() == 1 {
         return Cow::Borrowed(base);

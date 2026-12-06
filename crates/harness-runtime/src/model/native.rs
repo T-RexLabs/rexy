@@ -7,6 +7,7 @@
 //! own wire format.
 
 mod catalog;
+mod code_intent;
 mod controls;
 mod history;
 mod names;
