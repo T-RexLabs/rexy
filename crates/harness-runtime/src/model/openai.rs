@@ -1,5 +1,5 @@
 use super::wire::{self, MAX_RESPONSE_BYTES, SYSTEM};
-use super::{Content, Error, Provider, Request, Response, Selection, Usage, SCHEMA};
+use super::{catalog, Content, Error, Provider, Request, Response, Selection, Usage, SCHEMA};
 use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
@@ -170,6 +170,14 @@ impl Provider for OpenAi {
         wire::estimate_input(&self.system_prompt, request)
     }
 
+    fn context_window(&self) -> Option<u32> {
+        catalog::limits(&self.model).map(|known| known.context_window)
+    }
+
+    fn max_output_tokens(&self) -> Option<u32> {
+        catalog::limits(&self.model).map(|known| known.max_output_tokens)
+    }
+
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
         self.complete_at(&self.endpoint, request, timeout)
     }
@@ -287,6 +295,17 @@ mod tests {
                 Err(error) => return Err(error.into()),
             }
         }
+    }
+
+    #[test]
+    fn a_known_model_reports_its_real_window_and_output_limit() -> TestResult {
+        let gateway_model = OpenAi::new("openai/gpt-5.4", "fixture-key")?;
+        assert_eq!(gateway_model.context_window(), Some(1_050_000));
+        assert_eq!(gateway_model.max_output_tokens(), Some(128_000));
+        let unknown = OpenAi::new("configured-model", "fixture-key")?;
+        assert_eq!(unknown.context_window(), None);
+        assert_eq!(unknown.max_output_tokens(), None);
+        Ok(())
     }
 
     #[test]

@@ -74,11 +74,29 @@ pub struct ModelContext {
     pub conversation: Vec<i64>,
 }
 
-const CONTEXT_SELECT: &str = "SELECT e.sequence, e.kind,
+/// SQL that keeps the start and end of a payload longer than `?3` bytes, with
+/// a marker between them that counts the omitted bytes. The marker of a tool
+/// result also names the tool that retrieves the full result.
+macro_rules! clipped_payload {
+    () => {
+        "CASE WHEN length(p.bytes) <= ?3 THEN p.bytes ELSE CAST(
+            substr(p.bytes, 1, ?3 / 2)
+            || char(10) || '[... ' || (length(p.bytes) - ?3) || ' bytes omitted'
+            || CASE WHEN e.kind = 'tool_result'
+                    THEN '; session.tool_result can retrieve the full result' ELSE '' END
+            || ' ...]' || char(10)
+            || substr(p.bytes, -(?3 - ?3 / 2)) AS BLOB) END"
+    };
+}
+
+const CONTEXT_SELECT: &str = concat!(
+    "SELECT e.sequence, e.kind,
       COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
           SELECT g.id FROM goals g WHERE g.request_id = CAST(e.message_id AS INTEGER)
       ) END),
-      substr(p.bytes, 1, ?3), length(p.bytes) > ?3,
+      ",
+    clipped_payload!(),
+    ", length(p.bytes) > ?3,
       delivery.sequence IS NOT NULL, e.action_id, a.state
       FROM events e JOIN payloads p ON p.digest = e.payload_digest
       LEFT JOIN context_deliveries delivery ON delivery.session_id = e.session_id AND delivery.sequence = e.sequence
@@ -90,7 +108,8 @@ const CONTEXT_SELECT: &str = "SELECT e.sequence, e.kind,
       ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
              OR a.attempt_number = action_goal.current_attempt)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
-                      AND t.output_sequence = e.sequence AND t.suppressed = 1)";
+                      AND t.output_sequence = e.sequence AND t.suppressed = 1)"
+);
 
 impl Store {
     /// Reads the latest worker model turn for this session.
@@ -322,15 +341,17 @@ impl Store {
         limit: u32,
         bytes: u32,
     ) -> Result<Vec<ContextRecord>, Error> {
-        let mut inherited_query = self.connection.prepare(
-            "SELECT e.sequence, e.kind, NULL, substr(p.bytes, 1, ?3), length(p.bytes) > ?3,
+        let mut inherited_query = self.connection.prepare(concat!(
+            "SELECT e.sequence, e.kind, NULL, ",
+            clipped_payload!(),
+            ", length(p.bytes) > ?3,
                     0, NULL, NULL
              FROM conversation_prefix prefix
              JOIN events e ON e.session_id = prefix.origin_session AND e.sequence = prefix.sequence
              JOIN payloads p ON p.digest = e.payload_digest
              WHERE prefix.session_id = ?1 AND prefix.sequence > ?2
-             ORDER BY prefix.sequence LIMIT ?4",
-        )?;
+             ORDER BY prefix.sequence LIMIT ?4"
+        ))?;
         let mut records = inherited_query
             .query_map(params![session, after, bytes, limit], map_context)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -338,13 +359,15 @@ impl Store {
         if remaining == 0 {
             return Ok(records);
         }
-        let mut query = self.connection.prepare(
+        let mut query = self.connection.prepare(concat!(
             "SELECT e.sequence, e.kind, COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
                        SELECT admitted.id FROM goals admitted WHERE admitted.request_id = CAST(e.message_id AS INTEGER)
                     ) END),
                     CASE WHEN e.kind = 'tool_intent' THEN CAST(json_object(
                         'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT)
-                    ) AS BLOB) ELSE substr(p.bytes, 1, ?3) END,
+                    ) AS BLOB) ELSE ",
+            clipped_payload!(),
+            " END,
                     length(p.bytes) > ?3,
                     delivery.sequence IS NOT NULL,
                     e.action_id, CASE WHEN e.kind = 'tool_result' THEN a.state END
@@ -363,8 +386,8 @@ impl Store {
                      AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
                          THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting')
                          ELSE 0 END)
-             ) ORDER BY e.sequence LIMIT ?4",
-        )?;
+             ) ORDER BY e.sequence LIMIT ?4"
+        ))?;
         let rows = query.query_map(
             params![session, after, bytes, remaining, through],
             map_context,

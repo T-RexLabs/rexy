@@ -180,6 +180,71 @@ fn usable(id: &str) -> bool {
         && !NOT_CHAT.iter().any(|family| id.contains(family))
 }
 
+/// Token limits the vendor publishes for one model.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModelLimits {
+    /// Total tokens one request can use for input and output together.
+    pub context_window: u32,
+    /// Most tokens one reply can contain.
+    pub max_output_tokens: u32,
+}
+
+const fn limits_of(context_window: u32, max_output_tokens: u32) -> ModelLimits {
+    ModelLimits {
+        context_window,
+        max_output_tokens,
+    }
+}
+
+/// Published limits by model-id prefix; the longest matching prefix wins, so a
+/// variant such as `gpt-5.4-mini` overrides its family.
+const KNOWN_LIMITS: [(&str, ModelLimits); 25] = [
+    ("gpt-5", limits_of(400_000, 128_000)),
+    ("gpt-5-chat", limits_of(128_000, 16_384)),
+    ("gpt-5.4", limits_of(1_050_000, 128_000)),
+    ("gpt-5.4-mini", limits_of(400_000, 128_000)),
+    ("gpt-5.4-nano", limits_of(400_000, 128_000)),
+    ("gpt-4.1", limits_of(1_047_576, 32_768)),
+    ("gpt-4o", limits_of(128_000, 16_384)),
+    ("o1", limits_of(200_000, 100_000)),
+    ("o3", limits_of(200_000, 100_000)),
+    ("o4-mini", limits_of(200_000, 100_000)),
+    ("claude-fable-5", limits_of(1_000_000, 128_000)),
+    ("claude-mythos-5", limits_of(1_000_000, 128_000)),
+    ("claude-opus-5", limits_of(1_000_000, 128_000)),
+    ("claude-sonnet-5", limits_of(1_000_000, 128_000)),
+    ("claude-haiku-5", limits_of(1_000_000, 128_000)),
+    ("claude-opus-4-8", limits_of(1_000_000, 128_000)),
+    ("claude-opus-4-7", limits_of(1_000_000, 128_000)),
+    ("claude-opus-4-6", limits_of(1_000_000, 128_000)),
+    ("claude-sonnet-4-6", limits_of(1_000_000, 64_000)),
+    ("claude-opus-4-5", limits_of(200_000, 64_000)),
+    ("claude-sonnet-4-5", limits_of(200_000, 64_000)),
+    ("claude-haiku-4-5", limits_of(200_000, 64_000)),
+    ("claude-opus-4", limits_of(200_000, 32_000)),
+    ("claude-sonnet-4", limits_of(200_000, 64_000)),
+    ("claude-3-7-sonnet", limits_of(200_000, 64_000)),
+];
+
+/// Returns the published limits for a model, or `None` for an unknown one.
+///
+/// Gateway and cloud prefixes such as `openai/gpt-5.4`,
+/// `bedrock/claude-opus-5-5` or `us.anthropic.claude-opus-5-5` are ignored.
+#[must_use]
+pub fn limits(model: &str) -> Option<ModelLimits> {
+    let name = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    let name = name.rsplit("anthropic.").next().unwrap_or(&name);
+    KNOWN_LIMITS
+        .iter()
+        .filter(|(prefix, _)| name.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map(|(_, limits)| *limits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +372,45 @@ mod tests {
             ])
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_known_model_reports_its_published_window_and_output_limit() {
+        assert_eq!(
+            limits("gpt-5.4"),
+            Some(ModelLimits {
+                context_window: 1_050_000,
+                max_output_tokens: 128_000
+            })
+        );
+        assert_eq!(
+            limits("gpt-5.4-mini").map(|found| found.context_window),
+            Some(400_000)
+        );
+        assert_eq!(
+            limits("claude-haiku-4-5").map(|found| found.max_output_tokens),
+            Some(64_000)
+        );
+    }
+
+    #[test]
+    fn a_gateway_prefixed_id_resolves_to_the_same_limits() {
+        for id in ["openai/gpt-5.4", "OpenAI/GPT-5.4", "azure/openai/gpt-5.4"] {
+            assert_eq!(limits(id), limits("gpt-5.4"), "{id}");
+        }
+        for id in [
+            "bedrock/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "us.anthropic.claude-opus-5-5-v1:0",
+        ] {
+            assert_eq!(limits(id), limits("claude-opus-5-5"), "{id}");
+            assert!(limits(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_model_has_no_limits() {
+        assert_eq!(limits("claude-x"), None);
+        assert_eq!(limits("openai/gpt-6.2-sol"), None);
     }
 }

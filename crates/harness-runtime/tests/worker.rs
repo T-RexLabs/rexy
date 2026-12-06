@@ -701,8 +701,14 @@ fn projection_limit_preserves_waiting_deliveries_across_suspension() -> TestResu
         Outcome::Finished
     );
     assert_eq!(seen.len(), 2);
-    assert_eq!(seen[0].messages[0].text, "secon");
-    assert_eq!(seen[1].messages[0].text, "third");
+    assert_eq!(
+        seen[0].messages[0].text,
+        "se\n[... 7 bytes omitted ...]\nent"
+    );
+    assert_eq!(
+        seen[1].messages[0].text,
+        "th\n[... 6 bytes omitted ...]\nent"
+    );
     assert!(seen.iter().all(|turn| turn.messages[0].truncated));
     Ok(())
 }
@@ -1062,5 +1068,132 @@ fn recovered_pending_qualification_without_baseline_cannot_recapture_live_work()
     assert!(store.session_goals(SESSION)?.is_empty());
     assert!(store.pending_task_qualification(SESSION, source)?.is_none());
     assert!(store.task_admission_decision(SESSION, source)?.is_some());
+    Ok(())
+}
+
+/// A tool that returns a 20 KiB result with a recognizable start and end.
+struct Bulky;
+
+impl Tool for Bulky {
+    fn capability(&self) -> Capability<'static> {
+        NOTIFY
+    }
+    fn validate(&self, _: &Value) -> Result<(), &'static str> {
+        Ok(())
+    }
+    fn execute(&mut self, _: &Context<'_>, _: &Value) -> harness_runtime::gateway::Outcome {
+        let output = format!("BEGIN-{}-FINISH", "x".repeat(20 * 1024));
+        harness_runtime::gateway::Outcome::Succeeded(json!({ "output": output }))
+    }
+}
+
+/// A tool result as the model received it.
+struct SeenResult {
+    text: String,
+    truncated: bool,
+}
+
+/// Runs `Bulky` with the given per-record context limit and returns the
+/// result the next model request carried.
+fn bulky_result_seen_with(bytes_per_record: u32) -> Result<SeenResult, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+    store.activate(SESSION, 1)?;
+    let mut observed = Vec::<Request>::new();
+    let mut provider = Probe(|request: &Request| {
+        observed.push(request.clone());
+        if observed.len() == 1 {
+            let call = Proposal {
+                goal_id: admitted.goal_id,
+                name: NOTIFY.name.to_owned(),
+                arguments: json!({}),
+            };
+            Ok(response(Content::Tools { calls: vec![call] }, "tools"))
+        } else {
+            Ok(reply("done"))
+        }
+    });
+    let mut gateway = Gateway::new();
+    gateway.register(Bulky)?;
+    let worker = Worker::new(Limits {
+        context_bytes_per_record: bytes_per_record,
+        ..Limits::default()
+    })?;
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    let message = observed[1]
+        .messages
+        .iter()
+        .find(|message| message.kind == "tool_result")
+        .ok_or("the tool result did not reach the model")?;
+    Ok(SeenResult {
+        text: message.text.clone(),
+        truncated: message.truncated,
+    })
+}
+
+#[test]
+fn a_clipped_tool_result_keeps_its_start_and_end_around_an_omission_marker() -> TestResult {
+    let seen = bulky_result_seen_with(8 * 1024)?;
+    assert!(seen.truncated);
+    assert!(seen.text.contains("BEGIN-"), "start was lost");
+    assert!(seen.text.ends_with("-FINISH\"}"), "end was lost");
+    assert!(seen
+        .text
+        .contains("bytes omitted; session.tool_result can retrieve the full result"));
+    Ok(())
+}
+
+#[test]
+fn a_20_kib_tool_result_reaches_the_model_whole_at_the_interactive_record_size() -> TestResult {
+    let seen = bulky_result_seen_with(32 * 1024)?;
+    assert!(!seen.truncated);
+    assert!(seen.text.contains("BEGIN-") && seen.text.ends_with("-FINISH\"}"));
+    assert!(!seen.text.contains("bytes omitted"));
+    Ok(())
+}
+
+#[test]
+fn a_model_with_published_limits_gets_a_large_reply_cap_and_a_larger_retry() -> TestResult {
+    struct LargeModel<'a>(&'a mut Vec<u32>);
+    impl Provider for LargeModel<'_> {
+        fn selection(&self) -> Selection {
+            Selection {
+                provider: "scripted".to_owned(),
+                model: "large-model".to_owned(),
+            }
+        }
+        fn context_window(&self) -> Option<u32> {
+            Some(1_050_000)
+        }
+        fn max_output_tokens(&self) -> Option<u32> {
+            Some(128_000)
+        }
+        fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
+            self.0.push(request.max_output_tokens);
+            Ok(if self.0.len() == 1 {
+                response(Content::Limit, "cut-off")
+            } else {
+                reply("finished")
+            })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    store.submit(&submission(), 1)?;
+    let mut caps = Vec::new();
+    let outcome = Worker::new(Limits::default())?
+        .with_continuous_context()
+        .run_next(
+            &mut store,
+            &mut LargeModel(&mut caps),
+            &mut Gateway::new(),
+            &|| 2,
+        )?;
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(caps, [32_000, 128_000]);
     Ok(())
 }
