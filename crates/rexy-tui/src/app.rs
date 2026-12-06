@@ -628,6 +628,7 @@ impl App {
             }
             call @ (Call::AccessDecide { .. }
             | Call::SessionMode { .. }
+            | Call::SessionVerification { .. }
             | Call::ModelSelect { .. }) => {
                 self.session_policy_reply(call, result, connection)?;
             }
@@ -1105,6 +1106,10 @@ impl App {
                 if self.session.as_ref() == Some(&session) {
                     self.workspace_mode = Some(serde_json::from_value(result)?);
                 }
+            }
+            Call::SessionVerification { enabled, .. } => {
+                let setting = if enabled { "on" } else { "off" };
+                self.local_notice(format!("Task verification {setting} for this session."));
             }
             Call::ModelSelect { session, model, .. } => {
                 self.model_select_reply(&session, model, &result);
@@ -2984,6 +2989,22 @@ impl App {
         Ok(())
     }
 
+    fn set_verification(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
+        let enabled = match arguments {
+            "on" => true,
+            "off" => false,
+            _ => {
+                self.error = Some("Use /verify-task on or /verify-task off.".into());
+                return Ok(false);
+            }
+        };
+        self.session_call(
+            |session| Call::SessionVerification { session, enabled },
+            connection,
+        )?;
+        Ok(true)
+    }
+
     fn session_call(
         &self,
         call: impl FnOnce(String) -> Call,
@@ -3050,6 +3071,7 @@ impl App {
                 return self.file_goal(command.action, arguments, connection)
             }
             Action::TaskResult => self.show_task_result(arguments),
+            Action::VerifyTask => return self.set_verification(arguments, connection),
             Action::Extensions => connection.send(Call::ExtensionCatalog)?,
             Action::Permissions => return self.permissions(arguments, connection),
             Action::Workspace => self.show_workspace = self.info.is_some(),
@@ -4261,6 +4283,35 @@ mod tests {
         assert!(entries
             .iter()
             .any(|entry| entry.name == "mode" && entry.shortcut.as_deref() == Some("Alt+m")));
+        Ok(())
+    }
+
+    #[test]
+    fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Result<()> {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("main".into());
+        let enter = |app: &mut App, text: &str| {
+            app.composer = Composer::at_end(text.into());
+            app.input(
+                Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                &connection,
+            )
+        };
+        for (text, expected) in [("/verify-task on", true), ("/verify-task off", false)] {
+            enter(&mut app, text)?;
+            assert!(matches!(
+                calls.try_recv().map_err(io::Error::other)?,
+                Call::SessionVerification { enabled, .. } if enabled == expected
+            ));
+        }
+        enter(&mut app, "/verify-task")?;
+        assert!(calls.try_recv().is_err());
+        assert!(app
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("/verify-task on")));
         Ok(())
     }
 

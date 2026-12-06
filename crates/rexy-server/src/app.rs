@@ -326,6 +326,7 @@ impl Server {
             } => self.memory_share(&key, &workspace, enabled),
             call @ (Call::AccessDecide { .. }
             | Call::SessionMode { .. }
+            | Call::SessionVerification { .. }
             | Call::ModelSelect { .. }) => self.session_policy(call),
             Call::Initialize { .. } | Call::ModelCatalog { .. } => {
                 Err(rpc_error(-32600, "Invalid session method"))
@@ -346,6 +347,12 @@ impl Server {
                 } else {
                     Err(rpc_error(-32007, "The access request has ended."))
                 }
+            }
+            Call::SessionVerification { session, enabled } => {
+                self.require_owner(&session)?;
+                crate::mode::set_verification(&mut self.store, &session, enabled)
+                    .map_err(|error| store_error(&error))?;
+                Ok(json!({"enabled": enabled}))
             }
             Call::SessionMode { session, mode } => {
                 self.require_owner(&session)?;

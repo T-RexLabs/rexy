@@ -2824,12 +2824,87 @@ fn bundled_note_server(
     Ok((server, call, listener, workspace))
 }
 
-/// The ordinary Work path does not require a proposal or an acceptance round trip.
-/// Use a file rule so the test is independent of the native command guest.
+/// An ordinary request in default Work edits and replies with no qualification job,
+/// no baseline capture and no wait at completion.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn ordinary_work_edits_before_host_review_and_never_accepts_unmapped_checks() -> Result<(), Failure>
-{
+fn default_work_with_a_mutation_runs_plainly_without_qualification() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    fs::create_dir(&workspace)?;
+    fs::write(workspace.join("note.txt"), "Pending\n")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) =
+        connect_configured(root.path(), &workspace, &config, false, |command| {
+            command
+                .env_remove("REXY_TASK_VERIFICATION")
+                .env_remove("REXY_TASK_REGISTRY")
+                .env_remove("REXY_TASK_GATE");
+        })?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    let provider = listener.try_clone()?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        for (index, text) in [
+            note_edit().to_string(),
+            r#"{"finish":"reply","text":"Work ready."}"#.into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (connection, _, body) = read_provider_request(&provider)?;
+            let projection = model_projection(&body)?;
+            assert_eq!(projection["session"], "shared", "request {index}");
+            let state = work_state(&projection)?;
+            for key in [
+                "task_rules_available",
+                "host_owned_verification",
+                "task_rule_schema",
+                "task_profile_source",
+                "task_qualification",
+            ] {
+                assert!(state.get(key).is_none(), "{key} reached plain work");
+            }
+            assert!(!projection
+                .to_string()
+                .contains("independent acceptance planning"));
+            write_openai_stream(connection, "openai-fixture", &text)?;
+        }
+        Ok(())
+    });
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"task","text":TASK_NOTE_REQUEST}),
+    )?;
+    wait_for_first_run_end(&mut call)?;
+    fixture
+        .join()
+        .map_err(|_| "Plain Work provider stopped")??;
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+        "A reviewer or qualification request followed the reply"
+    );
+    assert!(collect_task_updates(&mut call)?.is_empty());
+    assert_eq!(
+        fs::read_to_string(workspace.join("note.txt"))?,
+        "Approved\n"
+    );
+    Ok(())
+}
+
+/// With verification requested for the session, Work edits before the host review and
+/// never accepts unmapped checks. Use a file rule so the test is independent of the
+/// native command guest.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn requested_verification_edits_before_host_review_and_never_accepts_unmapped_checks(
+) -> Result<(), Failure> {
     for (valid, wrong_first) in [(true, false), (false, false), (true, true)] {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("project");
@@ -2851,6 +2926,11 @@ fn ordinary_work_edits_before_host_review_and_never_accepts_unmapped_checks() ->
             })?;
         call("initialize", json!({"version":VERSION}))?;
         call("session.open", json!({"session":"shared"}))?;
+        let enabled = call(
+            "session.verification",
+            json!({"session":"shared","enabled":true}),
+        )?;
+        assert_eq!(enabled["enabled"], true);
         let project = workspace.clone();
         let fixture =
             thread::spawn(move || serve_host_owned_note(&listener, &project, valid, wrong_first));

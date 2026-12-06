@@ -879,6 +879,7 @@ fn pattern_diagnostic(rule_index: usize, patterns: &[String]) -> Option<String> 
 impl Finalizer for Tasks {
     fn enabled_for(&self, store: &Store, session: &str) -> bool {
         crate::mode::writable(store, session)
+            && (!self.host_owned || crate::mode::verification_requested(store, session))
     }
 
     fn task_rules_available(&self) -> bool {
