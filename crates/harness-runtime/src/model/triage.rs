@@ -141,9 +141,7 @@ impl Classifier {
     /// Rejects changed selections, transport errors, and invalid classifier output.
     pub fn classify(&mut self, input: &Input, timeout: Duration) -> Result<Output, Error> {
         if input.selection != self.selection {
-            return Err(Error {
-                code: "triage_selection_changed",
-            });
+            return Err(Error::new("triage_selection_changed"));
         }
         match &mut self.transport {
             Transport::Decisions {
@@ -165,9 +163,7 @@ impl Classifier {
                     .send_bytes(&bytes)
                     .map_err(wire::http_error)?;
                 if response.status() != 200 {
-                    return Err(Error {
-                        code: "provider_http_status",
-                    });
+                    return Err(Error::new("provider_http_status"));
                 }
                 decode(&wire::response_bytes(response.into_reader())?)
             }
@@ -235,7 +231,5 @@ fn decode(bytes: &[u8]) -> Result<Output, Error> {
 }
 
 fn invalid() -> Error {
-    Error {
-        code: "triage_response_shape",
-    }
+    Error::new("triage_response_shape")
 }

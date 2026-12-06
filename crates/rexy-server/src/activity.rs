@@ -83,7 +83,7 @@ pub(crate) fn elapsed(
     item: &EventItem,
 ) -> Result<Option<u64>, RemoteError> {
     let reply = event.kind == EventKind::ModelOutput && matches!(item, EventItem::Assistant { .. });
-    let paused = matches!(item, EventItem::Suspended { reason } if reason == "user_paused");
+    let paused = matches!(item, EventItem::Suspended { reason, .. } if reason == "user_paused");
     if !reply && !paused {
         return Ok(None);
     }

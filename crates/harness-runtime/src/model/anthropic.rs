@@ -54,13 +54,10 @@ impl Anthropic {
         stream: bool,
     ) -> Result<ureq::Response, Error> {
         if request.schema != SCHEMA || request.selection != self.selection {
-            return Err(Error {
-                code: "provider_request_mismatch",
-            });
+            return Err(Error::new("provider_request_mismatch"));
         }
-        let context = serde_json::to_string(request).map_err(|_| Error {
-            code: "provider_request_encoding",
-        })?;
+        let context =
+            serde_json::to_string(request).map_err(|_| Error::new("provider_request_encoding"))?;
         let payload = json!({
             "model": self.selection.model,
             "system": wire::instructions(&self.prompt, request),
@@ -68,9 +65,8 @@ impl Anthropic {
             "max_tokens": request.max_output_tokens,
             "stream": stream,
         });
-        let bytes = serde_json::to_vec(&payload).map_err(|_| Error {
-            code: "provider_request_encoding",
-        })?;
+        let bytes =
+            serde_json::to_vec(&payload).map_err(|_| Error::new("provider_request_encoding"))?;
         let response = self
             .agent
             .post(&self.endpoint)
@@ -81,9 +77,7 @@ impl Anthropic {
             .send_bytes(&bytes)
             .map_err(wire::http_error)?;
         if response.status() != 200 {
-            return Err(Error {
-                code: "provider_http_status",
-            });
+            return Err(Error::new("provider_http_status"));
         }
         Ok(response)
     }
@@ -187,9 +181,7 @@ impl Block {
             Self::Text { text } => {
                 output.push_str(&text);
                 if output.len() as u64 > wire::MAX_RESPONSE_BYTES {
-                    return Err(Error {
-                        code: "provider_response_size",
-                    });
+                    return Err(Error::new("provider_response_size"));
                 }
                 Ok(())
             }
@@ -207,18 +199,10 @@ fn finalize(
 ) -> Result<Response, Error> {
     let content = match reason {
         "max_tokens" => Content::Limit,
-        "model_context_window_exceeded" => {
-            return Err(Error {
-                code: "provider_context_overflow",
-            })
-        }
+        "model_context_window_exceeded" => return Err(Error::new("provider_context_overflow")),
         "refusal" => Content::Blocked,
         "end_turn" | "stop_sequence" => wire::content(text)?,
-        _ => {
-            return Err(Error {
-                code: "provider_finish_reason",
-            })
-        }
+        _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
         schema: SCHEMA,
@@ -230,9 +214,7 @@ fn finalize(
 }
 
 fn invalid_response() -> Error {
-    Error {
-        code: "provider_response_shape",
-    }
+    Error::new("provider_response_shape")
 }
 
 #[derive(Deserialize)]
@@ -334,11 +316,7 @@ impl Stream {
             }
             Event::MessageStop => return Ok(true),
             Event::Ping | Event::Unknown => {}
-            Event::Error => {
-                return Err(Error {
-                    code: "provider_stream_error",
-                })
-            }
+            Event::Error => return Err(Error::new("provider_stream_error")),
             _ => return Err(invalid_response()),
         }
         Ok(false)

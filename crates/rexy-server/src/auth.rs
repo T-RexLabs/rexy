@@ -228,9 +228,8 @@ pub(crate) fn provider(
     let registration = identity.registration();
     let agent = agent();
     let provider = ChatGpt::configured(model, &registration, instructions, move |timeout| {
-        active_token(&vault, &agent, &account, &identity, timeout).map_err(|_| model::Error {
-            code: "chatgpt_account_needs_attention",
-        })
+        active_token(&vault, &agent, &account, &identity, timeout)
+            .map_err(|_| model::Error::new("chatgpt_account_needs_attention"))
     })?;
     Ok(Box::new(provider))
 }

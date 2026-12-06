@@ -1551,8 +1551,11 @@ impl Server {
                     .store
                     .payload(&event.payload_digest)
                     .map_err(|error| store_error(&error))?;
+                let payload = String::from_utf8_lossy(&bytes);
+                let suspension = harness_store::Suspension::parse(&payload);
                 EventItem::Suspended {
-                    reason: display_text(&String::from_utf8_lossy(&bytes)),
+                    reason: display_text(suspension.reason),
+                    detail: suspension.detail.map(display_text),
                 }
             }
             _ => return Ok(None),

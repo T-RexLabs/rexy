@@ -190,5 +190,17 @@ pub(crate) fn queue_activation(
          ON CONFLICT (session_id) WHERE status = 'pending' DO NOTHING",
         params![session, now_ms, reason.as_str(), reason.requires_inbox()],
     )?;
-    Ok(count == 1)
+    if count == 1 {
+        return Ok(true);
+    }
+    // A delayed retry must not hold back new work: pull the pending wake-up forward.
+    let advanced = connection.execute(
+        "UPDATE activations SET ready_at_ms = ?2
+         WHERE session_id = ?1 AND status = 'pending' AND ready_at_ms > ?2
+         AND (NOT ?3 OR EXISTS (
+             SELECT 1 FROM wakeable_inbox WHERE session_id = ?1 AND consumed_sequence IS NULL
+         ))",
+        params![session, now_ms, reason.requires_inbox()],
+    )?;
+    Ok(advanced == 1)
 }

@@ -296,9 +296,7 @@ impl Provider for Interrupted {
     fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
         if self.selected {
             assert_eq!(state(request)["task_profile"]["profile"], "bug_fix");
-            return Err(model::Error {
-                code: "provider_deadline",
-            });
+            return Err(model::Error::new("provider_deadline"));
         }
         self.selected = true;
         let source = state(request)["task_profile_source"]

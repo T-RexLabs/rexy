@@ -1002,6 +1002,9 @@ pub enum EventItem {
     Suspended {
         /// Credential-free reason code.
         reason: String,
+        /// Bounded provider explanation, such as the HTTP status and error message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 }
 

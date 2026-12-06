@@ -4,6 +4,7 @@ use std::{
     borrow::Cow,
     error::Error as _,
     io::{self, BufRead, BufReader, Read},
+    time::Duration,
 };
 use url::Url;
 
@@ -151,40 +152,53 @@ pub(super) fn valid_credential(credential: &str) -> bool {
 }
 
 pub(super) fn invalid_configuration() -> Error {
-    Error {
-        code: "provider_configuration",
-    }
+    Error::new("provider_configuration")
 }
+
+const MAX_DETAIL_CHARS: usize = 300;
+
+/// Longest wait a provider's `Retry-After` header can ask for.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 
 pub(super) fn http_error(error: ureq::Error) -> Error {
-    Error {
-        code: match error {
-            ureq::Error::Status(status, response) => {
-                let body = matches!(status, 400 | 404 | 413 | 422)
-                    .then(|| error_body(response))
-                    .flatten();
-                status_code(status, body.as_ref())
-            }
-            ureq::Error::Transport(transport) => {
-                let mut cause = transport.source();
-                while let Some(error) = cause {
-                    if error
-                        .downcast_ref::<io::Error>()
-                        .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
-                    {
-                        return Error {
-                            code: "provider_deadline",
-                        };
-                    }
-                    cause = error.source();
+    match error {
+        ureq::Error::Status(status, response) => status_error(status, response),
+        ureq::Error::Transport(transport) => {
+            let mut cause = transport.source();
+            while let Some(error) = cause {
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
+                {
+                    return Error::new("provider_deadline");
                 }
-                "provider_transport"
+                cause = error.source();
             }
-        },
+            Error::new("provider_transport")
+        }
     }
 }
 
-/// Reads a bounded JSON error body. The body is only classified, never kept.
+/// Classifies a rejected request and keeps the status and the provider's own message.
+fn status_error(status: u16, response: ureq::Response) -> Error {
+    let retry_after = matches!(status, 429 | 503)
+        .then(|| response.header("retry-after").and_then(parse_retry_after))
+        .flatten();
+    let body = error_body(response);
+    Error {
+        code: status_code(status, body.as_ref()),
+        detail: Some(error_detail(status, body.as_ref())),
+        retry_after,
+    }
+}
+
+/// Reads a delay in whole seconds. HTTP dates are ignored.
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    let seconds = value.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+}
+
+/// Reads a bounded JSON error body. Only the classification and a cropped message survive.
 fn error_body(response: ureq::Response) -> Option<serde_json::Value> {
     let mut body = Vec::new();
     response
@@ -193,6 +207,58 @@ fn error_body(response: ureq::Response) -> Option<serde_json::Value> {
         .read_to_end(&mut body)
         .ok()?;
     serde_json::from_slice(&body).ok()
+}
+
+/// Describes a rejection as its status and the provider's message, type and code.
+fn error_detail(status: u16, body: Option<&serde_json::Value>) -> String {
+    let mut detail = format!("HTTP {status}");
+    let Some(body) = body else {
+        return detail;
+    };
+    let error = &body["error"];
+    let message = error["message"]
+        .as_str()
+        .or_else(|| error.as_str())
+        .or_else(|| body["message"].as_str());
+    if let Some(message) = message {
+        detail.push_str(": ");
+        detail.push_str(message);
+    }
+    let labels = [error["type"].as_str(), error["code"].as_str()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    if !labels.is_empty() {
+        detail.push_str(" (");
+        detail.push_str(&labels.join(", "));
+        detail.push(')');
+    }
+    crop_detail(&detail)
+}
+
+/// Flattens whitespace, hides credential-shaped words and keeps the first characters.
+fn crop_detail(text: &str) -> String {
+    let words = text
+        .split_whitespace()
+        .map(|word| {
+            if credential_shaped(word) {
+                "[redacted]"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    words.chars().take(MAX_DETAIL_CHARS).collect()
+}
+
+fn credential_shaped(word: &str) -> bool {
+    let token = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    token.starts_with("sk-")
+        || (token.len() >= 32
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)))
 }
 
 /// Maps a rejected request to a reason code from its status and JSON error body.
@@ -244,27 +310,21 @@ pub(super) fn response_bytes(reader: impl Read) -> Result<Vec<u8>, Error> {
         .read_to_end(&mut bytes)
         .map_err(|error| transport_read_error(error.kind()))?;
     if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err(Error {
-            code: "provider_response_size",
-        });
+        return Err(Error::new("provider_response_size"));
     }
     Ok(bytes)
 }
 
 fn transport_read_error(kind: io::ErrorKind) -> Error {
-    Error {
-        code: if kind == io::ErrorKind::TimedOut {
-            "provider_deadline"
-        } else {
-            "provider_transport"
-        },
-    }
+    Error::new(if kind == io::ErrorKind::TimedOut {
+        "provider_deadline"
+    } else {
+        "provider_transport"
+    })
 }
 
 pub(super) fn content(body: &str) -> Result<Content, Error> {
-    let invalid = || Error {
-        code: "provider_output_shape",
-    };
+    let invalid = || Error::new("provider_output_shape");
     let content = serde_json::from_str(body).map_err(|_| invalid())?;
     if matches!(content, Content::Limit | Content::Blocked) {
         return Err(invalid());
@@ -336,15 +396,11 @@ impl<R: Read> Events<R> {
                 .read_until(b'\n', &mut self.line)
                 .map_err(|error| transport_read_error(error.kind()))?;
             if used == 0 {
-                return Err(Error {
-                    code: "provider_stream_incomplete",
-                });
+                return Err(Error::new("provider_stream_incomplete"));
             }
             self.total += used as u64;
             if self.total > MAX_STREAM_BYTES {
-                return Err(Error {
-                    code: "provider_response_size",
-                });
+                return Err(Error::new("provider_response_size"));
             }
             let field = self.line.strip_suffix(b"\n").unwrap_or(&self.line);
             let field = field.strip_suffix(b"\r").unwrap_or(field);
@@ -363,8 +419,12 @@ impl<R: Read> Events<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::{instructions, status_code, Request, SYSTEM};
+    use super::{
+        error_detail, instructions, parse_retry_after, status_code, Request, MAX_DETAIL_CHARS,
+        SYSTEM,
+    };
     use serde_json::json;
+    use std::time::Duration;
 
     #[test]
     fn plaintext_endpoints_require_a_local_ip_or_loopback() {
@@ -487,5 +547,40 @@ mod tests {
             ),
             "provider_context_overflow"
         );
+    }
+
+    #[test]
+    fn details_carry_the_status_message_type_and_code() {
+        let body = json!({"error": {"message": "Rate limit\nreached", "type": "tokens", "code": "rate_limit_exceeded"}});
+
+        assert_eq!(
+            error_detail(429, Some(&body)),
+            "HTTP 429: Rate limit reached (tokens, rate_limit_exceeded)"
+        );
+        assert_eq!(
+            error_detail(400, Some(&json!({"error": "plain text"}))),
+            "HTTP 400: plain text"
+        );
+        assert_eq!(error_detail(502, None), "HTTP 502");
+    }
+
+    #[test]
+    fn details_are_cropped_and_hide_credential_shaped_words() {
+        let long = "x ".repeat(400);
+        let body =
+            json!({"error": {"message": format!("Incorrect key sk-proj-abcdef123456 {long}")}});
+
+        let detail = error_detail(401, Some(&body));
+
+        assert!(detail.chars().count() <= MAX_DETAIL_CHARS);
+        assert!(detail.contains("Incorrect key [redacted]"));
+        assert!(!detail.contains("abcdef"));
+    }
+
+    #[test]
+    fn retry_after_reads_seconds_and_ignores_dates() {
+        assert_eq!(parse_retry_after(" 7 "), Some(Duration::from_secs(7)));
+        assert_eq!(parse_retry_after("86400"), Some(Duration::from_secs(300)));
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT"), None);
     }
 }

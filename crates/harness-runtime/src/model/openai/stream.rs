@@ -65,9 +65,7 @@ impl Stream {
                 if let Some(piece) = &choice.delta.content {
                     self.content.push_str(piece);
                     if self.content.len() as u64 > MAX_RESPONSE_BYTES {
-                        return Err(Error {
-                            code: "provider_response_size",
-                        });
+                        return Err(Error::new("provider_response_size"));
                     }
                     if self.refusal.is_none() {
                         self.report(on_draft);
@@ -117,9 +115,7 @@ impl Stream {
 }
 
 fn invalid_stream() -> Error {
-    Error {
-        code: "provider_stream_shape",
-    }
+    Error::new("provider_stream_shape")
 }
 
 #[cfg(test)]

@@ -54,6 +54,8 @@ pub(crate) struct App {
     pub(crate) draft_store: Option<drafts::Store>,
     saved_composer: Option<drafts::Saved>,
     pub(crate) phase: Phase,
+    /// The provider's explanation recorded with the latest suspension.
+    pub(crate) suspension_detail: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) scroll: usize,
     pub(crate) scroll_through: i64,
@@ -273,6 +275,7 @@ impl App {
             draft_store: None,
             saved_composer: None,
             phase: Phase::Connecting,
+            suspension_detail: None,
             error: None,
             scroll: 0,
             scroll_height: None,
@@ -1667,20 +1670,28 @@ impl App {
             }
             EventItem::Started => {
                 self.activity.paused_elapsed_ms = None;
+                self.suspension_detail = None;
                 self.phase = Phase::Running;
             }
             EventItem::Ended if matches!(self.phase, Phase::Running | Phase::Pausing) => {
                 self.phase = Phase::Ready;
             }
             EventItem::Ended => {}
-            EventItem::Suspended { reason } if reason == "user_paused" => {
+            EventItem::Suspended { reason, .. } if reason == "user_paused" => {
                 self.activity.paused_elapsed_ms = event.turn_elapsed_ms;
                 self.phase = Phase::Paused;
             }
-            EventItem::Suspended { reason } if reason == "shutdown_requested" => {
+            EventItem::Suspended { reason, .. } if reason == "shutdown_requested" => {
                 self.phase = Phase::Queued;
             }
-            EventItem::Suspended { reason } => self.phase = Phase::Stopped(reason),
+            EventItem::Suspended { reason, detail } => {
+                self.phase = if reason == "provider_retry_scheduled" {
+                    Phase::Queued
+                } else {
+                    Phase::Stopped(reason)
+                };
+                self.suspension_detail = detail;
+            }
         }
     }
 

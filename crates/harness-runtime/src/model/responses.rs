@@ -104,26 +104,19 @@ impl Responses {
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Response, Error> {
         if request.schema != SCHEMA || request.selection != self.selection {
-            return Err(Error {
-                code: "provider_request_mismatch",
-            });
+            return Err(Error::new("provider_request_mismatch"));
         }
         let started = Instant::now();
         let token = (self.access_token)(timeout)?;
         if !wire::valid_credential(&token) {
-            return Err(Error {
-                code: "provider_unauthorized",
-            });
+            return Err(Error::new("provider_unauthorized"));
         }
         let duration = timeout.saturating_sub(started.elapsed());
         if duration.is_zero() {
-            return Err(Error {
-                code: "provider_deadline",
-            });
+            return Err(Error::new("provider_deadline"));
         }
-        let context = serde_json::to_string(request).map_err(|_| Error {
-            code: "provider_request_encoding",
-        })?;
+        let context =
+            serde_json::to_string(request).map_err(|_| Error::new("provider_request_encoding"))?;
         // JSON mode checks the input messages for "JSON" separately from instructions.
         let input = format!("Request JSON:\n{context}");
         let mut body = json!({
@@ -151,9 +144,7 @@ impl Responses {
             .send_string(&body.to_string())
             .map_err(wire::http_error)?;
         if response.status() != 200 {
-            return Err(Error {
-                code: "provider_http_status",
-            });
+            return Err(Error::new("provider_http_status"));
         }
         // ChatGPT plan responses can omit this header. The stream parser still
         // requires a well-formed response.completed event and valid reply data.
@@ -163,9 +154,7 @@ impl Responses {
                 .trim()
                 .eq_ignore_ascii_case("text/event-stream")
         {
-            return Err(Error {
-                code: "provider_response_format",
-            });
+            return Err(Error::new("provider_response_format"));
         }
         read_stream(response.into_reader(), on_draft)
     }
@@ -287,9 +276,7 @@ fn read_stream(reader: impl Read, on_draft: &mut dyn FnMut(&str)) -> Result<Resp
         match serde_json::from_slice(events.next()?).map_err(|_| shape())? {
             Event::Delta { delta } => {
                 if text.len() + delta.len() > MAX_TEXT_BYTES {
-                    return Err(Error {
-                        code: "provider_response_size",
-                    });
+                    return Err(Error::new("provider_response_size"));
                 }
                 text.push_str(&delta);
                 if let Some(draft) = wire::reply_prefix(&text) {
@@ -314,13 +301,11 @@ fn read_stream(reader: impl Read, on_draft: &mut dyn FnMut(&str)) -> Result<Resp
 }
 
 fn stream_failure(code: Option<&str>) -> Error {
-    Error {
-        code: if wire::is_context_overflow(code) {
-            "provider_context_overflow"
-        } else {
-            "provider_response_failed"
-        },
-    }
+    Error::new(if wire::is_context_overflow(code) {
+        "provider_context_overflow"
+    } else {
+        "provider_response_failed"
+    })
 }
 
 impl Completed {
@@ -355,9 +340,7 @@ impl Completed {
 }
 
 fn shape() -> Error {
-    Error {
-        code: "provider_output_shape",
-    }
+    Error::new("provider_output_shape")
 }
 
 #[cfg(test)]

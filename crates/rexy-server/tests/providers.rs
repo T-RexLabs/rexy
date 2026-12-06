@@ -764,6 +764,35 @@ fn wait_for_session_message(
     }
 }
 
+/// Waits until the history holds this many suspensions with the reason.
+fn wait_for_suspensions(call: &mut Call, reason: &str, count: usize) -> Result<Value, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut seen = 0;
+        let mut cursor = 0;
+        let last = loop {
+            let page = call("session.events", json!({"session":"shared","after":cursor}))?;
+            seen += page["events"].as_array().map_or(0, |events| {
+                events
+                    .iter()
+                    .filter(|event| event["kind"] == "suspended" && event["reason"] == reason)
+                    .count()
+            });
+            if page["more"] != true {
+                break page;
+            }
+            cursor = page["through"].as_i64().ok_or("Missing history cursor")?;
+        };
+        if seen >= count {
+            return Ok(last);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Missing {count} suspensions: {last}").into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// A saved reply can be visible before its run releases the session lease.
 fn wait_for_first_run_end(call: &mut Call) -> Result<(), Failure> {
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -2097,7 +2126,8 @@ fn model_deadline_resume_sends_a_smaller_request_without_repeating_tools() -> Re
             "session.send",
             json!({"session":"shared","message_id":"review","text":REVIEW_REQUEST}),
         )?;
-        let stopped = wait_for_reply(&mut call, "provider_deadline")?;
+        // The first timeout wakes the session once on its own; the retry times out too.
+        let stopped = wait_for_suspensions(&mut call, "provider_deadline", 2)?;
         wait_for_idle(
             &mut call,
             stopped["through"].as_i64().ok_or("Missing event cursor")?,
@@ -2148,7 +2178,8 @@ fn run_deadline_fixture(listener: &TcpListener) -> Result<(), Failure> {
     unanswered.set_read_timeout(Some(Duration::from_secs(5)))?;
     // Withhold all headers until the client closes the timed-out request.
     assert_eq!(unanswered.read(&mut [0])?, 0);
-    let (connection, _, retry) = read_provider_request(listener)?;
+    // The session wakes once by itself after the first timeout and sends a smaller request.
+    let (mut automatic, _, retry) = read_provider_request(listener)?;
     let original = model_projection(&original)?;
     let retry = model_projection(&retry)?;
     assert!(retry.to_string().len() < original.to_string().len() * 3 / 4);
@@ -2162,7 +2193,12 @@ fn run_deadline_fixture(listener: &TcpListener) -> Result<(), Failure> {
         .iter()
         .any(|item| item["kind"] == "model_deadline_retry")));
 
+    automatic.set_nonblocking(false)?;
+    automatic.set_read_timeout(Some(Duration::from_secs(5)))?;
+    assert_eq!(automatic.read(&mut [0])?, 0);
+
     // A reply slower than the initial deadline should complete after resume.
+    let (connection, _, _) = read_provider_request(listener)?;
     thread::sleep(Duration::from_millis(1_750));
     write_openai_stream(connection, "openai-fixture", &json!({
         "finish":"waiting", "text":BASELINE_BLOCKER,"prerequisite":"A passing baseline","missing_tool":"workspace.command"

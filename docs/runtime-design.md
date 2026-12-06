@@ -59,6 +59,9 @@ An external API may time out after committing an action. The harness cannot assu
 | After inbox commit, before wake-up | Inbox item exists | Reconciler activates session |
 | After claim, before model call | Claim and history exist | Lease expires; next worker rebuilds context |
 | After model request, before response stored | Call intent exists | Reconcile provider response if possible or record uncertain call and retry within budget |
+| Provider rate limit, server error, dropped connection or broken stream | `model_retry` events; then a `run_suspended` event with reason `provider_retry_scheduled` and the provider's status and message | The worker repeats the call with exponential backoff (1 s doubling to a 30 s cap, with jitter, at least the provider's `Retry-After`) inside the run deadline and stops waiting on a pause or stop request. When the repeats run out it releases the lease and queues a delayed `worker_deferred` activation at 30, 60 and 120 s, bounded per model input. The last stop is a `run_suspended` event that carries the cause and asks for any message |
+| Provider rejects the request (401, 403, 400, unavailable model) | `run_suspended` event with the reason code and a cropped, credential-free status and message | No retry. The operator corrects the cause and resumes |
+| Model deadline | `run_suspended` event with `provider_deadline` | The session wakes once after one second and sends a smaller request when history can be compacted. A second timeout suspends the run; resuming sends a smaller request again |
 | After tool intent, before result stored | Action ID exists | Query tool status or mark Unknown |
 | After observation, before verdict stored | Evidence digest exists | Re-run approved verifier on the same immutable evidence |
 | After verdict, before user update | Verdict and notification exist | Client polls the outbox and acknowledges the stable ID |

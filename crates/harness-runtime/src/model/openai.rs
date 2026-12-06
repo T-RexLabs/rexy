@@ -51,9 +51,7 @@ impl OpenAi {
             || system_prompt.trim().is_empty()
             || !wire::valid_credential(&credential)
         {
-            return Err(Error {
-                code: "provider_configuration",
-            });
+            return Err(Error::new("provider_configuration"));
         }
         let agent = ureq::AgentBuilder::new().redirects(0).build();
         Ok(Self {
@@ -115,13 +113,10 @@ impl OpenAi {
         streaming: bool,
     ) -> Result<ureq::Response, Error> {
         if request.schema != SCHEMA || request.selection != self.selection() {
-            return Err(Error {
-                code: "provider_request_mismatch",
-            });
+            return Err(Error::new("provider_request_mismatch"));
         }
-        let context = serde_json::to_string(request).map_err(|_| Error {
-            code: "provider_request_encoding",
-        })?;
+        let context =
+            serde_json::to_string(request).map_err(|_| Error::new("provider_request_encoding"))?;
         let system = wire::instructions(&self.system_prompt, request);
         let mut body = json!({
             "model": self.model,
@@ -137,9 +132,8 @@ impl OpenAi {
             body["stream"] = json!(true);
             body["stream_options"] = json!({"include_usage": true});
         }
-        let payload = serde_json::to_vec(&body).map_err(|_| Error {
-            code: "provider_request_encoding",
-        })?;
+        let payload =
+            serde_json::to_vec(&body).map_err(|_| Error::new("provider_request_encoding"))?;
         let authorization = format!("Bearer {}", self.credential);
         let response = self
             .agent
@@ -150,9 +144,7 @@ impl OpenAi {
             .send_bytes(&payload)
             .map_err(wire::http_error)?;
         if response.status() != 200 {
-            return Err(Error {
-                code: "provider_http_status",
-            });
+            return Err(Error::new("provider_http_status"));
         }
         Ok(response)
     }
@@ -227,9 +219,8 @@ struct PromptDetails {
 }
 
 fn parse_response(bytes: &[u8]) -> Result<Response, Error> {
-    let record: Completion = serde_json::from_slice(bytes).map_err(|_| Error {
-        code: "provider_response_shape",
-    })?;
+    let record: Completion =
+        serde_json::from_slice(bytes).map_err(|_| Error::new("provider_response_shape"))?;
     finalize(record)
 }
 
@@ -240,16 +231,13 @@ fn finalize(record: Completion) -> Result<Response, Error> {
         "content_filter" => Content::Blocked,
         "stop" if choice.message.refusal.is_some() => Content::Blocked,
         "stop" => {
-            let body = choice.message.content.ok_or(Error {
-                code: "provider_response_shape",
-            })?;
+            let body = choice
+                .message
+                .content
+                .ok_or(Error::new("provider_response_shape"))?;
             wire::content(&body)?
         }
-        _ => {
-            return Err(Error {
-                code: "provider_finish_reason",
-            })
-        }
+        _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
         schema: SCHEMA,
@@ -537,11 +525,9 @@ mod tests {
             "id": "test", "model": "test", "choices": [{"finish_reason": "stop", "message": {"content": content}}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1},
         }).to_string();
-        assert!(matches!(
-            parse_response(response.as_bytes()),
-            Err(Error {
-                code: "provider_output_shape"
-            })
-        ));
+        assert_eq!(
+            parse_response(response.as_bytes()).map_err(|error| error.code),
+            Err("provider_output_shape")
+        );
     }
 }
