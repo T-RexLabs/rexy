@@ -1,0 +1,67 @@
+//! The full-screen text result view.
+
+use super::layout::section;
+use super::menu::menu_entries;
+use super::workspace::workspace_label;
+use crate::app::{clean, App};
+use ratatui_core::{layout::Rect, terminal::Frame};
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
+
+pub(super) fn result_view(
+    frame: &mut Frame,
+    app: &App,
+    result: &crate::app::ResultView,
+    area: Rect,
+) {
+    let surface = &app.ui.theme.surface;
+    let body = section(frame, area, result.title, surface);
+    if result.title == crate::app::HISTORY_RESULTS_TITLE && !app.history_findings.is_empty() {
+        let lines = menu_entries(
+            app.history_findings
+                .iter()
+                .enumerate()
+                .map(|(index, finding)| {
+                    (
+                        format!("{}. {}", index + 1, finding.excerpt),
+                        format!(
+                            "{} · {} · {}",
+                            finding.workspace_path, finding.source.session, finding.kind
+                        ),
+                    )
+                }),
+            usize::from(result.scroll),
+            usize::from(body.height),
+            usize::from(body.width),
+            surface,
+        );
+        frame.render_widget(Paragraph::new(lines), body);
+        return;
+    }
+    if !result.shares.is_empty() {
+        let lines = menu_entries(
+            result.shares.iter().map(|share| {
+                (
+                    share.session.clone(),
+                    workspace_label(&share.workspace).into_owned(),
+                )
+            }),
+            usize::from(result.scroll),
+            usize::from(body.height),
+            usize::from(body.width),
+            surface,
+        );
+        frame.render_widget(Paragraph::new(lines), body);
+        return;
+    }
+    let text = Paragraph::new(clean(&result.text)).wrap(Wrap { trim: false });
+    let limit = text
+        .line_count(body.width)
+        .saturating_sub(usize::from(body.height));
+    frame.render_widget(
+        text.scroll((
+            result.scroll.min(u16::try_from(limit).unwrap_or(u16::MAX)),
+            0,
+        )),
+        body,
+    );
+}

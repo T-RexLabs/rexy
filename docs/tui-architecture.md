@@ -30,6 +30,25 @@ The client shows the draft through a pacer instead of as each chunk lands. While
 
 On Linux and macOS, the client asks a per-user supervisor, `rexy-server supervise`, for the workspace server. The supervisor starts one server for each workspace and provider mode, returns setup issues to the client, and stops servers that have no clients or work. Each client attaches to that server over a Unix socket, so terminals on a workspace share its sessions. With `--standalone`, and on Windows, the client launches a private `rexy-server` and communicates over standard input and output. With `--attach`, the client connects to an existing broker over a Unix socket or a Windows named pipe. All paths use the same local JSON-RPC messages. A draft can stay in the client before submission. After submission, the server owns the accepted message and its history, so a client can reopen the session. A separately launched broker can continue a run after its clients detach. [Client connection](../crates/rexy-tui/src/connection.rs) · [Local protocol](../crates/rexy-protocol/src/lib.rs) · [Supervisor](../crates/rexy-server/src/supervise/unix.rs) · [Supervisor test](../crates/rexy-server/tests/supervisor.rs) · [Broker recovery test](../crates/rexy-server/tests/broker.rs)
 
+## Module map
+
+The TUI crate keeps the session state machine apart from drawing. `App` in `app.rs` owns the state and its types. Each submodule of `app/` adds the methods for one responsibility to `App`, and the draw code in `view/` only reads that state. [App](../crates/rexy-tui/src/app.rs) · [View](../crates/rexy-tui/src/view.rs)
+
+| Module | Responsibility |
+|---|---|
+| `app/events.rs`, `app/notices.rs` | Polling, pushed progress, the paced draft, saved events, and the dispatch of each server reply |
+| `app/replies.rs`, `app/learning.rs`, `app/review.rs` | Replies to session, share, permission, and policy requests, improvement and training, and edit and command review |
+| `app/input.rs`, `app/compose.rs`, `app/commands.rs` | Key routing, composer actions and prompt sending, and the slash commands and palette |
+| `app/session.rs`, `app/queue.rs`, `app/navigation.rs`, `app/history.rs` | Opening and switching sessions, the prompt queue, transcript search and scrolling, and workspace history |
+| `app/activity.rs`, `app/results.rs`, `app/model_picker.rs`, `app/session_info.rs` | The activity screen, result screens, the model picker, and session facts |
+| `app/lua.rs` | The bridge that applies `ui.lua` effects and shares state with scripts |
+| `view.rs`, `view/layout.rs`, `view/style.rs` | The frame, the viewport the app reads back, shared geometry, and theme styles |
+| `view/transcript.rs`, `view/activity.rs`, `view/results.rs`, `view/workspace.rs`, `view/panels.rs` | The transcript, activity rows, result view, header and workspace overview, and Lua panels |
+| `view/bottom_pane.rs`, `view/status.rs` | The composer editor, hint footer and feedback row, and the work status row |
+| `view/menu.rs`, `view/palette.rs`, `view/model_menu.rs`, `view/session_menu.rs`, `view/session_popup.rs`, `view/dialog.rs` | Inline menus, the palette, the model and session pickers, the history, context, and queue popups, and modal dialogs |
+
+`view/snapshots.rs` renders key screens into a test backend and compares the whole buffer text, so a change that moves a row or a word fails a test. Other modules, such as `pacing.rs`, `redraw.rs`, `composer.rs`, `markdown.rs`, `diff.rs`, `edits.rs`, `queue.rs`, and `ui/`, own their domain and are not part of the split. Finished transcript items stay in the alternate screen. Moving them into terminal scrollback would change mouse scrolling, Ctrl+End following, and the stream-scroll check, so it needs its own design.
+
 ## Workspace work and verification
 
 | Work | Where to follow it |

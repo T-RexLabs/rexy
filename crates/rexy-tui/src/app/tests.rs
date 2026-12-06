@@ -1,0 +1,1487 @@
+//! Behavior tests for the app state machine.
+
+use super::*;
+use crate::{
+    actions::Palette,
+    composer::Composer,
+    connection::{Connection, Notice},
+    queue::Queue,
+    sessions::Picker,
+    ui::Ui,
+    view::Viewport,
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use rexy_protocol::{Call, ServerInfo, VERSION};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+#[test]
+fn tab_offers_the_arguments_a_lua_command_completes() -> io::Result<()> {
+    let ui = Ui::from_source(
+        "return { commands = { branch = {
+            description = 'Switch branch',
+            takes_arguments = true,
+            run = function() end,
+            complete = function(typed)
+                local names = { 'main', 'feature/lua', 'feature/theme' }
+                local found = {}
+                for _, name in ipairs(names) do
+                    if name:sub(1, #typed) == typed then
+                        found[#found + 1] = { value = name, description = 'branch' }
+                    end
+                end
+                return found
+            end,
+        } } }",
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Ready;
+    let tab = |app: &mut App| {
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+            &connection,
+        )
+    };
+
+    app.composer = Composer::at_end("/branch ma".into());
+    tab(&mut app)?;
+    assert_eq!(app.composer.text, "/branch main");
+
+    app.composer = Composer::at_end("/branch feat".into());
+    tab(&mut app)?;
+    let picker = app
+        .references
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no choices shown"))?;
+    assert_eq!(picker.title, "Choices");
+    assert_eq!(picker.entries.len(), 2);
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    assert_eq!(app.composer.text, "/branch feature/theme");
+    assert!(app.references.is_none());
+
+    app.composer = Composer::at_end("/branch zzz".into());
+    tab(&mut app)?;
+    assert_eq!(
+        app.status.as_deref(),
+        Some("/branch has no matching choices.")
+    );
+    Ok(())
+}
+
+#[test]
+fn screen_key_maps_run_only_on_their_screen() -> io::Result<()> {
+    let ui = Ui::from_source(
+        "return {
+            commands = { mark = { description = 'Mark', run = function()
+                rexy.notify('marked')
+            end } },
+            keymaps = { edits = { ['Alt+m'] = 'mark' } },
+        }",
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Ready;
+    let alt_m = || Input::Key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT));
+    app.input(alt_m(), &connection)?;
+    assert_eq!(app.status, None);
+    app.edits.open();
+    app.input(alt_m(), &connection)?;
+    assert_eq!(app.status.as_deref(), Some("marked"));
+    assert!(app.edits.visible);
+    Ok(())
+}
+
+#[test]
+fn lua_dialogs_ask_and_call_back_with_the_answer() -> io::Result<()> {
+    let ui = Ui::from_source(
+        "return { commands = {
+            pick = { description = 'Pick', run = function()
+                rexy.ui.select({ 'main', { label = 'dev', detail = 'daily' } },
+                    { prompt = 'Branch' },
+                    function(item) rexy.notify('picked ' .. (item and item.label or 'nothing')) end)
+            end },
+            name = { description = 'Name', run = function()
+                rexy.ui.input({ prompt = 'Name', default = 'a' },
+                    function(text) rexy.composer.set(text or 'cancelled') end)
+            end },
+        } }",
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Ready;
+    let press = |app: &mut App, code: KeyCode| {
+        app.input(
+            Input::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+            &connection,
+        )
+    };
+
+    app.run_local("pick", "", &connection)?;
+    app.apply_ui_effects(&connection)?;
+    assert!(app.has_surface());
+    for ch in "dai".chars() {
+        press(&mut app, KeyCode::Char(ch))?;
+    }
+    press(&mut app, KeyCode::Enter)?;
+    assert!(app.lua_dialog.is_none());
+    assert_eq!(app.status.as_deref(), Some("picked dev"));
+
+    app.run_local("name", "", &connection)?;
+    app.apply_ui_effects(&connection)?;
+    press(&mut app, KeyCode::Char('b'))?;
+    press(&mut app, KeyCode::Enter)?;
+    assert_eq!(app.composer.text, "ab");
+
+    app.run_local("name", "", &connection)?;
+    app.apply_ui_effects(&connection)?;
+    press(&mut app, KeyCode::Esc)?;
+    assert_eq!(app.composer.text, "cancelled");
+    assert!(!app.has_surface());
+    Ok(())
+}
+
+#[test]
+fn lua_commands_read_the_transcript_and_edits() -> io::Result<()> {
+    let ui = Ui::from_source(
+        "return { commands = { recap = { description = 'Recap', run = function()
+            local edit = rexy.edits()[1]
+            rexy.notify(#rexy.messages() .. ' ' .. rexy.last_reply() .. ' ' .. edit.path .. ' ' .. edit.state)
+        end } } }",
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Ready;
+    for (sequence, kind, text) in [
+        (1, LineKind::User, "fix it"),
+        (2, LineKind::Assistant, "first"),
+        (3, LineKind::Assistant, "done"),
+    ] {
+        app.transcript.push(Line::message(
+            sequence,
+            sequence,
+            kind,
+            text.into(),
+            MessageMetadata::default(),
+        ));
+    }
+    app.edits.update(vec![rexy_protocol::EditSummary {
+        id: 4,
+        path: "src/main.rs".into(),
+        digest: "d".into(),
+        state: rexy_protocol::EditState::Pending,
+        detail: None,
+    }]);
+    app.run_local("recap", "", &connection)?;
+    app.apply_ui_effects(&connection)?;
+    assert_eq!(app.status.as_deref(), Some("3 done src/main.rs pending"));
+    Ok(())
+}
+
+#[test]
+fn lua_effects_edit_the_composer_and_send_without_replacing_a_draft() -> io::Result<()> {
+    let ui = Ui::from_source(
+        "return { commands = {
+            stamp = { description = 'Stamp', run = function()
+                rexy.composer.set('Review ' .. rexy.composer.text())
+                rexy.notify('Stamped')
+            end },
+            ask = { description = 'Ask', run = function() rexy.send('hello') end },
+        } }",
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Ready;
+    app.session = Some("session".into());
+
+    app.composer = Composer::at_end("café".into());
+    assert!(app.run_local("stamp", "", &connection)?);
+    app.apply_ui_effects(&connection)?;
+    assert_eq!(app.composer.text, "Review café");
+    assert_eq!(app.status.as_deref(), Some("Stamped"));
+
+    app.run_local("ask", "", &connection)?;
+    app.apply_ui_effects(&connection)?;
+    assert_eq!(app.composer.text, "Review café");
+    assert!(app
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("draft")));
+    assert!(calls.try_recv().is_err());
+
+    app.composer = Composer::default();
+    app.run_local("ask", "", &connection)?;
+    app.apply_ui_effects(&connection)?;
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::Send { text, .. }) if text == "hello"
+    ));
+    Ok(())
+}
+
+#[test]
+fn submit_hook_rewrites_or_holds_new_prompts() -> io::Result<()> {
+    let ui = Ui::from_source(
+        "return { on = { submit = function(text)
+            if text == 'secret' then return false end
+            return 'Context: ' .. text
+        end } }",
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Ready;
+    app.session = Some("session".into());
+
+    app.composer = Composer::at_end("secret".into());
+    app.send(&connection)?;
+    assert!(calls.try_recv().is_err());
+    assert_eq!(app.composer.text, "secret");
+
+    app.composer = Composer::at_end("hello".into());
+    app.send(&connection)?;
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::Send { text, .. }) if text == "Context: hello"
+    ));
+    assert_eq!(app.composer.text, "Context: hello");
+    assert!(app.retrying_send());
+    Ok(())
+}
+
+#[test]
+fn shift_tab_cycles_modes_and_lua_can_remap_it() -> io::Result<()> {
+    use rexy_protocol::WorkspaceMode;
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.workspace_mode = Some(WorkspaceMode::Work);
+    let key = |app: &mut App, code, modifiers| {
+        app.input(Input::Key(KeyEvent::new(code, modifiers)), &connection)
+    };
+    for (from, to) in [
+        (WorkspaceMode::Work, WorkspaceMode::ReadOnly),
+        (WorkspaceMode::ReadOnly, WorkspaceMode::Plan),
+        (WorkspaceMode::Plan, WorkspaceMode::Work),
+    ] {
+        app.workspace_mode = Some(from);
+        key(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT)?;
+        assert!(matches!(
+            calls.try_recv().map_err(io::Error::other)?,
+            Call::SessionMode { mode, .. } if mode == to
+        ));
+    }
+    app.ui = Ui::from_source("return { keymaps = { ['Shift+Tab'] = false, ['Alt+m'] = 'mode' } }")
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    app.workspace_mode = Some(WorkspaceMode::Work);
+    key(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT)?;
+    assert!(calls.try_recv().is_err());
+    key(&mut app, KeyCode::Char('m'), KeyModifiers::ALT)?;
+    assert!(matches!(
+        calls.try_recv().map_err(io::Error::other)?,
+        Call::SessionMode {
+            mode: WorkspaceMode::ReadOnly,
+            ..
+        }
+    ));
+    let entries = app.ui.entries();
+    assert!(entries
+        .iter()
+        .any(|entry| entry.name == "mode" && entry.shortcut.as_deref() == Some("Alt+m")));
+    Ok(())
+}
+
+#[test]
+fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    let enter = |app: &mut App, text: &str| {
+        app.composer = Composer::at_end(text.into());
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )
+    };
+    for (text, expected) in [("/verify-task on", true), ("/verify-task off", false)] {
+        enter(&mut app, text)?;
+        assert!(matches!(
+            calls.try_recv().map_err(io::Error::other)?,
+            Call::SessionVerification { enabled, .. } if enabled == expected
+        ));
+    }
+    enter(&mut app, "/verify-task")?;
+    assert!(calls.try_recv().is_err());
+    assert!(app
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("/verify-task on")));
+    Ok(())
+}
+
+#[test]
+fn lua_key_maps_override_built_in_keys_and_update_the_palette() -> io::Result<()> {
+    let ui = Ui::from_source(
+        "return { keymaps = { ['Ctrl+l'] = false, ['Ctrl+k'] = 'history', ['Ctrl+x f'] = 'history' } }",
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Ready;
+    app.session = Some("session".into());
+    let key = |app: &mut App, code, modifiers| {
+        app.input(Input::Key(KeyEvent::new(code, modifiers)), &connection)
+    };
+
+    key(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL)?;
+    assert!(app.models.is_none());
+    assert!(calls.try_recv().is_err());
+    key(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL)?;
+    assert!(app.search.is_some());
+
+    app.search = None;
+    key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL)?;
+    assert_eq!(app.status.as_deref(), Some("Ctrl+x …"));
+    key(&mut app, KeyCode::Char('f'), KeyModifiers::NONE)?;
+    assert!(app.search.is_some());
+    assert!(
+        app.composer.text.is_empty(),
+        "the sequence key is not typed"
+    );
+
+    let entries = app.ui.entries();
+    let shortcut = |name: &str| {
+        entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .and_then(|entry| entry.shortcut.clone())
+    };
+    assert_eq!(shortcut("models"), None);
+    assert_eq!(shortcut("history").as_deref(), Some("Ctrl+k"));
+    Ok(())
+}
+
+#[test]
+fn script_errors_show_a_short_location_and_esc_dismisses_them() -> io::Result<()> {
+    let ui = Ui::from_source("return { panel = function()\n error('no panel') end }")
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Ready;
+    app.update_ui(80, 24);
+    // Startup and session replies reset the client error, so the script
+    // error must survive them until the user dismisses it.
+    app.error = None;
+    assert!(
+        app.ui
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("ui.lua:2: no panel")),
+        "{:?}",
+        app.ui.error
+    );
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    app.update_ui(80, 24);
+    assert!(app.error.is_none() && app.ui.error.is_none());
+    assert!(app.ui.log_text().contains("no panel"));
+    Ok(())
+}
+
+#[test]
+fn submit_hook_also_checks_steering_and_queued_prompts() -> io::Result<()> {
+    let ui = Ui::from_source(
+        "return { on = { submit = function(text)
+            if text:find('secret') then return false end
+            return text .. '!'
+        end } }",
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, ui);
+    app.phase = Phase::Running;
+    app.session = Some("session".into());
+
+    app.composer = Composer::at_end("/steer the secret".into());
+    app.send(&connection)?;
+    assert!(calls.try_recv().is_err());
+    assert_eq!(app.status.as_deref(), Some("ui.lua held this message."));
+
+    app.composer = Composer::at_end("/queue-next later".into());
+    app.send(&connection)?;
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::SendAfter { text, .. }) if text == "later!"
+    ));
+    assert_eq!(app.composer.text, "/queue-next later!");
+    Ok(())
+}
+
+#[test]
+fn recall_prompt_keeps_drafts_and_does_not_send() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("session".into());
+    app.transcript.push(Line::message(
+        1,
+        1,
+        LineKind::User,
+        "Review café".into(),
+        MessageMetadata::default(),
+    ));
+    app.transcript.push(Line::message(
+        2,
+        2,
+        LineKind::Assistant,
+        "Reply".into(),
+        MessageMetadata::default(),
+    ));
+    app.composer = Composer::at_end("unsent draft".into());
+    assert!(!app.run_builtin("recall-prompt", "", &connection)?);
+    assert_eq!(app.composer.text, "unsent draft");
+    app.composer = Composer::at_end("/recall-prompt".into());
+    assert!(!app.run_builtin("recall-prompt", "", &connection)?);
+    assert_eq!(app.composer.text, "Review café");
+    assert_eq!(app.composer.cursor, app.composer.text.len());
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn reconnect_keeps_the_session_and_draft_if_the_first_open_is_interrupted() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("original".into());
+    app.composer = Composer::from_draft("my draft".into(), 2);
+
+    for _ in 0..2 {
+        app.disconnected();
+        app.reconnect(&connection)?;
+        assert!(matches!(calls.try_recv(), Ok(Call::Initialize { .. })));
+
+        let info = ServerInfo {
+            provider: None,
+            account: None,
+            version: VERSION,
+            project_config: None,
+            workspace: "workspace".into(),
+            model: "Offline".into(),
+            commands_unavailable: None,
+            sandbox: rexy_protocol::SandboxInfo {
+                backend: "fixture".into(),
+                output_publication: false,
+                external_inputs: false,
+                https_grants: false,
+                unavailable: None,
+                startup: rexy_protocol::SandboxStartup::Finished,
+                development: None,
+            },
+        };
+        app.accept_server(info, &connection)?;
+        assert!(matches!(
+            calls.try_recv(),
+            Ok(Call::Open { session, inherit_from: None }) if session == "original"
+        ));
+    }
+
+    app.open_reply("original".into(), &connection)?;
+    assert_eq!(app.composer.text, "my draft");
+    assert_eq!(app.composer.cursor, 2);
+    Ok(())
+}
+
+#[test]
+fn applied_patch_colors_changed_rows_across_the_diff_area() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let patch = "--- a/docs/rexy.md\n+++ b/docs/rexy.md\n@@ -1 +1,2 @@\n | Key | Action |\n+| F8 | Turn off mouse controls so you can drag to select visible text and use the terminal copy shortcut. |\n";
+    app.add_edit_diff(Some(patch.into()), None, 1, 1);
+
+    for columns in [52, 96] {
+        let mut terminal =
+            Terminal::new(TestBackend::new(columns, 24)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| {
+                crate::view::draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
+        let buffer = terminal.backend().buffer();
+        let row = |text| {
+            buffer
+                .content
+                .chunks(usize::from(columns))
+                .find(|cells| {
+                    cells
+                        .iter()
+                        .map(Cell::symbol)
+                        .collect::<String>()
+                        .contains(text)
+                })
+                .ok_or_else(|| io::Error::other(format!("Missing row containing {text}")))
+        };
+        let width = crate::view::composer_width(columns, app.ui.max_width);
+        let edge = usize::from(u16::midpoint(columns, width) - 1);
+        let colors = app.ui.theme.markdown;
+        let added = row("+ | F8 |")?;
+        let continuation = row("↪ ")?;
+        assert_eq!(row("| Key | Action |")?[edge].bg, colors.code_background);
+        assert_eq!(added[edge].bg, colors.diff.added_background);
+        assert_eq!(continuation[edge].bg, colors.diff.added_background);
+        assert_eq!(
+            added.iter().position(|cell| cell.symbol() == "+"),
+            continuation.iter().position(|cell| cell.symbol() == "↪"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+    use serde_json::json;
+
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("active".into());
+    let first = "--- /dev/null\n+++ b/first.txt\n@@ -0,0 +1 @@\n+first\n";
+    let second = "--- /dev/null\n+++ b/second.txt\n@@ -0,0 +1 @@\n+second\n";
+    let history = json!({
+        "through": 5, "more": false, "paused": false, "edits": [], "commands": [],
+        "events": [
+            {"sequence": 1, "kind": "user", "message_id": "edit", "text": "Update both files"},
+            {"sequence": 2, "kind": "tool", "name": "workspace.edit", "outcome": "succeeded",
+             "edit_diff": first, "edit_diff_id": 12},
+            {"sequence": 3, "kind": "tool", "name": "workspace.edit", "outcome": "succeeded",
+             "edit_diff": second, "edit_diff_id": 15},
+            {"sequence": 4, "kind": "assistant", "text": "Both files updated"},
+            {"sequence": 5, "kind": "ended"}
+        ],
+        "conversation": {"source_through": 1, "replies": [[4, 1]], "waiting": 0, "previews": []},
+        "activity": {"work": null, "records": [
+            {"sequence": 2, "turn": 1, "kind": "tool", "name": "workspace.edit",
+             "outcome": "succeeded"},
+            {"sequence": 3, "turn": 1, "kind": "tool", "name": "workspace.edit",
+             "outcome": "succeeded"}
+        ]}
+    });
+    app.events(serde_json::from_value(history)?, &connection)?;
+    let mut terminal = Terminal::new(TestBackend::new(80, 30)).map_err(io::Error::other)?;
+    let mut viewport = Viewport::default();
+    terminal
+        .draw(|frame| viewport = crate::view::draw(frame, &app))
+        .map_err(io::Error::other)?;
+    app.viewport = viewport;
+
+    let first_link = (0..30)
+        .flat_map(|row| (0..80).map(move |column| (column, row)))
+        .find(|&(column, row)| app.viewport.edit_at(column, row) == Some(12))
+        .ok_or_else(|| io::Error::other("Missing first diff link"))?;
+
+    app.click_transcript(first_link.0, first_link.1, &connection)?;
+    let fetch = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(fetch, Call::EditDiff { id: 12, .. }));
+    app.notice(Notice::Reply(fetch, json!(first)), &connection)?;
+    terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &app);
+        })
+        .map_err(io::Error::other)?;
+    let display: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(Cell::symbol)
+        .collect();
+    assert!(display.contains("first.txt") && display.contains("+ first"));
+    assert!(!display.contains("A Apply") && !display.contains("+ second"));
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+        &connection,
+    )?;
+    assert!(calls.try_recv().is_err());
+
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    assert!(!app.edits.visible);
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),
+        &connection,
+    )?;
+    let fetch = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(fetch, Call::EditDiff { id: 15, .. }));
+    Ok(())
+}
+
+#[test]
+fn latest_transcript_shows_reply_after_applied_edit() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
+
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("active".into());
+    app.phase = Phase::Running;
+
+    let edits = serde_json::from_value(serde_json::json!({
+        "through": 3, "more": true, "paused": false, "edits": [], "commands": [],
+        "events": [
+            {"sequence": 1, "kind": "user", "message_id": "edit", "text": "Update notes"},
+            {"sequence": 3, "kind": "tool", "name": "workspace.replace", "outcome": "succeeded",
+             "edit_diff": format!("{}+Last changed line", "+Changed line\n".repeat(30))}
+        ],
+        "activity": {"work": null, "records": [
+            {"sequence": 3, "turn": 1, "kind": "tool", "name": "workspace.replace",
+             "outcome": "succeeded"}
+        ]}
+    }))?;
+    app.events(edits, &connection)?;
+    let next_page = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(next_page, Call::Events { after: 3, .. }));
+
+    let reply = serde_json::json!({
+        "through": 5, "more": false, "paused": false, "edits": [], "commands": [],
+        "events": [
+            {"sequence": 4, "kind": "assistant", "text": "Notes are ready"},
+            {"sequence": 5, "kind": "ended"}
+        ],
+        "conversation": {"source_through": 1, "replies": [[4, 1]], "waiting": 0, "previews": []}
+    });
+    app.notice(Notice::Reply(next_page, reply), &connection)?;
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &app);
+        })
+        .map_err(io::Error::other)?;
+    let display: String = frame
+        .buffer
+        .content()
+        .iter()
+        .map(ratatui_core::buffer::Cell::symbol)
+        .collect();
+    let diff = display.find("Changed line");
+    let reply = display.find("Notes are ready");
+    assert!(
+        matches!(diff.zip(reply), Some((diff, reply)) if diff < reply),
+        "{display}"
+    );
+    assert!(display.contains("Partial diff"));
+    assert!(!display.contains("Last changed line"));
+    Ok(())
+}
+
+#[test]
+fn task_verdict_follows_a_long_reply_and_retains_prior_attempts() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("active".into());
+    app.phase = Phase::Ready;
+
+    let update = |sequence, attempt, state, observed, matched| {
+        serde_json::json!({
+            "sequence": sequence, "at_ms": 0, "kind": "task",
+            "update": {
+                "goal_id": 3, "source_sequence": 2, "attempt": attempt, "state": state,
+                "source_revision": "snapshot", "observation_digest": "observation",
+                "contract_digest": "contract", "diagnostic": null,
+                "conditions": [{"condition":"Save requested text", "source_sequence":2,
+                    "expected":"Approved", "observed": observed, "matched": matched}]
+            }
+        })
+    };
+    let reply = format!(
+        "{}End of the change summary.",
+        "Workspace change.\n\n".repeat(30)
+    );
+    let page = serde_json::from_value(serde_json::json!({
+        "through": 8, "more": false, "paused": false, "events": [], "edits": [], "commands": [],
+        "events": [{"sequence": 7, "kind": "assistant", "text": reply}],
+        "task_events": [
+            update(6, 1, "failed", "Pending", false),
+            update(8, 2, "verified", "Approved", true)
+        ]
+    }))?;
+    app.events(page, &connection)?;
+    assert_eq!(app.task_updates_at(i64::MAX).count(), 1);
+    assert_eq!(
+        app.task_updates_at(7).next().map(|(sequence, _)| sequence),
+        Some(6)
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(96, 25)).map_err(io::Error::other)?;
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &app);
+        })
+        .map_err(io::Error::other)?;
+    let display = frame
+        .buffer
+        .content()
+        .iter()
+        .map(ratatui_core::buffer::Cell::symbol)
+        .collect::<String>();
+    let reply_end = display
+        .find("End of the change summary.")
+        .ok_or_else(|| io::Error::other("missing reply end"))?;
+    let verdict = display
+        .find("Task #2 · Verified · 1 check passed")
+        .ok_or_else(|| io::Error::other("verdict missing from the latest view"))?;
+    assert!(reply_end < verdict);
+    app.composer = Composer::at_end("/task-result 2".into());
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    let detail = &app
+        .result
+        .as_ref()
+        .ok_or_else(|| io::Error::other("missing task detail"))?
+        .text;
+    assert!(detail.contains("Failed · attempt 1"));
+    assert!(detail.contains("Observed Pending"));
+    assert!(detail.contains("Verified · attempt 2"));
+    Ok(())
+}
+
+#[test]
+fn rejected_task_explains_the_stop_and_opens_details_from_the_transcript() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+    use serde_json::json;
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("active".into());
+    app.phase = Phase::Running;
+    let update = |sequence, state, diagnostic| {
+        json!({"sequence":sequence, "kind":"task", "update":{
+            "source_sequence":78, "state":state, "conditions":[], "diagnostic":diagnostic
+        }})
+    };
+    let retry = json!({
+        "through":114, "more":false, "paused":false, "edits":[], "commands":[],
+        "events":[{"sequence":78,"kind":"user","message_id":"try","text":"Try again"}],
+        "activity":{"records":[
+            {"sequence":107,"turn":78,"kind":"tool","name":"session.tool_result",
+             "outcome":"failed","summary":"saved tool result unavailable"}
+        ]},
+        "task_events":[update(114, "repairing", "task_rule_missing_stdout")]
+    });
+    app.events(serde_json::from_value(retry)?, &connection)?;
+    let (_, retry) = app
+        .task_updates_at(114)
+        .next()
+        .ok_or_else(|| io::Error::other("missing retry update"))?;
+    assert!(crate::task_result::transcript_text(retry).contains("Retrying task checks"));
+
+    let stop = json!({
+        "through":118, "more":false, "paused":false, "edits":[], "commands":[],
+        "events":[{"sequence":118,"kind":"ended"}],
+        "task_events":[update(117, "failed", "task_rule_missing_stdout")]
+    });
+    app.events(serde_json::from_value(stop)?, &connection)?;
+    assert_eq!(app.task_updates_at(i64::MAX).count(), 1);
+    assert!(app.activity.turns(i64::MAX)[0].reply.is_none());
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let mut viewport = Viewport::default();
+    let frame = terminal
+        .draw(|frame| viewport = crate::view::draw(frame, &app))
+        .map_err(io::Error::other)?;
+    let display: String = frame.buffer.content().iter().map(Cell::symbol).collect();
+    assert!(display.contains("Stopped before verification"));
+    assert!(display.contains("missing its expected output"));
+    assert!(display.contains("Task details · Ctrl+P"));
+    assert!(display.contains("saved result lookup"));
+    assert!(!display.contains("saved tool result unavailable"));
+
+    app.viewport = viewport;
+    let link = (0..24)
+        .flat_map(|row| (0..80).map(move |column| (column, row)))
+        .find(|&(column, row)| app.viewport.task_at(column, row) == Some(78))
+        .ok_or_else(|| io::Error::other("Missing task details link"))?;
+    app.click_transcript(link.0, link.1, &connection)?;
+    let details = app
+        .result
+        .as_ref()
+        .ok_or_else(|| io::Error::other("Missing task details"))?;
+    assert_eq!(details.title, "Task details");
+    assert!(details.text.contains("Task #78"));
+    assert!(details.text.contains("task rule missing stdout"));
+    Ok(())
+}
+
+#[test]
+fn rename_command_preserves_the_session_and_picker_tag_edits_apply_on_reply() -> io::Result<()> {
+    let (connection, requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("active".into());
+    app.phase = Phase::Ready;
+    app.composer = Composer::at_end("/rename Release notes".into());
+    let key = |app: &mut App, code, modifiers| {
+        app.input(Input::Key(KeyEvent::new(code, modifiers)), &connection)
+    };
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE)?;
+    let rename = requests.try_recv().map_err(io::Error::other)?;
+    assert!(
+        matches!(&rename, Call::SessionRename { session, title } if session == "active" && title == "Release notes")
+    );
+    app.notice(
+        Notice::Reply(rename, serde_json::json!({"title": "Release notes"})),
+        &connection,
+    )?;
+    assert_eq!(app.title.as_deref(), Some("Release notes"));
+    assert_eq!(app.session.as_deref(), Some("active"));
+    assert!(app.session_editor.is_none());
+
+    app.picker = Some(Picker {
+        sessions: serde_json::from_value(serde_json::json!([
+            {"session": "active", "title": "Release notes", "tags": []},
+            {"session": "another", "tags": ["release"]}
+        ]))?,
+        ..Picker::default()
+    });
+    key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL)?;
+    app.input(Input::Paste("rel".into()), &connection)?;
+    for enabled in [true, false] {
+        key(&mut app, KeyCode::Tab, KeyModifiers::NONE)?;
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE)?;
+        let tag_edit = requests.try_recv().map_err(io::Error::other)?;
+        assert!(
+            matches!(&tag_edit, Call::SessionTag { session, tag, enabled: proposed }
+            if session == "active" && tag == "release" && *proposed == enabled)
+        );
+        app.notice(
+            Notice::Reply(tag_edit, serde_json::json!({"changed": true})),
+            &connection,
+        )?;
+        let picker = app
+            .picker
+            .as_ref()
+            .ok_or_else(|| io::Error::other("picker closed"))?;
+        assert_eq!(picker.sessions[0].tags.contains(&"release".into()), enabled);
+    }
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE)?;
+    assert!(app.picker.is_some());
+    assert!(app.session_editor.is_none());
+    Ok(())
+}
+
+#[test]
+fn new_session_from_the_palette_inherits_model_and_preserves_the_previous_draft() -> io::Result<()>
+{
+    let (connection, requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.open_reply("saved".into(), &connection)?;
+    assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+    assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
+
+    app.composer = Composer::at_end("Unsent in saved session".into());
+    app.current_model = Some("gateway-model".into());
+    app.current_provider = Some("OpenAI API · gateway".into());
+    app.palette = Some(Palette::default());
+    app.input(Input::Paste("new session".into()), &connection)?;
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    let Ok(Call::Open {
+        session,
+        inherit_from,
+    }) = requests.try_recv()
+    else {
+        return Err(io::Error::other("New session did not request an open"));
+    };
+    assert_ne!(session, "saved");
+    assert_eq!(inherit_from.as_deref(), Some("saved"));
+    app.reply(
+        Call::Open { session, inherit_from },
+        serde_json::json!({"created":true,"model":"gateway-model","model_provider":"OpenAI API · gateway"}),
+        &connection,
+    )?;
+    assert_eq!(app.current_model.as_deref(), Some("gateway-model"));
+    assert_eq!(
+        app.current_provider.as_deref(),
+        Some("OpenAI API · gateway")
+    );
+    assert!(app.composer.text.is_empty());
+    app.open_reply("saved".into(), &connection)?;
+    assert_eq!(app.composer.text, "Unsent in saved session");
+    Ok(())
+}
+
+#[test]
+fn deferred_prompt_command_preserves_unrelated_drafts_and_sends_the_selected_intent(
+) -> io::Result<()> {
+    let (connection, requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.open_reply("saved-session".into(), &connection)?;
+    assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+    assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
+    app.composer = Composer::at_end("Unrelated draft".into());
+    assert!(!app.run_builtin("queue-next", "Follow-up", &connection)?);
+    assert_eq!(app.composer.text, "Unrelated draft");
+    assert!(requests.try_recv().is_err());
+    app.composer = Composer::at_end("/queue-next Follow-up".into());
+    app.send(&connection)?;
+    assert!(matches!(requests.try_recv(), Ok(Call::SendAfter { text, .. }) if text == "Follow-up"));
+    assert_eq!(app.composer.text, "/queue-next Follow-up");
+    Ok(())
+}
+
+#[test]
+fn line_break_shortcuts_edit_without_submitting_until_enter() -> io::Result<()> {
+    let (connection, requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.open_reply("saved-session".into(), &connection)?;
+    assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
+    assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
+    app.input(Input::Paste("First line".into()), &connection)?;
+    for key in [
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+    ] {
+        app.input(Input::Key(key), &connection)?;
+        app.input(Input::Paste("Next line".into()), &connection)?;
+        assert!(requests.try_recv().is_err());
+    }
+    let expected = "First line\nNext line\nNext line\nNext line";
+    assert_eq!(app.composer.text, expected);
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    assert!(matches!(requests.try_recv(), Ok(Call::Send { text, .. }) if text == expected));
+    Ok(())
+}
+
+#[test]
+fn enter_sends_to_the_open_session_during_history_restore() -> io::Result<()> {
+    let (connection, requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    app.input(
+        Input::Paste("Prompt before session opens".into()),
+        &connection,
+    )?;
+    app.input(Input::Key(enter), &connection)?;
+    assert!(app.composer.text.is_empty());
+    assert!(requests.try_recv().is_err());
+
+    app.open_reply("saved-session".into(), &connection)?;
+    assert!(app.replaying);
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Call::Events { session, after: 0 }) if session == "saved-session"
+    ));
+    assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
+    app.input(
+        Input::Paste("Prompt while history loads".into()),
+        &connection,
+    )?;
+    app.input(Input::Key(enter), &connection)?;
+    app.input(Input::Key(enter), &connection)?;
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Call::Send { session, text, .. })
+            if session == "saved-session" && text == "Prompt while history loads"
+    ));
+    assert!(requests.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn list_shortcuts_take_priority_over_composer_shortcuts() {
+    let next = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    let previous = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    let mut app = App::new(None, Ui::default());
+    assert_eq!(app.list_navigation_key(next), next);
+    assert_eq!(app.list_navigation_key(previous), previous);
+
+    app.palette = Some(Palette::default());
+    assert_eq!(
+        app.list_navigation_key(previous),
+        KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)
+    );
+    app.palette = None;
+    app.picker = Some(Picker::default());
+    assert_eq!(
+        app.list_navigation_key(next),
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)
+    );
+    app.picker = None;
+    app.slash = Some(0);
+    assert_eq!(
+        app.list_navigation_key(previous),
+        KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)
+    );
+}
+
+#[test]
+fn turn_navigation_keeps_its_history_boundary_until_returning_live() {
+    let mut app = App::new(None, Ui::default());
+    app.cursor = 12;
+    app.transcript = [
+        (2, LineKind::User),
+        (5, LineKind::Assistant),
+        (9, LineKind::User),
+    ]
+    .into_iter()
+    .map(|(sequence, kind)| {
+        Line::message(
+            sequence,
+            sequence,
+            kind,
+            "Fixture".into(),
+            MessageMetadata::default(),
+        )
+    })
+    .collect();
+    app.navigate_turn(false);
+    assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(9));
+    app.navigate_turn(false);
+    assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(2));
+
+    app.cursor = 14;
+    app.transcript.push(Line::message(
+        14,
+        14,
+        LineKind::User,
+        "Later".into(),
+        MessageMetadata::default(),
+    ));
+    app.navigate_turn(true);
+    assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(9));
+    assert_eq!(app.scroll_through, 12);
+    app.navigate_turn(true);
+    assert!(app.jump.is_none());
+    assert_eq!(app.scroll, 0);
+    app.navigate_turn(false);
+    assert_eq!(app.jump.as_ref().map(|jump| jump.sequence), Some(14));
+}
+
+#[test]
+fn page_down_moves_immediately_after_repeated_page_up_at_the_start() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("daily".into());
+    for sequence in 1..=16 {
+        app.transcript.push(Line::message(
+            sequence,
+            sequence,
+            LineKind::Assistant,
+            format!("Saved reply {sequence:02}"),
+            MessageMetadata::default(),
+        ));
+    }
+    app.cursor = 16;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let draw = |app: &mut App, terminal: &mut Terminal<TestBackend>| -> io::Result<String> {
+        let mut viewport = Viewport::default();
+        let frame = terminal
+            .draw(|frame| viewport = crate::view::draw(frame, app))
+            .map_err(io::Error::other)?;
+        app.update_viewport(viewport);
+        Ok(frame.buffer.content().iter().map(Cell::symbol).collect())
+    };
+    draw(&mut app, &mut terminal)?;
+    let page_up = Input::Key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    app.input(page_up, &connection)?;
+    for _ in 0..20 {
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        draw(&mut app, &mut terminal)?;
+    }
+    assert!(draw(&mut app, &mut terminal)?.contains("Saved reply 01"));
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    assert!(!draw(&mut app, &mut terminal)?.contains("Saved reply 01"));
+    Ok(())
+}
+
+#[test]
+fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.info = Some(ServerInfo {
+        provider: None,
+        account: None,
+        version: VERSION,
+        project_config: None,
+        workspace: "workspace".into(),
+        model: "fixture".into(),
+        commands_unavailable: None,
+        sandbox: rexy_protocol::SandboxInfo {
+            backend: "fixture".into(),
+            output_publication: false,
+            external_inputs: false,
+            https_grants: false,
+            unavailable: None,
+            startup: rexy_protocol::SandboxStartup::Finished,
+            development: None,
+        },
+    });
+    let mut command = rexy_protocol::CommandSummary {
+        id: 1,
+        argv: vec!["mise".into(), "--version".into()],
+        directory: ".".into(),
+        policy: "Host v1 · workspace write · network on".into(),
+        edit_id: None,
+        snapshot: "a".repeat(64),
+        state: rexy_protocol::CommandState::Pending,
+        permission: None,
+    };
+    app.commands.update(vec![command.clone()]);
+    let summary = app
+        .session_info()
+        .ok_or_else(|| io::Error::other("missing summary"))?;
+    assert!(
+        summary.contains("Status: Waiting for command approval\n"),
+        "{summary}"
+    );
+
+    app.phase = Phase::Running;
+    let summary = app
+        .session_info()
+        .ok_or_else(|| io::Error::other("missing summary"))?;
+    assert!(summary.contains("Status: Working\n"), "{summary}");
+
+    command.state = rexy_protocol::CommandState::Rejected;
+    app.commands.update(vec![command]);
+    app.phase = Phase::Ready;
+    let summary = app
+        .session_info()
+        .ok_or_else(|| io::Error::other("missing summary"))?;
+    assert!(summary.contains("Status: Ready\n"), "{summary}");
+    Ok(())
+}
+
+#[test]
+fn streaming_reply_remains_scrollable_without_following_new_text() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    app.session = Some("streaming".into());
+    app.info = Some(ServerInfo {
+        provider: None,
+        account: None,
+        version: VERSION,
+        project_config: None,
+        workspace: "workspace".into(),
+        model: "fixture".into(),
+        commands_unavailable: None,
+        sandbox: rexy_protocol::SandboxInfo {
+            backend: "fixture".into(),
+            output_publication: false,
+            external_inputs: false,
+            https_grants: false,
+            unavailable: None,
+            startup: rexy_protocol::SandboxStartup::Finished,
+            development: None,
+        },
+    });
+    app.cursor = 2;
+    let mut draft = String::new();
+    for line in 1..=40 {
+        writeln!(draft, "Streaming line {line:02}\n").map_err(io::Error::other)?;
+    }
+    app.update_draft(Some(draft.clone()));
+    reveal_paced_draft(&mut app);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let draw = |app: &mut App, terminal: &mut Terminal<TestBackend>| -> io::Result<String> {
+        let mut viewport = Viewport::default();
+        let frame = terminal
+            .draw(|frame| viewport = crate::view::draw(frame, app))
+            .map_err(io::Error::other)?;
+        app.update_viewport(viewport);
+        Ok(frame.buffer.content().iter().map(Cell::symbol).collect())
+    };
+    let latest = draw(&mut app, &mut terminal)?;
+    assert!(latest.contains("Streaming line 40"));
+    app.scroll_wheel(false);
+    let earlier = draw(&mut app, &mut terminal)?;
+    assert!(earlier.contains("Streaming line 35"), "{earlier}");
+    assert!(!earlier.contains("Streaming line 40"), "{earlier}");
+    assert!(app.scroll > 0);
+
+    app.update_draft(Some(format!("{draft}New streamed text.")));
+    reveal_paced_draft(&mut app);
+    let updated = draw(&mut app, &mut terminal)?;
+    assert!(updated.contains("Streaming line 35"), "{updated}");
+    assert!(!updated.contains("New streamed text."));
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    let previous = draw(&mut app, &mut terminal)?;
+    assert!(!previous.contains("Streaming line 35"), "{previous}");
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    assert!(draw(&mut app, &mut terminal)?.contains("Streaming line 35"));
+    app.scroll_wheel(true);
+    assert!(draw(&mut app, &mut terminal)?.contains("New streamed text."));
+    app.scroll_wheel(false);
+    draw(&mut app, &mut terminal)?;
+
+    app.update_draft(None);
+    app.cursor = 3;
+    app.transcript.push(Line::message(
+        3,
+        3,
+        LineKind::Assistant,
+        format!("{draft}Final reply."),
+        MessageMetadata::default(),
+    ));
+    app.phase = Phase::Ready;
+    let finished = draw(&mut app, &mut terminal)?;
+    assert!(!finished.contains("Final reply."));
+    assert!(
+        finished.contains("New reply · Ctrl+End Latest"),
+        "{finished}"
+    );
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL)),
+        &connection,
+    )?;
+    assert!(draw(&mut app, &mut terminal)?.contains("Final reply."));
+    assert!(app.scroll_draft.is_none());
+    Ok(())
+}
+
+#[test]
+fn queue_arrows_move_between_wrapped_rows_at_normal_and_narrow_widths() -> io::Result<()> {
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("daily".into());
+    app.phase = Phase::Ready;
+    let text = "0123456789".repeat(17) + "END";
+    for columns in [42, 80] {
+        app.update_ui(columns, 24);
+        app.queue = Some(Queue {
+            editor: Some(Composer::at_end(text.clone())),
+            ..Queue::default()
+        });
+        let cursor = |app: &App| {
+            app.queue
+                .as_ref()
+                .and_then(|queue| queue.editor.as_ref())
+                .map(|editor| editor.cursor)
+        };
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert_eq!(
+            cursor(&app),
+            Some(text.len() - usize::from(app.queue_editor_width))
+        );
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        assert_eq!(cursor(&app), Some(text.len()));
+    }
+    Ok(())
+}
+
+#[test]
+fn paste_does_not_change_the_draft_behind_access_review() -> io::Result<()> {
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.composer = Composer::at_end("Saved draft".into());
+    app.access_review = Some(("access-review".into(), 0));
+    app.input(Input::Paste("unrelated clipboard".into()), &connection)?;
+    assert_eq!(app.composer.text, "Saved draft");
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    app.input(Input::Paste(" plus more".into()), &connection)?;
+    assert_eq!(app.composer.text, "Saved draft plus more");
+    Ok(())
+}
+
+#[test]
+fn using_a_stale_queue_edit_preserves_the_previous_draft_for_undo() {
+    let mut app = App::new(None, Ui::default());
+    app.composer = Composer::at_end("Existing draft".into());
+    app.queue = Some(Queue {
+        editor: Some(Composer::at_end("Revised follow-up".into())),
+        stale: true,
+        ..Queue::default()
+    });
+    app.use_queue_draft();
+    assert_eq!(app.composer.text, "Revised follow-up");
+    app.composer.undo();
+    assert_eq!(app.composer.text, "Existing draft");
+}
+/// Lets the pacer commit everything it holds, as the event loop would.
+fn reveal_paced_draft(app: &mut App) {
+    let mut now = Instant::now();
+    while let Some(wait) = app.pace_due(now) {
+        now += wait.max(Duration::from_millis(1));
+        app.pace_draft(now);
+    }
+}
+
+fn following_app() -> (App, Connection, std::sync::mpsc::Receiver<Call>) {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("active".into());
+    app.phase = Phase::Ready;
+    app.following.subscribed();
+    app.following.polled(Instant::now());
+    (app, connection, calls)
+}
+
+#[test]
+fn server_progress_fetches_events_without_waiting_for_the_poll() -> io::Result<()> {
+    let (mut app, connection, calls) = following_app();
+
+    app.tick(&connection)?;
+    assert!(
+        calls.try_recv().is_err(),
+        "the fallback poll is not due yet"
+    );
+
+    app.notice(Notice::Progress("active".into()), &connection)?;
+    assert!(matches!(
+        calls.try_recv().map_err(io::Error::other)?,
+        Call::Events { after: 0, .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn progress_for_another_session_is_ignored() -> io::Result<()> {
+    let (mut app, connection, calls) = following_app();
+
+    app.notice(Notice::Progress("elsewhere".into()), &connection)?;
+
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn progress_during_a_read_triggers_one_more_read_when_it_returns() -> io::Result<()> {
+    let (mut app, connection, calls) = following_app();
+    app.notice(Notice::Progress("active".into()), &connection)?;
+    let first = calls.try_recv().map_err(io::Error::other)?;
+
+    app.notice(Notice::Progress("active".into()), &connection)?;
+    app.notice(Notice::Progress("active".into()), &connection)?;
+    assert!(calls.try_recv().is_err(), "one read at a time");
+
+    let page = serde_json::json!({
+        "through": 0, "more": false, "paused": false, "events": [], "edits": [], "commands": []
+    });
+    app.notice(Notice::Reply(first, page), &connection)?;
+    assert!(matches!(
+        calls.try_recv().map_err(io::Error::other)?,
+        Call::Events { .. }
+    ));
+    assert!(
+        calls.try_recv().is_err(),
+        "the missed progress needs only one read"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_server_that_cannot_push_keeps_the_timer_poll() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("active".into());
+    app.phase = Phase::Ready;
+    app.following.subscribed();
+    app.following.polled(Instant::now());
+    app.notice(
+        Notice::Rejected(
+            Call::Subscribe {
+                session: "active".into(),
+            },
+            rexy_protocol::RemoteError {
+                code: -32601,
+                message: "Unknown method".into(),
+            },
+        ),
+        &connection,
+    )?;
+
+    app.tick(&connection)?;
+
+    assert!(matches!(calls.try_recv(), Ok(Call::Events { .. })));
+    assert_eq!(app.error, None, "an unsupported push is not an error");
+    Ok(())
+}
+
+#[test]
+fn a_large_draft_chunk_appears_in_steps_and_the_reply_replaces_it_whole() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    let mut text = String::new();
+    for line in 0..40 {
+        writeln!(text, "streamed line {line}").map_err(io::Error::other)?;
+    }
+
+    app.update_draft(Some(text.clone()));
+    let first = app.draft.as_ref().map_or(0, |draft| draft.text.len());
+    let mut now = Instant::now();
+    let mut steps = 1;
+    while let Some(wait) = app.pace_due(now) {
+        now += wait.max(Duration::from_millis(1));
+        steps += usize::from(app.pace_draft(now));
+    }
+
+    assert!(
+        first > 0 && first < text.len(),
+        "first step shows {first} bytes"
+    );
+    assert!(steps > 3, "{steps} steps");
+    assert_eq!(
+        app.draft.as_ref().map(|draft| draft.text.as_str()),
+        Some(text.as_str())
+    );
+    app.update_draft(None);
+    assert!(app.draft.is_none());
+    assert_eq!(app.pace_due(now), None);
+    Ok(())
+}
