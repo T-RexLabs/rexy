@@ -387,7 +387,7 @@ impl Run<'_, '_> {
         let mut summarized = false;
         let mut fallback = None;
         if force || current > percent(usable, SUMMARY_PERCENT) {
-            match self.summarize_conversation(request, window, protected)? {
+            match self.summarize_conversation(request, window, protected, force)? {
                 Summarized::Written(response) => {
                     summarized = true;
                     Compaction::record(&mut done, CheckpointKind::Summary).summary = Some(response);
@@ -428,14 +428,22 @@ impl Run<'_, '_> {
         request: &mut Request,
         window: u32,
         protected: &[i64],
+        force: bool,
     ) -> Result<Summarized, Error> {
-        let budget = RECENT_TOKENS.min(usable(window, request) / 4);
+        // A rejected request must shrink even when its local estimate is well
+        // below the configured window. Protect active messages, not a second
+        // large allocation for recent tool results that are already saved.
+        let budget = if force {
+            0
+        } else {
+            RECENT_TOKENS.min(usable(window, request) / 4)
+        };
         let (older, recent) = split_recent(&request.messages, protected, budget);
         if older.is_empty() {
             return Ok(Summarized::Nothing);
         }
         let (target, output_budget) =
-            summary_budget(self.provider, request, window, &older, &recent);
+            summary_budget(self.provider, request, window, &older, &recent, force);
         if output_budget < MIN_SUMMARY_OUTPUT_TOKENS {
             return Ok(Summarized::failed("summary_insufficient_headroom"));
         }
@@ -500,16 +508,23 @@ fn summary_budget(
     window: u32,
     older: &[Message],
     recent: &[Message],
+    force: bool,
 ) -> (u32, u32) {
     let usable = usable(window, request);
     let initial = estimate(provider, request);
-    let target = percent(usable, SUMMARY_TARGET_PERCENT)
-        .min(initial.saturating_sub(percent(usable, SUMMARY_MIN_SAVINGS_PERCENT)));
     let mut reduced = request.clone();
     reduced.messages = std::iter::once(summary_message(older, ""))
         .chain(recent.iter().cloned())
         .collect();
     let retained = estimate(provider, &reduced);
+    let savings = if force {
+        // Only the removable history is available to shrink; fixed
+        // instructions and tools cannot contribute to the requested savings.
+        (initial.saturating_sub(retained) / 2).max(MIN_SUMMARY_OUTPUT_TOKENS)
+    } else {
+        percent(usable, SUMMARY_MIN_SAVINGS_PERCENT)
+    };
+    let target = percent(usable, SUMMARY_TARGET_PERCENT).min(initial.saturating_sub(savings));
     let budget = target
         .saturating_sub(retained)
         .min(usable / SUMMARY_OUTPUT_DIVISOR)

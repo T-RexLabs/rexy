@@ -2441,6 +2441,11 @@ fn inventory_result() -> String {
 
 #[test]
 fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Result<(), Failure> {
+    context_overflow_fixture(24_000)?;
+    context_overflow_fixture(24_500)
+}
+
+fn context_overflow_fixture(window: u32) -> Result<(), Failure> {
     const REPLY: &str = "The inspection finished.";
     const FOLLOWUP: &str = "What was the conclusion?";
     const RECAP: &str = "The previous inspection finished successfully.";
@@ -2452,7 +2457,10 @@ fn interactive_run_crosses_old_limits_and_recovers_from_context_overflow() -> Re
     let config = root.path().join("user.lua");
     let mut lua = settings("openai", "chat/completions", listener.local_addr()?.port());
     assert_eq!(lua.pop(), Some('}'));
-    lua.push_str(", worker = { tool_calls = 2, tokens = 8192, context_tokens = 24000 } }");
+    write!(
+        lua,
+        ", worker = {{ tool_calls = 2, tokens = 8192, context_tokens = {window} }} }}"
+    )?;
     fs::write(&config, lua)?;
     let fixture = thread::spawn(move || -> Result<(), Failure> {
         serve_inspection_calls(&listener)?;
@@ -2594,6 +2602,10 @@ fn recover_fixture_context(listener: &TcpListener, reply: &str) -> Result<Value,
     // A forced retry may use deterministic excerpts when there is not enough
     // headroom for a useful model-written summary.
     assert!(!previous.to_string().contains("context_overflow_retry"));
+    assert!(
+        recovered.to_string().len() < previous.to_string().len(),
+        "the provider context retry must reduce the rejected projection"
+    );
     let messages = recovered["messages"]
         .as_array()
         .ok_or("Missing reduced context")?;
