@@ -12,8 +12,8 @@ mod turn;
 pub use escaped::{escaped_prefix, escaped_suffix};
 pub use history::{SavedToolResult, SAVED_TOOL_RESULT};
 pub use task_draft::{SavedTaskDraft, SAVED_TASK_DRAFT};
-pub(crate) use turn::TurnGrant;
-pub use turn::{TurnContext, TurnTool};
+pub use turn::{ConcurrentRead, ReadContext, TurnContext, TurnTool};
+pub(crate) use turn::{TurnCall, TurnGrant};
 
 /// Maximum size of serialized tool arguments and successful results.
 pub const MAX_PAYLOAD_BYTES: usize = 65_536;

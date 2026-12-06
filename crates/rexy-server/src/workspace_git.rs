@@ -1,5 +1,7 @@
 use crate::workspace;
-use harness_runtime::gateway::{escaped_prefix, Capability, Outcome, TurnContext, TurnTool};
+use harness_runtime::gateway::{
+    escaped_prefix, Capability, ConcurrentRead, Outcome, ReadContext, TurnContext, TurnTool,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -88,7 +90,21 @@ impl TurnTool for Git {
         Request::parse(arguments).map(|_| ())
     }
 
+    fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
+        Some(self)
+    }
+
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        context.run_read(self, arguments)
+    }
+
+    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
+        Some(Outcome::Failed(INTERRUPTED))
+    }
+}
+
+impl ConcurrentRead for Git {
+    fn execute_read(&self, context: &ReadContext<'_>, arguments: &Value) -> Outcome {
         let now = Instant::now();
         let next_check = Cell::new(now);
         let cancelled = Cell::new(false);
@@ -104,10 +120,6 @@ impl TurnTool for Git {
             Ok(result) => Outcome::Succeeded(result),
             Err(code) => Outcome::Failed(code),
         }
-    }
-
-    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
-        Some(Outcome::Failed(INTERRUPTED))
     }
 }
 

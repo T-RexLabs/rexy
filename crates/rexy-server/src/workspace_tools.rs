@@ -2,7 +2,9 @@ use crate::workspace::{
     self, Page, PathPattern, Query, ReadPage, ReadPosition, ReadRange, SearchCursor, SearchOptions,
     SearchPage, Workspace,
 };
-use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
+use harness_runtime::gateway::{
+    Capability, ConcurrentRead, Gateway, Outcome, ReadContext, TurnContext, TurnTool,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -116,7 +118,22 @@ impl TurnTool for Adapter {
         self.kind.parse(arguments).map(|_| ())
     }
 
+    fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
+        Some(self)
+    }
+
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        context.run_read(self, arguments)
+    }
+
+    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
+        // No durable external effect may be left by these read-only adapters.
+        Some(Outcome::Failed("workspace_read_interrupted"))
+    }
+}
+
+impl ConcurrentRead for Adapter {
+    fn execute_read(&self, context: &ReadContext<'_>, arguments: &Value) -> Outcome {
         let next_check = Cell::new(Instant::now());
         let interrupted = Cell::new(false);
         let stop = || {
@@ -132,11 +149,6 @@ impl TurnTool for Adapter {
             Ok(value) => Outcome::Succeeded(value),
             Err(code) => Outcome::Failed(code),
         }
-    }
-
-    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
-        // No durable external effect may be left by these read-only adapters.
-        Some(Outcome::Failed("workspace_read_interrupted"))
     }
 }
 

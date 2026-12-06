@@ -5,7 +5,7 @@ mod projection;
 mod work;
 
 use crate::{
-    gateway::{self, Call, Capability, Gateway, Grant, TurnGrant},
+    gateway::{self, Call, Capability, Gateway, Grant, TurnCall, TurnGrant},
     model::{
         self, Content, Message, Proposal, Provider, Request, Response, ToolDefinition,
         TurnProposal, TurnToolDefinition,
@@ -34,7 +34,9 @@ pub struct Limits {
     pub model_calls: u32,
     /// Input and output token budget, charged from reported usage.
     pub tokens: u32,
-    /// Maximum new tool proposals handled in this run. Calls are sequential.
+    /// Maximum new tool proposals handled in this run. Calls run in proposal order, except
+    /// that a contiguous run of calls to tools that declare themselves concurrent reads
+    /// executes in parallel. Each call counts against this limit.
     pub tool_calls: u32,
     /// Limit for one activation's execution in milliseconds.
     pub duration_ms: u32,
@@ -1878,9 +1880,7 @@ impl Run<'_, '_> {
                 return self.finish_proposals(turn, stopped);
             }
             Content::TurnTools { calls } | Content::Work { calls, .. } => {
-                let stopped = self.dispatch_proposals(output, calls, |run, id, proposal| {
-                    run.dispatch_turn_proposal(id, request, turn, proposal)
-                })?;
+                let stopped = self.dispatch_turn_proposals(output, calls, request, turn)?;
                 return self.finish_proposals(turn, stopped);
             }
         };
@@ -2098,39 +2098,137 @@ impl Run<'_, '_> {
             return Ok(Some("empty_tool_response"));
         }
         for (index, proposal) in calls.iter().enumerate() {
-            if let Some(reason) = self.stop_requested()? {
-                return Ok(Some(reason));
-            }
-            let id = format!("model:{}:{output}:{index}", self.lease.session());
-            let prior = self.store.action(&id)?.map(|action| action.state);
-            let prior = match prior {
-                Some(state) => Some(state),
-                None => self.store.turn_action(&id)?.map(|action| action.state),
+            let id = match self.admit_proposal(output, index)? {
+                Admission::Skip => continue,
+                Admission::Interrupted(reason) | Admission::Exhausted(reason) => {
+                    return Ok(Some(reason));
+                }
+                Admission::Run(id) => id,
             };
-            if let Some(state) = prior {
-                if matches!(state, ActionState::Unknown | ActionState::Dispatched) {
-                    return Ok(Some("unknown_action"));
-                }
-                continue;
-            }
-            if self.store.tool_rejected(self.lease.session(), &id)? {
-                continue;
-            }
-            self.renew_operation(self.limits.duration_ms)?;
-            if (self.clock)() >= self.deadline {
-                return Ok(Some("time_limit"));
-            }
-            if !self.continuous {
-                if self.tools_left == 0 {
-                    return Ok(Some("tool_call_limit"));
-                }
-                self.tools_left -= 1;
-            }
             if dispatch(self, &id, proposal)? {
                 return Ok(Some("unknown_action"));
             }
         }
         Ok(None)
+    }
+
+    /// Decides whether the proposal at `index` may start, and charges the tool budget.
+    fn admit_proposal(&mut self, output: i64, index: usize) -> Result<Admission, Error> {
+        if let Some(reason) = self.stop_requested()? {
+            return Ok(Admission::Interrupted(reason));
+        }
+        let id = format!("model:{}:{output}:{index}", self.lease.session());
+        let prior = self.store.action(&id)?.map(|action| action.state);
+        let prior = match prior {
+            Some(state) => Some(state),
+            None => self.store.turn_action(&id)?.map(|action| action.state),
+        };
+        if let Some(state) = prior {
+            return Ok(
+                if matches!(state, ActionState::Unknown | ActionState::Dispatched) {
+                    Admission::Exhausted("unknown_action")
+                } else {
+                    Admission::Skip
+                },
+            );
+        }
+        if self.store.tool_rejected(self.lease.session(), &id)? {
+            return Ok(Admission::Skip);
+        }
+        self.renew_operation(self.limits.duration_ms)?;
+        if (self.clock)() >= self.deadline {
+            return Ok(Admission::Exhausted("time_limit"));
+        }
+        if !self.continuous {
+            if self.tools_left == 0 {
+                return Ok(Admission::Exhausted("tool_call_limit"));
+            }
+            self.tools_left -= 1;
+        }
+        Ok(Admission::Run(id))
+    }
+
+    /// Dispatches turn-tool proposals in order. A contiguous run of concurrent reads is
+    /// staged, then committed and executed together. Any other call, a refused read, or the
+    /// end of the proposals closes the run first, so records stay in proposal order.
+    fn dispatch_turn_proposals(
+        &mut self,
+        output: i64,
+        calls: &[TurnProposal],
+        request: &Request,
+        turn: &ModelTurn,
+    ) -> Result<Option<&'static str>, Error> {
+        if calls.is_empty() {
+            return Ok(Some("empty_tool_response"));
+        }
+        let mut staged: Vec<StagedRead<'_>> = Vec::new();
+        for (index, proposal) in calls.iter().enumerate() {
+            let id = match self.admit_proposal(output, index)? {
+                Admission::Skip => continue,
+                // A stop request means staged calls never start; they stay unrecorded.
+                Admission::Interrupted(reason) => return Ok(Some(reason)),
+                Admission::Exhausted(reason) => {
+                    let unknown = self.run_staged_reads(turn, &mut staged)?;
+                    return Ok(Some(if unknown { "unknown_action" } else { reason }));
+                }
+                Admission::Run(id) => id,
+            };
+            let concurrent = advertised_turn_tool(request, proposal).filter(|tool| {
+                self.gateway.is_concurrent_read(Capability {
+                    name: &tool.name,
+                    version: &tool.version,
+                })
+            });
+            if let Some(tool) = concurrent {
+                match self.screen_turn_proposal(&id, request, turn, proposal)? {
+                    Screen::Ready => staged.push(StagedRead { id, tool, proposal }),
+                    Screen::Refused(code) => {
+                        if self.run_staged_reads(turn, &mut staged)? {
+                            return Ok(Some("unknown_action"));
+                        }
+                        self.reject(&id, code)?;
+                    }
+                }
+                continue;
+            }
+            if self.run_staged_reads(turn, &mut staged)?
+                || self.dispatch_turn_proposal(&id, request, turn, proposal)?
+            {
+                return Ok(Some("unknown_action"));
+            }
+        }
+        Ok(self
+            .run_staged_reads(turn, &mut staged)?
+            .then_some("unknown_action"))
+    }
+
+    /// Commits and executes the staged reads together, then empties the stage.
+    /// Returns whether any call ended with an unknown outcome.
+    fn run_staged_reads(
+        &mut self,
+        turn: &ModelTurn,
+        staged: &mut Vec<StagedRead<'_>>,
+    ) -> Result<bool, Error> {
+        if staged.is_empty() {
+            return Ok(false);
+        }
+        let calls: Vec<TurnCall<'_>> = staged
+            .iter()
+            .map(|read| turn_call(&read.id, turn.input_sequence, read.tool, read.proposal))
+            .collect();
+        let results = self.gateway.execute_turn_reads(
+            self.store,
+            &self.lease,
+            &calls,
+            self.clock,
+            self.deadline,
+        );
+        let mut unknown = false;
+        for (read, result) in staged.iter().zip(results) {
+            unknown |= self.resolve_dispatch(&read.id, result.map(|action| action.state))?;
+        }
+        staged.clear();
+        Ok(unknown)
     }
 
     fn dispatch_proposal(
@@ -2186,31 +2284,45 @@ impl Run<'_, '_> {
         turn: &ModelTurn,
         proposal: &TurnProposal,
     ) -> Result<bool, Error> {
-        let Some(tool) = request
-            .turn_tools
-            .iter()
-            .find(|tool| tool.name == proposal.name)
-        else {
-            self.reject(id, "tool_not_advertised")?;
-            return Ok(false);
+        match self.screen_turn_proposal(id, request, turn, proposal)? {
+            Screen::Refused(code) => {
+                self.reject(id, code)?;
+                Ok(false)
+            }
+            Screen::Ready => {
+                let tool = advertised_turn_tool(request, proposal).ok_or(Error::Protocol)?;
+                let TurnCall { grant, call } = turn_call(id, turn.input_sequence, tool, proposal);
+                let result = self.gateway.execute_turn_tool(
+                    self.store,
+                    &self.lease,
+                    &grant,
+                    &call,
+                    self.clock,
+                    self.deadline,
+                );
+                self.resolve_dispatch(id, result.map(|action| action.state))
+            }
+        }
+    }
+
+    /// Checks a turn proposal and runs the host's qualification before it may dispatch.
+    /// It records no rejection itself, so a caller can close earlier work first.
+    fn screen_turn_proposal(
+        &mut self,
+        id: &str,
+        request: &Request,
+        turn: &ModelTurn,
+        proposal: &TurnProposal,
+    ) -> Result<Screen, Error> {
+        let Some(tool) = advertised_turn_tool(request, proposal) else {
+            return Ok(Screen::Refused("tool_not_advertised"));
         };
         let input_sequence = turn.input_sequence;
         let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
-        let grant = TurnGrant {
-            input_sequence,
-            capability: Capability {
-                name: &tool.name,
-                version: &tool.version,
-            },
-        };
-        let call = Call {
-            id,
-            name: &proposal.name,
-            arguments: proposal.arguments.clone(),
-        };
+        let TurnCall { grant, call } = turn_call(id, input_sequence, tool, proposal);
         // Static validation must precede baseline capture and model review.
         if let Err(error) = self.gateway.validate_turn_tool(&grant, &call) {
-            return self.resolve_dispatch(id, Err(error));
+            return Ok(Screen::Refused(refusal_code(error)?));
         }
         if let Some(host) = self.finalizer.as_deref_mut() {
             if let Some(decision) = host.start_work_qualification(
@@ -2260,19 +2372,10 @@ impl Run<'_, '_> {
         }
         if let Some(host) = self.finalizer.as_deref() {
             if !host.allow_turn_tool(self.store, self.lease.session(), proposal)? {
-                self.reject(id, "qualified_task_required")?;
-                return Ok(false);
+                return Ok(Screen::Refused("qualified_task_required"));
             }
         }
-        let result = self.gateway.execute_turn_tool(
-            self.store,
-            &self.lease,
-            &grant,
-            &call,
-            self.clock,
-            self.deadline,
-        );
-        self.resolve_dispatch(id, result.map(|action| action.state))
+        Ok(Screen::Ready)
     }
 
     fn resolve_dispatch(
@@ -2283,18 +2386,7 @@ impl Run<'_, '_> {
         match result {
             Ok(state) => Ok(state == ActionState::Unknown),
             Err(error) => {
-                let code = match error {
-                    gateway::Error::InvalidArguments(code) => code,
-                    gateway::Error::Denied
-                    | gateway::Error::Store(harness_store::Error::ToolUnapproved) => "tool_denied",
-                    gateway::Error::Unavailable => "tool_unavailable",
-                    gateway::Error::PayloadLimit => "tool_argument_limit",
-                    gateway::Error::Store(
-                        harness_store::Error::GoalUnavailable | harness_store::Error::GoalInactive,
-                    ) => "goal_unavailable",
-                    other => return Err(other.into()),
-                };
-                self.reject(id, code)?;
+                self.reject(id, refusal_code(error)?)?;
                 Ok(false)
             }
         }
@@ -2314,6 +2406,81 @@ impl Run<'_, '_> {
         }
         Ok(serde_json::from_slice(&bytes)?)
     }
+}
+
+/// Whether the proposal at one position may start.
+enum Admission {
+    /// Handled in an earlier run, or already rejected.
+    Skip,
+    /// The user or host asked to stop. Calls not yet committed stay unstarted.
+    Interrupted(&'static str),
+    /// A budget or earlier state ends the proposals. Calls already admitted still run.
+    Exhausted(&'static str),
+    /// Dispatch the proposal under this action ID.
+    Run(String),
+}
+
+/// Outcome of the checks that precede a turn proposal's dispatch.
+enum Screen {
+    /// The call may dispatch.
+    Ready,
+    /// The call is refused with this credential-free code.
+    Refused(&'static str),
+}
+
+/// A screened concurrent read waiting for its run to close.
+struct StagedRead<'r> {
+    id: String,
+    tool: &'r TurnToolDefinition,
+    proposal: &'r TurnProposal,
+}
+
+fn advertised_turn_tool<'r>(
+    request: &'r Request,
+    proposal: &TurnProposal,
+) -> Option<&'r TurnToolDefinition> {
+    request
+        .turn_tools
+        .iter()
+        .find(|tool| tool.name == proposal.name)
+}
+
+fn turn_call<'r>(
+    id: &'r str,
+    input_sequence: i64,
+    tool: &'r TurnToolDefinition,
+    proposal: &'r TurnProposal,
+) -> TurnCall<'r> {
+    TurnCall {
+        grant: TurnGrant {
+            input_sequence,
+            capability: Capability {
+                name: &tool.name,
+                version: &tool.version,
+            },
+        },
+        call: Call {
+            id,
+            name: &proposal.name,
+            arguments: proposal.arguments.clone(),
+        },
+    }
+}
+
+/// Maps a gateway refusal to its recorded code. Other errors end the run.
+fn refusal_code(error: gateway::Error) -> Result<&'static str, Error> {
+    Ok(match error {
+        gateway::Error::InvalidArguments(code) => code,
+        gateway::Error::Denied | gateway::Error::Store(harness_store::Error::ToolUnapproved) => {
+            "tool_denied"
+        }
+        gateway::Error::Unavailable => "tool_unavailable",
+        gateway::Error::PayloadLimit => "tool_argument_limit",
+        gateway::Error::Store(
+            harness_store::Error::GoalUnavailable | harness_store::Error::GoalInactive,
+        ) => "goal_unavailable",
+        other => return Err(other.into()),
+    })
 }
 
 fn encode(payload: &impl Serialize) -> Result<Option<Vec<u8>>, Error> {
