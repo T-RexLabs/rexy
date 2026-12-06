@@ -344,6 +344,12 @@ pub struct CacheTrace {
     pub matching_items: usize,
     /// Whether non-input request parameters were unchanged.
     pub same_configuration: bool,
+    /// Provider transport that carried the request.
+    #[serde(default)]
+    pub transport: String,
+    /// Whether the request sent only new input items.
+    #[serde(default)]
+    pub incremental: bool,
 }
 
 /// One finalized model response stored in the event log.

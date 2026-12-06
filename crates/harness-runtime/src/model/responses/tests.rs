@@ -787,3 +787,16 @@ fn append_only_replay_retains_opaque_reasoning_and_original_call_id() -> TestRes
 }
 
 mod full_prefix;
+
+#[test]
+fn websocket_requires_the_official_api_key_connection() -> TestResult {
+    let official =
+        Responses::with_api_key("gpt-6.2-astra", "synthetic-key", "")?.with_websocket()?;
+    assert_eq!(official.response_cache(), Some(ResponseCache::AppendOnly));
+    assert!(api_provider()?.with_websocket().is_err());
+    let plan = Responses::configured("gpt-6.2-astra".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    assert!(plan.with_websocket().is_err());
+    Ok(())
+}
