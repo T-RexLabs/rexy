@@ -62,7 +62,7 @@ impl Responses {
             return Err(wire::invalid_configuration());
         }
         let prompt = wire::native_prompt(instructions);
-        let provider = wire::revision(
+        let provider = wire::native_revision(
             PLAN_PROVIDER,
             ENDPOINT,
             &format!("{registration}\0{prompt}"),
@@ -135,7 +135,7 @@ impl Responses {
         }
         let endpoint = wire::endpoint(endpoint)?;
         let prompt = wire::native_prompt(instructions);
-        let provider = wire::revision(API_PROVIDER, &endpoint, &prompt);
+        let provider = wire::native_revision(API_PROVIDER, &endpoint, &prompt);
         Ok(Self {
             selection: Selection { provider, model },
             endpoint,
@@ -255,6 +255,7 @@ impl Responses {
             let trace = continuation::Snapshot::trace(self.last_wire.as_ref(), &body);
             (reply, trace)
         };
+        reply.prompt_revision = Some(wire::prompt_revision(&self.prompt, request));
         reply.cache_trace = Some(trace);
         self.last_wire = continuation::Snapshot::of(&body, &reply);
         if request.response_cache == Some(ResponseCache::AppendOnly) {
@@ -804,6 +805,7 @@ impl Completed {
             }
         };
         Ok(Response {
+            prompt_revision: None,
             cache_trace: None,
             native_output: Self::native_output(self.output, &content),
             schema: SCHEMA,

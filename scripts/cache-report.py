@@ -22,6 +22,7 @@ def report(database, session):
             trace = response.get("cache_trace") or {}
             turns.append({
                 "sequence": sequence,
+                "prompt_revision": response.get("prompt_revision"),
                 "input": usage.get("input_tokens", 0),
                 "cached": usage.get("cached_input_tokens", 0),
                 "wire_bytes": trace.get("wire_bytes"),

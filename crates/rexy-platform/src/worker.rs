@@ -956,6 +956,7 @@ impl Provider for Offline {
             Content::Reply { text:"The local fixture can run connected investigations. Configure a Responses model for general chat.".to_owned() }
         };
         Ok(Response {
+            prompt_revision: None,
             cache_trace: None,
             native_output: None,
             schema: model::SCHEMA,

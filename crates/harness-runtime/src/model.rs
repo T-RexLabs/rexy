@@ -367,6 +367,9 @@ pub struct Response {
     /// Opaque provider response history, independent of interpreted content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_output: Option<NativeOutput>,
+    /// Digest of the fully composed system/developer prompt, where available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_revision: Option<String>,
     /// Local wire continuity measurements; no prompt contents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_trace: Option<CacheTrace>,

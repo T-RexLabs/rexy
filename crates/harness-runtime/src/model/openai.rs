@@ -31,7 +31,12 @@ impl OpenAi {
     ///
     /// Returns an error for an empty model or invalid bearer credential.
     pub fn new(model: impl Into<String>, credential: impl Into<String>) -> Result<Self, Error> {
-        Self::with_system_prompt(model, credential, PROVIDER, native::prompt::BASE)
+        Self::with_system_prompt(
+            model,
+            credential,
+            wire::native_revision(PROVIDER, ENDPOINT, native::prompt::BASE),
+            native::prompt::BASE,
+        )
     }
 
     /// Uses instructions selected by the trusted host.
@@ -85,7 +90,7 @@ impl OpenAi {
         }
         let endpoint = wire::endpoint(endpoint.unwrap_or(ENDPOINT))?;
         let prompt = wire::native_prompt(instructions);
-        let revision = wire::revision(PROVIDER, &endpoint, &prompt);
+        let revision = wire::native_revision(PROVIDER, &endpoint, &prompt);
         let mut provider = Self::with_system_prompt(model, credential, revision, prompt)?;
         provider.endpoint = endpoint;
         Ok(provider)
@@ -117,7 +122,9 @@ impl OpenAi {
     ) -> Result<Response, Error> {
         let catalog = Catalog::of(request);
         let response = self.send(endpoint, request, &catalog, timeout, false)?;
-        parse_response(&wire::response_bytes(response.into_reader())?, &catalog)
+        let mut reply = parse_response(&wire::response_bytes(response.into_reader())?, &catalog)?;
+        reply.prompt_revision = Some(wire::prompt_revision(&self.system_prompt, request));
+        Ok(reply)
     }
 
     fn complete_stream_at(
@@ -129,7 +136,9 @@ impl OpenAi {
     ) -> Result<Response, Error> {
         let catalog = Catalog::of(request);
         let response = self.send(endpoint, request, &catalog, timeout, true)?;
-        stream::read(response.into_reader(), &catalog, on_draft)
+        let mut reply = stream::read(response.into_reader(), &catalog, on_draft)?;
+        reply.prompt_revision = Some(wire::prompt_revision(&self.system_prompt, request));
+        Ok(reply)
     }
 
     /// Builds the Chat Completions body: stable system prompt, sorted native tools and
@@ -360,6 +369,7 @@ fn finalize(record: Completion, catalog: &Catalog) -> Result<Response, Error> {
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
+        prompt_revision: None,
         cache_trace: None,
         native_output: None,
         schema: SCHEMA,
@@ -423,7 +433,7 @@ mod tests {
     #[test]
     fn the_provider_revision_names_the_native_wire_format() -> TestResult {
         let provider = OpenAi::new("configured-model", "fixture-key")?;
-        assert_eq!(provider.selection().provider, "openai-chat-v4");
+        assert!(provider.selection().provider.starts_with("openai-chat-v4:"));
         Ok(())
     }
 
