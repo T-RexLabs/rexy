@@ -83,6 +83,12 @@ impl Catalog {
                 parameters,
             });
         }
+        if super::prompt::is_summary(request) {
+            // Keep native names for faithful history rendering, but expose no
+            // callable tools to the summarization model.
+            definitions.clear();
+            routes.clear();
+        }
         Self {
             definitions,
             routes,

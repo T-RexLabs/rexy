@@ -124,6 +124,10 @@ pub fn initialize(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn proposal_policy() -> Result<String> {
+    graph::proposal_policy()
+}
+
 pub fn proposal_input(db: &Connection, job: &str, request: &str) -> Result<String> {
     let read = || {
         db.query_row(

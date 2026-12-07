@@ -28,13 +28,13 @@ pub(super) fn estimate_native(prompt: &str, request: &Request) -> Option<u32> {
     Some(super::estimate_tokens(bytes))
 }
 
-/// The native system prompt's base: authority rules plus workspace instructions.
+/// The native system prompt's base: authority rules plus the host-assigned instructions.
 pub(super) fn native_prompt(extra: &str) -> String {
     let base = super::native::prompt::BASE;
     if extra.is_empty() {
         base.to_owned()
     } else {
-        format!("{base}\n\nWorkspace instructions:\n{extra}")
+        format!("{base}\n\n## Assignment instructions\n{extra}")
     }
 }
 
