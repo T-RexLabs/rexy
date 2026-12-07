@@ -19,6 +19,8 @@ use std::{
 mod coding_checks;
 #[path = "providers/native.rs"]
 mod native;
+#[path = "providers/openai_responses.rs"]
+mod openai_responses;
 #[path = "providers/routing.rs"]
 mod routing;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

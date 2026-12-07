@@ -386,8 +386,12 @@ fn provider_key() -> Result<String, Error> {
         .map_err(|_| "HARNESS_OPENAI_API_KEY is unavailable".into())
 }
 
-fn openai(model: &str) -> Result<harness_runtime::model::OpenAi, Error> {
-    Ok(harness_runtime::model::OpenAi::new(model, provider_key()?)?)
+fn openai(model: &str) -> Result<harness_runtime::model::Responses, Error> {
+    Ok(harness_runtime::model::Responses::with_api_key(
+        model,
+        provider_key()?,
+        "",
+    )?)
 }
 
 fn now_ms() -> i64 {
