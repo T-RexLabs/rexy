@@ -112,9 +112,13 @@ fn serve_comparison(listener: &TcpListener, simulated: bool) -> Result<(), Failu
     );
     if simulated {
         assert!(text.contains(PAGE), "wrong search reference: {text}");
+        let card: Value = serde_json::from_str(text)?;
+        assert_eq!(card["projection"], "saved_context");
+        assert_eq!(card["results"][1]["url"], "https://example.com/second");
+        assert!(!text.contains("late search detail"));
     }
     write_openai_stream(connection, "openai-fixture", &json!({
-        "finish":"turn_tools","calls":[{"name":"web.fetch","arguments":{"url":PAGE,"max_characters":8000}}]
+        "finish":"turn_tools","calls":[{"name":"web.fetch","arguments":{"url":PAGE,"max_characters":if simulated {16000} else {8000}}}]
     }).to_string())?;
     let (connection, _, body) = read_provider_request_within(listener, Duration::from_secs(30))?;
     let input = model_projection(&body)?;
@@ -157,7 +161,10 @@ fn verify_saved_context(
     assert!(!text.contains("frobnicator"));
     let sequence = page["sequence"].as_i64().ok_or("Missing saved sequence")?;
     write_openai_stream(connection, "openai-fixture", &json!({
-        "finish":"turn_tools","calls":[{"name":"session.search_context","arguments":{"query":"frobnicator","sequence":sequence}}]
+        "finish":"turn_tools","calls":[
+            {"name":"session.search_context","arguments":{"query":"frobnicator","sequence":sequence}},
+            {"name":"session.search_context","arguments":{"query":"frobnicator","sequence":sequence}}
+        ]
     }).to_string())?;
     let (connection, _, body) = read_provider_request_within(listener, Duration::from_secs(30))?;
     let next = model_projection(&body)?;
@@ -166,12 +173,22 @@ fn verify_saved_context(
         messages.iter().any(|message| message == page),
         "The initial source card changed"
     );
-    let last = messages
+    let results: Vec<_> = messages
         .iter()
         .rev()
-        .find(|message| message["kind"] == "tool_result")
-        .ok_or("Missing query result")?;
-    let found: Value = serde_json::from_str(last["text"].as_str().ok_or("Missing result text")?)?;
+        .filter(|message| message["kind"] == "tool_result")
+        .take(2)
+        .collect();
+    let first = results.get(1).ok_or("Missing query result")?;
+    let duplicate = results.first().ok_or("Missing duplicate result")?;
+    let found: Value = serde_json::from_str(first["text"].as_str().ok_or("Missing result text")?)?;
+    let duplicate: Value =
+        serde_json::from_str(duplicate["text"].as_str().ok_or("Missing duplicate text")?)?;
+    assert_eq!(
+        duplicate["matches"][0]["already_delivered_result"],
+        first["sequence"]
+    );
+    assert!(duplicate["matches"][0]["text"].is_null());
     assert_eq!(found["partial"], true);
     assert_eq!(found["matches"][0]["sequence"], sequence);
     assert!(found["matches"][0]["text"]
@@ -179,17 +196,41 @@ fn verify_saved_context(
         .is_some_and(|text| text.contains("The frobnicator is enabled.")));
     // The original result remains accessible through the existing history tool.
     write_openai_stream(connection, "openai-fixture", &json!({
-        "finish":"turn_tools","calls":[{"name":"session.tool_result","arguments":{"sequence":sequence}}]
+        "finish":"turn_tools","calls":[
+            {"name":"session.search_context","arguments":{"query":"frobnicator","sequence":sequence}},
+            {"name":"session.search_context","arguments":{"query":"frobnicator","sequence":sequence,"include_repeats":true}},
+            {"name":"session.tool_result","arguments":{"sequence":sequence}}
+        ]
     }).to_string())?;
     let (connection, _, body) = read_provider_request_within(listener, Duration::from_secs(30))?;
     let raw = model_projection(&body)?;
-    let last = raw["messages"]
+    let results: Vec<_> = raw["messages"]
         .as_array()
         .ok_or("Missing messages")?
         .iter()
         .rev()
-        .find(|message| message["kind"] == "tool_result")
-        .ok_or("Missing raw result")?;
+        .filter(|message| message["kind"] == "tool_result")
+        .take(3)
+        .collect();
+    let last = results.first().ok_or("Missing raw result")?;
+    let forced: Value = serde_json::from_str(
+        results.get(1).ok_or("Missing forced result")?["text"]
+            .as_str()
+            .ok_or("Missing forced text")?,
+    )?;
+    assert!(forced["matches"][0]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("frobnicator")));
+    let already_seen: Value = serde_json::from_str(
+        results.get(2).ok_or("Missing repeat result")?["text"]
+            .as_str()
+            .ok_or("Missing repeat text")?,
+    )?;
+    assert_eq!(
+        already_seen["matches"][0]["already_delivered_result"],
+        first["sequence"]
+    );
+    assert!(already_seen["matches"][0]["text"].is_null());
     assert!(last["text"]
         .as_str()
         .is_some_and(|text| text.contains("The frobnicator is enabled.")));
@@ -215,13 +256,14 @@ fn serve_web(listener: &TcpListener) -> Result<(), Failure> {
                 assert_eq!(body["params"]["name"], tool);
                 if tool == "web_search_exa" {
                     assert_eq!(body["params"]["arguments"]["numResults"], 3);
-                    json!({"content":[{"type":"text","text":format!("Title: Hermes TUI\nURL: {PAGE}\nHighlights: official documentation")}]})
+                    let page = format!("Title: Hermes TUI\nURL: {PAGE}\nHighlights: official documentation {} late search detail\nTitle: Second\nURL: https://example.com/second\nHighlights: another source", "a".repeat(8000));
+                    json!({"content":[{"type":"text","text":page}]})
                 } else {
                     assert_eq!(body["params"]["arguments"]["urls"], json!([PAGE]));
-                    assert_eq!(body["params"]["arguments"]["maxCharacters"], 8000);
+                    assert_eq!(body["params"]["arguments"]["maxCharacters"], 16000);
                     let page = format!(
                         "# Hermes TUI\nURL: {PAGE}\nfixture documented capability\n{}\n# Advanced controls\nThe frobnicator is enabled.",
-                        "a".repeat(8000)
+                        "a".repeat(16000)
                     );
                     json!({"content":[{"type":"text","text":page}]})
                 }
