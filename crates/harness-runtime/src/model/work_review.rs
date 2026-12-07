@@ -14,7 +14,7 @@ pub struct WorkReview {
     pub source_reads: Vec<i64>,
     /// Explicit readability observations; older advisory reviews may omit them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quality: Option<SourceQuality>,
+    pub quality: Option<Box<SourceQuality>>,
     /// One entry per planned acceptance outcome, by zero-based position.
     pub coverage: Vec<ReviewCheck>,
 }
@@ -108,7 +108,7 @@ impl WorkReview {
         count > 0
             && self.structure.iter().any(|note| !note.trim().is_empty())
             && !self.source_reads.is_empty()
-            && self.quality.as_ref().is_some_and(SourceQuality::complete)
+            && self.quality.as_deref().is_some_and(SourceQuality::complete)
             && self.coverage.len() == count
             && self.coverage.iter().all(|item| {
                 item.requirement < count
@@ -131,7 +131,7 @@ mod tests {
             "coverage": [{"requirement": 0, "checked": true, "evidence": [3], "note": "Observed behavior"}]
         }))?;
         assert!(!review.covers(1));
-        review.quality = Some(SourceQuality {
+        review.quality = Some(Box::new(SourceQuality {
             layout: String::new(),
             responsibilities: "Named test cases".into(),
             naming: "Names identify purpose".into(),
@@ -139,7 +139,7 @@ mod tests {
             error_handling: "Adjacent to decisions".into(),
             resource_lifetime: "No owned resources".into(),
             project_conventions: "Project checks run".into(),
-        });
+        }));
         assert!(!review.covers(1));
         if let Some(quality) = &mut review.quality {
             quality.layout = "Conventional multiline dispatch".into();
