@@ -2201,17 +2201,22 @@ fn presentation_prep_previews_the_person_and_date_without_booking() -> Result {
     let fixture = Fixture::new()?;
     let server = fixture.start()?;
     let text = "let's prep a presentation with Jen next week on thursday";
+    let today = Zoned::now().date();
+    let next_thursday = today - today.weekday().to_monday_zero_offset().days() + 10.days();
     let preview = server.send(
         "POST",
         "/draft",
         &json!({
             "id": "presentation-prep", "revision": 1, "text": text,
-            "calendar": {"today": "2026-12-01", "time_zone": "Europe/Stockholm"},
+            "calendar": {"today": today.to_string(), "time_zone": "Europe/Stockholm"},
         }),
         200,
     )?;
     assert_eq!(preview["capability"], "calendar.availability");
-    assert_eq!(preview["card"]["week"]["requested_day"], "2026-12-10");
+    assert_eq!(
+        preview["card"]["week"]["requested_day"],
+        next_thursday.to_string()
+    );
     assert_eq!(preview["card"]["name"], "jen");
     assert!(preview["card"]["attendee"].is_null());
     assert_eq!(preview["card"]["people"], json!([]));
