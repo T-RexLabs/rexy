@@ -163,6 +163,18 @@ impl Responses {
         })
     }
 
+    /// Bind an API-key adapter to a stable, non-secret credential source.
+    ///
+    /// # Errors
+    /// The plan adapter already has an account registration identity.
+    pub fn with_api_key_scope(mut self, scope: &str) -> Result<Self, Error> {
+        if self.kind == ConnectionKind::Plan {
+            return Err(wire::invalid_configuration());
+        }
+        self.selection.provider = wire::scoped_revision(&self.selection.provider, scope);
+        Ok(self)
+    }
+
     /// Sets the `reasoning.effort` sent with each request, or leaves the model's default.
     ///
     /// The value is passed through, so it must be one the model accepts, such as `low`,

@@ -73,6 +73,18 @@ enum Transport {
 }
 
 impl Classifier {
+    /// Bind a Decisions request to a stable, non-secret credential source.
+    ///
+    /// # Errors
+    /// A structured classifier receives its identity from its provider.
+    pub fn with_decision_connection_scope(mut self, scope: &str) -> Result<Self, Error> {
+        if !matches!(self.transport, Transport::Decisions { .. }) {
+            return Err(wire::invalid_configuration());
+        }
+        self.selection.provider = wire::scoped_revision(&self.selection.provider, scope);
+        Ok(self)
+    }
+
     /// Configures the `OpenAI` Decisions transport.
     /// # Errors
     /// Rejects invalid model configuration or an unsafe endpoint URL.

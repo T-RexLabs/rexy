@@ -56,6 +56,13 @@ impl Anthropic {
         })
     }
 
+    /// Bind the adapter to a stable, non-secret credential source.
+    #[must_use]
+    pub fn with_connection_scope(mut self, scope: &str) -> Self {
+        self.selection.provider = wire::scoped_revision(&self.selection.provider, scope);
+        self
+    }
+
     /// Builds the Messages body: the stable system block, sorted native tools and the
     /// conversation with per-turn state last. Cache breakpoints end the tools, the
     /// system block and the stable conversation, so the volatile tail stays outside.

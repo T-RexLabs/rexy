@@ -96,6 +96,13 @@ impl OpenAi {
         Ok(provider)
     }
 
+    /// Bind the adapter to a stable, non-secret credential source.
+    #[must_use]
+    pub fn with_connection_scope(mut self, scope: &str) -> Self {
+        self.provider_revision = wire::scoped_revision(&self.provider_revision, scope);
+        self
+    }
+
     /// Sets the `reasoning_effort` sent with each request, or leaves the model's default.
     ///
     /// The value is passed through, so it must be one the endpoint's model accepts, such
