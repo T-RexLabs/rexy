@@ -20,9 +20,10 @@ pub const SUPERVISOR_VERSION: u32 = 1;
 pub const SUPERVISOR_SOCKET: &str = "supervisor.sock";
 
 /// Fixed variables a client forwards to a workspace server it starts.
-const FORWARDED: [&str; 6] = [
+const FORWARDED: [&str; 7] = [
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
+    "OPENAI_API_PROTOCOL",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
     "XDG_CONFIG_HOME",
