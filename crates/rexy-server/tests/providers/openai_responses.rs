@@ -71,3 +71,88 @@ fn send_response(mut connection: TcpStream, output: &Value) -> Result<(), Failur
     write!(connection,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",events.len())?;
     Ok(())
 }
+
+#[test]
+fn same_endpoint_api_keys_remain_separate_after_reopen() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        format!(
+            r#"return {{
+        conversation = {{ provider = "openai", model = "shared-model",
+            endpoint = "http://127.0.0.1:{port}/v1/responses",
+            credential_env = "REXY_TEST_PROVIDER_KEY" }},
+        connections = {{ {{ provider = "openai", model = "shared-model",
+            endpoint = "http://127.0.0.1:{port}/v1/responses",
+            credential_env = "REXY_SECOND_PROVIDER_KEY" }} }},
+        permissions = {{ host = false }}
+    }}"#
+        ),
+    )?;
+    let provider = thread::spawn(move || serve_distinct_keys(&listener));
+    let connect = || {
+        connect_configured(root.path(), root.path(), &config, false, |command| {
+            command.env("REXY_SECOND_PROVIDER_KEY", "second-key");
+        })
+    };
+    let session = json!({"session":"shared"});
+    let selected;
+    {
+        let (_server, mut call) = connect()?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", session.clone())?;
+        let catalog = call("model.catalog", session.clone())?;
+        let rows: Vec<_> = catalog["models"]
+            .as_array()
+            .ok_or("Missing models")?
+            .iter()
+            .filter(|row| row["id"] == "shared-model")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0]["connection"], rows[1]["connection"]);
+        assert_ne!(rows[0]["provider"], rows[1]["provider"]);
+        assert!(!catalog.to_string().contains("second-key"));
+        selected = rows[1]["connection"].clone();
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"one","text":"First"}),
+        )?;
+        wait_for_reply(&mut call, "first key")?;
+        wait_for_first_run_end(&mut call)?;
+        call(
+            "model.select",
+            json!({"session":"shared","model":"shared-model","connection":selected}),
+        )?;
+    }
+    {
+        let (_server, mut call) = connect()?;
+        call("initialize", json!({"version":VERSION}))?;
+        let opened = call("session.open", session)?;
+        assert_eq!(opened["model"], "shared-model");
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"two","text":"Second"}),
+        )?;
+        wait_for_reply(&mut call, "second key")?;
+    }
+    provider.join().map_err(|_| "Fixture stopped")??;
+    Ok(())
+}
+
+fn serve_distinct_keys(listener: &TcpListener) -> Result<(), Failure> {
+    for (key, reply) in [("fixture-key", "first key"), ("second-key", "second key")] {
+        let (connection, headers, body) = read_provider_request(listener)?;
+        assert!(headers.starts_with("post /v1/responses "));
+        assert!(headers.contains(&format!("authorization: bearer {key}")));
+        assert_eq!(body["model"], "shared-model");
+        send_response(
+            connection,
+            &json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}]),
+        )?;
+    }
+    Ok(())
+}

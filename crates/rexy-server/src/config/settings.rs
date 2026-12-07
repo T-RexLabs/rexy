@@ -1,4 +1,6 @@
+mod credential;
 mod openai_protocol;
+use credential::{Credential, Source as CredentialSource};
 use openai_protocol::Protocol as OpenAiProtocol;
 
 use crate::Failure;
@@ -564,24 +566,15 @@ impl ModelProfile {
             return format!("ChatGPT · {account}");
         }
         let name = format!("{} API", self.provider_name());
-        self.settings
-            .access()
-            .ok()
-            .and_then(|access| access.endpoint)
-            .and_then(|endpoint| url::Url::parse(&endpoint).ok())
-            .and_then(|url| {
-                let host = url.host_str()?;
-                let host = url
-                    .port()
-                    .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
-                let path = url
-                    .path()
-                    .trim_end_matches("/chat/completions")
-                    .trim_end_matches("/responses")
-                    .trim_end_matches("/messages");
-                Some(format!("{host}{path}"))
-            })
-            .map_or_else(|| name.clone(), |host| format!("{name} · {host}"))
+        let Ok(access) = self.settings.access() else {
+            return name;
+        };
+        let endpoint = access.endpoint.as_deref().and_then(endpoint_label);
+        let source = access.source.label();
+        endpoint.map_or_else(
+            || format!("{name} · {source}"),
+            |host| format!("{name} · {host} · {source}"),
+        )
     }
 
     pub(crate) fn catalog(
@@ -609,6 +602,20 @@ impl ModelProfile {
     }
 }
 
+fn endpoint_label(endpoint: &str) -> Option<String> {
+    let url = url::Url::parse(endpoint).ok()?;
+    let host = url.host_str()?;
+    let host = url
+        .port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+    let path = url
+        .path()
+        .trim_end_matches("/chat/completions")
+        .trim_end_matches("/responses")
+        .trim_end_matches("/messages");
+    Some(format!("{host}{path}"))
+}
+
 impl TriageSettings {
     fn connect(self) -> Result<Classifier, Failure> {
         let model = ModelSettings {
@@ -630,18 +637,20 @@ impl TriageSettings {
                 let credential = model.credential()?;
                 let endpoint = if let Some(endpoint) = model.endpoint {
                     Some(endpoint)
-                } else {
+                } else if credential.source.is_env("OPENAI_API_KEY") {
                     env::var("OPENAI_BASE_URL")
                         .ok()
                         .filter(|base| !base.is_empty())
                         .map(|base| openai_protocol::append_suffix(&base, &["decisions"]))
                         .transpose()?
+                } else {
+                    None
                 };
-                Ok(Classifier::decisions(
-                    model.model,
-                    credential,
-                    endpoint.as_deref(),
-                )?)
+                let scope = credential.source.scope();
+                Ok(
+                    Classifier::decisions(model.model, credential.token, endpoint.as_deref())?
+                        .with_decision_connection_scope(&scope)?,
+                )
             }
             TriageMode::Structured => Ok(Classifier::structured(
                 model.connect(&Classifier::structured_instructions())?,
@@ -707,7 +716,9 @@ impl ModelSettings {
             credential,
             endpoint,
             protocol,
+            source,
         } = self.access()?;
+        let scope = source.scope();
         let provider: Box<dyn Provider + Send> = match self.provider {
             Backend::Openai if protocol == Some(OpenAiProtocol::Responses) => {
                 let mut adapter = Responses::with_api_key_at(
@@ -718,6 +729,7 @@ impl ModelSettings {
                         .unwrap_or(openai_protocol::OFFICIAL_RESPONSES),
                     instructions,
                 )?
+                .with_api_key_scope(&scope)?
                 .with_reasoning_effort(self.reasoning_effort.as_deref())?;
                 if self.responses_websocket {
                     adapter = adapter.with_websocket()?;
@@ -726,15 +738,14 @@ impl ModelSettings {
             }
             Backend::Openai => Box::new(
                 OpenAi::configured(self.model, credential, endpoint.as_deref(), instructions)?
+                    .with_connection_scope(&scope)
                     .with_reasoning_effort(self.reasoning_effort.as_deref())?,
             ),
             Backend::Chatgpt => return Err("ChatGPT account configuration is unavailable.".into()),
-            Backend::Anthropic => Box::new(Anthropic::configured(
-                self.model,
-                credential,
-                endpoint.as_deref(),
-                instructions,
-            )?),
+            Backend::Anthropic => Box::new(
+                Anthropic::configured(self.model, credential, endpoint.as_deref(), instructions)?
+                    .with_connection_scope(&scope),
+            ),
         };
         Ok(provider)
     }
@@ -809,17 +820,28 @@ impl ModelSettings {
                 Backend::Chatgpt => return Err("ChatGPT uses browser sign-in.".into()),
             };
             let file = super::setup::file_access(path, key, base_url_name(self.provider))?;
+            let credential = Credential {
+                token: file.credential,
+                source: CredentialSource::File(path.canonicalize()?),
+            };
             return self.resolve_access(
-                file.credential,
+                credential,
                 file.base_url.as_deref(),
                 file.protocol.as_deref(),
             );
         }
         let credential = self.credential()?;
-        let base = base_url_name(self.provider)
+        let conventional = match self.provider {
+            Backend::Openai => credential.source.is_env("OPENAI_API_KEY"),
+            Backend::Anthropic => credential.source.is_env("ANTHROPIC_API_KEY"),
+            Backend::Chatgpt => false,
+        };
+        let base = conventional
+            .then(|| base_url_name(self.provider))
+            .flatten()
             .and_then(|name| env::var(name).ok())
             .filter(|value| !value.is_empty());
-        let protocol = (self.provider == Backend::Openai)
+        let protocol = (conventional && self.provider == Backend::Openai)
             .then(|| env::var("OPENAI_API_PROTOCOL").ok())
             .flatten();
         self.resolve_access(credential, base.as_deref(), protocol.as_deref())
@@ -827,7 +849,7 @@ impl ModelSettings {
 
     fn resolve_access(
         &self,
-        credential: String,
+        credential: Credential,
         base: Option<&str>,
         source_protocol: Option<&str>,
     ) -> Result<Access, Failure> {
@@ -847,7 +869,8 @@ impl ModelSettings {
                 self.responses_websocket,
             )?;
             return Ok(Access {
-                credential,
+                credential: credential.token,
+                source: credential.source,
                 endpoint,
                 protocol: Some(protocol),
             });
@@ -858,13 +881,14 @@ impl ModelSettings {
             (None, None) => None,
         };
         Ok(Access {
-            credential,
+            credential: credential.token,
+            source: credential.source,
             endpoint,
             protocol: None,
         })
     }
 
-    fn credential(&self) -> Result<String, Failure> {
+    fn credential(&self) -> Result<Credential, Failure> {
         if let Some(name) = &self.credential_env {
             if name.is_empty()
                 || name.len() > 128
@@ -874,29 +898,27 @@ impl ModelSettings {
             {
                 return Err("Invalid credential environment variable name.".into());
             }
-            return Ok(
-                env::var(name).map_err(|_| format!("Set {name} in the server environment."))?
-            );
+            return Credential::env(name);
         }
         match self.provider {
             Backend::Chatgpt => Err("ChatGPT plan usage requires an account.".into()),
             Backend::Openai if self.endpoint.is_some() => {
                 Err("Set credential_env for a custom OpenAI endpoint.".into())
             }
-            Backend::Openai => Ok(env::var("OPENAI_API_KEY")
-                .or_else(|_| env::var("HARNESS_OPENAI_API_KEY"))
-                .map_err(|_| "Set OPENAI_API_KEY in the server environment.")?),
+            Backend::Openai => Credential::env("OPENAI_API_KEY")
+                .or_else(|_| Credential::env("HARNESS_OPENAI_API_KEY"))
+                .map_err(|_| "Set OPENAI_API_KEY in the server environment.".into()),
             Backend::Anthropic if self.endpoint.is_some() => {
                 Err("Set credential_env for a custom Anthropic endpoint.".into())
             }
-            Backend::Anthropic => Ok(env::var("ANTHROPIC_API_KEY")
-                .map_err(|_| "Set ANTHROPIC_API_KEY in the server environment.")?),
+            Backend::Anthropic => Credential::env("ANTHROPIC_API_KEY"),
         }
     }
 }
 
 struct Access {
     credential: String,
+    source: CredentialSource,
     endpoint: Option<String>,
     protocol: Option<OpenAiProtocol>,
 }
@@ -1192,6 +1214,19 @@ mod tests {
         assert!(official.clone().connect("").is_ok());
         official.openai_protocol = Some(OpenAiProtocol::ChatCompletions);
         assert!(official.connect("").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn api_identity_tracks_the_key_source_without_tracking_key_values() -> Result<(), Failure> {
+        let (first_dir, first) = file_settings("OPENAI_API_KEY=first-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
+        let (_second_dir, second) = file_settings("OPENAI_API_KEY=second-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
+        let original = first.clone().connect("")?.selection();
+        let alternate = second.connect("")?.selection();
+        assert_ne!(original.provider, alternate.provider);
+        assert!(!original.provider.contains("first-key"));
+        std::fs::write(first_dir.path().join(".env"), "OPENAI_API_KEY=rotated-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
+        assert_eq!(original, first.connect("")?.selection());
         Ok(())
     }
 
