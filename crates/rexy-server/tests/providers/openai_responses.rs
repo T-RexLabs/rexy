@@ -51,6 +51,7 @@ fn serve_responses(listener: &TcpListener) -> Result<(), Failure> {
         .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "workspace_read")));
     send_response(
         connection,
+        "gpt-6.2-sol",
         &json!([{"type":"function_call","call_id":"call_fixture","name":"workspace_read","arguments":"{\"path\":\"README.md\"}"}]),
     )?;
     let (connection, headers, body) = read_provider_request(listener)?;
@@ -61,12 +62,13 @@ fn serve_responses(listener: &TcpListener) -> Result<(), Failure> {
             && item.to_string().contains("fixture response source"))));
     send_response(
         connection,
+        "gpt-6.2-sol",
         &json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture response source"}]}]),
     )
 }
 
-fn send_response(mut connection: TcpStream, output: &Value) -> Result<(), Failure> {
-    let event = json!({"type":"response.completed","response":{"id":"resp_fixture","model":"gpt-6.2-sol","status":"completed","output":output,"usage":{"input_tokens":40,"output_tokens":3}}});
+fn send_response(mut connection: TcpStream, model: &str, output: &Value) -> Result<(), Failure> {
+    let event = json!({"type":"response.completed","response":{"id":"resp_fixture","model":model,"status":"completed","output":output,"usage":{"input_tokens":40,"output_tokens":3}}});
     let events = format!("data: {event}\n\n");
     write!(connection,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",events.len())?;
     Ok(())
@@ -151,8 +153,95 @@ fn serve_distinct_keys(listener: &TcpListener) -> Result<(), Failure> {
         assert_eq!(body["model"], "shared-model");
         send_response(
             connection,
+            "shared-model",
             &json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}]),
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn auto_routes_an_alternate_responses_connection_without_using_the_default_key(
+) -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        format!(
+            r#"return {{
+        conversation = {{ provider = "openai", model = "shared-model",
+            endpoint = "http://127.0.0.1:{port}/v1/responses",
+            credential_env = "REXY_TEST_PROVIDER_KEY" }},
+        connections = {{ {{ provider = "openai", model = "shared-model",
+            endpoint = "http://127.0.0.1:{port}/v1/responses",
+            credential_env = "REXY_SECOND_PROVIDER_KEY",
+            routing = {{ classifier = "router-fixture", fast = "fast-fixture",
+                balanced = "balanced-fixture", deep = "deep-fixture" }} }} }},
+        permissions = {{ host = false }}
+    }}"#
+        ),
+    )?;
+    let provider = thread::spawn(move || serve_alternate_route(&listener));
+    let (_server, mut call) =
+        connect_configured(root.path(), root.path(), &config, false, |command| {
+            command.env("REXY_SECOND_PROVIDER_KEY", "second-key");
+        })?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    let catalog = call("model.catalog", json!({"session":"shared"}))?;
+    let routes: Vec<_> = catalog["models"]
+        .as_array()
+        .ok_or("Missing models")?
+        .iter()
+        .filter(|row| row["id"] == rexy_protocol::AUTO_MODEL)
+        .collect();
+    assert_eq!(routes.len(), 1);
+    assert!(routes[0]["provider"]
+        .as_str()
+        .is_some_and(|label| label.contains("REXY_SECOND_PROVIDER_KEY")));
+    let selected = call(
+        "model.select",
+        json!({"session":"shared","model":rexy_protocol::AUTO_MODEL,"connection":routes[0]["connection"]}),
+    )?;
+    assert_eq!(selected["changed"], true);
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"route","text":"Read the source."}),
+    )?;
+    provider.join().map_err(|_| "Route fixture stopped")??;
+    let page = wait_for_reply(&mut call, "alternate routed reply")?;
+    assert_eq!(
+        page["model"],
+        "Auto · Balanced · balanced-fixture · Inspect"
+    );
+    Ok(())
+}
+
+fn serve_alternate_route(listener: &TcpListener) -> Result<(), Failure> {
+    let (connection, headers, body) = read_provider_request(listener)?;
+    assert!(headers.starts_with("post /v1/responses "));
+    assert!(headers.contains("authorization: bearer second-key"));
+    assert_eq!(body["model"], "router-fixture");
+    assert!(body.get("tools").is_none());
+    assert_eq!(body["max_output_tokens"], 64);
+    send_response(
+        connection,
+        "router-fixture",
+        &json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"balanced inspect"}]}]),
+    )?;
+    let (connection, headers, body) = read_provider_request(listener)?;
+    assert!(headers.starts_with("post /v1/responses "));
+    assert!(headers.contains("authorization: bearer second-key"));
+    assert_eq!(body["model"], "balanced-fixture");
+    let tools = body["tools"].as_array().ok_or("Missing routed tools")?;
+    assert!(tools.iter().any(|tool| tool["name"] == "workspace_read"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "workspace_edit"));
+    send_response(
+        connection,
+        "balanced-fixture",
+        &json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"alternate routed reply"}]}]),
+    )
 }

@@ -121,9 +121,13 @@ impl State {
     }
 
     pub(crate) fn current(&self, store: &Store, session: &str) -> Result<String, Error> {
-        Ok(self
-            .selected(store, session)?
-            .unwrap_or_else(|| self.default.model.clone()))
+        let identity = self.identity(store, session)?;
+        Ok(self.selected(store, session)?.unwrap_or_else(|| {
+            self.connection(&identity).map_or_else(
+                || self.default.model.clone(),
+                |connection| connection.profile.default_model().to_owned(),
+            )
+        }))
     }
 
     pub(crate) fn selected(&self, store: &Store, session: &str) -> Result<Option<String>, Error> {
@@ -142,9 +146,11 @@ impl State {
             return Ok(selected);
         }
         let last = store.latest_model_route(session)?;
+        let identity = self.identity(store, session)?;
         let decision = last
             .as_deref()
-            .and_then(|bytes| serde_json::from_slice::<routing::Decision>(bytes).ok());
+            .and_then(|bytes| serde_json::from_slice::<routing::Decision>(bytes).ok())
+            .filter(|decision| decision.selection.provider == identity);
         Ok(Some(decision.map_or_else(
             || "Auto".into(),
             |decision| {
@@ -256,11 +262,10 @@ impl State {
             ));
         }
         if model == AUTO_MODEL {
-            if identity != self.default.provider
-                || self
-                    .connection(identity)
-                    .and_then(|connection| connection.profile.routing())
-                    .is_none()
+            if self
+                .connection(identity)
+                .and_then(|connection| connection.profile.routing())
+                .is_none()
             {
                 return Err(app::rpc_error(
                     -32602,
@@ -271,6 +276,11 @@ impl State {
                 .latest_model_turn(session)
                 .map_err(|error| app::store_error(&error))?
                 .is_some_and(|turn| !turn.handled || turn.followup)
+                || (switching
+                    && store
+                        .active_model_route(session)
+                        .map_err(|error| app::store_error(&error))?
+                        .is_some())
             {
                 return Err(app::rpc_error(
                     -32002,
@@ -480,7 +490,7 @@ impl Pool {
             source
         } else {
             return Ok((
-                self.state.default.model.clone(),
+                profile.default_model().to_owned(),
                 settled,
                 routing::ToolProfile::General,
                 false,
