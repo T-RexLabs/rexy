@@ -62,6 +62,9 @@ jobs:
           bash scripts/setup-bend.sh "$RUNNER_TEMP/rexy-bend"
           BEND_BIN="$RUNNER_TEMP/rexy-bend/bin/bend" bash scripts/check-bend.sh 2>&1 | tee build/verification/bend.log
 
+      - name: Check independent code-review controls
+        run: python3 -B evals/code-quality/test_report.py
+
       - name: Check platform browser modules
         run: bash crates/rexy-platform/scripts/check-web.sh
 
