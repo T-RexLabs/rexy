@@ -99,7 +99,8 @@ fn update_plan(host_owned: bool) -> NativeTool {
                         "review": {
                             "type": "object",
                             "properties": {
-                                "structure": {"type": "array", "items": {"type": "string"}},
+                                "structure": {"type": "array", "items": {"type": "string"}, "description": "Specific reviewed layout, naming, responsibility and lifetime decisions, including any gaps."},
+                                "source_reads": {"type": "array", "items": {"type": "integer"}, "description": "Saved workspace.read result sequences for the changed source and tests, after the final edit and validation."},
                                 "coverage": {"type": "array", "items": {
                                     "type": "object",
                                     "properties": {
@@ -112,7 +113,7 @@ fn update_plan(host_owned: bool) -> NativeTool {
                                     "additionalProperties": false
                                 }}
                             },
-                            "required": ["structure", "coverage"],
+                            "required": ["structure", "source_reads", "coverage"],
                             "additionalProperties": false
                         }
                     },

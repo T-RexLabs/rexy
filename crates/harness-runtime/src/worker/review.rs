@@ -79,6 +79,32 @@ impl Run<'_, '_> {
         if !review.covers(intent.acceptance.len()) {
             return Ok(false);
         }
+        // A description of responsibilities alone cannot establish that the
+        // model inspected the final artifact. Require current source evidence.
+        for read in &review.source_reads {
+            if *read <= change || *read >= sequence {
+                return Ok(false);
+            }
+            let Some(page) = self.store.tool_result_page(
+                self.lease.session(),
+                SAVED_TOOL_RESULT.name,
+                *read,
+                0,
+                24 * 1024,
+            )?
+            else {
+                return Ok(false);
+            };
+            if page.tool != "workspace.read" || page.state != "succeeded" {
+                return Ok(false);
+            }
+            let Ok(output) = serde_json::from_slice::<serde_json::Value>(&page.bytes) else {
+                return Ok(false);
+            };
+            if output["revision"].as_str().is_none_or(str::is_empty) {
+                return Ok(false);
+            }
+        }
         for evidence in review.coverage.iter().flat_map(|entry| &entry.evidence) {
             if *evidence <= source
                 || *evidence >= sequence
