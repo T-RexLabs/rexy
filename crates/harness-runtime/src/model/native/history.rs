@@ -29,7 +29,9 @@ const USER_KINDS: [&str; 5] = ["message", "request", "timer", "goal_retry", "chi
 /// tagged text, because a provider rejects a call without its result. The
 /// `work_state` record and other per-turn notes come last.
 pub(in crate::model) fn conversation(request: &Request, catalog: &Catalog) -> Conversation {
-    let append_only = request.response_cache == Some(ResponseCache::AppendOnly);
+    let append_only = request
+        .response_cache
+        .is_some_and(ResponseCache::retains_native_history);
     let (tail, stable): (Vec<&Message>, Vec<&Message>) = request
         .messages
         .iter()

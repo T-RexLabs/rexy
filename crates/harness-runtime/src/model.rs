@@ -104,8 +104,16 @@ pub enum ResponseCache {
     DeveloperPrefix,
     /// Developer instructions and chronologically appended host state.
     AppendOnly,
-    /// Explicit cache boundaries before the changing request tail.
+    /// Legacy explicit cache boundaries before the changing request tail.
     ExplicitPrefix,
+    /// Explicit boundaries on append-only history, including native reasoning.
+    ExplicitAppendOnly,
+}
+
+impl ResponseCache {
+    pub(crate) fn retains_native_history(self) -> bool {
+        matches!(self, Self::AppendOnly | Self::ExplicitAppendOnly)
+    }
 }
 
 /// Exact provider input stored before a model call.

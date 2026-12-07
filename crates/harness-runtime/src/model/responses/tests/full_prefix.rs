@@ -122,11 +122,14 @@ fn enqueue(store: &mut Store, id: &str) -> TestResult {
     Ok(())
 }
 
-fn provider(endpoint: &str) -> TestResult<Responses> {
-    let mut provider =
+fn provider(endpoint: &str, api_key: bool) -> TestResult<Responses> {
+    let mut provider = if api_key {
+        Responses::with_api_key("gpt-6.2-astra", "synthetic-access", "")?
+    } else {
         Responses::configured("gpt-6.2-astra".into(), "fixture-registration", "", |_| {
             Ok("synthetic-access".into())
-        })?;
+        })?
+    };
     provider.endpoint = endpoint.to_owned();
     Ok(provider)
 }
@@ -168,6 +171,15 @@ fn assert_continuation(previous: &WireTurn, next: &WireTurn) -> TestResult {
 
 #[test]
 fn complete_wire_prefix_survives_batches_changed_state_and_restart() -> TestResult {
+    compare(false)
+}
+
+#[test]
+fn explicit_api_prefix_survives_batches_changed_state_and_restart() -> TestResult {
+    compare(true)
+}
+
+fn compare(api_key: bool) -> TestResult {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
     let fixture = thread::spawn(move || serve(&listener));
@@ -196,7 +208,12 @@ fn complete_wire_prefix_survives_batches_changed_state_and_restart() -> TestResu
     })?
     .with_continuous_context();
     assert_eq!(
-        worker.run_next(&mut store, &mut provider(&endpoint)?, &mut gateway, &|| 2)?,
+        worker.run_next(
+            &mut store,
+            &mut provider(&endpoint, api_key)?,
+            &mut gateway,
+            &|| 2
+        )?,
         Outcome::Finished
     );
     assert_eq!(count.get(), 3);
@@ -204,11 +221,26 @@ fn complete_wire_prefix_survives_batches_changed_state_and_restart() -> TestResu
     let mut store = Store::open(path)?;
     enqueue(&mut store, "after-restart")?;
     assert_eq!(
-        worker.run_next(&mut store, &mut provider(&endpoint)?, &mut gateway, &|| 3)?,
+        worker.run_next(
+            &mut store,
+            &mut provider(&endpoint, api_key)?,
+            &mut gateway,
+            &|| 3
+        )?,
         Outcome::Finished
     );
     assert_eq!(count.get(), 3);
     let turns = fixture.join().map_err(|_| "wire fixture panicked")??;
+    for turn in &turns {
+        assert_eq!(turn.body["include"], json!(["reasoning.encrypted_content"]));
+        if api_key {
+            assert!(turn.body["max_output_tokens"].is_number());
+            assert_eq!(turn.body["prompt_cache_options"]["mode"], "explicit");
+        } else {
+            assert!(turn.body.get("max_output_tokens").is_none());
+            assert!(turn.body.get("prompt_cache_options").is_none());
+        }
+    }
     for pairs in turns.windows(2) {
         assert_continuation(&pairs[0], &pairs[1])?;
     }

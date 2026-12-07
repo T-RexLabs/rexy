@@ -164,7 +164,10 @@ impl Run<'_, '_> {
     /// still agree. Compaction, provider changes and changed retrieved memory
     /// deliberately establish a new prefix.
     pub(super) fn append_saved_context(&self, request: &mut Request) -> Result<(), Error> {
-        if request.response_cache != Some(ResponseCache::AppendOnly) {
+        if !request
+            .response_cache
+            .is_some_and(ResponseCache::retains_native_history)
+        {
             return Ok(());
         }
         // The fresh projection starts with its synthetic work state. Place the
