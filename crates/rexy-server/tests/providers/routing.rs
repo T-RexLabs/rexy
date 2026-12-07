@@ -403,6 +403,7 @@ fn review_response(evidence: i64, read: i64) -> Value {
         "intent":{"profile":"new_application","constraints":[],
         "steps":["Write the foundation","Check the artifact"],"acceptance":["The file contains planned"],
         "review":{"structure":["One responsibility: fixture file"],"source_reads":[read],
+        "quality":{"layout":"planned.txt:1 readable text","responsibilities":"One artifact","naming":"No symbols","complexity":"One line","error_handling":"No executable behavior","resource_lifetime":"No resources","project_conventions":"Text file fixture"},
         "coverage":[{"requirement":0,"checked":true,"evidence":[evidence],"note":"Recorded edit result"}]}}},
         "calls":[]})
 }
