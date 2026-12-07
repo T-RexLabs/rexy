@@ -155,6 +155,8 @@ pub(super) struct ModelSettings {
     /// Explicit wire protocol for an `OpenAI` API-key connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     openai_protocol: Option<OpenAiProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routing: Option<Policy>,
     #[serde(default, skip_serializing)]
     env_file: Option<PathBuf>,
 }
@@ -210,7 +212,12 @@ impl Settings {
             None
         };
         if let Some(project) = project {
-            if project.routing.is_some() {
+            if project.routing.is_some()
+                || project
+                    .conversation
+                    .as_ref()
+                    .is_some_and(|conversation| conversation.routing.is_some())
+            {
                 return Err(
                     "Set routing in user configuration, not workspace configuration.".into(),
                 );
@@ -346,30 +353,21 @@ impl Settings {
                 reasoning_effort: None,
                 responses_websocket: false,
                 openai_protocol: None,
+                routing: None,
                 env_file: None,
             },
         };
-        if let Some(policy) = &self.routing {
-            for model in [
-                &policy.fast,
-                &policy.balanced,
-                &policy.deep,
-                &policy.classifier,
-            ] {
-                if model.is_empty()
-                    || model.len() > 256
-                    || model == rexy_protocol::AUTO_MODEL
-                    || model
-                        .chars()
-                        .any(|ch| ch.is_whitespace() || ch.is_control())
-                {
-                    return Err("Routing requires four valid provider model IDs.".into());
-                }
-            }
+        let routing = settings.routing.clone().or(self.routing);
+        for policy in routing.iter().chain(
+            self.connections
+                .iter()
+                .filter_map(|settings| settings.routing.as_ref()),
+        ) {
+            validate_routing(policy)?;
         }
         Ok(ModelProfile {
             settings,
-            routing: self.routing,
+            routing,
             instructions,
             personal_instructions: self.personal_instructions.unwrap_or_default(),
             connections: self.connections,
@@ -380,6 +378,26 @@ impl Settings {
     pub(super) fn triage(&mut self) -> Result<Option<Classifier>, Failure> {
         self.triage.take().map(TriageSettings::connect).transpose()
     }
+}
+
+fn validate_routing(policy: &Policy) -> Result<(), Failure> {
+    for model in [
+        &policy.fast,
+        &policy.balanced,
+        &policy.deep,
+        &policy.classifier,
+    ] {
+        if model.is_empty()
+            || model.len() > 256
+            || model == rexy_protocol::AUTO_MODEL
+            || model
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("Routing requires four valid provider model IDs.".into());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -550,15 +568,32 @@ impl ModelProfile {
         }
         settings
             .into_iter()
-            .map(|settings| Self {
-                settings,
-                routing: None,
-                instructions: self.instructions.clone(),
-                personal_instructions: self.personal_instructions.clone(),
-                connections: Vec::new(),
-                account_windows: Arc::default(),
-            })
+            .map(|settings| self.alternative_profile(settings))
             .collect()
+    }
+
+    fn alternative_profile(&self, mut settings: ModelSettings) -> Self {
+        let routing = settings.routing.clone().or_else(|| {
+            // Root policies use model IDs chosen for their connection. The
+            // official OpenAI Responses and ChatGPT connections share a model
+            // family; custom gateways and other providers require their own policy.
+            (self.settings.official_openai_family() && settings.official_openai_family())
+                .then(|| self.routing.clone())
+                .flatten()
+        });
+        if settings.model == "default" {
+            if let Some(policy) = &routing {
+                settings.model.clone_from(&policy.balanced);
+            }
+        }
+        Self {
+            settings,
+            routing,
+            instructions: self.instructions.clone(),
+            personal_instructions: self.personal_instructions.clone(),
+            connections: Vec::new(),
+            account_windows: Arc::default(),
+        }
     }
 
     pub(crate) fn connection_label(&self) -> String {
@@ -627,6 +662,7 @@ impl TriageSettings {
             reasoning_effort: None,
             responses_websocket: false,
             openai_protocol: self.openai_protocol,
+            routing: None,
             env_file: None,
         };
         match self.mode {
@@ -670,7 +706,22 @@ impl ModelSettings {
             reasoning_effort: None,
             responses_websocket: false,
             openai_protocol: None,
+            routing: None,
             env_file,
+        }
+    }
+
+    fn official_openai_family(&self) -> bool {
+        match self.provider {
+            Backend::Chatgpt => true,
+            Backend::Openai => self.access().is_ok_and(|access| {
+                access.protocol == Some(OpenAiProtocol::Responses)
+                    && access
+                        .endpoint
+                        .as_deref()
+                        .is_none_or(|endpoint| endpoint == openai_protocol::OFFICIAL_RESPONSES)
+            }),
+            Backend::Anthropic => false,
         }
     }
 
@@ -1214,6 +1265,48 @@ mod tests {
         assert!(official.clone().connect("").is_ok());
         official.openai_protocol = Some(OpenAiProtocol::ChatCompletions);
         assert!(official.connect("").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn official_openai_connections_inherit_routing_but_gateways_need_their_own_policy(
+    ) -> Result<(), Failure> {
+        let policy = Policy {
+            classifier: "classifier".into(),
+            fast: "fast".into(),
+            balanced: "balanced".into(),
+            deep: "deep".into(),
+        };
+        let profile = Settings {
+            conversation: Some(ModelSettings::for_setup(
+                Backend::Chatgpt,
+                "plan-model".into(),
+                None,
+            )),
+            routing: Some(policy.clone()),
+            ..Settings::default()
+        }
+        .model_profile(None)?;
+        let (_official_dir, mut official) = file_settings("OPENAI_API_KEY=fixture-key\n")?;
+        official.model = "default".into();
+        let alternative = profile.alternative_profile(official);
+        assert_eq!(alternative.routing(), Some(&policy));
+        assert_eq!(alternative.default_model(), "balanced");
+
+        let (_gateway_dir, mut gateway) = file_settings("OPENAI_API_KEY=fixture-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
+        assert!(profile
+            .alternative_profile(gateway.clone())
+            .routing()
+            .is_none());
+        let gateway_policy = Policy {
+            classifier: "gateway-router".into(),
+            ..policy
+        };
+        gateway.routing = Some(gateway_policy.clone());
+        assert_eq!(
+            profile.alternative_profile(gateway).routing(),
+            Some(&gateway_policy)
+        );
         Ok(())
     }
 
