@@ -188,6 +188,7 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
             | "workspace.apply_patch"
             | "workspace.command"
             | "workspace.command_result"
+            | "session.search_context"
             | "session.tool_result"
             | "session.task_draft"
     ) {
@@ -232,6 +233,9 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
         "workspace.command_result" => args["id"]
             .as_i64()
             .map(|id| format!("Read command #{id} result")),
+        "session.search_context" => args["query"]
+            .as_str()
+            .map(|query| format!("Search saved context for \"{}\"", short_text(query))),
         "session.task_draft" => args["sequence"]
             .as_i64()
             .map(|sequence| format!("Read task proposal #{sequence}")),

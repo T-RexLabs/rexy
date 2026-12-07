@@ -4,12 +4,14 @@ use harness_store::{Action, ActionIntent, ActionOutcome, ActionStart, GoalStatus
 use serde_json::{json, Value};
 use std::fmt;
 
+mod context_search;
 mod discovery;
 mod escaped;
 mod history;
 mod task_draft;
 mod turn;
 
+pub use context_search::{SearchContext, SEARCH_CONTEXT};
 pub use discovery::{
     loaded_tools, loaded_tools_for_route, LoadedTool, ToolSearch, MAX_LOADED_TOOLS, TOOL_SEARCH,
 };

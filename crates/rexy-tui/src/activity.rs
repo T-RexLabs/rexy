@@ -587,6 +587,7 @@ fn tool_label(name: &str) -> &str {
         "workspace.edit" => "Proposed workspace edit",
         "workspace.command_result" => "Read command outcome",
         "session.tool_result" => "Retrieved saved tool result",
+        "session.search_context" => "Searched saved context",
         _ => name,
     }
 }
@@ -597,6 +598,7 @@ fn active_tool_label(name: &str) -> String {
         "workspace.search" => "Searching workspace".into(),
         "web.search" => "Searching the web".into(),
         "web.fetch" => "Reading web page".into(),
+        "session.search_context" => "Searching saved context".into(),
         "workspace.git" => "Inspecting Git repository".into(),
         "workspace.edit" | "workspace.replace" => "Working on edit".into(),
         "workspace.command" => "Running command".into(),

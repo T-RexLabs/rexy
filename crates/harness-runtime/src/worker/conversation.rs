@@ -247,7 +247,7 @@ impl Run<'_, '_> {
             .collect();
         let mut guarded = false;
         loop {
-            let page = self.store.conversation_records(
+            let mut page = self.store.conversation_records(
                 self.lease.session(),
                 cursor,
                 delivered,
@@ -258,17 +258,31 @@ impl Run<'_, '_> {
             if let Some(last) = page.last() {
                 cursor = last.sequence;
             }
+            for record in &mut page {
+                super::saved_context::project(
+                    self.store,
+                    self.lease.session(),
+                    &request.turn_tools,
+                    record,
+                )?;
+            }
             request.messages.extend(page.into_iter().map(to_message));
             let last_page = page_len < PAGE as usize;
             if last_page {
                 // Keep active deliveries and the recent conversation even if a
                 // previous checkpoint compacted them for another request.
-                for record in protected_records.drain(..) {
+                for mut record in protected_records.drain(..) {
                     if !request.messages.iter().any(|message| {
                         message.sequence == record.sequence
                             && message.kind != SUMMARY
                             && message.kind != CONVERSATION_SUMMARY
                     }) {
+                        super::saved_context::project(
+                            self.store,
+                            self.lease.session(),
+                            &request.turn_tools,
+                            &mut record,
+                        )?;
                         request.messages.push(to_message(record));
                     }
                 }

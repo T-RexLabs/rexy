@@ -38,7 +38,7 @@ pub struct SavedToolObservation {
     pub output: Vec<u8>,
 }
 
-const RESULTS: &str = "FROM events e
+pub(crate) const RESULTS: &str = "FROM events e
     JOIN actions a ON a.id = e.action_id AND a.session_id = e.session_id
     LEFT JOIN goals g ON g.id = a.goal_id
     WHERE e.session_id = ?1 AND e.kind = 'tool_result' AND a.tool <> ?2

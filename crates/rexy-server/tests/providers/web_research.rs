@@ -72,16 +72,17 @@ fn compare(endpoint: Option<&str>) -> Result<(), Failure> {
         "Hermes documentation was opened; comparison sources are available.",
     )?;
     let usage = call("session.usage", json!({"session":"shared"}))?;
-    assert_eq!(usage["responses"], 3);
-    assert_eq!(usage["input_measurements"], 3);
-    assert_eq!(usage["output_measurements"], 3);
+    let expected = if simulated { 5 } else { 3 };
+    assert_eq!(usage["responses"], expected);
+    assert_eq!(usage["input_measurements"], expected);
+    assert_eq!(usage["output_measurements"], expected);
     Ok(())
 }
 
 fn serve_comparison(listener: &TcpListener, simulated: bool) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let input = model_projection(&body)?;
-    for name in ["web.search", "web.fetch"] {
+    for name in ["web.search", "web.fetch", "session.search_context"] {
         assert!(
             input["turn_tools"]
                 .as_array()
@@ -113,7 +114,7 @@ fn serve_comparison(listener: &TcpListener, simulated: bool) -> Result<(), Failu
         assert!(text.contains(PAGE), "wrong search reference: {text}");
     }
     write_openai_stream(connection, "openai-fixture", &json!({
-        "finish":"turn_tools","calls":[{"name":"web.fetch","arguments":{"url":PAGE,"max_characters":if simulated {1000} else {8000}}}]
+        "finish":"turn_tools","calls":[{"name":"web.fetch","arguments":{"url":PAGE,"max_characters":8000}}]
     }).to_string())?;
     let (connection, _, body) = read_provider_request_within(listener, Duration::from_secs(30))?;
     let input = model_projection(&body)?;
@@ -130,17 +131,69 @@ fn serve_comparison(listener: &TcpListener, simulated: bool) -> Result<(), Failu
         text.contains("Hermes") && text.contains("https://"),
         "web fetch did not return a page: {text}"
     );
-    if simulated {
-        assert!(text.contains("fixture documented capability"));
-        let fetched: Value = serde_json::from_str(text)?;
-        assert_eq!(
-            fetched["truncated"], true,
-            "A clipped upstream page was marked complete"
-        );
-    }
+    let connection = if simulated {
+        verify_saved_context(listener, connection, page)?
+    } else {
+        connection
+    };
     write_openai_stream(connection, "openai-fixture", &json!({
         "finish":"reply","text":"Hermes documentation was opened; comparison sources are available."
     }).to_string())
+}
+
+fn verify_saved_context(
+    listener: &TcpListener,
+    connection: TcpStream,
+    page: &Value,
+) -> Result<TcpStream, Failure> {
+    let text = page["text"].as_str().ok_or("Missing fetch text")?;
+    assert!(text.contains("fixture documented capability"));
+    let fetched: Value = serde_json::from_str(text)?;
+    assert_eq!(
+        fetched["truncated"], true,
+        "A clipped upstream page was marked complete"
+    );
+    assert_eq!(fetched["projection"], "saved_context");
+    assert!(!text.contains("frobnicator"));
+    let sequence = page["sequence"].as_i64().ok_or("Missing saved sequence")?;
+    write_openai_stream(connection, "openai-fixture", &json!({
+        "finish":"turn_tools","calls":[{"name":"session.search_context","arguments":{"query":"frobnicator","sequence":sequence}}]
+    }).to_string())?;
+    let (connection, _, body) = read_provider_request_within(listener, Duration::from_secs(30))?;
+    let next = model_projection(&body)?;
+    let messages = next["messages"].as_array().ok_or("Missing messages")?;
+    assert!(
+        messages.iter().any(|message| message == page),
+        "The initial source card changed"
+    );
+    let last = messages
+        .iter()
+        .rev()
+        .find(|message| message["kind"] == "tool_result")
+        .ok_or("Missing query result")?;
+    let found: Value = serde_json::from_str(last["text"].as_str().ok_or("Missing result text")?)?;
+    assert_eq!(found["partial"], true);
+    assert_eq!(found["matches"][0]["sequence"], sequence);
+    assert!(found["matches"][0]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("The frobnicator is enabled.")));
+    // The original result remains accessible through the existing history tool.
+    write_openai_stream(connection, "openai-fixture", &json!({
+        "finish":"turn_tools","calls":[{"name":"session.tool_result","arguments":{"sequence":sequence}}]
+    }).to_string())?;
+    let (connection, _, body) = read_provider_request_within(listener, Duration::from_secs(30))?;
+    let raw = model_projection(&body)?;
+    let last = raw["messages"]
+        .as_array()
+        .ok_or("Missing messages")?
+        .iter()
+        .rev()
+        .find(|message| message["kind"] == "tool_result")
+        .ok_or("Missing raw result")?;
+    assert!(last["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("The frobnicator is enabled.")));
+    Ok(connection)
 }
 
 fn serve_web(listener: &TcpListener) -> Result<(), Failure> {
@@ -165,10 +218,10 @@ fn serve_web(listener: &TcpListener) -> Result<(), Failure> {
                     json!({"content":[{"type":"text","text":format!("Title: Hermes TUI\nURL: {PAGE}\nHighlights: official documentation")}]})
                 } else {
                     assert_eq!(body["params"]["arguments"]["urls"], json!([PAGE]));
-                    assert_eq!(body["params"]["arguments"]["maxCharacters"], 1000);
+                    assert_eq!(body["params"]["arguments"]["maxCharacters"], 8000);
                     let page = format!(
-                        "# Hermes TUI\nURL: {PAGE}\nfixture documented capability\n{}",
-                        "a".repeat(1000)
+                        "# Hermes TUI\nURL: {PAGE}\nfixture documented capability\n{}\n# Advanced controls\nThe frobnicator is enabled.",
+                        "a".repeat(8000)
                     );
                     json!({"content":[{"type":"text","text":page}]})
                 }
