@@ -461,15 +461,44 @@ fn deep_change_requires_a_plan_in_plain_work_before_the_first_edit() -> Result<(
         .find(|item| item["kind"] == "tool_result")
         .and_then(|item| item["sequence"].as_i64())
         .ok_or("missing edit evidence")?;
+    let stale_review = json!({"finish":"work","progress":{
+        "objective":"Build the application","findings":[],"next_step":"Report the result",
+        "intent":{"profile":"new_application","constraints":[],
+        "steps":["Write the foundation","Check the artifact"],"acceptance":["The file contains planned"],
+        "review":{"structure":["One responsibility: fixture file"],"source_reads":[evidence],
+        "coverage":[{"requirement":0,"checked":true,"evidence":[evidence],"note":"Recorded edit result"}]}}},
+        "calls":[]});
+    write_openai_stream(socket, "deep-fixture", &stale_review.to_string())?;
+    let (socket, _, _) = read_provider_request(&listener)?;
     write_openai_stream(socket, "deep-fixture", "Premature completion")?;
     let (socket, _, request) = read_provider_request(&listener)?;
     assert!(request.to_string().contains("work_review_required"));
+    // A fresh source read is required; the prior edit result is not a review.
+    write_openai_stream(
+        socket,
+        "deep-fixture",
+        &json!({"finish":"turn_tools","calls":[
+            {"name":"workspace.read","arguments":{"path":"planned.txt"}}
+        ]})
+        .to_string(),
+    )?;
+    let (socket, _, request) = read_provider_request(&listener)?;
+    let projection = model_projection(&request)?;
+    let read = projection["messages"]
+        .as_array()
+        .ok_or("missing messages")?
+        .iter()
+        .filter(|item| item["kind"] == "tool_result")
+        .filter_map(|item| item["sequence"].as_i64())
+        .max()
+        .ok_or("missing read evidence")?;
+    assert!(read > evidence);
     let reviewed = json!({"finish":"work","progress":{
         "objective":"Build the application","findings":[],"next_step":"Report the actual result",
         "intent":{"profile":"new_application","constraints":[],
         "steps":["Write the foundation","Check the artifact"],
         "acceptance":["The file contains planned"],
-        "review":{"structure":["One responsibility: fixture file"],"coverage":[{"requirement":0,"checked":true,"evidence":[evidence],"note":"Recorded edit result"}]}}},
+        "review":{"structure":["One responsibility: fixture file"],"source_reads":[read],"coverage":[{"requirement":0,"checked":true,"evidence":[evidence],"note":"Recorded edit result"}]}}},
         "calls":[]});
     write_openai_stream(socket, "deep-fixture", &reviewed.to_string())?;
     let (socket, _, request) = read_provider_request(&listener)?;
