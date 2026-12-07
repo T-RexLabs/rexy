@@ -110,7 +110,10 @@ python3 scripts/check-tui-code-quality.py target/debug/rexy target/debug/rexy-se
 
 The trial uses the configured ChatGPT account, Auto routing and plain Work;
 it retains the workspace, saved event history and final terminal capture. It
-bounds model calls and reported input tokens, and does not modify previous work.
+bounds model calls and checks reported input tokens after each response (one
+response can cross the budget before usage becomes visible). It distinguishes
+a settled activation waiting for approval from a completed request, and does
+not modify previous work.
 Evaluate the candidate and original saved artifact with the same rubric; run
 the documented application using the independent IRC loopback check above.
 Record failures and unknowns separately from the provider's completion claim.

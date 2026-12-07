@@ -37,6 +37,21 @@ def observation(snapshot, name, layout):
     return {"artifact_digest": snapshot["artifact_digest"], "results": results}
 
 
+LIVE_SCRIPT = SCRIPT.with_name("check-tui-code-quality.py")
+LIVE_SPEC = importlib.util.spec_from_file_location("live_trial", LIVE_SCRIPT)
+LIVE = importlib.util.module_from_spec(LIVE_SPEC)
+LIVE_SPEC.loader.exec_module(LIVE)
+
+
+class TrialControls(unittest.TestCase):
+    def test_activation_success_does_not_mean_request_complete(self):
+        run = {"status": "succeeded"}
+        self.assertEqual(LIVE.trial_outcome(run, {"finish": "waiting"}, None), "waiting")
+        self.assertEqual(LIVE.trial_outcome(run, {"finish": "reply"}, None), "completed")
+        self.assertEqual(LIVE.trial_outcome(None, None, "reported_budget_limit"),
+                         "reported_budget_limit")
+
+
 class RubricControls(unittest.TestCase):
     def test_minified_layout_is_adverse_in_both_languages(self):
         with tempfile.TemporaryDirectory() as directory:
