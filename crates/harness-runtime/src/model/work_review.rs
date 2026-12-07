@@ -3,16 +3,17 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-/// A review of the code responsibilities and every planned acceptance outcome.
+/// An advisory record of the planned acceptance outcomes.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkReview {
-    /// Named responsibility decisions and structural observations.
+    /// Legacy structural observations retained for saved-review compatibility.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structure: Vec<String>,
-    /// Saved post-validation source reads, including their file revisions.
+    /// Legacy source-read references, never prerequisites for coverage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_reads: Vec<i64>,
-    /// Explicit readability observations; older advisory reviews may omit them.
+    /// Legacy readability observations, never prerequisites for coverage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<Box<SourceQuality>>,
     /// One entry per planned acceptance outcome, by zero-based position.
@@ -53,20 +54,6 @@ impl SourceQuality {
             *note = note.chars().take(400).collect();
         }
     }
-
-    fn complete(&self) -> bool {
-        [
-            &self.layout,
-            &self.responsibilities,
-            &self.naming,
-            &self.complexity,
-            &self.error_handling,
-            &self.resource_lifetime,
-            &self.project_conventions,
-        ]
-        .iter()
-        .all(|note| !note.trim().is_empty())
-    }
 }
 
 /// An advisory observation or an explicit unchecked requirement.
@@ -106,9 +93,6 @@ impl WorkReview {
     pub fn covers(&self, count: usize) -> bool {
         let mut positions = HashSet::new();
         count > 0
-            && self.structure.iter().any(|note| !note.trim().is_empty())
-            && !self.source_reads.is_empty()
-            && self.quality.as_deref().is_some_and(SourceQuality::complete)
             && self.coverage.len() == count
             && self.coverage.iter().all(|item| {
                 item.requirement < count
@@ -121,30 +105,31 @@ impl WorkReview {
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceQuality, WorkReview};
+    use super::WorkReview;
 
     #[test]
-    fn source_review_requires_all_readability_observations() -> Result<(), serde_json::Error> {
-        let mut review: WorkReview = serde_json::from_value(serde_json::json!({
-            "structure": ["A responsibility decision"],
-            "source_reads": [4],
+    fn coverage_reuses_saved_observations_without_source_review() -> Result<(), serde_json::Error> {
+        let review: WorkReview = serde_json::from_value(serde_json::json!({
             "coverage": [{"requirement": 0, "checked": true, "evidence": [3], "note": "Observed behavior"}]
         }))?;
-        assert!(!review.covers(1));
-        review.quality = Some(Box::new(SourceQuality {
-            layout: String::new(),
-            responsibilities: "Named test cases".into(),
-            naming: "Names identify purpose".into(),
-            complexity: "No unnecessary abstraction".into(),
-            error_handling: "Adjacent to decisions".into(),
-            resource_lifetime: "No owned resources".into(),
-            project_conventions: "Project checks run".into(),
-        }));
-        assert!(!review.covers(1));
-        if let Some(quality) = &mut review.quality {
-            quality.layout = "Conventional multiline dispatch".into();
-        }
         assert!(review.covers(1));
+        assert!(!review.covers(2));
+        Ok(())
+    }
+
+    #[test]
+    fn prior_source_review_records_remain_readable() -> Result<(), serde_json::Error> {
+        let review: WorkReview = serde_json::from_value(serde_json::json!({
+            "structure": ["A responsibility decision"],
+            "source_reads": [4],
+            "quality": {"layout":"Observed layout","responsibilities":"Named cases","naming":"Names identify purpose",
+                "complexity":"No unnecessary abstraction","error_handling":"Adjacent to decisions",
+                "resource_lifetime":"No owned resources","project_conventions":"Project checks run"},
+            "coverage": [{"requirement": 0, "checked": true, "evidence": [3], "note": "Observed behavior"}]
+        }))?;
+        assert!(review.covers(1));
+        assert_eq!(review.source_reads, [4]);
+        assert!(review.quality.is_some());
         Ok(())
     }
 }

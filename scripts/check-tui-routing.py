@@ -39,21 +39,13 @@ STEPS = [
             "revisions": {}, "preview": False,
         }},
     ]}),
-    ("deep-fixture", {"finish": "turn_tools", "calls": [
-        {"name": "workspace.read", "arguments": {"path": "README.md"}},
-    ]}),
     ("deep-fixture", {"finish": "work", "progress": {
         "objective": "Create the requested README", "findings": [],
         "next_step": "Report the result",
         "intent": {"profile": "feature", "constraints": [],
                    "steps": ["Create the README", "Check its contents"],
                    "acceptance": ["README contains the routed fixture heading"],
-                   "review": {"structure": ["README documents the fixture"], "source_reads": [],
-                              "quality": {"layout": "README.md:1 heading", "responsibilities": "Document fixture",
-                                          "naming": "No symbols", "complexity": "One heading",
-                                          "error_handling": "Not executable", "resource_lifetime": "No resources",
-                                          "project_conventions": "Markdown"},
-                              "coverage": [{"requirement": 0, "checked": True,
+                   "review": {"coverage": [{"requirement": 0, "checked": True,
                                             "evidence": [], "note": "Observed applied patch"}]}},
     }, "calls": []}),
     ("deep-fixture", {"finish": "reply", "text": "Second routed reply."}),
@@ -106,7 +98,6 @@ class Provider(BaseHTTPRequestHandler):
                 records = native_provider.context(body)["messages"]
                 result = max(record["sequence"] for record in records if record["kind"] == "tool_result")
                 answer["progress"]["intent"]["review"]["coverage"][0]["evidence"] = [result]
-                answer["progress"]["intent"]["review"]["source_reads"] = [result]
             data, content_type = native_provider.respond(
                 body, answer, {"id": "route-fixture", "model": model},
                 {"prompt_tokens": 10, "completion_tokens": 1},

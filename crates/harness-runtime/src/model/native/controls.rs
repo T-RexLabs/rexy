@@ -99,17 +99,6 @@ fn update_plan(host_owned: bool) -> NativeTool {
                         "review": {
                             "type": "object",
                             "properties": {
-                                "structure": {"type": "array", "items": {"type": "string"}, "description": "Specific reviewed layout, naming, responsibility and lifetime decisions, including any gaps."},
-                                "source_reads": {"type": "array", "items": {"type": "integer"}, "description": "Saved workspace.read result sequences for the changed source and tests, after the final edit and validation."},
-                                "quality": {"type": "object", "description": "Specific observations from the cited source, with path and line or a reason the dimension cannot be checked. Fix avoidable defects before submission.", "properties": {
-                                    "layout": {"type": "string"},
-                                    "responsibilities": {"type": "string"},
-                                    "naming": {"type": "string"},
-                                    "complexity": {"type": "string"},
-                                    "error_handling": {"type": "string"},
-                                    "resource_lifetime": {"type": "string"},
-                                    "project_conventions": {"type": "string"}
-                                }, "required": ["layout", "responsibilities", "naming", "complexity", "error_handling", "resource_lifetime", "project_conventions"], "additionalProperties": false},
                                 "coverage": {"type": "array", "items": {
                                     "type": "object",
                                     "properties": {
@@ -122,7 +111,7 @@ fn update_plan(host_owned: bool) -> NativeTool {
                                     "additionalProperties": false
                                 }}
                             },
-                            "required": ["structure", "source_reads", "quality", "coverage"],
+                            "required": ["coverage"],
                             "additionalProperties": false
                         }
                     },

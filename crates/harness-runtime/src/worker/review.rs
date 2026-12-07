@@ -8,7 +8,7 @@ use crate::{
 use harness_store::ModelTurn;
 
 impl Run<'_, '_> {
-    /// Allows the reply only after a current structural and coverage review.
+    /// Allows the reply only after current planned-outcome coverage.
     /// An incomplete review gets one repair, without a formal task verdict.
     pub(super) fn review_reply(&mut self, turn: &ModelTurn) -> Result<Option<Step>, Error> {
         if self.finalizer.is_some() || !self.route_requires_plan {
@@ -78,32 +78,6 @@ impl Run<'_, '_> {
         };
         if !review.covers(intent.acceptance.len()) {
             return Ok(false);
-        }
-        // A description of responsibilities alone cannot establish that the
-        // model inspected the final artifact. Require current source evidence.
-        for read in &review.source_reads {
-            if *read <= change || *read >= sequence {
-                return Ok(false);
-            }
-            let Some(page) = self.store.tool_result_page(
-                self.lease.session(),
-                SAVED_TOOL_RESULT.name,
-                *read,
-                0,
-                24 * 1024,
-            )?
-            else {
-                return Ok(false);
-            };
-            if page.tool != "workspace.read" || page.state != "succeeded" {
-                return Ok(false);
-            }
-            let Ok(output) = serde_json::from_slice::<serde_json::Value>(&page.bytes) else {
-                return Ok(false);
-            };
-            if output["revision"].as_str().is_none_or(str::is_empty) {
-                return Ok(false);
-            }
         }
         for evidence in review.coverage.iter().flat_map(|entry| &entry.evidence) {
             if *evidence <= source

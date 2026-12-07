@@ -76,9 +76,10 @@ The grader checks listening, two registered clients, PING/PONG, joining, channel
 
 ## Generated-code quality
 
-The ordinary Work review is advisory; its source-read references establish that
-final source observations were saved, not that every judgment is correct. For a
-matched live trial, keep the exact prompt, provider model, permissions, initial
+Ordinary Work applies Code with Intent during authoring. It does not require a
+second source-reading pass or a separate readability checklist. Planned-outcome
+coverage reuses saved observations; independent code-quality evaluation runs
+outside the ordinary work loop. For a matched live trial, keep the exact prompt, provider model, permissions, initial
 workspace, candidate revision and usage. Run the project's build, tests and
 applicable formatting/static checks from an independent host. Inspect all changed
 handwritten source and tests, not only the assistant's summary.
