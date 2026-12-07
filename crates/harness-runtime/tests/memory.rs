@@ -111,6 +111,7 @@ fn run(
     let mut provider = Scripted::new(
         "memory-test",
         [Response {
+            prompt_revision: None,
             cache_trace: None,
             native_output: None,
             schema: model::SCHEMA,

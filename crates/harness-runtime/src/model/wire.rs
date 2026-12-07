@@ -38,6 +38,19 @@ pub(super) fn native_prompt(extra: &str) -> String {
     }
 }
 
+/// Pins the composition template manifest and configured instructions.
+pub(super) fn native_revision(backend: &str, endpoint: &str, instructions: &str) -> String {
+    let manifest = super::native::prompt::manifest().join("\0");
+    revision(backend, endpoint, &format!("{instructions}\0{manifest}"))
+}
+
+/// Exact system/developer text digest for completed native calls, without storing
+/// the prompt itself.
+pub(super) fn prompt_revision(base: &str, request: &Request) -> String {
+    let composed = super::native::prompt::system(base, request);
+    format!("{:x}", Sha256::digest(composed.as_bytes()))
+}
+
 pub(super) fn revision(backend: &str, endpoint: &str, instructions: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(endpoint.as_bytes());

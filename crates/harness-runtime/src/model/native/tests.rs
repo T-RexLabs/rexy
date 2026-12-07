@@ -706,3 +706,22 @@ fn summarization_has_its_own_role_and_no_callable_tools() {
     assert!(instructions.contains("Return summary text only"));
     assert!(!instructions.contains("workspace.apply_patch"));
 }
+
+#[test]
+fn prompt_digest_tracks_composed_policy_and_not_progress() {
+    use crate::model::wire;
+    let mut asked = request(vec![state(&json!({"host":{"workspace_mode":"work"}}))]);
+    let inspection = wire::prompt_revision(prompt::BASE, &asked);
+    asked.messages = vec![state(
+        &json!({"host":{"workspace_mode":"work"},"progress":{"objective":"next"}}),
+    )];
+    assert_eq!(inspection, wire::prompt_revision(prompt::BASE, &asked));
+    asked.turn_tools.push(turn_tool("workspace.edit"));
+    let development = wire::prompt_revision(prompt::BASE, &asked);
+    assert_ne!(inspection, development);
+    assert_eq!(development.len(), 64);
+    assert_ne!(
+        development,
+        wire::prompt_revision("Different host instructions", &asked)
+    );
+}

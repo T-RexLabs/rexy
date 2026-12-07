@@ -104,6 +104,7 @@ impl Collector for ReceiptState {
 
 fn response(id: &str, content: Content) -> Response {
     Response {
+        prompt_revision: None,
         cache_trace: None,
         native_output: None,
         schema: model::SCHEMA,

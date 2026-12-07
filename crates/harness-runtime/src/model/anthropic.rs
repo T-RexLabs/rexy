@@ -43,7 +43,7 @@ impl Anthropic {
         let endpoint = wire::endpoint(endpoint.unwrap_or(ENDPOINT))?;
         let prompt = wire::native_prompt(instructions);
         let selection = Selection {
-            provider: wire::revision(PROVIDER, &endpoint, &prompt),
+            provider: wire::native_revision(PROVIDER, &endpoint, &prompt),
             model,
         };
         let agent = ureq::AgentBuilder::new().redirects(0).build();
@@ -220,7 +220,9 @@ impl Provider for Anthropic {
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
         let catalog = Catalog::of(request);
         let response = self.send(request, &catalog, timeout, false)?;
-        parse_response(&wire::response_bytes(response.into_reader())?, &catalog)
+        let mut reply = parse_response(&wire::response_bytes(response.into_reader())?, &catalog)?;
+        reply.prompt_revision = Some(wire::prompt_revision(&self.prompt, request));
+        Ok(reply)
     }
 
     fn complete_with_progress(
@@ -231,7 +233,9 @@ impl Provider for Anthropic {
     ) -> Result<Response, Error> {
         let catalog = Catalog::of(request);
         let response = self.send(request, &catalog, timeout, true)?;
-        read_stream(response.into_reader(), &catalog, on_draft)
+        let mut reply = read_stream(response.into_reader(), &catalog, on_draft)?;
+        reply.prompt_revision = Some(wire::prompt_revision(&self.prompt, request));
+        Ok(reply)
     }
 }
 
@@ -329,6 +333,7 @@ fn finalize(
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
+        prompt_revision: None,
         cache_trace: None,
         native_output: None,
         schema: SCHEMA,

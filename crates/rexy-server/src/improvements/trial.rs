@@ -522,6 +522,7 @@ mod tests {
                 },
             );
             Ok(model::Response {
+                prompt_revision: None,
                 cache_trace: None,
                 native_output: None,
                 schema: model::SCHEMA,
