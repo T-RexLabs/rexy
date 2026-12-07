@@ -188,7 +188,7 @@ pub struct WorkIntent {
     /// Observable outcomes to work toward; independent qualification remains authoritative.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acceptance: Vec<String>,
-    /// Structural and coverage review submitted after the checks.
+    /// Advisory acceptance coverage submitted using the saved checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<work_review::WorkReview>,
 }

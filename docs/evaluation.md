@@ -76,9 +76,10 @@ The grader checks listening, two registered clients, PING/PONG, joining, channel
 
 ## Generated-code quality
 
-The ordinary Work review is advisory; its source-read references establish that
-final source observations were saved, not that every judgment is correct. For a
-matched live trial, keep the exact prompt, provider model, permissions, initial
+Ordinary Work applies Code with Intent during authoring. It does not require a
+second source-reading pass or a separate readability checklist. Planned-outcome
+coverage reuses saved observations; independent code-quality evaluation runs
+outside the ordinary work loop. For a matched live trial, keep the exact prompt, provider model, permissions, initial
 workspace, candidate revision and usage. Run the project's build, tests and
 applicable formatting/static checks from an independent host. Inspect all changed
 handwritten source and tests, not only the assistant's summary.
@@ -110,7 +111,10 @@ python3 scripts/check-tui-code-quality.py target/debug/rexy target/debug/rexy-se
 
 The trial uses the configured ChatGPT account, Auto routing and plain Work;
 it retains the workspace, saved event history and final terminal capture. It
-bounds model calls and reported input tokens, and does not modify previous work.
+bounds model calls and checks reported input tokens after each response (one
+response can cross the budget before usage becomes visible). It distinguishes
+a settled activation waiting for approval from a completed request, and does
+not modify previous work.
 Evaluate the candidate and original saved artifact with the same rubric; run
 the documented application using the independent IRC loopback check above.
 Record failures and unknowns separately from the provider's completion claim.

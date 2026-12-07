@@ -29,17 +29,29 @@ def events(fixture):
 
 
 def await_trial(fixture, deadline, max_calls, max_input):
+    outputs = []
     while time.monotonic() < deadline:
         rows = events(fixture)
         outputs = [json.loads(value) for _, kind, value in rows if kind == "model_output"]
         usage = [output.get("usage", {}) for output in outputs]
         input_tokens = sum(item.get("input_tokens", 0) for item in usage)
         if rows and rows[-1][1] == "run_ended":
-            return json.loads(rows[-1][2]), outputs
+            return json.loads(rows[-1][2]), outputs, None
         if len(outputs) >= max_calls or input_tokens >= max_input:
-            raise RuntimeError("Authorized trial call or input budget reached")
+            return None, outputs, "reported_budget_limit"
         time.sleep(2)
-    raise RuntimeError("Trial deadline reached")
+    return None, outputs, "deadline"
+
+
+def trial_outcome(run_result, final, observer_stop):
+    """A settled worker activation is not necessarily a completed user request."""
+    if observer_stop:
+        return observer_stop
+    if not run_result or run_result.get("status") != "succeeded":
+        return "stopped"
+    if not final or final.get("finish") != "reply":
+        return "waiting" if final and final.get("finish") == "waiting" else "incomplete"
+    return "completed"
 
 
 def run(root, client, server, account, max_calls, max_input):
@@ -81,21 +93,28 @@ def run(root, client, server, account, max_calls, max_input):
         fixture.wait_closed("Switch model")
         fixture.submit(PROMPT)
         print(f"Submitted {SESSION}: {PROMPT}", flush=True)
-        result, outputs = await_trial(fixture, started + 900, max_calls, max_input)
+        result, outputs, observer_stop = await_trial(fixture, started + 900, max_calls, max_input)
         elapsed = time.monotonic() - started
+        final = outputs[-1]["content"] if outputs else None
+        outcome = trial_outcome(result, final, observer_stop)
         report = {
             "prompt": PROMPT, "session": SESSION, "elapsed_seconds": elapsed,
-            "run": result, "model_calls": len(outputs),
+            "run": result, "outcome": outcome, "model_calls": len(outputs),
             "input_tokens": sum(o.get("usage", {}).get("input_tokens", 0) for o in outputs),
             "cached_input_tokens": sum(o.get("usage", {}).get("cached_input_tokens", 0) for o in outputs),
             "output_tokens": sum(o.get("usage", {}).get("output_tokens", 0) for o in outputs),
             "prompt_revisions": sorted({o["prompt_revision"] for o in outputs if o.get("prompt_revision")}),
-            "final": outputs[-1]["content"] if outputs else None,
+            "final": final,
         }
+        # Reported usage becomes observable after a request completes. A final
+        # response can cross the limit before the observer can stop the trial.
+        report["reported_budget_exceeded"] = (
+            report["input_tokens"] > max_input or report["model_calls"] > max_calls
+        )
         (root / "trial.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report, indent=2), flush=True)
-        if result.get("status") != "succeeded":
-            raise RuntimeError("Trial stopped without a successful run")
+        if outcome != "completed" or report["reported_budget_exceeded"]:
+            raise RuntimeError(f"Trial did not meet completion and budget policy: {outcome}")
     finally:
         try:
             (root / "screen.txt").write_text(fixture.capture())
