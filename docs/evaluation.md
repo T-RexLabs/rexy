@@ -72,3 +72,47 @@ python3 evals/task-gate/irc-local-check.py -- dotnet /path/to/disposable/IrcServ
 ```
 
 The grader checks listening, two registered clients, PING/PONG, joining, channel delivery, private delivery and part notification. A listener-only control must fail. This is a basic IRC workload, not proof of standards conformance, security or production readiness. The grader runs outside the task agent; its host runtime result is not the task's independent sandbox certificate. Do not start a live provider trial without the required account and spend authorization.
+
+
+## Generated-code quality
+
+The ordinary Work review is advisory; its source-read references establish that
+final source observations were saved, not that every judgment is correct. For a
+matched live trial, keep the exact prompt, provider model, permissions, initial
+workspace, candidate revision and usage. Run the project's build, tests and
+applicable formatting/static checks from an independent host. Inspect all changed
+handwritten source and tests, not only the assistant's summary.
+
+The independent reviewer uses the same rubric across languages: layout
+(independent statements, multiline control flow, related declaration and intent
+groups), responsibility boundaries, names, complexity, error handling, resource
+lifetimes, project conventions, requested scope and functional correctness.
+Use project-specific checks where applicable; do not impose a universal line
+length or semicolon count. Exclude generated and vendored files deliberately.
+
+`python3 scripts/code-quality-report.py WORKSPACE SOURCE_OR_TEST_PATH ...`
+records the selected files and their exact digest. Save an external review as
+JSON with that `artifact_digest` and a `results` object keyed by each rubric
+dimension (see `DIMENSIONS` in the script). Each result has `status` (pass,
+fail or unknown), `note`, and `evidence` entries naming `path` and `line`
+or an independent `observation`. Pass `--review REVIEW.json` to check coverage,
+provenance and retain the grade. It does not infer readability or verify the
+reviewer's judgment. The two-language adverse fixture in
+`python3 -B evals/code-quality/test_report.py` checks that a known failing
+layout cannot be scored as a pass, and stale or incomplete reviews are rejected.
+
+With explicit account and spend authorization, run the exact latest .NET IRC
+request in a new, empty Git workspace through the candidate TUI:
+
+```sh
+python3 scripts/check-tui-code-quality.py target/debug/rexy target/debug/rexy-server NEW_RUN_DIR
+```
+
+The trial uses the configured ChatGPT account, Auto routing and plain Work;
+it retains the workspace, saved event history and final terminal capture. It
+bounds model calls and reported input tokens, and does not modify previous work.
+Evaluate the candidate and original saved artifact with the same rubric; run
+the documented application using the independent IRC loopback check above.
+Record failures and unknowns separately from the provider's completion claim.
+A single live trial establishes the observed result only, not a general quality
+improvement across languages or complete IRC conformance.
