@@ -627,22 +627,25 @@ fn text_without_calls_is_a_reply_and_commentary_with_calls_is_dropped() {
 
 #[test]
 fn the_system_prompt_has_no_envelope_and_follows_the_verification_state() {
-    let off = request(vec![state(
+    let mut off = request(vec![state(
         &json!({"goal_proposals_available": false, "host": {"workspace_mode": "work"}}),
     )]);
+    off.turn_tools.push(turn_tool("workspace.edit"));
     let off_text = prompt::system(prompt::BASE, &off);
     assert!(!off_text.contains("\"finish\""));
     assert!(!off_text.contains("task_request") && !off_text.contains("propose_task"));
     assert!(off_text.contains("Before replying after making a development change"));
-    let proposing = request(vec![state(&json!({
+    let mut proposing = request(vec![state(&json!({
         "goal_proposals_available": true, "task_rules_available": true,
         "host_owned_verification": false,
     }))]);
+    proposing.turn_tools.push(turn_tool("workspace.edit"));
     assert!(prompt::system(prompt::BASE, &proposing).contains("propose_task"));
-    let host_owned = request(vec![state(&json!({
+    let mut host_owned = request(vec![state(&json!({
         "goal_proposals_available": true, "task_rules_available": false,
         "host_owned_verification": true,
     }))]);
+    host_owned.turn_tools.push(turn_tool("workspace.edit"));
     let host_text = prompt::system(prompt::BASE, &host_owned);
     assert!(host_text.contains("update_plan") && !host_text.contains("select_task_profile"));
     let planning = request(vec![state(&json!({"host": {"workspace_mode": "plan"}}))]);
@@ -673,4 +676,33 @@ fn plain_work_supplies_code_intent_without_independent_verification() {
     asked.messages = vec![state(&json!({"host":{"workspace_mode":"read_only"}}))];
     let read_only = prompt::system(prompt::BASE, &asked);
     assert!(!read_only.contains("Code with Intent (v2)"));
+}
+
+#[test]
+fn deferred_mutation_tools_do_not_select_development_guidance() {
+    let mut asked = request(vec![state(&json!({"host":{"workspace_mode":"work"}}))]);
+    let mut edit = turn_tool("workspace.edit");
+    edit.deferred = true;
+    asked.turn_tools.push(edit);
+    let inspection = prompt::system(prompt::BASE, &asked);
+    assert!(!inspection.contains("Code with Intent"));
+    assert!(!inspection.contains("Before replying after making a development change"));
+    assert!(inspection.contains("Match investigation depth"));
+
+    if let Some(tool) = asked.turn_tools.last_mut() {
+        tool.deferred = false;
+    }
+    assert!(prompt::system(prompt::BASE, &asked).contains("Code with Intent"));
+}
+
+#[test]
+fn summarization_has_its_own_role_and_no_callable_tools() {
+    let asked = request(vec![
+        state(&json!({"host":{"workspace_mode":"work"}})),
+        message(1, "context_summary_request", "Summarize the history"),
+    ]);
+    assert!(Catalog::of(&asked).definitions().is_empty());
+    let instructions = prompt::system(prompt::BASE, &asked);
+    assert!(instructions.contains("Return summary text only"));
+    assert!(!instructions.contains("workspace.apply_patch"));
 }
