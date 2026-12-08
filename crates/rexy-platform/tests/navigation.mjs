@@ -2,17 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createNavigation } from '../web/navigation.js';
 
-function pendingRead() {
-  return Promise.withResolvers();
-}
-
 for (const lateResult of ['success', 'failure']) {
   test('leaving a discussion discards a late ' + lateResult, async () => {
     const navigation = createNavigation();
-    const read = pendingRead();
+    const read = Promise.withResolvers();
     const updates = [];
     const opening = navigation.openDiscussion(() => read.promise, job => updates.push(job), error => updates.push(error));
-    navigation.begin();
+    navigation.restore(new URL('http://fixture.test/?view=home'), {
+      shared: false,
+      conversation: key => assert.equal(key, null),
+      workspace: assert.fail,
+      replace: assert.fail,
+    });
     if (lateResult === 'success') {
       read.resolve({ job: 'A' });
     } else {
@@ -26,8 +27,8 @@ for (const lateResult of ['success', 'failure']) {
 test('returning to the same discussion accepts only its latest read', async () => {
   const navigation = createNavigation();
   const updates = [];
-  const first = pendingRead();
-  const second = pendingRead();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   const open = read => navigation.openDiscussion(() => read.promise, job => updates.push(job), assert.fail);
   const a = open(first);
   navigation.begin();

@@ -27,13 +27,15 @@ export function workflowBuilder({ api, element, button, statusBadge, content, re
   const unsaved = new Map();
 
   function visible(state) {
-    return state.root.isConnected;
+    return state.currentVisit() && state.root.isConnected;
   }
 
-  async function list() {
+  async function list(currentVisit) {
     const loading = content.firstElementChild;
     const entries = await api('/workflows');
-    if (!loading.isConnected) return;
+    if (!currentVisit() || !loading.isConnected) {
+      return;
+    }
     if (!entries.length) {
       const empty = element('section', undefined, 'workspace-empty workflow-empty');
       const title = element('div', undefined, 'marked-heading');
@@ -76,7 +78,7 @@ export function workflowBuilder({ api, element, button, statusBadge, content, re
     content.replaceChildren(root);
   }
 
-  async function open(id) {
+  async function open(id, currentVisit) {
     const target = '/workflows/' + encodeURIComponent(id);
     const root = element('div', undefined, 'workflow-builder');
     root.append(...content.childNodes);
@@ -84,7 +86,9 @@ export function workflowBuilder({ api, element, button, statusBadge, content, re
     const [workflow, connection, runs] = await Promise.all([
       api(target), api('/connections'), api(target + '/runs'),
     ]);
-    if (!root.isConnected) return;
+    if (!currentVisit() || !root.isConnected) {
+      return;
+    }
     const saved = unsaved.get(workflow.id);
     const current = saved?.revision === workflow.draft_revision ? saved : undefined;
     if (saved && !current) {
@@ -92,7 +96,7 @@ export function workflowBuilder({ api, element, button, statusBadge, content, re
       report('The saved draft changed elsewhere. The latest version is open.');
     }
     const state = {
-      root, shared: Boolean(workspacePath), followLatest: true, panel: 'builder',
+      root, currentVisit, shared: Boolean(workspacePath), followLatest: true, panel: 'builder',
       workflow, draft: structuredClone(current?.draft || workflow.definition),
       selected: current?.selected || workflow.definition.steps[0].id, dirty: Boolean(current),
       repositories: connection.resources.filter(resource => resource.active), runs,

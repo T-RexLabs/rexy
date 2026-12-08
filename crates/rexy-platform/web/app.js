@@ -1601,7 +1601,12 @@ function showWorkspace(view, id) {
   url.searchParams.delete('workflow');
   url.searchParams.delete('entry');
   if (id) url.searchParams.set(view === 'activity' ? 'entry' : 'workflow', id);
-  if (url.href === location.href) return;
+  if (url.href === location.href) {
+    if (navigation.readingDiscussion) {
+      renderWorkspace(view, id);
+    }
+    return;
+  }
   if (view === 'workspaces') rememberWorkspacePage();
   history.pushState(null, '', url);
   renderWorkspace(view, id);
@@ -1632,7 +1637,7 @@ function renderWorkspace(view, id) {
   workspaceTitle.focus({ preventScroll: true });
   const pages = {
     connections: showConnections,
-    workflows: id ? () => workflows.open(id) : workflows.list,
+    workflows: id ? () => workflows.open(id, current) : () => workflows.list(current),
     activity: () => showActivity(id),
     settings: showSettings,
     workspaces: showWorkspaceIndex,
@@ -1665,32 +1670,23 @@ function closeWorkspace({ restoreUrl = true } = {}) {
   if (work?.job.capability === 'workflow.propose') loadWork(work);
 }
 
-async function syncWorkspaceLocation() {
-  navigation.begin();
-  const { searchParams } = new URL(location.href);
-  const view = searchParams.get('view');
-  const discussion = searchParams.get('discussion');
-  if (view === 'workflows' && !workspacePath) {
-    const url = new URL(location.href);
-    url.searchParams.set('view', 'workspaces');
-    url.searchParams.delete('workflow');
-    history.replaceState(null, '', url);
-    renderWorkspace('workspaces');
-  } else if (['workspaces', 'connections', 'activity', 'settings'].includes(view) ||
-      workspacePath && ['workflows', 'overview'].includes(view)) {
-    const id = view === 'workflows' ? searchParams.get('workflow') : view === 'activity' ? searchParams.get('entry') : undefined;
-    renderWorkspace(view, id);
-  } else if (workspacePath && !view && !discussion) {
-    renderWorkspace('overview');
+function syncWorkspaceLocation() {
+  return navigation.restore(new URL(location.href), {
+    shared: Boolean(workspacePath),
+    replace: url => history.replaceState(null, '', url),
+    workspace: renderWorkspace,
+    conversation: restoreConversation,
+  });
+}
+
+async function restoreConversation(discussion) {
+  closeWorkspace({ restoreUrl: false });
+  if (discussion && discussion !== work?.key) {
+    await openDiscussion(discussion, { fromHistory: true });
+  } else if (!discussion && work) {
+    closeWork({ fromHistory: true });
   } else {
-    closeWorkspace({ restoreUrl: false });
-    if (discussion && discussion !== work?.key) {
-      await openDiscussion(discussion, { fromHistory: true });
-    } else if (!discussion && work) {
-      closeWork({ fromHistory: true });
-    } else {
-      (work ? home : prompt).focus({ preventScroll: true });
-    }
+    (work ? home : prompt).focus({ preventScroll: true });
   }
 }
 
@@ -1742,6 +1738,7 @@ async function showWorkspaceIndex() {
 }
 
 async function showWorkspaceOverview() {
+  const request = navigation.visit;
   const page = workspaceOverview({
     openActivity: id => showWorkspace('activity', id),
     openWorkflow: id => showWorkspace('workflows', id),
@@ -1759,7 +1756,9 @@ async function showWorkspaceOverview() {
   const [workflows, connection, activity] = await Promise.allSettled([
     api('/workflows'), api('/connections'), jobsReady ? undefined : api('/activity'),
   ]);
-  if (!page.root.isConnected) return;
+  if (request !== navigation.visit || !page.root.isConnected) {
+    return;
+  }
   page.updateWorkflows(workflows.status === 'fulfilled' ? workflows.value : null);
   page.updateConnections(connection.status === 'fulfilled' ? connection.value : null);
   if (!jobsReady) {
