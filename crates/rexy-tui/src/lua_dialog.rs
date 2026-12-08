@@ -50,12 +50,22 @@ impl Dialog {
             .collect()
     }
 
-    /// Handles a key and returns the answer once the user decides.
-    pub(crate) fn key(&mut self, key: KeyCode) -> Option<Answer> {
+    pub(crate) fn insert(&mut self, text: &str) {
         let limit = match self.request.kind {
             Kind::Select(_) => MAX_QUERY,
             Kind::Input { .. } => rexy_protocol::MAX_MESSAGE_BYTES,
         };
+        filter_text(&mut self.text, text, limit);
+        self.position = 0;
+    }
+
+    pub(crate) fn erase_word(&mut self) {
+        crate::composer::erase_word(&mut self.text);
+        self.position = 0;
+    }
+
+    /// Handles a key and returns the answer once the user decides.
+    pub(crate) fn key(&mut self, key: KeyCode) -> Option<Answer> {
         match key {
             KeyCode::Esc => return Some(Answer::Cancelled),
             KeyCode::Enter => {
@@ -76,10 +86,7 @@ impl Dialog {
                 self.text.pop();
                 self.position = 0;
             }
-            KeyCode::Char(ch) => {
-                filter_text(&mut self.text, ch.encode_utf8(&mut [0; 4]), limit);
-                self.position = 0;
-            }
+            KeyCode::Char(ch) => self.insert(ch.encode_utf8(&mut [0; 4])),
             _ => {}
         }
         None
