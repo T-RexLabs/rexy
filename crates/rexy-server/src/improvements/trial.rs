@@ -558,6 +558,39 @@ mod tests {
     }
 
     #[test]
+    fn trial_meter_preserves_the_providers_budget_inputs() -> Result<(), Failure> {
+        let provider =
+            model::Responses::configured("fixture".into(), "fixture-account", "", |_| {
+                unreachable!("budget inputs are local")
+            })?
+            .with_account_context_window(Some(64_000));
+        let request = model::Request {
+            schema: model::SCHEMA,
+            session: SESSION.into(),
+            selection: provider.selection(),
+            messages: vec![],
+            tools: vec![],
+            turn_tools: vec![],
+            memory: vec![],
+            max_output_tokens: 512,
+            response_cache: None,
+        };
+        let estimate = provider.estimate_input_tokens(&request);
+        assert!(estimate.is_some_and(|tokens| tokens > 0));
+        let meter = Metered {
+            provider: Box::new(provider),
+            completion_reply: None,
+            calls: 0,
+            tokens: 0,
+            claimed: false,
+        };
+        assert_eq!(meter.estimate_input_tokens(&request), estimate);
+        assert_eq!(meter.context_window(), Some(64_000));
+        assert!(!meter.enforces_output_limit());
+        Ok(())
+    }
+
+    #[test]
     fn trial_meter_counts_attempts_and_only_charges_reported_usage() -> Result<(), Failure> {
         let reply = model::Response {
             schema: model::SCHEMA,
