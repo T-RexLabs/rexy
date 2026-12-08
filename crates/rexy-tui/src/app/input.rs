@@ -357,9 +357,8 @@ impl App {
         } else if let Some(palette) = &mut self.palette {
             composer::erase_word(&mut palette.query);
             palette.position = 0;
-        } else if !self.sending_prompt() {
+        } else if self.references.is_none() && !self.sending_prompt() {
             self.composer.erase_word();
-            self.references = None;
             self.refresh_slash();
         }
     }
