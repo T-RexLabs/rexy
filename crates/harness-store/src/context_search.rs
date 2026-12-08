@@ -26,6 +26,7 @@ pub struct WebSearchHit<'a> {
 
 impl<'a> WebSearchHit<'a> {
     /// Read the citation from the header before the highlights begin.
+    #[must_use]
     pub fn parse(text: &'a str) -> Option<Self> {
         let (header, highlights) = text.split_once("\nHighlights:")?;
         let mut lines = header.lines();
