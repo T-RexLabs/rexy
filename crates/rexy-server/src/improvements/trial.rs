@@ -387,6 +387,14 @@ impl Provider for Metered<'_> {
         self.provider.estimate_input_tokens(request)
     }
 
+    fn response_cache(&self) -> Option<model::ResponseCache> {
+        self.provider.response_cache()
+    }
+
+    fn max_output_tokens(&self) -> Option<u32> {
+        self.provider.max_output_tokens()
+    }
+
     fn context_window(&self) -> Option<u32> {
         self.provider.context_window()
     }
@@ -495,11 +503,21 @@ mod tests {
             }
         }
 
+        fn response_cache(&self) -> Option<model::ResponseCache> {
+            Some(model::ResponseCache::AppendOnly)
+        }
+
+        fn max_output_tokens(&self) -> Option<u32> {
+            Some(512)
+        }
+
         fn complete(
             &mut self,
             request: &model::Request,
             _: Duration,
         ) -> Result<model::Response, model::Error> {
+            assert_eq!(request.response_cache, self.response_cache());
+            assert_eq!(request.max_output_tokens, 512);
             let has_finding = request
                 .messages
                 .iter()
@@ -537,6 +555,53 @@ mod tests {
                 },
             })
         }
+    }
+
+    #[test]
+    fn trial_meter_counts_attempts_and_only_charges_reported_usage() -> Result<(), Failure> {
+        let reply = model::Response {
+            schema: model::SCHEMA,
+            request_id: "one".into(),
+            model: "fixture".into(),
+            content: model::Content::Reply {
+                text: "Done".into(),
+            },
+            usage: model::Usage {
+                input_tokens: 3,
+                output_tokens: 2,
+                cached_input_tokens: 0,
+                cache_write_tokens: None,
+            },
+            prompt_revision: None,
+            cache_trace: None,
+            native_output: None,
+        };
+        let mut meter = Metered {
+            provider: Box::new(model::Scripted::new("fixture", [reply])),
+            completion_reply: Some("Done"),
+            calls: 0,
+            tokens: 0,
+            claimed: false,
+        };
+        assert_eq!(meter.max_output_tokens(), None);
+        assert_eq!(meter.response_cache(), None);
+        let request = model::Request {
+            schema: model::SCHEMA,
+            session: SESSION.into(),
+            selection: meter.selection(),
+            messages: vec![],
+            tools: vec![],
+            turn_tools: vec![],
+            memory: vec![],
+            max_output_tokens: 512,
+            response_cache: None,
+        };
+
+        meter.complete(&request, Duration::from_secs(1))?;
+        assert_eq!((meter.calls, meter.tokens, meter.claimed), (1, 5, true));
+        assert!(meter.complete(&request, Duration::from_secs(1)).is_err());
+        assert_eq!((meter.calls, meter.tokens), (2, 5));
+        Ok(())
     }
 
     #[test]
