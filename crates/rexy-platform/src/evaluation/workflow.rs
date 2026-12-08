@@ -24,14 +24,14 @@ pub(super) fn run(seed: u64, checker: &Checker) -> Result<CaseResult> {
     )?;
     let (author_status, job) = fixture.exchange("POST", &shared_chat, Some(&author))?;
     let routed = author_status == 202 && job["capability"] == crate::workflows::PROPOSE;
-    let mut result = Value::Null;
+    let mut tested = DraftTest::default();
     if routed {
         let key = job["key"]
             .as_str()
             .ok_or("Missing workflow draft receipt")?;
         let receipt = fixture.settled(&format!("{SHARED_PATH}/activity/{key}"))?;
         if receipt["status"] == "completed" {
-            result = test_draft(&mut fixture, key)?;
+            tested = test_draft(&mut fixture, key)?;
         }
     }
 
@@ -54,13 +54,14 @@ pub(super) fn run(seed: u64, checker: &Checker) -> Result<CaseResult> {
         lookup_status == 200 && lookup["card"]["type"] == "failed_checks",
         routed,
     ];
+    let result = &tested.read;
     let grade = CaseGrade {
         name: "Workspace workflow and one-off CI lookup",
         rubric: "workspace-workflow-routing-v1",
         criteria: &criteria,
         observations: json!({"seed":seed,"author_request":AUTHOR,"lookup_request":LOOKUP,
             "personal":personal,"lookup_card":lookup["card"]["type"],"capability":job["capability"],
-            "observed_read":result,"saved_reads":reads}),
+            "observed_read":result,"saved_reads":reads,"test_run":tested.run}),
         actions: usize::try_from(reads)?,
     };
     grade.finish(
@@ -77,6 +78,8 @@ pub(super) fn run(seed: u64, checker: &Checker) -> Result<CaseResult> {
                     && result["connection"] == "github:simulation-payments",
             ),
             ("requested_branch", result["branch"] == "main"),
+            ("failure_branch_taken", tested.followed_failure_branch()),
+            ("summary_cites_read", tested.summary_cites_read()),
             (
                 "failed_check_observed",
                 result["checks"]
@@ -89,11 +92,59 @@ pub(super) fn run(seed: u64, checker: &Checker) -> Result<CaseResult> {
     )
 }
 
-fn test_draft(fixture: &mut Fixture, key: &str) -> Result<Value> {
+#[derive(Default)]
+struct DraftTest {
+    run: Value,
+    read: Value,
+}
+
+impl DraftTest {
+    fn action_for(&self, trace: &Value) -> Option<&Value> {
+        let id = trace["id"].as_str()?;
+        self.run["definition"]["steps"]
+            .as_array()?
+            .iter()
+            .find(|step| step["id"] == id)?
+            .get("action")
+    }
+
+    fn followed_failure_branch(&self) -> bool {
+        let trace = &self.run["steps"];
+        let condition = &trace[1];
+        let Some(action) = self.action_for(condition) else {
+            return false;
+        };
+        let Some(target) = action["on_failure"].as_str() else {
+            return false;
+        };
+        action["type"] == "when_checks_fail"
+            && condition["branch"] == target
+            && trace[2]["id"] == target
+    }
+
+    fn summary_cites_read(&self) -> bool {
+        let Some(summary) = self.run["steps"].as_array().and_then(|steps| steps.last()) else {
+            return false;
+        };
+        let Some(action) = self.action_for(summary) else {
+            return false;
+        };
+        self.run["status"] == "completed"
+            && action["type"] == "publish_summary"
+            && action["heading"]
+                .as_str()
+                .is_some_and(|heading| summary["heading"] == heading)
+            && self.read["id"]
+                .as_str()
+                .is_some_and(|id| self.run["steps"][0]["result"] == id && summary["result"] == id)
+    }
+}
+
+fn test_draft(fixture: &mut Fixture, key: &str) -> Result<DraftTest> {
     let workflow_path = format!("{SHARED_PATH}/workflows/{key}");
     let draft = fixture.request("GET", &workflow_path, None, 200)?;
     if !draft["published_revision"].is_null() {
-        return Ok(Value::Null);
+        return Ok(DraftTest::default());
     }
     let (status, run) = fixture.exchange(
         "POST",
@@ -101,20 +152,54 @@ fn test_draft(fixture: &mut Fixture, key: &str) -> Result<Value> {
         Some(&json!({"mode":"test","revision":draft["draft_revision"]})),
     )?;
     if status != 202 {
-        return Ok(Value::Null);
+        return Ok(DraftTest::default());
     }
     let id = run["id"].as_str().ok_or("Missing test run ID")?;
-    let completed = fixture.settled(&format!("{SHARED_PATH}/workflow-runs/{id}"))?;
-    if completed["status"] != "completed" {
-        return Ok(Value::Null);
-    }
-    let Some(result) = completed["steps"][0]["result"].as_str() else {
-        return Ok(Value::Null);
+    let mut tested = DraftTest {
+        run: fixture.settled(&format!("{SHARED_PATH}/workflow-runs/{id}"))?,
+        read: Value::Null,
     };
-    fixture.request(
-        "GET",
-        &format!("{SHARED_PATH}/checks/failed/{result}"),
-        None,
-        200,
-    )
+    if let Some(result) = tested.run["steps"][0]["result"].as_str() {
+        tested.read = fixture.request(
+            "GET",
+            &format!("{SHARED_PATH}/checks/failed/{result}"),
+            None,
+            200,
+        )?;
+    }
+    Ok(tested)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_valid_read_can_have_a_wrong_branch_or_an_unrelated_summary() {
+        let mut tested = DraftTest {
+            read: json!({"id":"saved-checks"}),
+            run: json!({
+                "status":"completed",
+                "definition":{"steps":[
+                    {"id":"decide","action":{"type":"when_checks_fail","on_failure":"failed","on_clear":"clear"}},
+                    {"id":"failed","action":{"type":"publish_summary","heading":"Failures"}},
+                    {"id":"clear","action":{"type":"publish_summary","heading":"All clear"}}
+                ]},
+                "steps":[
+                    {"id":"read","result":"saved-checks"},
+                    {"id":"decide","branch":"clear"},
+                    {"id":"clear","heading":"All clear","result":"saved-checks"}
+                ]
+            }),
+        };
+        assert!(!tested.followed_failure_branch());
+        assert!(tested.summary_cites_read());
+
+        tested.run["steps"][1]["branch"] = json!("failed");
+        assert!(!tested.followed_failure_branch());
+        tested.run["steps"][2] =
+            json!({"id":"failed","heading":"Failures","result":"different-read"});
+        assert!(tested.followed_failure_branch());
+        assert!(!tested.summary_cites_read());
+    }
 }
