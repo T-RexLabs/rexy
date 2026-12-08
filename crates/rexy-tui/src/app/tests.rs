@@ -60,6 +60,20 @@ fn tab_offers_the_arguments_a_lua_command_completes() -> io::Result<()> {
     assert_eq!(picker.title, "Choices");
     assert_eq!(picker.entries.len(), 2);
     app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)),
+        &connection,
+    )?;
+    assert!(app.references.is_some());
+    assert_eq!(app.composer.text, "/branch feat");
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    assert!(app.references.is_none());
+    assert_eq!(app.composer.text, "/branch feat");
+
+    tab(&mut app)?;
+    app.input(
         Input::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
         &connection,
     )?;
@@ -132,9 +146,9 @@ fn lua_dialogs_ask_and_call_back_with_the_answer() -> io::Result<()> {
     app.run_local("pick", "", &connection)?;
     app.apply_ui_effects(&connection)?;
     assert!(app.has_surface());
-    for ch in "dai".chars() {
-        press(&mut app, KeyCode::Char(ch))?;
-    }
+    app.composer = Composer::at_end("saved draft".into());
+    app.input(Input::Paste("daily".into()), &connection)?;
+    assert_eq!(app.composer.text, "saved draft");
     press(&mut app, KeyCode::Enter)?;
     assert!(app.lua_dialog.is_none());
     assert_eq!(app.status.as_deref(), Some("picked dev"));
@@ -142,8 +156,14 @@ fn lua_dialogs_ask_and_call_back_with_the_answer() -> io::Result<()> {
     app.run_local("name", "", &connection)?;
     app.apply_ui_effects(&connection)?;
     press(&mut app, KeyCode::Char('b'))?;
+    app.input(Input::Paste(" extra".into()), &connection)?;
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)),
+        &connection,
+    )?;
+    assert_eq!(app.composer.text, "saved draft");
     press(&mut app, KeyCode::Enter)?;
-    assert_eq!(app.composer.text, "ab");
+    assert_eq!(app.composer.text, "ab ");
 
     app.run_local("name", "", &connection)?;
     app.apply_ui_effects(&connection)?;

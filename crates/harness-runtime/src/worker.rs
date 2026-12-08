@@ -660,7 +660,10 @@ impl Worker {
     /// # Errors
     ///
     /// Returns an error if the host cannot configure its tools or run the session.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Existing hosts configure the gateway and select a provider through this public entry point"
+    )]
     pub fn run_next_configured_gateway<'run>(
         &self,
         store: &'run mut Store,
@@ -686,7 +689,10 @@ impl Worker {
     /// before the worker builds its request.
     /// # Errors
     /// Returns an error if the host cannot configure its provider or tools.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Route selection and gateway configuration have distinct callbacks under the claimed lease"
+    )]
     pub fn run_next_with_provider_route<'run>(
         &self,
         store: &'run mut Store,

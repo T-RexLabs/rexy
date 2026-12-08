@@ -229,6 +229,7 @@ fn env_path(path: &Path) -> Result<PathBuf, Failure> {
 pub(super) struct FileAccess {
     pub(super) credential: String,
     pub(super) base_url: Option<String>,
+    pub(super) protocol: Option<String>,
 }
 
 /// Reads the provider key and, when the provider has one, its base URL setting.
@@ -244,9 +245,15 @@ pub(super) fn file_access(
         .transpose()?
         .flatten()
         .map(str::to_owned);
+    let protocol = if key == "OPENAI_API_KEY" {
+        literal(&text, "OPENAI_API_PROTOCOL")?.map(str::to_owned)
+    } else {
+        None
+    };
     Ok(FileAccess {
         credential,
         base_url,
+        protocol,
     })
 }
 
@@ -258,7 +265,9 @@ pub(super) fn file_mentions_provider(path: &Path, key: &str, base: &str) -> Resu
         Ok(_) => {}
     }
     let text = read_env(path)?;
-    Ok(!matches!(literal(&text, key), Ok(None)) || !matches!(literal(&text, base), Ok(None)))
+    Ok(!matches!(literal(&text, key), Ok(None))
+        || !matches!(literal(&text, base), Ok(None))
+        || (key == "OPENAI_API_KEY" && !matches!(literal(&text, "OPENAI_API_PROTOCOL"), Ok(None))))
 }
 
 fn read_env(path: &Path) -> Result<String, Failure> {

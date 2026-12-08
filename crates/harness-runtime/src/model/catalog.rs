@@ -32,7 +32,7 @@ pub struct Listed {
 
 /// Lists chat models from an `OpenAI`-compatible endpoint, newest first.
 ///
-/// `endpoint` is the Chat Completions URL in use, or the official one when
+/// `endpoint` is the Responses or Chat Completions URL in use, or the official one when
 /// absent. Returns `None` when that endpoint has no model list.
 ///
 /// # Errors
@@ -44,11 +44,12 @@ pub fn openai_models(
     endpoint: Option<&str>,
     timeout: Duration,
 ) -> Result<Option<Vec<Listed>>, Error> {
-    let Some(address) = models_address(
-        endpoint.unwrap_or(OPENAI_ENDPOINT),
-        &["chat", "completions"],
-    )?
-    else {
+    let endpoint = endpoint.unwrap_or(OPENAI_ENDPOINT);
+    let address = match models_address(endpoint, &["chat", "completions"])? {
+        Some(address) => Some(address),
+        None => models_address(endpoint, &["responses"])?,
+    };
+    let Some(address) = address else {
         return Ok(None);
     };
     let request = agent()

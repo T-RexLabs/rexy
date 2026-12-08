@@ -28,6 +28,13 @@ const MAX_CALLS: usize = 64;
 
 type AccessToken = Box<dyn FnMut(Duration) -> Result<String, Error> + Send>;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ConnectionKind {
+    Plan,
+    OfficialApi,
+    Gateway,
+}
+
 /// Streams model output from the Responses API using a key or a renewable token.
 ///
 /// Requests use native function tools and `function_call` items, never JSON mode.
@@ -37,7 +44,7 @@ pub struct Responses {
     prompt: String,
     access_token: AccessToken,
     agent: ureq::Agent,
-    enforce_output_limit: bool,
+    kind: ConnectionKind,
     account_context_window: Option<u32>,
     reasoning_effort: Option<String>,
     last_wire: Option<continuation::Snapshot>,
@@ -73,7 +80,7 @@ impl Responses {
             prompt,
             access_token: Box::new(access_token),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
-            enforce_output_limit: false,
+            kind: ConnectionKind::Plan,
             account_context_window: None,
             reasoning_effort: None,
             last_wire: None,
@@ -88,7 +95,7 @@ impl Responses {
     /// # Errors
     /// Rejects unsupported connection types.
     pub fn with_websocket(mut self) -> Result<Self, Error> {
-        if !self.enforce_output_limit || self.endpoint != ENDPOINT {
+        if self.kind != ConnectionKind::OfficialApi || self.endpoint != ENDPOINT {
             return Err(wire::invalid_configuration());
         }
         self.websocket_preferred = true;
@@ -138,11 +145,15 @@ impl Responses {
         let provider = wire::native_revision(API_PROVIDER, &endpoint, &prompt);
         Ok(Self {
             selection: Selection { provider, model },
+            kind: if endpoint == ENDPOINT {
+                ConnectionKind::OfficialApi
+            } else {
+                ConnectionKind::Gateway
+            },
             endpoint,
             prompt,
             access_token: Box::new(move |_| Ok(credential.clone())),
             agent: ureq::AgentBuilder::new().redirects(0).build(),
-            enforce_output_limit: true,
             account_context_window: None,
             reasoning_effort: None,
             last_wire: None,
@@ -150,6 +161,18 @@ impl Responses {
             websocket_disabled: false,
             websocket: None,
         })
+    }
+
+    /// Bind an API-key adapter to a stable, non-secret credential source.
+    ///
+    /// # Errors
+    /// The plan adapter already has an account registration identity.
+    pub fn with_api_key_scope(mut self, scope: &str) -> Result<Self, Error> {
+        if self.kind == ConnectionKind::Plan {
+            return Err(wire::invalid_configuration());
+        }
+        self.selection.provider = wire::scoped_revision(&self.selection.provider, scope);
+        Ok(self)
     }
 
     /// Sets the `reasoning.effort` sent with each request, or leaves the model's default.
@@ -187,8 +210,10 @@ impl Responses {
         } else {
             &instructions
         };
-        if request.response_cache == Some(ResponseCache::ExplicitPrefix) {
-            explicit_boundaries(&mut input);
+        match request.response_cache {
+            Some(ResponseCache::ExplicitPrefix) => explicit_boundaries(&mut input, false),
+            Some(ResponseCache::ExplicitAppendOnly) => explicit_boundaries(&mut input, true),
+            _ => {}
         }
         if !conversation.tail.is_empty() {
             input.push(user_item(&conversation.tail.join("\n\n")));
@@ -201,10 +226,16 @@ impl Responses {
             "stream": true,
             "prompt_cache_key": cache_key(&request.session),
         });
-        if request.response_cache == Some(ResponseCache::AppendOnly) {
+        if request
+            .response_cache
+            .is_some_and(ResponseCache::retains_native_history)
+        {
             body["include"] = json!(["reasoning.encrypted_content"]);
         }
-        if request.response_cache == Some(ResponseCache::ExplicitPrefix) {
+        if matches!(
+            request.response_cache,
+            Some(ResponseCache::ExplicitPrefix | ResponseCache::ExplicitAppendOnly)
+        ) {
             body["prompt_cache_options"] = json!({"mode": "explicit"});
         }
         if !catalog.definitions().is_empty() {
@@ -215,7 +246,7 @@ impl Responses {
         if let Some(effort) = &self.reasoning_effort {
             body["reasoning"] = json!({"effort": effort});
         }
-        if self.enforce_output_limit {
+        if self.kind != ConnectionKind::Plan {
             body["max_output_tokens"] = json!(request.max_output_tokens);
         }
         body
@@ -258,7 +289,10 @@ impl Responses {
         reply.prompt_revision = Some(wire::prompt_revision(&self.prompt, request));
         reply.cache_trace = Some(trace);
         self.last_wire = continuation::Snapshot::of(&body, &reply);
-        if request.response_cache == Some(ResponseCache::AppendOnly) {
+        if request
+            .response_cache
+            .is_some_and(ResponseCache::retains_native_history)
+        {
             if let Some(native) = &mut reply.native_output {
                 native.selection = Some(self.selection.clone());
             }
@@ -365,10 +399,11 @@ fn developer_item(text: &str) -> Value {
     })
 }
 
-/// Mark the developer prefix and the three most recent eligible history ends.
-/// Keep tool outputs in the same structured form even when a marker ages out.
-/// A call batch is eligible only after all of its consecutive results.
-fn explicit_boundaries(input: &mut [Value]) {
+/// Mark complete native tool batches and user message boundaries.
+/// The legacy layout marks only the most recent three ends. Append-only
+/// requests keep all previous markers stable; `OpenAI` limits writes and lookup
+/// to the supported subset, not by rewriting earlier input.
+fn explicit_boundaries(input: &mut [Value], append_only: bool) {
     let mut eligible = Vec::new();
     for index in 0..input.len() {
         if input[index]["type"] == "function_call_output" {
@@ -384,7 +419,13 @@ fn explicit_boundaries(input: &mut [Value]) {
             eligible.push((index, "content"));
         }
     }
-    for (index, field) in eligible.into_iter().rev().take(3).chain([(0, "content")]) {
+    let count = if append_only { eligible.len() } else { 3 };
+    for (index, field) in eligible
+        .into_iter()
+        .rev()
+        .take(count)
+        .chain([(0, "content")])
+    {
         input[index][field][0]["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
     }
 }
@@ -439,23 +480,30 @@ impl Provider for Responses {
 
     fn response_cache(&self) -> Option<ResponseCache> {
         let model = self.selection.model.as_str();
-        ["gpt-6.2-", "gpt-6.1-", "gpt-6-", "gpt-5.6-"]
+        let modern = ["gpt-6.2-", "gpt-6.1-", "gpt-6-", "gpt-5.6-"]
             .iter()
-            .any(|prefix| model.starts_with(prefix))
-            .then_some(if self.enforce_output_limit && !self.websocket_preferred {
-                ResponseCache::ExplicitPrefix
+            .any(|prefix| model.starts_with(prefix));
+        if self.kind != ConnectionKind::Plan {
+            // A custom gateway's support for OpenAI-specific cache extensions
+            // and encrypted reasoning cannot be inferred from its model IDs.
+            if self.kind != ConnectionKind::OfficialApi {
+                return None;
+            }
+            return Some(if modern && !self.websocket_preferred {
+                ResponseCache::ExplicitAppendOnly
             } else {
-                // The ChatGPT plan connection rejects the newer API's
-                // prompt_cache_options parameter, including for GPT-6.2.
                 ResponseCache::AppendOnly
-            })
+            });
+        }
+        // The plan connection rejects explicit API cache controls.
+        modern.then_some(ResponseCache::AppendOnly)
     }
 
     fn context_window(&self) -> Option<u32> {
-        if self.enforce_output_limit {
-            catalog::limits(&self.selection.model).map(|known| known.context_window)
-        } else {
+        if self.kind == ConnectionKind::Plan {
             self.account_context_window
+        } else {
+            catalog::limits(&self.selection.model).map(|known| known.context_window)
         }
     }
 
@@ -464,7 +512,7 @@ impl Provider for Responses {
     }
 
     fn enforces_output_limit(&self) -> bool {
-        self.enforce_output_limit
+        self.kind != ConnectionKind::Plan
     }
 
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {

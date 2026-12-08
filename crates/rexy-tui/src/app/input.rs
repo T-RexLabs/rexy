@@ -8,7 +8,20 @@ use crossterm::{event::KeyCode, event::KeyEvent, event::KeyEventKind, event::Key
 use rexy_protocol::Call;
 use std::io;
 
+enum Modal<'a> {
+    AccessReview,
+    Lua(&'a mut crate::lua_dialog::Dialog),
+}
+
 impl App {
+    fn active_modal(&mut self) -> Option<Modal<'_>> {
+        if self.access_review.is_some() {
+            Some(Modal::AccessReview)
+        } else {
+            self.lua_dialog.as_mut().map(Modal::Lua)
+        }
+    }
+
     pub(crate) fn input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
         let result = self
             .handle_input(input, connection)
@@ -22,9 +35,17 @@ impl App {
         input: Input,
         connection: &Connection,
     ) -> io::Result<bool> {
+        if let Input::Paste(text) = &input {
+            if let Some(modal) = self.active_modal() {
+                if let Modal::Lua(dialog) = modal {
+                    dialog.insert(text);
+                }
+                return Ok(false);
+            }
+        }
+
         match input {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key, connection),
-            Input::Paste(_) if self.access_review.is_some() => Ok(false),
             Input::Paste(text) if self.search.is_some() => {
                 if let Some(search) = &mut self.search {
                     search.insert(&text);
@@ -245,29 +266,28 @@ impl App {
     /// Gives a key to a dialog that takes every key: an access review or a
     /// `rexy.ui` dialog. Reports whether one did.
     pub(super) fn modal_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
-        if self.access_key(key, connection)? {
-            return Ok(true);
-        }
-        let Some(dialog) = &mut self.lua_dialog else {
-            return Ok(false);
-        };
-        if let Some(answer) = dialog.key(key.code) {
-            let id = dialog.request.id;
-            self.lua_dialog = None;
-            self.ui.answer_prompt(id, answer);
-        }
-        Ok(true)
-    }
-
-    pub(super) fn access_key(
-        &mut self,
-        key: KeyEvent,
-        connection: &Connection,
-    ) -> io::Result<bool> {
         if key.code == KeyCode::F(7) && self.access_review.is_none() {
             self.access_review = self.access.as_ref().map(|request| (request.id.clone(), 0));
             return Ok(true);
         }
+
+        match self.active_modal() {
+            Some(Modal::AccessReview) => self.access_key(key, connection),
+            Some(Modal::Lua(dialog)) => {
+                if composer::is_word_erase(key) {
+                    dialog.erase_word();
+                } else if let Some(answer) = dialog.key(key.code) {
+                    let id = dialog.request.id;
+                    self.lua_dialog = None;
+                    self.ui.answer_prompt(id, answer);
+                }
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    fn access_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
         if let Some((id, scroll)) = &mut self.access_review {
             match key.code {
                 KeyCode::Esc | KeyCode::F(7) => self.access_review = None,
@@ -337,9 +357,8 @@ impl App {
         } else if let Some(palette) = &mut self.palette {
             composer::erase_word(&mut palette.query);
             palette.position = 0;
-        } else if !self.sending_prompt() {
+        } else if self.references.is_none() && !self.sending_prompt() {
             self.composer.erase_word();
-            self.references = None;
             self.refresh_slash();
         }
     }

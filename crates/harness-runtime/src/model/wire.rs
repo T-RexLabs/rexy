@@ -59,6 +59,14 @@ pub(super) fn revision(backend: &str, endpoint: &str, instructions: &str) -> Str
     format!("{backend}:{:x}", hash.finalize())
 }
 
+/// Bind a provider revision to a stable, non-secret host connection identity.
+pub(super) fn scoped_revision(provider: &str, scope: &str) -> String {
+    let backend = provider
+        .split_once(':')
+        .map_or(provider, |(backend, _)| backend);
+    revision(backend, provider, scope)
+}
+
 pub(super) fn endpoint(address: &str) -> Result<String, Error> {
     let url = Url::parse(address).map_err(|_| invalid_configuration())?;
     let local = match url.host() {

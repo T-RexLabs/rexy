@@ -182,7 +182,9 @@ fn explicit_cache_markers_preserve_completed_tool_batches_and_exclude_the_tail()
         "work_state",
         r#"{"goal_proposals_available":false}"#,
     ));
-    let first = body_of(&api, &request(&api, messages.clone()));
+    let mut asked = request(&api, messages.clone());
+    asked.response_cache = Some(ResponseCache::ExplicitPrefix);
+    let first = body_of(&api, &asked);
     assert_eq!(first["prompt_cache_options"]["mode"], "explicit");
     let input = first["input"].as_array().ok_or("missing input")?;
     assert_eq!(input[0]["role"], "developer");
@@ -216,7 +218,9 @@ fn explicit_cache_markers_preserve_completed_tool_batches_and_exclude_the_tail()
             r#"{"goal_proposals_available":false,"new":true}"#,
         ),
     ]);
-    let later = body_of(&api, &request(&api, messages));
+    let mut asked = request(&api, messages);
+    asked.response_cache = Some(ResponseCache::ExplicitPrefix);
+    let later = body_of(&api, &asked);
     let later_input = later["input"].as_array().ok_or("missing input")?;
     // The preceding complete turn is still an exact prefix including markers.
     assert_eq!(&input[..input.len() - 1], &later_input[..input.len() - 1]);
@@ -798,5 +802,34 @@ fn websocket_requires_the_official_api_key_connection() -> TestResult {
         Ok("synthetic-access".into())
     })?;
     assert!(plan.with_websocket().is_err());
+    Ok(())
+}
+
+#[test]
+fn modern_official_api_keeps_reasoning_and_gateway_omits_vendor_cache_controls() -> TestResult {
+    let official = Responses::with_api_key("gpt-6.2-sol", "synthetic-key", "")?;
+    assert_eq!(
+        official.response_cache(),
+        Some(ResponseCache::ExplicitAppendOnly)
+    );
+    let body = body_of(
+        &official,
+        &request(&official, vec![message(1, "message", "Question")]),
+    );
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(body["prompt_cache_options"]["mode"], "explicit");
+    let gateway = Responses::with_api_key_at(
+        "gpt-6.2-sol",
+        "synthetic-key",
+        "https://gateway.example/v1/responses",
+        "",
+    )?;
+    assert_eq!(gateway.response_cache(), None);
+    let body = body_of(
+        &gateway,
+        &request(&gateway, vec![message(1, "message", "Question")]),
+    );
+    assert!(body.get("prompt_cache_options").is_none());
+    assert!(body.get("include").is_none());
     Ok(())
 }

@@ -1,3 +1,8 @@
+mod credential;
+mod openai_protocol;
+use credential::{Credential, Source as CredentialSource};
+use openai_protocol::Protocol as OpenAiProtocol;
+
 use crate::Failure;
 use harness_runtime::model::{
     catalog, routing::Policy, triage::Classifier, Anthropic, OpenAi, Provider, Responses,
@@ -147,6 +152,11 @@ pub(super) struct ModelSettings {
     /// Opt in only for an API key on the official `OpenAI` Responses endpoint.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     responses_websocket: bool,
+    /// Explicit wire protocol for an `OpenAI` API-key connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    openai_protocol: Option<OpenAiProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routing: Option<Policy>,
     #[serde(default, skip_serializing)]
     env_file: Option<PathBuf>,
 }
@@ -155,6 +165,8 @@ pub(super) struct ModelSettings {
 #[serde(deny_unknown_fields)]
 struct TriageSettings {
     mode: TriageMode,
+    #[serde(default)]
+    openai_protocol: Option<OpenAiProtocol>,
     provider: Backend,
     model: String,
     endpoint: Option<String>,
@@ -200,7 +212,12 @@ impl Settings {
             None
         };
         if let Some(project) = project {
-            if project.routing.is_some() {
+            if project.routing.is_some()
+                || project
+                    .conversation
+                    .as_ref()
+                    .is_some_and(|conversation| conversation.routing.is_some())
+            {
                 return Err(
                     "Set routing in user configuration, not workspace configuration.".into(),
                 );
@@ -335,30 +352,22 @@ impl Settings {
                 account: None,
                 reasoning_effort: None,
                 responses_websocket: false,
+                openai_protocol: None,
+                routing: None,
                 env_file: None,
             },
         };
-        if let Some(policy) = &self.routing {
-            for model in [
-                &policy.fast,
-                &policy.balanced,
-                &policy.deep,
-                &policy.classifier,
-            ] {
-                if model.is_empty()
-                    || model.len() > 256
-                    || model == rexy_protocol::AUTO_MODEL
-                    || model
-                        .chars()
-                        .any(|ch| ch.is_whitespace() || ch.is_control())
-                {
-                    return Err("Routing requires four valid provider model IDs.".into());
-                }
-            }
+        let routing = settings.routing.clone().or(self.routing);
+        for policy in routing.iter().chain(
+            self.connections
+                .iter()
+                .filter_map(|settings| settings.routing.as_ref()),
+        ) {
+            validate_routing(policy)?;
         }
         Ok(ModelProfile {
             settings,
-            routing: self.routing,
+            routing,
             instructions,
             personal_instructions: self.personal_instructions.unwrap_or_default(),
             connections: self.connections,
@@ -369,6 +378,26 @@ impl Settings {
     pub(super) fn triage(&mut self) -> Result<Option<Classifier>, Failure> {
         self.triage.take().map(TriageSettings::connect).transpose()
     }
+}
+
+fn validate_routing(policy: &Policy) -> Result<(), Failure> {
+    for model in [
+        &policy.fast,
+        &policy.balanced,
+        &policy.deep,
+        &policy.classifier,
+    ] {
+        if model.is_empty()
+            || model.len() > 256
+            || model == rexy_protocol::AUTO_MODEL
+            || model
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("Routing requires four valid provider model IDs.".into());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -539,15 +568,32 @@ impl ModelProfile {
         }
         settings
             .into_iter()
-            .map(|settings| Self {
-                settings,
-                routing: None,
-                instructions: self.instructions.clone(),
-                personal_instructions: self.personal_instructions.clone(),
-                connections: Vec::new(),
-                account_windows: Arc::default(),
-            })
+            .map(|settings| self.alternative_profile(settings))
             .collect()
+    }
+
+    fn alternative_profile(&self, mut settings: ModelSettings) -> Self {
+        let routing = settings.routing.clone().or_else(|| {
+            // Root policies use model IDs chosen for their connection. The
+            // official OpenAI Responses and ChatGPT connections share a model
+            // family; custom gateways and other providers require their own policy.
+            (self.settings.official_openai_family() && settings.official_openai_family())
+                .then(|| self.routing.clone())
+                .flatten()
+        });
+        if settings.model == "default" {
+            if let Some(policy) = &routing {
+                settings.model.clone_from(&policy.balanced);
+            }
+        }
+        Self {
+            settings,
+            routing,
+            instructions: self.instructions.clone(),
+            personal_instructions: self.personal_instructions.clone(),
+            connections: Vec::new(),
+            account_windows: Arc::default(),
+        }
     }
 
     pub(crate) fn connection_label(&self) -> String {
@@ -555,23 +601,15 @@ impl ModelProfile {
             return format!("ChatGPT · {account}");
         }
         let name = format!("{} API", self.provider_name());
-        self.settings
-            .access()
-            .ok()
-            .and_then(|access| access.endpoint)
-            .and_then(|endpoint| url::Url::parse(&endpoint).ok())
-            .and_then(|url| {
-                let host = url.host_str()?;
-                let host = url
-                    .port()
-                    .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
-                let path = url
-                    .path()
-                    .trim_end_matches("/chat/completions")
-                    .trim_end_matches("/messages");
-                Some(format!("{host}{path}"))
-            })
-            .map_or_else(|| name.clone(), |host| format!("{name} · {host}"))
+        let Ok(access) = self.settings.access() else {
+            return name;
+        };
+        let endpoint = access.endpoint.as_deref().and_then(endpoint_label);
+        let source = access.source.label();
+        endpoint.map_or_else(
+            || format!("{name} · {source}"),
+            |host| format!("{name} · {host} · {source}"),
+        )
     }
 
     pub(crate) fn catalog(
@@ -599,6 +637,20 @@ impl ModelProfile {
     }
 }
 
+fn endpoint_label(endpoint: &str) -> Option<String> {
+    let url = url::Url::parse(endpoint).ok()?;
+    let host = url.host_str()?;
+    let host = url
+        .port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+    let path = url
+        .path()
+        .trim_end_matches("/chat/completions")
+        .trim_end_matches("/responses")
+        .trim_end_matches("/messages");
+    Some(format!("{host}{path}"))
+}
+
 impl TriageSettings {
     fn connect(self) -> Result<Classifier, Failure> {
         let model = ModelSettings {
@@ -609,6 +661,8 @@ impl TriageSettings {
             account: self.account,
             reasoning_effort: None,
             responses_websocket: false,
+            openai_protocol: self.openai_protocol,
+            routing: None,
             env_file: None,
         };
         match self.mode {
@@ -616,12 +670,23 @@ impl TriageSettings {
                 if !matches!(model.provider, Backend::Openai) {
                     return Err("The decisions triage mode requires the OpenAI adapter.".into());
                 }
-                let access = model.access()?;
-                Ok(Classifier::decisions(
-                    model.model,
-                    access.credential,
-                    access.endpoint.as_deref(),
-                )?)
+                let credential = model.credential()?;
+                let endpoint = if let Some(endpoint) = model.endpoint {
+                    Some(endpoint)
+                } else if credential.source.is_env("OPENAI_API_KEY") {
+                    env::var("OPENAI_BASE_URL")
+                        .ok()
+                        .filter(|base| !base.is_empty())
+                        .map(|base| openai_protocol::append_suffix(&base, &["decisions"]))
+                        .transpose()?
+                } else {
+                    None
+                };
+                let scope = credential.source.scope();
+                Ok(
+                    Classifier::decisions(model.model, credential.token, endpoint.as_deref())?
+                        .with_decision_connection_scope(&scope)?,
+                )
             }
             TriageMode::Structured => Ok(Classifier::structured(
                 model.connect(&Classifier::structured_instructions())?,
@@ -640,7 +705,23 @@ impl ModelSettings {
             account: None,
             reasoning_effort: None,
             responses_websocket: false,
+            openai_protocol: None,
+            routing: None,
             env_file,
+        }
+    }
+
+    fn official_openai_family(&self) -> bool {
+        match self.provider {
+            Backend::Chatgpt => true,
+            Backend::Openai => self.access().is_ok_and(|access| {
+                access.protocol == Some(OpenAiProtocol::Responses)
+                    && access
+                        .endpoint
+                        .as_deref()
+                        .is_none_or(|endpoint| endpoint == openai_protocol::OFFICIAL_RESPONSES)
+            }),
+            Backend::Anthropic => false,
         }
     }
 
@@ -656,11 +737,11 @@ impl ModelSettings {
         if self.model == rexy_protocol::AUTO_MODEL {
             return Err("The automatic routing entry is not a provider model ID.".into());
         }
-        if self.responses_websocket
-            && (!matches!(self.provider, Backend::Openai) || self.endpoint.is_some())
+        if !matches!(self.provider, Backend::Openai)
+            && (self.responses_websocket || self.openai_protocol.is_some())
         {
             return Err(
-                "responses_websocket requires an OpenAI API key and the default official endpoint."
+                "OpenAI protocol and WebSocket settings require an OpenAI API-key connection."
                     .into(),
             );
         }
@@ -685,26 +766,37 @@ impl ModelSettings {
         let Access {
             credential,
             endpoint,
+            protocol,
+            source,
         } = self.access()?;
-        if self.responses_websocket {
-            return Ok(Box::new(
-                Responses::with_api_key(self.model, credential, instructions)?
-                    .with_websocket()?
-                    .with_reasoning_effort(self.reasoning_effort.as_deref())?,
-            ));
-        }
+        let scope = source.scope();
         let provider: Box<dyn Provider + Send> = match self.provider {
+            Backend::Openai if protocol == Some(OpenAiProtocol::Responses) => {
+                let mut adapter = Responses::with_api_key_at(
+                    self.model,
+                    credential,
+                    endpoint
+                        .as_deref()
+                        .unwrap_or(openai_protocol::OFFICIAL_RESPONSES),
+                    instructions,
+                )?
+                .with_api_key_scope(&scope)?
+                .with_reasoning_effort(self.reasoning_effort.as_deref())?;
+                if self.responses_websocket {
+                    adapter = adapter.with_websocket()?;
+                }
+                Box::new(adapter)
+            }
             Backend::Openai => Box::new(
                 OpenAi::configured(self.model, credential, endpoint.as_deref(), instructions)?
+                    .with_connection_scope(&scope)
                     .with_reasoning_effort(self.reasoning_effort.as_deref())?,
             ),
             Backend::Chatgpt => return Err("ChatGPT account configuration is unavailable.".into()),
-            Backend::Anthropic => Box::new(Anthropic::configured(
-                self.model,
-                credential,
-                endpoint.as_deref(),
-                instructions,
-            )?),
+            Backend::Anthropic => Box::new(
+                Anthropic::configured(self.model, credential, endpoint.as_deref(), instructions)?
+                    .with_connection_scope(&scope),
+            ),
         };
         Ok(provider)
     }
@@ -718,6 +810,7 @@ impl ModelSettings {
         let Access {
             credential,
             endpoint,
+            ..
         } = self.access()?;
         let listed = match self.provider {
             Backend::Openai => catalog::openai_models(&credential, endpoint.as_deref(), timeout),
@@ -778,32 +871,75 @@ impl ModelSettings {
                 Backend::Chatgpt => return Err("ChatGPT uses browser sign-in.".into()),
             };
             let file = super::setup::file_access(path, key, base_url_name(self.provider))?;
-            return Ok(Access {
-                credential: file.credential,
-                endpoint: file
-                    .base_url
-                    .as_deref()
-                    .map(|base| provider_endpoint(self.provider, base))
-                    .transpose()?,
-            });
+            let credential = Credential {
+                token: file.credential,
+                source: CredentialSource::File(path.canonicalize()?),
+            };
+            return self.resolve_access(
+                credential,
+                file.base_url.as_deref(),
+                file.protocol.as_deref(),
+            );
         }
         let credential = self.credential()?;
-        let endpoint = match (&self.endpoint, base_url_name(self.provider)) {
+        let conventional = match self.provider {
+            Backend::Openai => credential.source.is_env("OPENAI_API_KEY"),
+            Backend::Anthropic => credential.source.is_env("ANTHROPIC_API_KEY"),
+            Backend::Chatgpt => false,
+        };
+        let base = conventional
+            .then(|| base_url_name(self.provider))
+            .flatten()
+            .and_then(|name| env::var(name).ok())
+            .filter(|value| !value.is_empty());
+        let protocol = (conventional && self.provider == Backend::Openai)
+            .then(|| env::var("OPENAI_API_PROTOCOL").ok())
+            .flatten();
+        self.resolve_access(credential, base.as_deref(), protocol.as_deref())
+    }
+
+    fn resolve_access(
+        &self,
+        credential: Credential,
+        base: Option<&str>,
+        source_protocol: Option<&str>,
+    ) -> Result<Access, Failure> {
+        if self.provider == Backend::Openai {
+            let requested = if self.endpoint.is_some() {
+                self.openai_protocol
+            } else {
+                match self.openai_protocol {
+                    Some(protocol) => Some(protocol),
+                    None => source_protocol.map(OpenAiProtocol::parse).transpose()?,
+                }
+            };
+            let (protocol, endpoint) = openai_protocol::resolve(
+                self.endpoint.as_deref(),
+                base,
+                requested,
+                self.responses_websocket,
+            )?;
+            return Ok(Access {
+                credential: credential.token,
+                source: credential.source,
+                endpoint,
+                protocol: Some(protocol),
+            });
+        }
+        let endpoint = match (&self.endpoint, base) {
             (Some(endpoint), _) => Some(endpoint.clone()),
-            (None, Some(name)) => env::var(name)
-                .ok()
-                .filter(|value| !value.is_empty())
-                .map(|base| provider_endpoint(self.provider, &base))
-                .transpose()?,
+            (None, Some(base)) => Some(anthropic_endpoint(base)?),
             (None, None) => None,
         };
         Ok(Access {
-            credential,
+            credential: credential.token,
+            source: credential.source,
             endpoint,
+            protocol: None,
         })
     }
 
-    fn credential(&self) -> Result<String, Failure> {
+    fn credential(&self) -> Result<Credential, Failure> {
         if let Some(name) = &self.credential_env {
             if name.is_empty()
                 || name.len() > 128
@@ -813,30 +949,29 @@ impl ModelSettings {
             {
                 return Err("Invalid credential environment variable name.".into());
             }
-            return Ok(
-                env::var(name).map_err(|_| format!("Set {name} in the server environment."))?
-            );
+            return Credential::env(name);
         }
         match self.provider {
             Backend::Chatgpt => Err("ChatGPT plan usage requires an account.".into()),
             Backend::Openai if self.endpoint.is_some() => {
                 Err("Set credential_env for a custom OpenAI endpoint.".into())
             }
-            Backend::Openai => Ok(env::var("OPENAI_API_KEY")
-                .or_else(|_| env::var("HARNESS_OPENAI_API_KEY"))
-                .map_err(|_| "Set OPENAI_API_KEY in the server environment.")?),
+            Backend::Openai => Credential::env("OPENAI_API_KEY")
+                .or_else(|_| Credential::env("HARNESS_OPENAI_API_KEY"))
+                .map_err(|_| "Set OPENAI_API_KEY in the server environment.".into()),
             Backend::Anthropic if self.endpoint.is_some() => {
                 Err("Set credential_env for a custom Anthropic endpoint.".into())
             }
-            Backend::Anthropic => Ok(env::var("ANTHROPIC_API_KEY")
-                .map_err(|_| "Set ANTHROPIC_API_KEY in the server environment.")?),
+            Backend::Anthropic => Credential::env("ANTHROPIC_API_KEY"),
         }
     }
 }
 
 struct Access {
     credential: String,
+    source: CredentialSource,
     endpoint: Option<String>,
+    protocol: Option<OpenAiProtocol>,
 }
 
 /// The setting that overrides a provider's base URL, read from the same
@@ -849,23 +984,15 @@ fn base_url_name(provider: Backend) -> Option<&'static str> {
     }
 }
 
-/// Maps a base URL to the provider's request endpoint, following each SDK's
-/// convention: an `OpenAI` base such as `https://gateway/v1` gains
-/// `/chat/completions`, an Anthropic base such as `https://gateway` gains
-/// `/v1/messages`. The provider validates the scheme and host.
-fn provider_endpoint(provider: Backend, base_url: &str) -> Result<String, Failure> {
-    let (name, suffix): (_, &[&str]) = match provider {
-        Backend::Openai => ("OPENAI_BASE_URL", &["chat", "completions"]),
-        Backend::Anthropic => ("ANTHROPIC_BASE_URL", &["v1", "messages"]),
-        Backend::Chatgpt => return Err("ChatGPT uses the official Responses endpoint.".into()),
-    };
+/// Maps an Anthropic-compatible base URL to its Messages endpoint.
+fn anthropic_endpoint(base: &str) -> Result<String, Failure> {
     let invalid =
-        || format!("Set {name} to an absolute HTTPS URL or a private-network HTTP IP address.");
-    let mut url = url::Url::parse(base_url).map_err(|_| invalid())?;
+        || "Set ANTHROPIC_BASE_URL to an absolute HTTPS URL or a private-network HTTP IP address.";
+    let mut url = url::Url::parse(base).map_err(|_| invalid())?;
     url.path_segments_mut()
         .map_err(|()| invalid())?
         .pop_if_empty()
-        .extend(suffix);
+        .extend(["v1", "messages"]);
     Ok(url.into())
 }
 
@@ -1097,12 +1224,131 @@ mod tests {
 
         let (_directory, official) = file_settings("OPENAI_API_KEY=synthetic-token\n")?;
         assert_eq!(official.access()?.endpoint, None);
+        assert_eq!(official.access()?.protocol, Some(OpenAiProtocol::Responses));
+        assert!(official
+            .connect("")?
+            .selection()
+            .provider
+            .starts_with("openai-responses-v2:"));
+        Ok(())
+    }
+
+    #[test]
+    fn openai_protocol_uses_the_resolved_base_and_refuses_wrong_host_websocket(
+    ) -> Result<(), Failure> {
+        let (_directory, mut gateway) = file_settings(
+            "OPENAI_API_KEY=synthetic-token\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n",
+        )?;
+        let access = gateway.access()?;
+        assert_eq!(
+            access.endpoint.as_deref(),
+            Some("https://gateway.example/v1/responses")
+        );
+        assert_eq!(access.protocol, Some(OpenAiProtocol::Responses));
+        assert!(gateway
+            .clone()
+            .connect("")?
+            .selection()
+            .provider
+            .starts_with("openai-responses-v2:"));
+        gateway.responses_websocket = true;
+        assert!(gateway.connect("").is_err());
+
+        let (_directory, mut official) = file_settings(
+            "OPENAI_API_KEY=synthetic-token\nOPENAI_BASE_URL=https://api.openai.com/v1/\n",
+        )?;
+        assert_eq!(
+            official.access()?.endpoint.as_deref(),
+            Some(openai_protocol::OFFICIAL_RESPONSES)
+        );
+        official.responses_websocket = true;
+        assert!(official.clone().connect("").is_ok());
+        official.openai_protocol = Some(OpenAiProtocol::ChatCompletions);
+        assert!(official.connect("").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn official_openai_connections_inherit_routing_but_gateways_need_their_own_policy(
+    ) -> Result<(), Failure> {
+        let policy = Policy {
+            classifier: "classifier".into(),
+            fast: "fast".into(),
+            balanced: "balanced".into(),
+            deep: "deep".into(),
+        };
+        let profile = Settings {
+            conversation: Some(ModelSettings::for_setup(
+                Backend::Chatgpt,
+                "plan-model".into(),
+                None,
+            )),
+            routing: Some(policy.clone()),
+            ..Settings::default()
+        }
+        .model_profile(None)?;
+        let (_official_dir, mut official) = file_settings("OPENAI_API_KEY=fixture-key\n")?;
+        official.model = "default".into();
+        let alternative = profile.alternative_profile(official);
+        assert_eq!(alternative.routing(), Some(&policy));
+        assert_eq!(alternative.default_model(), "balanced");
+
+        let (_gateway_dir, mut gateway) = file_settings("OPENAI_API_KEY=fixture-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
+        assert!(profile
+            .alternative_profile(gateway.clone())
+            .routing()
+            .is_none());
+        let gateway_policy = Policy {
+            classifier: "gateway-router".into(),
+            ..policy
+        };
+        gateway.routing = Some(gateway_policy.clone());
+        assert_eq!(
+            profile.alternative_profile(gateway).routing(),
+            Some(&gateway_policy)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn api_identity_tracks_the_key_source_without_tracking_key_values() -> Result<(), Failure> {
+        let (first_dir, first) = file_settings("OPENAI_API_KEY=first-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
+        let (_second_dir, second) = file_settings("OPENAI_API_KEY=second-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
+        let original = first.clone().connect("")?.selection();
+        let alternate = second.connect("")?.selection();
+        assert_ne!(original.provider, alternate.provider);
+        assert!(!original.provider.contains("first-key"));
+        std::fs::write(first_dir.path().join(".env"), "OPENAI_API_KEY=rotated-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
+        assert_eq!(original, first.connect("")?.selection());
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_endpoint_determines_or_validates_the_protocol() -> Result<(), Failure> {
+        let (protocol, url) = openai_protocol::resolve(
+            Some("https://gateway.example/v1/responses"),
+            None,
+            None,
+            false,
+        )?;
+        assert_eq!(protocol, OpenAiProtocol::Responses);
+        assert_eq!(url.as_deref(), Some("https://gateway.example/v1/responses"));
+        assert!(openai_protocol::resolve(
+            Some("https://gateway.example/v1/responses"),
+            None,
+            Some(OpenAiProtocol::ChatCompletions),
+            false,
+        )
+        .is_err());
         Ok(())
     }
 
     #[test]
     fn a_base_url_must_be_an_absolute_url() {
-        let openai = |base| provider_endpoint(Backend::Openai, base);
+        let openai = |base| {
+            openai_protocol::resolve(None, Some(base), None, false)
+                .and_then(|(_, endpoint)| endpoint.ok_or_else(|| "missing endpoint".into()))
+        };
         assert!(openai("gateway.example/v1").is_err());
         assert!(openai("mailto:gateway@example").is_err());
         assert!(matches!(

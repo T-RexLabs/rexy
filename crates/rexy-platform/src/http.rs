@@ -88,6 +88,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         "text/javascript",
         include_bytes!("../web/app.js"),
     ),
+    (
+        "/navigation.js",
+        "text/javascript",
+        include_bytes!("../web/navigation.js"),
+    ),
     ("/ui.js", "text/javascript", include_bytes!("../web/ui.js")),
     (
         "/calendar-card.js",
