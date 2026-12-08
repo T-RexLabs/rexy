@@ -254,22 +254,59 @@ pub fn proposal_prompt(request: &str, mut repositories: Vec<String>) -> Result<S
     Ok(prompt)
 }
 
+pub(super) struct ProposalInput<'a> {
+    offered: BTreeSet<Repository>,
+    named: BTreeSet<Repository>,
+    request: &'a str,
+    branch: Option<&'a str>,
+}
+
+impl<'a> ProposalInput<'a> {
+    pub(super) fn parse(message: &'a str) -> Option<Self> {
+        let (context, request) = message.strip_prefix(PREFIX)?.split_once(USER_REQUEST)?;
+        // Older saved prompts have policy text between the list and the request.
+        let choices: Vec<String> = serde_json::from_str(context.lines().next()?).ok()?;
+        let offered = choices
+            .iter()
+            .map(|name| Repository::parse(name))
+            .collect::<std::result::Result<_, _>>()
+            .ok()?;
+        let (named, branch) = requested_targets(request);
+        Some(Self {
+            offered,
+            named,
+            request,
+            branch,
+        })
+    }
+
+    pub(super) fn allows(&self, repository: &Repository) -> bool {
+        self.offered.contains(repository)
+            && (self.named.is_empty() || self.named.contains(repository))
+    }
+
+    fn unambiguous_repository(&self) -> Option<&Repository> {
+        match self.named.len() {
+            0 if self.offered.len() == 1 => self.offered.first(),
+            1 => self
+                .named
+                .first()
+                .filter(|repo| self.offered.contains(repo)),
+            _ => None,
+        }
+    }
+}
+
 pub fn offline_proposal(message: &str) -> Option<String> {
-    let (context, request) = message.strip_prefix(PREFIX)?.split_once(USER_REQUEST)?;
-    let repositories: Vec<String> = serde_json::from_str(context.lines().next()?).ok()?;
-    let text = request.to_ascii_lowercase();
+    let input = ProposalInput::parse(message)?;
+    let text = input.request.to_ascii_lowercase();
     if !crate::checks::mentions_failed_checks(&text) {
         return None;
     }
-    let (requested, branch) = requested_targets(request);
-    let repository = match (requested.len(), repositories.as_slice()) {
-        (0, [only]) => Some(only.clone()),
-        (1, _) => repositories
-            .into_iter()
-            .find(|value| Repository::parse(value).is_ok_and(|value| requested.contains(&value))),
-        _ => None,
-    };
-    let mut definition = example(repository, branch.map(str::to_owned));
+    let repository = input
+        .unambiguous_repository()
+        .map(|repo| repo.name().to_owned());
+    let mut definition = example(repository, input.branch.map(str::to_owned));
     if text
         .split_whitespace()
         .any(|word| word.trim_matches(|c: char| c.is_ascii_punctuation()) == "webhook")
