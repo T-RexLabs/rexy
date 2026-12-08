@@ -10,11 +10,13 @@ The reference uses *intent group* for statements that carry out one operation or
 4. For a readability-only change, preserve public behavior, interfaces, error propagation and existing security or accessibility controls. Review evaluation order, Rust moves and borrows, transaction and guard lifetimes, and each async suspension point. Recheck those boundaries after extraction.
 5. Run the behavioral tests and the existing quality command. Record the changed functions reviewed, what the tools checked, and any scoped exception with its reason. Add a behavioral test when a structural change introduces a concrete regression risk.
 
-## Two harness examples
+## Examples from the harness and Platform
 
 **Goal transition, implemented today.** In `crates/harness-core/src/lib.rs`, `Goal::transition` checks the old status before it assigns the new one. Its responsibility is to apply one legal state transition. Keep the early error and the guarded assignment together. The existing repeated-start test checks that rejection leaves the goal in its previous state.
 
-**Tool dispatch, planned.** Persisting an action intent, calling the external tool, and recording the observed result are distinct operations. Name them in the coordinator in execution order. Commit the intent before dispatch. When extracting the tool call into an async function, check where the database transaction and session guard are dropped. A change that holds a transaction across a network wait changes recovery behavior. Use the P4 crash scenario to exercise that boundary.
+**Tool dispatch.** The gateway validates the call, records the intent, dispatches the adapter, and records the outcome. The store commits the intent before control passes to the adapter. Keep that transaction boundary visible when extracting functions. If the worker stops after dispatch, recovery uses the recorded action ID to reconcile the outcome. [Gateway](../crates/harness-runtime/src/gateway.rs) · [Store transaction](../crates/harness-store/src/actions.rs) · [Killed-worker test](../crates/harness-runtime/tests/gateway.rs)
+
+**Platform navigation.** A discussion read belongs to the visit that started it. A later visit can use the same URL. Before applying the result or reporting an error, check that the original visit is still current. Keep this decision separate from drawing the conversation. The web check parses the modules and runs deferred-response tests. Use the built-in Browser to check the URL, focus, active navigation link, and Back and Forward behavior. Record those observations separately. [Navigation](../crates/rexy-platform/web/navigation.js) · [Web checks](../crates/rexy-platform/scripts/check-web.sh) · [Browser review](../crates/rexy-platform/docs/ux-review.md)
 
 ## Automated checks and review evidence
 
