@@ -130,16 +130,17 @@ pub(crate) fn proposal_policy() -> Result<String> {
     graph::proposal_policy()
 }
 
+fn saved_proposal_input(db: &Connection, job: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT prompt FROM workflow_proposal_inputs WHERE job=?1",
+        [job],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 pub fn proposal_input(db: &Connection, job: &str, request: &str) -> Result<String> {
-    let read = || {
-        db.query_row(
-            "SELECT prompt FROM workflow_proposal_inputs WHERE job=?1",
-            [job],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-    };
-    if let Some(prompt) = read()? {
+    if let Some(prompt) = saved_proposal_input(db, job)? {
         return Ok(prompt);
     }
     let mut repositories: Vec<_> = connections::view(db)?
@@ -154,7 +155,7 @@ pub fn proposal_input(db: &Connection, job: &str, request: &str) -> Result<Strin
         "INSERT OR IGNORE INTO workflow_proposal_inputs VALUES (?1,?2)",
         params![job, prompt],
     )?;
-    read()?.ok_or_else(|| "Workflow proposal input is unavailable".into())
+    saved_proposal_input(db, job)?.ok_or_else(|| "Workflow proposal input is unavailable".into())
 }
 
 pub fn proposal(db: &mut Connection, job: &Job, response: &str) -> Result<()> {
@@ -166,13 +167,23 @@ pub fn proposal(db: &mut Connection, job: &Job, response: &str) -> Result<()> {
     let mut definition = serde_json::from_str::<Definition>(json)
         .map_err(|_| Invalid("Rexy could not produce a valid workflow graph."))?;
     definition.validate(false)?;
+    let prompt = saved_proposal_input(db, &job.key)?
+        .ok_or(Invalid("The saved workflow request is unavailable."))?;
+    let input = graph::ProposalInput::parse(&prompt)
+        .ok_or(Invalid("The saved workflow request is invalid."))?;
+
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for step in &mut definition.steps {
         if let Action::ReadFailedChecks { repository, .. } = &mut step.action {
             if let Some(name) = repository {
-                if connections::read_grant(&tx, &Repository::parse(name)?)?.is_none() {
-                    *repository = None;
-                }
+                let proposed = Repository::parse(name)?;
+                *repository = if input.allows(&proposed)
+                    && connections::read_grant(&tx, &proposed)?.is_some()
+                {
+                    Some(proposed.name().to_owned())
+                } else {
+                    None
+                };
             }
         }
     }
@@ -781,6 +792,71 @@ mod tests {
             proposal_input(&db, &job.key, "Draft failed checks workflow")?,
             prompt
         );
+        Ok(())
+    }
+
+    #[test]
+    fn proposed_reads_must_match_the_request_snapshot_and_current_grant() -> Result<()> {
+        for (request_target, other_offered, returned, revoke, expected) in [
+            ("personal-lab/rexy", true, "other/tools", false, None),
+            ("other/tools", false, "other/tools", false, None),
+            ("personal-lab/rexy", true, "personal-lab/rexy", true, None),
+            (
+                "Personal-Lab/Rexy",
+                true,
+                "Personal-Lab/Rexy",
+                false,
+                Some("personal-lab/rexy"),
+            ),
+            (
+                "for the tooling team",
+                true,
+                "other/tools",
+                false,
+                Some("other/tools"),
+            ),
+        ] {
+            let (mut db, job) = fixture()?;
+            let add_other = |db: &Connection| {
+                connections::initialize_simulation(
+                    db,
+                    auth::PERSONAL_WORKSPACE,
+                    "other",
+                    "other-fixture",
+                    "other/tools",
+                )
+            };
+            if other_offered {
+                add_other(&db)?;
+            }
+            let request = format!("Draft a workflow for failed checks {request_target}");
+            let prompt = proposal_input(&db, &job.key, &request)?;
+            if !other_offered {
+                add_other(&db)?;
+            }
+            if revoke {
+                connections::change_grant(&db, &Repository::parse(returned)?, false)?;
+            }
+            let mut definition: Definition =
+                serde_json::from_str(&graph::offline_proposal(&prompt).ok_or("Missing proposal")?)?;
+            let Action::ReadFailedChecks { repository, .. } = &mut definition.steps[0].action
+            else {
+                return Err("Missing proposed read".into());
+            };
+            *repository = Some(returned.to_owned());
+            data::transition(&db, &job.key, "queued", "running")?;
+            proposal(&mut db, &job, &serde_json::to_string(&definition)?)?;
+            let saved = get(&db, &job.key)?.ok_or("Missing saved draft")?;
+            let Action::ReadFailedChecks { repository, .. } = &saved.definition.steps[0].action
+            else {
+                return Err("Missing saved read".into());
+            };
+            assert_eq!(
+                repository.as_deref(),
+                expected,
+                "requested {request_target}, returned {returned}"
+            );
+        }
         Ok(())
     }
 
