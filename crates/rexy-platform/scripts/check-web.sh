@@ -7,4 +7,4 @@ for module in ./*.js ./review/*.js; do
   node --input-type=module --check < "$module"
 done
 
-node --test ../tests/calendar-card.mjs
+node --test ../tests/calendar-card.mjs ../tests/navigation.mjs
