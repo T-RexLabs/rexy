@@ -54,6 +54,21 @@ impl View {
     }
 }
 
+/// Recognizes the CI operation in normalized draft or workflow request text.
+pub fn mentions_failed_checks(text: &str) -> bool {
+    [
+        "failed checks",
+        "failing checks",
+        "failed ci",
+        "failing ci",
+        "ci failures",
+        "failed builds",
+        "failed workflow runs",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
+}
+
 pub trait CheckSource: Send + Sync {
     fn available(&self) -> bool {
         true

@@ -138,17 +138,7 @@ pub const DRAFTS: &[DraftCapability] = &[
     DraftCapability {
         id: READ_FAILED_CHECKS,
         description: "Read failed CI checks for a connected repository.",
-        matches: |text| {
-            [
-                "failed checks",
-                "failing checks",
-                "failed ci",
-                "failed builds",
-                "failed workflow runs",
-            ]
-            .iter()
-            .any(|phrase| text.contains(phrase))
-        },
+        matches: crate::checks::mentions_failed_checks,
         prepare: |_, _, context, _| {
             Ok(Card::FailedChecks {
                 resources: if context.checks_available {
@@ -165,6 +155,7 @@ pub const DRAFTS: &[DraftCapability] = &[
     },
 ];
 
+#[derive(Default)]
 pub struct DraftRoute {
     pub candidates: Vec<&'static str>,
     pub chosen: Option<&'static str>,
