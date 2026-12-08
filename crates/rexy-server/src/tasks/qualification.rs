@@ -159,3 +159,60 @@ impl QualificationLane {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{workspace::Workspace, Failure};
+    use std::{cell::Cell, sync::mpsc};
+
+    #[test]
+    fn a_reopened_session_cannot_replace_the_recorded_baseline() {
+        let pending = TaskQualification {
+            source_sequence: 1,
+            proposal_sequence: 2,
+            baseline_revision: "original".into(),
+            host_owned: true,
+        };
+        let mut jobs = Qualifications::default();
+        let recaptured = Cell::new(false);
+        let result = jobs.prepare("session", 1, Some(&pending), || {
+            recaptured.set(true);
+            Err("unexpected_capture")
+        });
+        assert_eq!(
+            result.err().map(|error| error.code),
+            Some("task_baseline_lost")
+        );
+        assert!(!recaptured.get());
+    }
+
+    #[test]
+    fn releasing_a_session_signals_its_running_job() -> Result<(), Failure> {
+        let directory = tempfile::tempdir()?;
+        let workspace = Workspace::open(directory.path())?;
+        let mut jobs = Qualifications::default();
+        let lane = jobs
+            .prepare("session", 1, None, || {
+                collect::Baseline::capture(&workspace, &|| false)
+            })
+            .map_err(|error| error.code)?;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (resume, wait) = mpsc::channel();
+        let (finished, observed) = mpsc::channel();
+        lane.start(2, stop.clone(), move |_| {
+            wait.recv().map_err(|_| lost_baseline())?;
+            finished
+                .send(stop.load(Ordering::Relaxed))
+                .map_err(|_| lost_baseline())?;
+            Err(lost_baseline())
+        })
+        .map_err(|error| error.code)?;
+
+        jobs.release("session");
+        resume.send(())?;
+        assert!(observed.recv_timeout(Duration::from_secs(5))?);
+        Ok(())
+    }
+}
