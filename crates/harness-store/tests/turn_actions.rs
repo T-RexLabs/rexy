@@ -173,3 +173,52 @@ fn start_turn(
     let input = store.begin_model_turn(&lease, through, b"{}", 3)?;
     Ok((lease, input))
 }
+
+#[test]
+fn saved_context_search_is_scoped_to_the_session() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("context.sqlite3"))?;
+    let approved = ToolPin {
+        name: "web.fetch",
+        version: "1",
+    };
+    let (lease, input) = start_turn(
+        &mut store,
+        approved,
+        ToolPin {
+            version: "2",
+            ..approved
+        },
+    )?;
+    store.record_model_response(&lease, input, b"{}", false, 4)?;
+    store.begin_turn_action(
+        &lease,
+        &TurnActionIntent {
+            id: "fetch",
+            input_sequence: input,
+            actor: "owner",
+            capability: approved,
+            input: br#"{"url":"https://example.com"}"#,
+        },
+        5,
+    )?;
+    store.record_turn_action_outcome(
+        &lease,
+        "fetch",
+        ActionOutcome::Succeeded(
+            br#"{"source":"web","text":"unique frobnicator reference","truncated":false}"#,
+        ),
+        6,
+    )?;
+    let found = store.search_saved_context("workspace", "frobnicator", None, 3)?;
+    assert_eq!(found.matches.len(), 1);
+    let sequence = found.matches[0].sequence;
+    assert!(!found.partial);
+    store.open_session("other", "owner")?;
+    for reference in [None, Some(sequence)] {
+        let foreign = store.search_saved_context("other", "frobnicator", reference, 3)?;
+        assert_eq!(foreign.sources_examined, 0);
+        assert!(foreign.matches.is_empty());
+    }
+    Ok(())
+}

@@ -4,6 +4,7 @@ mod compaction;
 mod conversation;
 mod projection;
 mod review;
+mod saved_context;
 mod tools;
 mod work;
 
@@ -1347,6 +1348,9 @@ impl Run<'_, '_> {
         };
         if let Some(index) = &history {
             remaining_history -= index.text.len();
+        }
+        for record in &mut context {
+            saved_context::project(self.store, session, &turn_tools, record)?;
         }
         cap_history(&mut context, &conversation, remaining_history);
         let mut messages = context

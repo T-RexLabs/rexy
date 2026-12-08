@@ -96,7 +96,7 @@ impl ToolProfile {
             name,
             "workspace.list" | "workspace.read" | "workspace.search"
         );
-        let utility = name == "session.tool_result";
+        let utility = matches!(name, "session.tool_result" | "session.search_context");
         match self {
             Self::General => true,
             Self::Answer => false,
