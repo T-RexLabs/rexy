@@ -5,6 +5,7 @@ mod admission;
 mod bundled;
 mod collect;
 pub(crate) mod fixture;
+mod qualification;
 mod report;
 
 pub(crate) use report::project;
@@ -31,13 +32,11 @@ use rexy_server::task_rules::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     },
-    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -61,7 +60,7 @@ pub(crate) struct Tasks {
     strict: bool,
     host_owned: bool,
     stopping: Arc<AtomicBool>,
-    lanes: BTreeMap<String, QualificationLane>,
+    qualifications: qualification::Qualifications,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     profile: Option<crate::config::ModelProfile>,
 }
@@ -110,7 +109,7 @@ impl Tasks {
                 && !std::env::var_os("REXY_TASK_GATE")
                     .is_some_and(|value| value == "strict" || value == "proposal"),
             stopping,
-            lanes: BTreeMap::new(),
+            qualifications: qualification::Qualifications::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             profile: profile.filter(|_| configured.is_none()),
         };
@@ -648,43 +647,11 @@ impl Tasks {
         input: QualificationInput,
         deadline_ms: i64,
     ) -> Result<TaskDisposition, Rejection> {
-        if self
-            .lanes
-            .get(session)
-            .is_some_and(|lane| lane.source_sequence != source)
-        {
-            self.lanes.remove(session);
-        }
-        if let Some(pending) = previous {
-            if self.lanes.get(session).is_none_or(|lane| {
-                lane.revision != pending.baseline_revision || lane.source_sequence != source
-            }) {
-                return Err(lost_baseline());
-            }
-        }
-        if !self.lanes.contains_key(session) {
-            if self.lanes.len() >= 4 {
-                return Err("task_qualification_busy".into());
-            }
-            let baseline = collect::Baseline::capture(&self.workspace, &|| {
+        let lane = self.qualifications.prepare(session, source, previous, || {
+            collect::Baseline::capture(&self.workspace, &|| {
                 self.stopping.load(Ordering::Relaxed) || now_ms() >= deadline_ms
-            })?;
-            let revision = baseline.revision().to_owned();
-            self.lanes.insert(
-                session.to_owned(),
-                QualificationLane {
-                    source_sequence: source,
-                    revision,
-                    baseline: Arc::new(Mutex::new(baseline)),
-                    job: None,
-                },
-            );
-        }
-        let lane = self.lanes.get_mut(session).ok_or("task_baseline_lost")?;
-        if lane.job.is_some() {
-            return Err("task_qualification_pending".into());
-        }
-        let baseline = lane.baseline.clone();
+            })
+        })?;
         let stop = Arc::new(AtomicBool::new(false));
         let engine = Self {
             registry: self.registry.clone(),
@@ -694,24 +661,12 @@ impl Tasks {
             strict: self.strict,
             host_owned: self.host_owned,
             stopping: stop.clone(),
-            lanes: BTreeMap::new(),
+            qualifications: qualification::Qualifications::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             profile: self.profile.clone(),
         };
-        let handle = thread::Builder::new()
-            .name("rexy-task-qualification".into())
-            .spawn(move || {
-                let mut baseline = baseline.lock().map_err(|_| lost_baseline())?;
-                engine.qualify_prepared(input, deadline_ms, Some(&mut baseline))
-            })
-            .map_err(|_| "task_qualification_unavailable")?;
-        lane.job = Some(QualificationJob {
-            proposal_sequence,
-            stop,
-            handle,
-        });
-        Ok(TaskDisposition::Pending {
-            baseline_revision: lane.revision.clone(),
+        lane.start(proposal_sequence, stop, move |baseline| {
+            engine.qualify_prepared(input, deadline_ms, Some(baseline))
         })
     }
 
@@ -1071,44 +1026,24 @@ impl Finalizer for Tasks {
         wait: bool,
         deadline_ms: i64,
     ) -> Result<Option<Result<(), Rejection>>, Error> {
-        let Some(lane) = self.lanes.get_mut(lease.session()) else {
-            return Ok(Some(Err(lost_baseline())));
-        };
-        if lane.source_sequence != pending.source_sequence
-            || lane.revision != pending.baseline_revision
-        {
-            return Ok(Some(Err(lost_baseline())));
-        }
-        let Some(job) = lane
-            .job
-            .as_ref()
-            .filter(|job| job.proposal_sequence == pending.proposal_sequence)
-        else {
-            return Ok(Some(Err(lost_baseline())));
-        };
-        while wait
-            && !job.handle.is_finished()
-            && !self.stopping.load(Ordering::Relaxed)
-            && now_ms() < deadline_ms
-        {
-            if store.worker_pause_requested(lease.session())?
-                || store.user_message_pending(lease.session())?
-            {
-                return Ok(None);
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        if !job.handle.is_finished() {
+        let decision = self.qualifications.poll(
+            lease.session(),
+            pending,
+            wait,
+            deadline_ms,
+            &self.stopping,
+            || {
+                Ok(store.worker_pause_requested(lease.session())?
+                    || store.user_message_pending(lease.session())?)
+            },
+        )?;
+        let Some(decision) = decision else {
             return Ok(None);
-        }
-        let Some(job) = lane.job.take() else {
-            return Ok(Some(Err(lost_baseline())));
         };
-        let decision = job.handle.join().unwrap_or_else(|_| Err(lost_baseline()));
         match decision {
             Ok(qualified) => {
                 Self::submit_qualified(store, lease, pending.source_sequence, &qualified)?;
-                self.lanes.remove(lease.session());
+                self.qualifications.release(lease.session());
                 Ok(Some(Ok(())))
             }
             Err(rejection) => Ok(Some(Err(rejection))),
@@ -1164,7 +1099,7 @@ impl Finalizer for Tasks {
         deadline_ms: i64,
     ) -> Result<bool, Error> {
         let result = self.finish_tasks(store, lease, clock, deadline_ms, false);
-        self.lanes.remove(lease.session());
+        self.qualifications.release(lease.session());
         result
     }
 
@@ -1251,27 +1186,6 @@ struct QualificationInput {
     coverage: Vec<CoverageItem>,
     conversation: Option<Vec<serde_json::Value>>,
     verification_environment: Option<serde_json::Value>,
-}
-
-struct QualificationLane {
-    source_sequence: i64,
-    revision: String,
-    baseline: Arc<Mutex<collect::Baseline>>,
-    job: Option<QualificationJob>,
-}
-
-struct QualificationJob {
-    proposal_sequence: i64,
-    stop: Arc<AtomicBool>,
-    handle: JoinHandle<Result<Qualified, Rejection>>,
-}
-
-impl Drop for QualificationLane {
-    fn drop(&mut self) {
-        if let Some(job) = &self.job {
-            job.stop.store(true, Ordering::Relaxed);
-        }
-    }
 }
 
 fn lost_baseline() -> Rejection {
