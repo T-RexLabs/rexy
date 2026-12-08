@@ -190,15 +190,35 @@ fn valid_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
-fn requested_repositories(request: &str) -> BTreeSet<Repository> {
-    std::iter::once("")
-        .chain(request.split_whitespace())
-        .zip(request.split_whitespace())
-        .filter(|(previous, _)| !previous.eq_ignore_ascii_case("branch"))
-        .filter_map(|(_, word)| {
-            Repository::parse(word.trim_matches(['.', ',', '"', '\'', '(', ')', '`'])).ok()
-        })
-        .collect()
+fn requested_targets(request: &str) -> (BTreeSet<Repository>, Option<&str>) {
+    let words: Vec<_> = request
+        .split_whitespace()
+        .map(|word| word.trim_matches(['.', ',', '?', '!', '"', '\'', '(', ')', '`']))
+        .collect();
+    let branch = words
+        .iter()
+        .position(|word| word.eq_ignore_ascii_case("branch"))
+        .and_then(|index| match &words[..index] {
+            [.., prefix, name]
+                if prefix.eq_ignore_ascii_case("the")
+                    || (prefix.eq_ignore_ascii_case("on") && !name.eq_ignore_ascii_case("the")) =>
+            {
+                Some(index - 1)
+            }
+            _ => words.get(index + 1).map(|_| index + 1),
+        });
+    let repositories = words
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != branch)
+        .filter_map(|(_, word)| Repository::parse(word).ok())
+        .collect();
+    (
+        repositories,
+        branch
+            .map(|index| words[index])
+            .filter(|name| valid_text(name, 255)),
+    )
 }
 
 /// Host-owned format contract for workflow drafts. Repository choices and the
@@ -214,7 +234,7 @@ pub(super) fn proposal_policy() -> Result<String> {
 }
 
 pub fn proposal_prompt(request: &str, mut repositories: Vec<String>) -> Result<String> {
-    let requested = requested_repositories(request);
+    let (requested, _) = requested_targets(request);
     repositories.sort_by_key(|name| {
         Repository::parse(name).map_or(true, |name| !requested.contains(&name))
     });
@@ -234,41 +254,59 @@ pub fn proposal_prompt(request: &str, mut repositories: Vec<String>) -> Result<S
     Ok(prompt)
 }
 
+pub(super) struct ProposalInput<'a> {
+    offered: BTreeSet<Repository>,
+    named: BTreeSet<Repository>,
+    request: &'a str,
+    branch: Option<&'a str>,
+}
+
+impl<'a> ProposalInput<'a> {
+    pub(super) fn parse(message: &'a str) -> Option<Self> {
+        let (context, request) = message.strip_prefix(PREFIX)?.split_once(USER_REQUEST)?;
+        // Older saved prompts have policy text between the list and the request.
+        let choices: Vec<String> = serde_json::from_str(context.lines().next()?).ok()?;
+        let offered = choices
+            .iter()
+            .map(|name| Repository::parse(name))
+            .collect::<std::result::Result<_, _>>()
+            .ok()?;
+        let (named, branch) = requested_targets(request);
+        Some(Self {
+            offered,
+            named,
+            request,
+            branch,
+        })
+    }
+
+    pub(super) fn allows(&self, repository: &Repository) -> bool {
+        self.offered.contains(repository)
+            && (self.named.is_empty() || self.named.contains(repository))
+    }
+
+    fn unambiguous_repository(&self) -> Option<&Repository> {
+        match self.named.len() {
+            0 if self.offered.len() == 1 => self.offered.first(),
+            1 => self
+                .named
+                .first()
+                .filter(|repo| self.offered.contains(repo)),
+            _ => None,
+        }
+    }
+}
+
 pub fn offline_proposal(message: &str) -> Option<String> {
-    let (context, request) = message.strip_prefix(PREFIX)?.split_once(USER_REQUEST)?;
-    let repositories: Vec<String> = serde_json::from_str(context.lines().next()?).ok()?;
-    let text = request.to_ascii_lowercase();
-    if ![
-        "failed checks",
-        "failing checks",
-        "failed ci",
-        "failed builds",
-        "failed workflow runs",
-    ]
-    .iter()
-    .any(|phrase| text.contains(phrase))
-    {
+    let input = ProposalInput::parse(message)?;
+    let text = input.request.to_ascii_lowercase();
+    if !crate::checks::mentions_failed_checks(&text) {
         return None;
     }
-    let requested = requested_repositories(request);
-    let repository = match (requested.len(), repositories.as_slice()) {
-        (0, [only]) => Some(only.clone()),
-        (1, _) => repositories
-            .into_iter()
-            .find(|value| Repository::parse(value).is_ok_and(|value| requested.contains(&value))),
-        _ => None,
-    };
-    let branch = request
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .windows(2)
-        .find_map(|words| {
-            words[0]
-                .eq_ignore_ascii_case("branch")
-                .then(|| words[1].trim_matches(['.', ',', '"', '\'']).to_owned())
-        })
-        .filter(|value| valid_text(value, 255));
-    let mut definition = example(repository, branch);
+    let repository = input
+        .unambiguous_repository()
+        .map(|repo| repo.name().to_owned());
+    let mut definition = example(repository, input.branch.map(str::to_owned));
     if text
         .split_whitespace()
         .any(|word| word.trim_matches(|c: char| c.is_ascii_punctuation()) == "webhook")
@@ -371,6 +409,22 @@ mod tests {
             "Every path to a notification must wait for approval first."
         );
         Ok(())
+    }
+
+    #[test]
+    fn branch_names_with_slashes_are_not_repository_bindings() {
+        for request in [
+            "for payments-lab/ledger on branch Release/RC-1?",
+            "for payments-lab/ledger on the `Release/RC-1` branch.",
+            "for payments-lab/ledger on the branch Release/RC-1",
+        ] {
+            let (repositories, branch) = requested_targets(request);
+            assert_eq!(branch, Some("Release/RC-1"));
+            assert_eq!(repositories.len(), 1);
+            assert!(repositories
+                .iter()
+                .any(|repo| repo.name() == "payments-lab/ledger"));
+        }
     }
 
     #[test]

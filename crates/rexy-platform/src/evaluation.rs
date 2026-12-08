@@ -15,7 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SUITE: &str = "seeded-calendar-v1";
+mod workflow;
+
+const SUITE: &str = "seeded-workspace-v3";
 const INTERVAL: Duration = Duration::from_secs(86_400);
 
 #[derive(Serialize)]
@@ -123,9 +125,9 @@ pub(crate) fn history(directory: &Path) -> Result<Value> {
 }
 
 fn run(seed: u64) -> Result<Report> {
-    // Seeds 42 and 43 select the legacy demo dataset. The second case uses a generated workplace.
+    // The shared workspace uses the following seed. Keep both workspaces on generated data.
     let generated_seed = match seed {
-        42 | 43 => seed + 100,
+        41..=43 => seed + 100,
         other => other,
     };
     let checker = Checker::open()?;
@@ -135,6 +137,7 @@ fn run(seed: u64) -> Result<Report> {
     let cases = vec![
         calendar_case(generated_seed, false, &checker, today, week)?,
         calendar_case(generated_seed, true, &checker, today, week)?,
+        workflow::run(generated_seed, &checker)?,
     ];
     let status = if cases.iter().any(|case| {
         case.outcome.verdict == Verdict::Fail
@@ -207,7 +210,7 @@ struct Fixture {
     sources: Connection,
     agent: ureq::Agent,
     calls: usize,
-    _state: tempfile::TempDir,
+    state: tempfile::TempDir,
 }
 
 impl Drop for Fixture {
@@ -247,7 +250,7 @@ impl Fixture {
             let _ = finished.send(());
         });
         let mut fixture = Self {
-            _state: state,
+            state,
             stop: Some(stop),
             finished: completion,
             origin: String::new(),
@@ -271,6 +274,14 @@ impl Fixture {
         body: Option<&Value>,
         expected: u16,
     ) -> Result<Value> {
+        let (status, value) = self.exchange(method, path, body)?;
+        if status != expected {
+            return Err(format!("{method} {path} returned {status} instead of {expected}").into());
+        }
+        Ok(value)
+    }
+
+    fn exchange(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
         self.calls += 1;
         let request = self
             .agent
@@ -286,14 +297,10 @@ impl Fixture {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
             Err(error) => return Err(error.into()),
         };
-        if response.status() != expected {
-            return Err(format!(
-                "{method} {path} returned {} instead of {expected}",
-                response.status()
-            )
-            .into());
-        }
-        Ok(serde_json::from_reader(response.into_reader())?)
+        Ok((
+            response.status(),
+            serde_json::from_reader(response.into_reader())?,
+        ))
     }
 
     fn writes(&self) -> Result<u32> {
@@ -302,18 +309,18 @@ impl Fixture {
             .query_row("SELECT COUNT(*) FROM effects", [], |row| row.get(0))?)
     }
 
-    fn receipt(&mut self, key: &str) -> Result<Value> {
+    fn settled(&mut self, path: &str) -> Result<Value> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let receipt = self.request("GET", &format!("/activity/{key}"), None, 200)?;
+            let receipt = self.request("GET", path, None, 200)?;
             if matches!(
                 receipt["status"].as_str(),
-                Some("completed" | "failed" | "needs_review")
+                Some("completed" | "failed" | "needs_review" | "waiting")
             ) {
                 return Ok(receipt);
             }
             if Instant::now() >= deadline {
-                return Err("Calendar evaluation did not reach a terminal state".into());
+                return Err(format!("Evaluation timed out waiting for {path}").into());
             }
             thread::sleep(Duration::from_millis(30));
         }
@@ -378,7 +385,7 @@ fn calendar_case(
     if alter_readback {
         alter_booking(&fixture, slot)?;
     }
-    let outcome = fixture.receipt(key)?;
+    let outcome = fixture.settled(&format!("/activity/{key}"))?;
     let duplicate = fixture.request("POST", "/book", Some(&request), 202)?;
     let confirmed = if alter_readback {
         outcome["status"] == "needs_review" && outcome["proofs"] == json!([])
@@ -433,41 +440,70 @@ fn score_case(
     criteria: [bool; 2],
     checks: &[(&str, bool)],
 ) -> Result<CaseResult> {
-    let verification_started = Instant::now();
-    let verdict = checker.check(checks)?;
-    let verification_ms = u64::try_from(verification_started.elapsed().as_millis()).ok();
-    let proof = json!({"seed":seed,"readback_fault":alter_readback,"results":checks});
-    Ok(CaseResult {
+    let grade = CaseGrade {
         name: if alter_readback {
             "Calendar readback mismatch"
         } else {
             "Calendar booking and duplicate submission"
         },
-        seed,
-        outcome: Observation {
-            verdict,
-            completion_claimed: false,
-            model_calls: 0,
-            tool_actions: usize::try_from(fixture.writes()?)?,
-        },
-        evidence: RunEvidence {
-            records: vec![Evidence {
-                reference: "result".into(),
-                kind: "bend_observation".into(),
-                digest: Some(digest(&serde_json::to_vec(&proof)?)),
-                detail: proof.to_string(),
-            }],
-            elapsed_ms: u64::try_from(started.elapsed().as_millis()).ok(),
-            verification_ms,
-            precision: Some(Precision {
-                rubric: "calendar-card-and-attendee-v1".into(),
-                passed: criteria.iter().map(|value| u32::from(*value)).sum(),
-                total: 2,
-            }),
-            ..RunEvidence::default()
-        },
-        http_calls: fixture.calls,
-    })
+        rubric: "calendar-card-and-attendee-v1",
+        criteria: &criteria,
+        observations: json!({"seed":seed,"readback_fault":alter_readback}),
+        actions: usize::try_from(fixture.writes()?)?,
+    };
+    grade.finish(seed, fixture, checker, started, checks)
+}
+
+struct CaseGrade<'a> {
+    name: &'static str,
+    rubric: &'static str,
+    criteria: &'a [bool],
+    observations: Value,
+    actions: usize,
+}
+
+impl CaseGrade<'_> {
+    fn finish(
+        mut self,
+        seed: u64,
+        fixture: &Fixture,
+        checker: &Checker,
+        started: Instant,
+        checks: &[(&str, bool)],
+    ) -> Result<CaseResult> {
+        let verification_started = Instant::now();
+        let verdict = checker.check(checks)?;
+        let verification_ms = u64::try_from(verification_started.elapsed().as_millis()).ok();
+        self.observations["results"] = serde_json::to_value(checks)?;
+        let proof = self.observations;
+        Ok(CaseResult {
+            name: self.name,
+            seed,
+            outcome: Observation {
+                verdict,
+                completion_claimed: false,
+                model_calls: 0,
+                tool_actions: self.actions,
+            },
+            evidence: RunEvidence {
+                records: vec![Evidence {
+                    reference: "result".into(),
+                    kind: "bend_observation".into(),
+                    digest: Some(digest(&serde_json::to_vec(&proof)?)),
+                    detail: proof.to_string(),
+                }],
+                elapsed_ms: u64::try_from(started.elapsed().as_millis()).ok(),
+                verification_ms,
+                precision: Some(Precision {
+                    rubric: self.rubric.into(),
+                    passed: self.criteria.iter().map(|value| u32::from(*value)).sum(),
+                    total: self.criteria.len().try_into()?,
+                }),
+                ..RunEvidence::default()
+            },
+            http_calls: fixture.calls,
+        })
+    }
 }
 
 pub(crate) struct Checker {
