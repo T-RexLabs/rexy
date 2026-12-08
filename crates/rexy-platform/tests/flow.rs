@@ -2564,7 +2564,7 @@ fn scheduled_evaluation_runs_real_requests_against_isolated_seeded_sources() -> 
     };
     assert_eq!(report["status"], "passed", "{report}");
     assert_eq!(report["seed"], 101);
-    assert_eq!(report["suite"], "seeded-workspace-v2");
+    assert_eq!(report["suite"], "seeded-workspace-v3");
     let cases = report["cases"]
         .as_array()
         .ok_or("Missing evaluation cases")?;

@@ -17,7 +17,7 @@ use std::{
 
 mod workflow;
 
-const SUITE: &str = "seeded-workspace-v2";
+const SUITE: &str = "seeded-workspace-v3";
 const INTERVAL: Duration = Duration::from_secs(86_400);
 
 #[derive(Serialize)]
