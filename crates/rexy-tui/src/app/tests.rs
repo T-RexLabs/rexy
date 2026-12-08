@@ -60,6 +60,20 @@ fn tab_offers_the_arguments_a_lua_command_completes() -> io::Result<()> {
     assert_eq!(picker.title, "Choices");
     assert_eq!(picker.entries.len(), 2);
     app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)),
+        &connection,
+    )?;
+    assert!(app.references.is_some());
+    assert_eq!(app.composer.text, "/branch feat");
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    assert!(app.references.is_none());
+    assert_eq!(app.composer.text, "/branch feat");
+
+    tab(&mut app)?;
+    app.input(
         Input::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
         &connection,
     )?;
