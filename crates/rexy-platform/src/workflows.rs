@@ -11,8 +11,10 @@ use std::{collections::BTreeMap, path::Path};
 
 mod delivery;
 mod graph;
+mod intent;
 pub use delivery::{approve, webhook, Accepted as WebhookAccepted, Event as WorkflowEvent};
 pub use graph::{offline_proposal, Action, Definition, Invalid, Trigger};
+pub use intent::asks_for_draft;
 
 pub const PROPOSE: &str = "workflow.propose";
 

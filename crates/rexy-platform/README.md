@@ -139,7 +139,7 @@ Pausing a repository blocks new reads and closes saved results from the old gran
 
 ## Workflows
 
-In **Checkout Engineering**, start a discussion and ask Rexy to “Draft a workflow to summarize failed checks on branch main.” From Personal, this request lets you choose a shared workspace and continue the draft there. After Rexy proposes the workflow, select **Open workflow builder** in the conversation output. Select a step to edit it. Use **Test draft** to save and test the current draft, or **Publish** to make an immutable revision available.
+In **Checkout Engineering**, ask Rexy to “Draft a workflow to summarize failed checks on branch main.” You can also ask to automate reporting failed CI checks for a named repository. Send the same text to the workspace’s `POST /chat` endpoint to create a draft through the API. In Personal, an inferred workflow request returns `{"choose_workflow_workspace":true}`. The browser lets you choose a shared workspace, carries the text over, and waits for you to send it. “Show failed checks” opens the one-off CI lookup. After Rexy proposes the workflow, select **Open workflow builder** in the conversation output. Select a step to edit it. Use **Test draft** to save and test the current draft, or **Publish** to make an immutable revision available.
 
 Open **Run history** to run a published manual workflow, inspect previous runs, and open the exact graph version a run used. The timeline shows the branch taken and links to the saved check results, subject to current access. Each run resumes from its saved step. A draft edit cannot change the graph or grant revision pinned to a running workflow.
 
@@ -155,9 +155,9 @@ Use the [Platform acceptance procedure](docs/acceptance.md) to review the seeded
 
 ## Evaluation
 
-A persistent platform host runs the seeded calendar suite at startup and once per day. The disposable demo skips the background suite. Each case starts a separate platform instance with generated connections, a fresh database, and no model credentials. Booking, duplicate submission, and provider readback go through the ordinary platform API. The suite checks that a mismatched readback requires review.
+A persistent platform host runs the seeded workspace suite at startup and once per day. The disposable demo skips the background suite. Each case starts a separate platform instance with generated connections, a fresh database, and no model credentials. Booking, duplicate submission, and provider readback go through the ordinary platform API. The suite checks that a mismatched readback requires review.
 
-Use the authenticated `GET /evaluation` endpoint to read the ten most recent reports. Each case records HTTP requests, provider writes, timing, a card and attendee grade, and Bend evidence. Runs do not use or change the served workspace's data.
+Use the authenticated `GET /evaluation` endpoint to read the ten most recent reports. Calendar cases grade card and attendee selection and count provider writes. The workflow case grades the Personal workspace handoff, a one-off CI lookup, and a shared draft. It tests the draft and reads the saved result to check the originating simulated GitHub account, repository, branch, and failed check. Reports include HTTP request counts, timing, and Bend evidence. Runs do not use or change the served workspace's data.
 
 To repeat a suite by seed on macOS or Linux, run the following command from the repository root. The command stores the report under `evaluation.sqlite` in the supplied state directory and exits unsuccessfully if the suite does not pass.
 

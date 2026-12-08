@@ -2519,6 +2519,32 @@ fn a_write_acknowledgement_without_matching_target_state_requires_review() -> Re
     Ok(())
 }
 
+#[test]
+fn workflow_requests_suppress_one_off_previews_and_replay_the_saved_route() -> Result {
+    let fixture = Fixture::new()?;
+    let server = fixture.start()?;
+    let mut request = json!({"id":"build","text":"Could you automate reporting failed CI checks on branch main?","revision":1});
+    let preview = server.send("POST", "/draft", &request, 200)?;
+    assert!(preview["card"].is_null());
+    assert_eq!(preview["refine"], false);
+    assert_eq!(server.get("/activity")?, json!([]));
+    let path = format!("{SHARED_WORKSPACE_PATH}/chat");
+    let draft = server.send("POST", &path, &request, 202)?;
+    assert_eq!(draft["capability"], "workflow.propose");
+    assert_eq!(
+        server.send("POST", &path, &request, 202)?["key"],
+        draft["key"]
+    );
+    request["text"] = json!("Show failed checks once");
+    server.send("POST", &path, &request, 409)?;
+    request["id"] = json!("one-off");
+    assert_eq!(
+        server.send("POST", &path, &request, 200)?["card"]["type"],
+        "failed_checks"
+    );
+    Ok(())
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn scheduled_evaluation_runs_real_requests_against_isolated_seeded_sources() -> Result {
@@ -2538,9 +2564,14 @@ fn scheduled_evaluation_runs_real_requests_against_isolated_seeded_sources() -> 
     };
     assert_eq!(report["status"], "passed", "{report}");
     assert_eq!(report["seed"], 101);
-    let cases = report["cases"].as_array().ok_or("Missing calendar cases")?;
-    assert_eq!(cases.len(), 2);
-    for (index, case) in cases.iter().enumerate() {
+    assert_eq!(report["suite"], "seeded-workspace-v2");
+    let cases = report["cases"]
+        .as_array()
+        .ok_or("Missing evaluation cases")?;
+    let [booking, mismatch, workflow] = cases.as_slice() else {
+        return Err("Missing calendar or workflow case".into());
+    };
+    for (index, case) in [booking, mismatch].into_iter().enumerate() {
         assert_eq!(case["outcome"]["verdict"], "pass", "{case}");
         assert_eq!(case["outcome"]["tool_actions"], 1);
         assert_eq!(case["evidence"]["precision"]["passed"], 2);
@@ -2553,6 +2584,14 @@ fn scheduled_evaluation_runs_real_requests_against_isolated_seeded_sources() -> 
         assert_eq!(proof["readback_fault"], index == 1);
         assert_eq!(proof["results"][4], json!(["readback_verdict", true]));
     }
+    assert_eq!(workflow["outcome"]["verdict"], "pass");
+    assert_eq!(workflow["outcome"]["tool_actions"], 1);
+    assert_eq!(
+        workflow["evidence"]["precision"],
+        json!({
+            "rubric":"workspace-workflow-routing-v1","passed":3,"total":3
+        })
+    );
     assert!(report["checker_digest"].is_string());
     assert_eq!(server.get("/activity")?, json!([]));
     let sources = Connection::open(fixture.directory.join("connected-sources.sqlite"))?;

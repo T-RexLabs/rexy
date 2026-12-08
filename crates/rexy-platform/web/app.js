@@ -2024,12 +2024,6 @@ document.querySelector('#composer').addEventListener('submit', async event => {
     await sendFollowUp(text);
     return;
   }
-  const newWorkflow = /^(?:(?:please|can you|could you)\s+)*(?:draft|create|design|build|make|set up)\b[\s\S]*\b(?:workflow|automation)\b/i.test(text);
-  if (newWorkflow && !workspacePath) {
-    choosingWorkspaceForDraft = true;
-    showWorkspace('workspaces');
-    return;
-  }
   observe('submit');
   clearTimeout(timer);
   request?.abort();
@@ -2040,8 +2034,15 @@ document.querySelector('#composer').addEventListener('submit', async event => {
   sizePrompt();
   try {
     const result = await api('/chat', {
-      method: 'POST', body: { ...messagePayload(intent, text), workflow: newWorkflow },
+      method: 'POST', body: messagePayload(intent, text),
     });
+    if (result.choose_workflow_workspace) {
+      if (revision === submitted && !work && !workspaceView) {
+        choosingWorkspaceForDraft = true;
+        showWorkspace('workspaces');
+      }
+      return;
+    }
     if (result.card) {
       if (revision === submitted && !work && !workspaceView) {
         context.inert = false;

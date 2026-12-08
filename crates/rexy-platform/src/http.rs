@@ -489,7 +489,12 @@ fn preview(app: &App, input: &Draft) -> Api<Preview> {
     };
     let (_, active) = improvements::active(&db)?;
     let routing = capabilities::Routing::from_revision(&active);
-    let route = capabilities::route_draft(input, &context, app.decider.as_ref(), &ranked, routing)?;
+    let workflow_draft = input.capability.is_none() && workflows::asks_for_draft(&input.text);
+    let route = if workflow_draft {
+        capabilities::DraftRoute::default()
+    } else {
+        capabilities::route_draft(input, &context, app.decider.as_ref(), &ranked, routing)?
+    };
     let mut db = db;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let head = tx.query_row(
@@ -501,7 +506,8 @@ fn preview(app: &App, input: &Draft) -> Api<Preview> {
         return Err(CONFLICT);
     }
     feedback::show(&tx, &input.id, input.revision, &route)?;
-    let refine = !input.refine
+    let refine = !workflow_draft
+        && !input.refine
         && (input.capability.is_none() || route.chosen == Some("calendar.availability"))
         && !input.text.trim().is_empty()
         && app.decider.as_ref().is_some_and(Decider::accepts_drafts);
@@ -582,16 +588,11 @@ async fn chat(
 
 fn submit_chat(app: &App, input: &Chat) -> Api<Response> {
     let db = app.db()?;
-    let (key, capability, title) = if input.workflow {
-        (
-            format!("workflow-{}", input.id),
-            workflows::PROPOSE,
-            "Workflow draft",
-        )
-    } else {
-        (format!("chat-{}", input.id), "chat.respond", "Chat")
-    };
-    let enqueue = || {
+    // Existing clients that explicitly request a proposal use the proposal namespace.
+    // Inferred routes share the chat request ID so a replay cannot change jobs.
+    let prefix = if input.workflow { "workflow" } else { "chat" };
+    let key = format!("{prefix}-{}", input.id);
+    let enqueue = |capability: &str, title: &str| {
         data::enqueue(&db, &key, capability, title, Input::Chat(&input.text))
             .map(accepted)
             .map_err(ApiError::from)
@@ -604,11 +605,17 @@ fn submit_chat(app: &App, input: &Chat) -> Api<Response> {
                 Err(CONFLICT)
             };
         }
-        return enqueue();
+        return enqueue(&saved.capability, &saved.title);
+    }
+    if input.workflow || workflows::asks_for_draft(&input.text) {
+        if !input.workflow && app.workspace == auth::PERSONAL_WORKSPACE {
+            return Ok(Json(json!({"choose_workflow_workspace": true})).into_response());
+        }
+        return enqueue(workflows::PROPOSE, "Workflow draft");
     }
     let route = input.route(app, &db)?;
     if route.card.is_none() {
-        return enqueue();
+        return enqueue("chat.respond", "Chat");
     }
     if let Some(Card::Investigation {
         scope: Some(scope),
