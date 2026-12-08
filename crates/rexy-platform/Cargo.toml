@@ -7,7 +7,7 @@ default-run = "rexy-platform"
 build = "../rexy-server/build.rs"
 
 [dependencies]
-axum = { version = "=0.8.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.22"
 clap = { version = "4.5.28", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 futures-util = { version = "0.3", default-features = false }
