@@ -3,6 +3,7 @@
 use crate::{Error, Store};
 use rusqlite::{params, Connection};
 use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_SOURCES: u16 = 64;
 const CHUNK_BYTES: usize = 1_500;
@@ -13,6 +14,38 @@ struct Source {
     bytes: Vec<u8>,
 }
 
+/// A provider-formatted search hit within a saved web observation.
+pub struct WebSearchHit<'a> {
+    /// Title supplied with this hit.
+    pub title: &'a str,
+    /// Public page named in the hit header.
+    pub url: &'a str,
+    /// Highlight text following the header.
+    pub highlights: &'a str,
+}
+
+impl<'a> WebSearchHit<'a> {
+    /// Read the citation from the header before the highlights begin.
+    pub fn parse(text: &'a str) -> Option<Self> {
+        let (header, highlights) = text.split_once("\nHighlights:")?;
+        let mut lines = header.lines();
+        let title = lines.next()?.strip_prefix("Title: ")?;
+        let url = lines.find_map(|line| line.strip_prefix("URL: "))?;
+        if title.is_empty()
+            || title.len() > 512
+            || url.len() > 2_048
+            || !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return None;
+        }
+        Some(Self {
+            title,
+            url,
+            highlights: highlights.trim(),
+        })
+    }
+}
+
 /// An exact excerpt of the decoded text of a saved web observation.
 #[derive(Debug, serde::Serialize)]
 pub struct ContextMatch {
@@ -20,6 +53,12 @@ pub struct ContextMatch {
     pub sequence: i64,
     /// Source capability; a search result is not a full page.
     pub tool: String,
+    /// Parent title for a recognized web search hit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Parent URL for a recognized web search hit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// Byte offset in the decoded source text.
     pub start_byte: u32,
     /// Exact source text, not a generated summary.
@@ -78,7 +117,8 @@ fn search_sources(sources: &[Source], query: &str, limit: u32) -> Result<Context
     let index = Connection::open_in_memory()?;
     index.execute_batch(
         "CREATE VIRTUAL TABLE excerpts USING fts5(text, sequence UNINDEXED,
-         start_byte UNINDEXED, source_truncated UNINDEXED, tool UNINDEXED);",
+         start_byte UNINDEXED, source_truncated UNINDEXED, tool UNINDEXED,
+         title UNINDEXED, url UNINDEXED);",
     )?;
     let mut partial = sources.len() > usize::from(MAX_SOURCES);
     let mut examined = 0;
@@ -107,16 +147,26 @@ fn index_source(index: &Connection, source: &Source) -> Result<Option<bool>, Err
         return Ok(None);
     };
     let truncated = value["truncated"] != false;
-    let mut insert = index.prepare("INSERT INTO excerpts VALUES (?1, ?2, ?3, ?4, ?5)")?;
-    for (start, chunk) in sections(text, source.tool == "web.search") {
-        let offset = u32::try_from(start).map_err(|_| Error::InvalidInput("source offset"))?;
-        insert.execute(params![
-            chunk,
-            source.sequence,
-            offset,
-            truncated,
-            source.tool
-        ])?;
+    let search = source.tool == "web.search";
+    let mut insert = index.prepare("INSERT INTO excerpts VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+    let mut hit = None;
+    for (start, section) in sections(text, search) {
+        if search && section.starts_with("Title: ") {
+            hit = WebSearchHit::parse(section);
+        }
+        for (local, chunk) in chunks(section) {
+            let offset =
+                u32::try_from(start + local).map_err(|_| Error::InvalidInput("source offset"))?;
+            insert.execute(params![
+                chunk,
+                source.sequence,
+                offset,
+                truncated,
+                source.tool,
+                hit.as_ref().map(|hit| hit.title),
+                hit.as_ref().map(|hit| hit.url)
+            ])?;
+        }
     }
     Ok(Some(truncated))
 }
@@ -150,7 +200,7 @@ fn rank(index: &Connection, query: &str, limit: u32) -> Result<Vec<ContextMatch>
 
 fn matching(index: &Connection, expression: &str, limit: u32) -> Result<Vec<ContextMatch>, Error> {
     let mut statement = index.prepare(
-        "SELECT sequence, start_byte, text, source_truncated, tool FROM excerpts
+        "SELECT sequence, start_byte, text, source_truncated, tool, title, url FROM excerpts
          WHERE excerpts MATCH ?1 ORDER BY bm25(excerpts), sequence DESC, start_byte LIMIT ?2",
     )?;
     let rows = statement.query_map(params![expression, limit], |row| {
@@ -160,6 +210,8 @@ fn matching(index: &Connection, expression: &str, limit: u32) -> Result<Vec<Cont
             text: row.get(2)?,
             source_truncated: row.get(3)?,
             tool: row.get(4)?,
+            title: row.get(5)?,
+            url: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -167,27 +219,27 @@ fn matching(index: &Connection, expression: &str, limit: u32) -> Result<Vec<Cont
 
 /// Preserve heading boundaries, including the result boundaries of web search.
 fn sections(text: &str, search: bool) -> impl Iterator<Item = (usize, &str)> {
-    let mut starts = vec![0];
+    let mut ends = Vec::new();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let heading = line.trim_start_matches('#');
         let markdown = heading.len() != line.len() && heading.starts_with(' ');
         if offset > 0 && (markdown || (search && line.starts_with("Title: "))) {
-            starts.push(offset);
+            ends.push(offset);
         }
         offset += line.len();
     }
-    starts.push(text.len());
-    let ranges: Vec<_> = starts
-        .windows(2)
-        .map(|range| (range[0], range[1]))
-        .collect();
-    ranges.into_iter().flat_map(move |(start, end)| {
-        chunks(&text[start..end]).map(move |(offset, chunk)| (start + offset, chunk))
+    ends.push(text.len());
+    let mut start = 0;
+    ends.into_iter().map(move |end| {
+        let section = (start, &text[start..end]);
+        start = end;
+        section
     })
 }
 
-/// Split long sections on a line boundary where possible, preserving byte positions.
+/// Prefer lines, then Unicode word boundaries. A single oversized word still
+/// needs a UTF-8-safe cut to keep the returned excerpt within its byte limit.
 fn chunks(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut start = 0;
     std::iter::from_fn(move || {
@@ -200,10 +252,15 @@ fn chunks(text: &str) -> impl Iterator<Item = (usize, &str)> {
             end -= 1;
         }
         if end < remaining.len() {
-            if let Some(boundary) = remaining[..end].rfind('\n') {
-                if boundary >= CHUNK_BYTES / 2 {
-                    end = boundary + 1;
-                }
+            let prefix = &remaining[..end];
+            if let Some(line) = prefix.rfind('\n').filter(|line| *line >= CHUNK_BYTES / 2) {
+                end = line + 1;
+            } else if let Some((boundary, _)) = prefix
+                .split_word_bound_indices()
+                .next_back()
+                .filter(|(pos, _)| *pos > 0)
+            {
+                end = boundary;
             }
         }
         let result = (start, &remaining[..end]);
@@ -245,6 +302,58 @@ mod tests {
             found.text,
             text[found.start_byte as usize..found.start_byte as usize + found.text.len()]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_keyword_crossing_the_byte_limit_stays_searchable() -> Result<(), Error> {
+        for padding in [" ".repeat(2_995), "é—".repeat(599)] {
+            let text = format!("{padding}frobnicator {}", "é ".repeat(4_000));
+            let result = search_sources(&[source("web.fetch", &text, false)], "frobnicator", 3)?;
+            assert!(!result.partial);
+            assert_eq!(result.matches.len(), 1);
+            let found = &result.matches[0];
+            let start = found.start_byte as usize;
+            assert_eq!(found.text, text[start..start + found.text.len()]);
+            assert!(found.text.len() <= CHUNK_BYTES);
+            assert!(found.text.contains("frobnicator"));
+            assert!(found.url.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_unbroken_text_keeps_exact_offsets_and_bounded_excerpts() {
+        let text = "é".repeat(2_251);
+        let mut next = 0;
+        for (start, chunk) in chunks(&text) {
+            assert_eq!(start, next);
+            assert!((1..=CHUNK_BYTES).contains(&chunk.len()));
+            next += chunk.len();
+            assert_eq!(&text[start..next], chunk);
+        }
+        assert_eq!(next, text.len());
+    }
+
+    #[test]
+    fn late_highlights_keep_their_own_citation() -> Result<(), Error> {
+        let text = format!(
+            "Title: First\nURL: https://example.com/a\nHighlights: other\nTitle: Second\nURL: https://example.com/b\nHighlights: text\n# Notes\n{} exactneedle\nTitle: Third\nHighlights: missing citation\nURL: https://example.com/untrusted\nuncitedneedle",
+            "word ".repeat(800)
+        );
+        let sources = [source("web.search", &text, false)];
+        let result = search_sources(&sources, "exactneedle", 3)?;
+        assert_eq!(result.matches.len(), 1);
+        let found = &result.matches[0];
+        assert_eq!(found.title.as_deref(), Some("Second"));
+        assert_eq!(found.url.as_deref(), Some("https://example.com/b"));
+        assert!(!found.text.contains("URL:"));
+        let start = found.start_byte as usize;
+        assert_eq!(found.text, text[start..start + found.text.len()]);
+
+        let uncited = search_sources(&sources, "uncitedneedle", 3)?;
+        assert_eq!(uncited.matches.len(), 1);
+        assert!(uncited.matches[0].url.is_none());
         Ok(())
     }
 

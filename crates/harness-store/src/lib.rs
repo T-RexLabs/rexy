@@ -42,7 +42,7 @@ pub use activations::{Activation, ActivationReason, ActivationStatus};
 pub use admission::{Admission, ContractPin, GoalKind, Message, Submission, ToolPin};
 pub use attempts::{Attempt, Retry, RetryReceipt};
 pub use children::ParentLink;
-pub use context_search::{ContextMatch, ContextSearch};
+pub use context_search::{ContextMatch, ContextSearch, WebSearchHit};
 pub use goals::{PinnedTool, StoredGoal};
 pub use harness_core::{AttemptStatus, GoalStatus, Verdict};
 pub use history::{ConversationUsage, Event, EventKind, ModelEventKind};

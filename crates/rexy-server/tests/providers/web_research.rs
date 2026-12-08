@@ -72,7 +72,7 @@ fn compare(endpoint: Option<&str>) -> Result<(), Failure> {
         "Hermes documentation was opened; comparison sources are available.",
     )?;
     let usage = call("session.usage", json!({"session":"shared"}))?;
-    let expected = if simulated { 5 } else { 3 };
+    let expected = if simulated { 6 } else { 3 };
     assert_eq!(usage["responses"], expected);
     assert_eq!(usage["input_measurements"], expected);
     assert_eq!(usage["output_measurements"], expected);
@@ -110,13 +110,20 @@ fn serve_comparison(listener: &TcpListener, simulated: bool) -> Result<(), Failu
         text.contains("Hermes") && text.contains("https://"),
         "web search did not return sources: {text}"
     );
-    if simulated {
+    let connection = if simulated {
         assert!(text.contains(PAGE), "wrong search reference: {text}");
         let card: Value = serde_json::from_str(text)?;
         assert_eq!(card["projection"], "saved_context");
         assert_eq!(card["results"][1]["url"], "https://example.com/second");
         assert!(!text.contains("late search detail"));
-    }
+        verify_search_citation(
+            listener,
+            connection,
+            card["sequence"].as_i64().ok_or("Missing source sequence")?,
+        )?
+    } else {
+        connection
+    };
     write_openai_stream(connection, "openai-fixture", &json!({
         "finish":"turn_tools","calls":[{"name":"web.fetch","arguments":{"url":PAGE,"max_characters":if simulated {16000} else {8000}}}]
     }).to_string())?;
@@ -143,6 +150,47 @@ fn serve_comparison(listener: &TcpListener, simulated: bool) -> Result<(), Failu
     write_openai_stream(connection, "openai-fixture", &json!({
         "finish":"reply","text":"Hermes documentation was opened; comparison sources are available."
     }).to_string())
+}
+
+fn verify_search_citation(
+    listener: &TcpListener,
+    connection: TcpStream,
+    sequence: i64,
+) -> Result<TcpStream, Failure> {
+    let call = json!({"name":"session.search_context","arguments":{"sequence":sequence,"query":"boundaryneedle"}});
+    write_openai_stream(
+        connection,
+        "openai-fixture",
+        &json!({"finish":"turn_tools","calls":[call,call]}).to_string(),
+    )?;
+    let (connection, _, body) = read_provider_request_within(listener, Duration::from_secs(30))?;
+    let projection = model_projection(&body)?;
+    let messages = projection["messages"]
+        .as_array()
+        .ok_or("Missing model messages")?;
+    let mut results = messages
+        .iter()
+        .rev()
+        .filter(|message| message["kind"] == "tool_result");
+    let duplicate = results.next().ok_or("Missing duplicate result")?;
+    let first = results.next().ok_or("Missing initial result")?;
+    for message in [first, duplicate] {
+        let result: Value =
+            serde_json::from_str(message["text"].as_str().ok_or("Missing search output")?)?;
+        let found = &result["matches"][0];
+        assert_eq!(found["title"], "Second");
+        assert_eq!(found["url"], "https://example.com/second");
+        assert_eq!(found["sequence"], sequence);
+        if message["sequence"] == first["sequence"] {
+            assert!(found["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("boundaryneedle")));
+        } else {
+            assert!(found["text"].is_null());
+            assert_eq!(found["already_delivered_result"], first["sequence"]);
+        }
+    }
+    Ok(connection)
 }
 
 fn verify_saved_context(
@@ -256,7 +304,10 @@ fn serve_web(listener: &TcpListener) -> Result<(), Failure> {
                 assert_eq!(body["params"]["name"], tool);
                 if tool == "web_search_exa" {
                     assert_eq!(body["params"]["arguments"]["numResults"], 3);
-                    let page = format!("Title: Hermes TUI\nURL: {PAGE}\nHighlights: official documentation {} late search detail\nTitle: Second\nURL: https://example.com/second\nHighlights: another source", "a".repeat(8000));
+                    let header =
+                        "Title: Second\nURL: https://example.com/second\nHighlights: ordinary ";
+                    let padding = " ".repeat(2_995 - header.len());
+                    let page = format!("Title: Hermes TUI\nURL: {PAGE}\nHighlights: official documentation\n{header}{padding}boundaryneedle late search detail {}", "tail ".repeat(800));
                     json!({"content":[{"type":"text","text":page}]})
                 } else {
                     assert_eq!(body["params"]["arguments"]["urls"], json!([PAGE]));

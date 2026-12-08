@@ -103,12 +103,11 @@ fn search_results(text: &str) -> Option<Value> {
     let mut hits = Vec::new();
     for range in starts.windows(2) {
         let hit = &text[range[0]..range[1]];
-        let title = hit.lines().next()?.strip_prefix("Title: ")?;
-        let url = hit.lines().find_map(|line| line.strip_prefix("URL: "))?;
-        if title.len() > 512 || url.len() > 2_048 || !url.starts_with("http") {
-            return None;
-        }
-        let highlights = hit.split_once("Highlights:")?.1.trim();
+        let harness_store::WebSearchHit {
+            title,
+            url,
+            highlights,
+        } = harness_store::WebSearchHit::parse(hit)?;
         hits.push(json!({
             "title":title,"url":url,"highlight_excerpt":prefix(highlights, SEARCH_HIGHLIGHT_BYTES),
             "highlights_omitted":highlights.len() > SEARCH_HIGHLIGHT_BYTES

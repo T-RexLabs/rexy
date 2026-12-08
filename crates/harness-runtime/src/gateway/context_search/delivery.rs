@@ -102,14 +102,13 @@ pub(super) fn render(result: &ContextSearch, delivered: &Delivered) -> Value {
         .matches
         .iter()
         .map(|found| {
-            if let Some(previous) = delivered.previous(found) {
-                json!({
-                    "sequence":found.sequence, "tool":found.tool, "start_byte":found.start_byte,
-                    "source_truncated":found.source_truncated, "already_delivered_result":previous
-                })
-            } else {
-                json!(found)
+            let mut value = json!(found);
+            if let (Some(previous), Value::Object(fields)) = (delivered.previous(found), &mut value)
+            {
+                fields.remove("text");
+                fields.insert("already_delivered_result".into(), json!(previous));
             }
+            value
         })
         .collect();
     json!({"matches":matches,"sources_examined":result.sources_examined,"partial":result.partial})
@@ -123,6 +122,8 @@ mod tests {
         ContextMatch {
             sequence: 7,
             tool: "web.fetch".into(),
+            title: None,
+            url: None,
             start_byte: 4,
             text: "answer".into(),
             source_truncated: false,
