@@ -653,11 +653,12 @@ function renderBriefChoice(panel, { events, date, time_zone }) {
     startingBrief = true;
     renderCard();
     try {
-      if (await perform('/meeting-brief', { id: intent, text: prompt.value.trim(), event: selectedEvent, date, time_zone }, { open: true })) {
+      await perform('/meeting-brief', { id: intent, text: prompt.value.trim(), event: selectedEvent, date, time_zone }, job => {
+        openSubmittedWork(job);
         work.homeDraft = '';
         clearDraftState();
         currentJob = undefined;
-      }
+      });
     } finally {
       startingBrief = false;
       if (!work) renderCard();
@@ -714,7 +715,7 @@ function renderInvestigation(panel, result) {
     } else {
       start.disabled = true;
       start.textContent = 'Starting…';
-      const started = await perform('/investigate', { id: intent, scope: result.scope, request: prompt.value }, { open: true });
+      const started = await perform('/investigate', { id: intent, scope: result.scope, request: prompt.value }, openSubmittedWork);
       if (!started) {
         start.textContent = 'Start investigation';
         start.disabled = false;
@@ -786,18 +787,20 @@ function resultText(text, html) {
   return body;
 }
 
-async function perform(path, body, options = {}) {
-  try {
-    const job = await api(path, { method: 'POST', body });
-    currentJob = job.key;
-    if (options.open) openWork(job, { preserve: true, submitted: true });
-    remember(job);
-    report();
-    return true;
-  } catch (error) {
-    report(error.message);
-    return false;
-  }
+function openSubmittedWork(job) {
+  openWork(job, { preserve: true, submitted: true });
+}
+
+function perform(path, body, onCurrent) {
+  return navigation.submitAction(() => api(path, { method: 'POST', body }), {
+    remember,
+    present(job) {
+      currentJob = job.key;
+      onCurrent?.(job);
+      report();
+    },
+    onError: error => report(error.message),
+  });
 }
 
 function remember(job, { preferObserved = false } = {}) {

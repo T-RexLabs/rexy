@@ -29,6 +29,26 @@ export function createNavigation() {
     }
   }
 
+  async function submitAction(send, { remember, present, onError }) {
+    const origin = visit;
+    let job;
+    try {
+      job = await send();
+    } catch (error) {
+      if (origin === visit) onError(error);
+      return false;
+    }
+
+    // Opening the job starts a new visit. Decide who owns the result first.
+    const current = origin === visit;
+    try {
+      if (current) present(job);
+    } finally {
+      remember(job);
+    }
+    return current;
+  }
+
   function restore(url, { shared, replace, workspace, conversation }) {
     begin();
     const view = url.searchParams.get('view');
@@ -57,7 +77,7 @@ export function createNavigation() {
   }
 
   return {
-    begin, openDiscussion, restore,
+    begin, openDiscussion, submitAction, restore,
     get visit() { return visit; },
     get readingDiscussion() { return discussionVisit === visit; },
   };
