@@ -1,4 +1,7 @@
-use crate::{app, config::ModelProfile};
+use crate::{
+    app,
+    config::{ModelProfile, OpenAiProtocol},
+};
 use harness_runtime::{
     model::{routing, Message, Provider, Request, Selection},
     worker,
@@ -12,6 +15,56 @@ struct Connection {
     identity: String,
     label: String,
     profile: ModelProfile,
+    alternate: Option<GatewayConnection>,
+}
+
+#[derive(Clone)]
+struct GatewayConnection {
+    identity: String,
+    profile: ModelProfile,
+    protocol: OpenAiProtocol,
+}
+
+impl Connection {
+    fn new(identity: String, mut profile: ModelProfile) -> Self {
+        let label = profile.connection_label();
+        let mut alternate = None;
+        // Keep both wire identities addressable so a saved request can replay
+        // with its original adapter after the default changes.
+        if let Some((primary, variant, protocol)) = profile.gateway_profiles() {
+            if let Ok(provider) = variant.connect_conversation(None) {
+                alternate = Some(GatewayConnection {
+                    identity: provider.selection().provider,
+                    profile: variant,
+                    protocol,
+                });
+                profile = primary;
+            }
+        }
+        Self {
+            identity,
+            label,
+            profile,
+            alternate,
+        }
+    }
+
+    fn profile(&self, identity: &str) -> Option<&ModelProfile> {
+        if self.identity == identity {
+            return Some(&self.profile);
+        }
+        self.alternate
+            .as_ref()
+            .filter(|alternate| alternate.identity == identity)
+            .map(|alternate| &alternate.profile)
+    }
+
+    fn preferred_identity(&self, model: &str) -> &str {
+        self.alternate
+            .as_ref()
+            .filter(|alternate| alternate.protocol == OpenAiProtocol::gateway_default(model))
+            .map_or(&self.identity, |alternate| &alternate.identity)
+    }
 }
 
 #[derive(Clone)]
@@ -42,11 +95,7 @@ impl State {
                     {
                         continue;
                     }
-                    connections.push(Connection {
-                        identity,
-                        label: alternative.connection_label(),
-                        profile: alternative,
-                    });
+                    connections.push(Connection::new(identity, alternative));
                 } else {
                     unavailable.push(format!(
                         "{} connection unavailable. Check its key and base URL.",
@@ -54,14 +103,7 @@ impl State {
                     ));
                 }
             }
-            connections.insert(
-                0,
-                Connection {
-                    identity: default.provider.clone(),
-                    label: profile.connection_label(),
-                    profile,
-                },
-            );
+            connections.insert(0, Connection::new(default.provider.clone(), profile));
         }
         Self {
             default,
@@ -81,6 +123,11 @@ impl State {
         self.connections
             .iter()
             .find(|connection| connection.identity == identity)
+            .or_else(|| {
+                self.connections
+                    .iter()
+                    .find(|connection| connection.profile(identity).is_some())
+            })
     }
 
     /// Opens a separate provider request using host-owned instructions, not the
@@ -92,7 +139,7 @@ impl State {
         instructions: &str,
     ) -> Option<Box<dyn Provider + Send>> {
         let identity = self.identity(store, session).ok()?;
-        let profile = &self.connection(&identity)?.profile;
+        let profile = self.connection(&identity)?.profile(&identity)?;
         let model = self.current(store, session).ok()?;
         let model = if model == AUTO_MODEL {
             profile.default_model().to_owned()
@@ -205,8 +252,13 @@ impl State {
 
     /// Separate evaluation and task profiles retain their configured provider.
     pub(crate) fn default_model(&self, store: &Store, session: &str) -> Result<String, Error> {
+        let current = self.identity(store, session)?;
+        let identity = self
+            .connection(&self.default.provider)
+            .filter(|connection| connection.profile(&current).is_some())
+            .map_or(&self.default.provider, |_| &current);
         Ok(store
-            .session_model(session, &self.default.provider)?
+            .session_model(session, identity)?
             .filter(|model| model != AUTO_MODEL)
             .unwrap_or_else(|| self.default.model.clone()))
     }
@@ -246,6 +298,11 @@ impl State {
             .identity(store, session)
             .map_err(|error| app::store_error(&error))?;
         let identity = connection.unwrap_or(&current);
+        let connection = self.connection(identity);
+        let identity = match connection {
+            Some(connection) if model != AUTO_MODEL => connection.preferred_identity(model),
+            _ => identity,
+        };
         let switching = current != identity;
         if !switching
             && self
@@ -255,18 +312,10 @@ impl State {
         {
             return Ok((false, false));
         }
-        if self.connection(identity).is_none() {
-            return Err(app::rpc_error(
-                -32002,
-                "The selected connection is unavailable.",
-            ));
-        }
+        let connection = connection
+            .ok_or_else(|| app::rpc_error(-32002, "The selected connection is unavailable."))?;
         if model == AUTO_MODEL {
-            if self
-                .connection(identity)
-                .and_then(|connection| connection.profile.routing())
-                .is_none()
-            {
+            if connection.profile.routing().is_none() {
                 return Err(app::rpc_error(
                     -32602,
                     "Automatic routing is not configured for this connection.",
@@ -351,7 +400,9 @@ impl Catalog {
                 });
             }
             if self.choices.current != AUTO_MODEL
-                && connection.identity == self.choices.current_connection
+                && connection
+                    .profile(&self.choices.current_connection)
+                    .is_some()
                 && !models.iter().any(|model| model.id == self.choices.current)
             {
                 models.insert(
@@ -365,9 +416,9 @@ impl Catalog {
             self.choices
                 .models
                 .extend(models.into_iter().map(|model| ConnectionModel {
+                    connection: connection.preferred_identity(&model.id).to_owned(),
                     id: model.id,
                     label: model.label,
-                    connection: connection.identity.clone(),
                     provider: connection.label.clone(),
                 }));
             self.choices.models.push(ConnectionModel {
@@ -416,12 +467,28 @@ impl Pool {
         let session = lease.session();
         let identity = self.state.identity(store, session)?;
         let selected = self.state.current(store, session)?;
-        let (model, source, tools, requires_plan) = if selected == AUTO_MODEL {
+        let (identity, model, source, tools, requires_plan) = if selected == AUTO_MODEL {
             let (model, source, tools, requires_plan) =
                 self.auto_route(store, lease, &identity, deadline)?;
-            (model, Some(source), tools, requires_plan)
+            let connection = self
+                .state
+                .connection(&identity)
+                .ok_or(worker::Error::ProviderUnavailable)?;
+            (
+                Self::routed_identity(store, session, connection, &model)?,
+                model,
+                Some(source),
+                tools,
+                requires_plan,
+            )
         } else {
-            (selected, None, routing::ToolProfile::General, false)
+            (
+                identity,
+                selected,
+                None,
+                routing::ToolProfile::General,
+                false,
+            )
         };
         let provider = self.connect_selected(&identity, &model, guidance)?;
         Ok(worker::ProviderRoute {
@@ -432,6 +499,28 @@ impl Pool {
         })
     }
 
+    fn routed_identity(
+        store: &Store,
+        session: &str,
+        connection: &Connection,
+        model: &str,
+    ) -> Result<String, worker::Error> {
+        if connection.alternate.is_some() {
+            if let Some(turn) = store
+                .latest_model_turn(session)?
+                .filter(|turn| !turn.handled || turn.followup)
+            {
+                let request: Request =
+                    serde_json::from_slice(&store.event_payload(session, turn.input_sequence)?)?;
+                let saved = request.selection;
+                if saved.model == model && connection.profile(&saved.provider).is_some() {
+                    return Ok(saved.provider);
+                }
+            }
+        }
+        Ok(connection.preferred_identity(model).to_owned())
+    }
+
     fn auto_route(
         &self,
         store: &mut Store,
@@ -439,11 +528,11 @@ impl Pool {
         identity: &str,
         deadline: i64,
     ) -> Result<(String, i64, routing::ToolProfile, bool), worker::Error> {
-        let profile = &self
+        let connection = self
             .state
             .connection(identity)
-            .ok_or(worker::Error::ProviderUnavailable)?
-            .profile;
+            .ok_or(worker::Error::ProviderUnavailable)?;
+        let profile = &connection.profile;
         if profile.routing().is_none() {
             return Err(worker::Error::RoutingUnavailable);
         }
@@ -497,7 +586,8 @@ impl Pool {
             ));
         };
 
-        let decision = classify_route(store, lease, identity, deadline, source, profile, active)?;
+        let decision =
+            classify_route(store, lease, identity, deadline, source, connection, active)?;
         let requires_plan = decision.requires_plan();
         Ok((
             decision.selection.model,
@@ -530,7 +620,7 @@ impl Pool {
             let profile = self
                 .state
                 .connection(identity)
-                .map(|connection| &connection.profile)
+                .and_then(|connection| connection.profile(identity))
                 .ok_or(worker::Error::ProviderUnavailable)?;
             let managed;
             let profile = if let Some((_, instructions)) = guidance.as_ref() {
@@ -571,9 +661,12 @@ fn classify_route(
     identity: &str,
     deadline: i64,
     source: i64,
-    profile: &ModelProfile,
+    connection: &Connection,
     active: Option<harness_store::RouteRecord>,
 ) -> Result<routing::Decision, worker::Error> {
+    let profile = connection
+        .profile(identity)
+        .ok_or(worker::Error::ProviderUnavailable)?;
     let policy = profile.routing().ok_or(worker::Error::RoutingUnavailable)?;
     let saved = active
         .map(|record| {
@@ -586,9 +679,22 @@ fn classify_route(
         .map_or(routing::ClassifierVersion::ModelAndTools, |input| {
             input.version
         });
-    let mut classifier = profile
+    let classifier_identity = connection.preferred_identity(&policy.classifier);
+    let classifier_profile = connection
+        .profile(classifier_identity)
+        .ok_or(worker::Error::RoutingUnavailable)?;
+    let mut classifier = classifier_profile
         .connect_router(&policy.classifier, version)
         .map_err(|_| worker::Error::RoutingUnavailable)?;
+    if classifier_identity != identity
+        && saved
+            .as_ref()
+            .is_some_and(|input| classifier.selection() != input.classifier)
+    {
+        classifier = profile
+            .connect_router(&policy.classifier, version)
+            .map_err(|_| worker::Error::RoutingUnavailable)?;
+    }
     let input = if let Some(input) = saved {
         if input.connection != identity || &input.policy != policy {
             return Err(worker::Error::RoutingUnavailable);

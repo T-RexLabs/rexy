@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn api_key_responses_gateway_executes_native_tools_and_replies() -> Result<(), Failure> {
+fn api_key_gateway_defaults_gpt_models_to_responses_after_model_switch() -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
     fs::create_dir(&workspace)?;
@@ -10,17 +10,36 @@ fn api_key_responses_gateway_executes_native_tools_and_replies() -> Result<(), F
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     let dotenv = workspace.join(".env");
-    fs::write(&dotenv, format!("OPENAI_API_KEY=fixture-responses-key\nOPENAI_BASE_URL=http://127.0.0.1:{port}/v1\nOPENAI_API_PROTOCOL=responses\n"))?;
+    fs::write(
+        &dotenv,
+        format!(
+            "OPENAI_API_KEY=fixture-responses-key\nOPENAI_BASE_URL=http://127.0.0.1:{port}/v1\n"
+        ),
+    )?;
     let config = root.path().join("user.lua");
-    fs::write(&config, format!("return {{ conversation = {{ provider = 'openai', model = 'gpt-6.2-sol', env_file = '{}' }}, permissions = {{ host = false }} }}", dotenv.display()))?;
+    fs::write(&config, format!("return {{ conversation = {{ provider = 'openai', model = 'shared-model', env_file = '{}' }}, permissions = {{ host = false }} }}", dotenv.display()))?;
     let provider = thread::spawn(move || serve_responses(&listener));
+    let session = json!({"session":"responses"});
+    {
+        let (_server, mut call) =
+            connect_configured(root.path(), &workspace, &config, false, |_| {})?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", session.clone())?;
+        let catalog = call("model.catalog", session.clone())?;
+        assert!(catalog["models"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["id"] == "shared-model")));
+        call(
+            "model.select",
+            json!({"session":"responses","model":"openai/gpt-6.2-sol","connection":catalog["current_connection"]}),
+        )?;
+    }
     let (_server, mut call) = connect_configured(root.path(), &workspace, &config, false, |_| {})?;
     call("initialize", json!({"version":VERSION}))?;
-    call("session.open", json!({"session":"responses"}))?;
-    let catalog = call("model.catalog", json!({"session":"responses"}))?;
-    assert!(catalog["models"]
-        .as_array()
-        .is_some_and(|rows| rows.iter().any(|row| row["id"] == "shared-model")));
+    assert_eq!(
+        call("session.open", session)?["model"],
+        "openai/gpt-6.2-sol"
+    );
     call(
         "session.send",
         json!({"session":"responses","message_id":"read","text":"Read README.md and report what it says."}),
@@ -42,7 +61,7 @@ fn serve_responses(listener: &TcpListener) -> Result<(), Failure> {
     )?;
     assert!(headers.starts_with("post /v1/responses "));
     assert!(headers.contains("authorization: bearer fixture-responses-key"));
-    assert_eq!(body["model"], "gpt-6.2-sol");
+    assert_eq!(body["model"], "openai/gpt-6.2-sol");
     assert!(body["input"].is_array());
     assert!(body["max_output_tokens"].is_number());
     assert!(body.get("messages").is_none());

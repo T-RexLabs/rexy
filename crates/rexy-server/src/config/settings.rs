@@ -1,7 +1,7 @@
 mod credential;
 mod openai_protocol;
 use credential::{Credential, Source as CredentialSource};
-use openai_protocol::Protocol as OpenAiProtocol;
+pub(crate) use openai_protocol::Protocol as OpenAiProtocol;
 
 use crate::Failure;
 use harness_runtime::model::{
@@ -612,6 +612,16 @@ impl ModelProfile {
         )
     }
 
+    /// Pin both adapters for a gateway whose protocol is inferred from the model.
+    pub(crate) fn gateway_profiles(&self) -> Option<(Self, Self, OpenAiProtocol)> {
+        let protocol = self.settings.access().ok()?.inferred_protocol?;
+        let mut primary = self.clone();
+        primary.settings.openai_protocol = Some(protocol);
+        let mut alternate = self.clone();
+        alternate.settings.openai_protocol = Some(protocol.other());
+        Some((primary, alternate, protocol.other()))
+    }
+
     pub(crate) fn catalog(
         &self,
         timeout: Duration,
@@ -768,6 +778,7 @@ impl ModelSettings {
             endpoint,
             protocol,
             source,
+            ..
         } = self.access()?;
         let scope = source.scope();
         let provider: Box<dyn Provider + Send> = match self.provider {
@@ -918,12 +929,19 @@ impl ModelSettings {
                 base,
                 requested,
                 self.responses_websocket,
+                &self.model,
             )?;
+            let inferred_protocol = (self.endpoint.is_none()
+                && requested.is_none()
+                && !self.responses_websocket
+                && !openai_protocol::is_official_base(base))
+            .then_some(protocol);
             return Ok(Access {
                 credential: credential.token,
                 source: credential.source,
                 endpoint,
                 protocol: Some(protocol),
+                inferred_protocol,
             });
         }
         let endpoint = match (&self.endpoint, base) {
@@ -936,6 +954,7 @@ impl ModelSettings {
             source: credential.source,
             endpoint,
             protocol: None,
+            inferred_protocol: None,
         })
     }
 
@@ -972,6 +991,7 @@ struct Access {
     source: CredentialSource,
     endpoint: Option<String>,
     protocol: Option<OpenAiProtocol>,
+    inferred_protocol: Option<OpenAiProtocol>,
 }
 
 /// The setting that overrides a provider's base URL, read from the same
@@ -1269,6 +1289,39 @@ mod tests {
     }
 
     #[test]
+    fn gateway_protocol_defaults_to_responses_for_gpt_five_and_newer() -> Result<(), Failure> {
+        let (_directory, mut gateway) = file_settings(
+            "OPENAI_API_KEY=fixture-key\nOPENAI_BASE_URL=https://gateway.example/v1\n",
+        )?;
+        for model in ["gpt-5", "gpt-5.4-mini", "openai/gpt-6.2-sol", "gpt-10"] {
+            model.clone_into(&mut gateway.model);
+            let access = gateway.access()?;
+            assert_eq!(access.protocol, Some(OpenAiProtocol::Responses), "{model}");
+            assert_eq!(
+                access.endpoint.as_deref(),
+                Some("https://gateway.example/v1/responses")
+            );
+        }
+        for model in ["gpt-4.1", "custom-model", "gpt-50custom"] {
+            model.clone_into(&mut gateway.model);
+            assert_eq!(
+                gateway.access()?.protocol,
+                Some(OpenAiProtocol::ChatCompletions),
+                "{model}"
+            );
+        }
+
+        let (_directory, mut explicit) = file_settings(
+            "OPENAI_API_KEY=fixture-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=chat_completions\n",
+        )?;
+        explicit.model = "openai/gpt-6.2-sol".into();
+        let access = explicit.access()?;
+        assert_eq!(access.protocol, Some(OpenAiProtocol::ChatCompletions));
+        assert_eq!(access.inferred_protocol, None);
+        Ok(())
+    }
+
+    #[test]
     fn official_openai_connections_inherit_routing_but_gateways_need_their_own_policy(
     ) -> Result<(), Failure> {
         let policy = Policy {
@@ -1330,6 +1383,7 @@ mod tests {
             None,
             None,
             false,
+            "gpt-4.1",
         )?;
         assert_eq!(protocol, OpenAiProtocol::Responses);
         assert_eq!(url.as_deref(), Some("https://gateway.example/v1/responses"));
@@ -1338,15 +1392,24 @@ mod tests {
             None,
             Some(OpenAiProtocol::ChatCompletions),
             false,
+            "gpt-6.2-sol",
         )
         .is_err());
+        let (protocol, _) = openai_protocol::resolve(
+            Some("https://gateway.example/v1/chat/completions"),
+            None,
+            None,
+            false,
+            "gpt-6.2-sol",
+        )?;
+        assert_eq!(protocol, OpenAiProtocol::ChatCompletions);
         Ok(())
     }
 
     #[test]
     fn a_base_url_must_be_an_absolute_url() {
         let openai = |base| {
-            openai_protocol::resolve(None, Some(base), None, false)
+            openai_protocol::resolve(None, Some(base), None, false, "fixture-model")
                 .and_then(|(_, endpoint)| endpoint.ok_or_else(|| "missing endpoint".into()))
         };
         assert!(openai("gateway.example/v1").is_err());

@@ -6,7 +6,7 @@ use crate::workspace::Workspace;
 use clap::{Parser, Subcommand};
 use harness_runtime::model::{self, triage::Classifier, Provider};
 use rexy_protocol::{ServerInfo, VERSION};
-pub(crate) use settings::{MemoryPolicy, ModelProfile, WorkerSettings};
+pub(crate) use settings::{MemoryPolicy, ModelProfile, OpenAiProtocol, WorkerSettings};
 use setup::Issue;
 pub(crate) use setup::{configure, report_failure, setup_models, startup_failure};
 use sha2::{Digest, Sha256};
