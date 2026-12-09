@@ -147,6 +147,10 @@ impl Panes {
         screen: &mut Screen,
         terminal: &mut AppTerminal,
     ) -> io::Result<bool> {
+        let clicked = app
+            .open_file
+            .take()
+            .map(|path| (path, self.session.is_some()));
         let mut redraw = false;
         if let Some(Session {
             backend: Backend::Embedded(editor),
@@ -185,11 +189,16 @@ impl Panes {
             redraw |= self.poll_closed(app);
             self.probe_at = Some(Instant::now() + Duration::from_millis(300));
         }
-        if let (Some(path), Some(info)) = (app.open_file.take(), &app.info) {
+        if let Some((path, continuing)) =
+            clicked.or_else(|| self.queued_link(app).map(|path| (path, true)))
+        {
+            let Some(info) = &app.info else {
+                return Ok(redraw);
+            };
             let workspace = Path::new(&info.workspace);
             let size = terminal.size()?;
             let outer = Rect::new(0, 0, size.width, size.height);
-            match self.open(workspace, &path, outer) {
+            match self.open(workspace, &path, outer, continuing) {
                 Ok(Open::Full(target)) => {
                     app.error = screen.open_editor(terminal, workspace, &target)?;
                 }
@@ -227,20 +236,19 @@ impl Panes {
                 }
             }
         }
-        if self.session.is_none() {
-            if let Some((workspace, path)) = self.next.take() {
-                if app
-                    .info
-                    .as_ref()
-                    .is_some_and(|i| Path::new(&i.workspace) == workspace)
-                {
-                    app.open_file = Some(path);
-                    app.status = None;
-                }
-                return true;
-            }
-        }
         false
+    }
+
+    fn queued_link(&mut self, app: &mut App) -> Option<String> {
+        if self.session.is_some() {
+            return None;
+        }
+        let (workspace, path) = self.next.take()?;
+        app.status = None;
+        app.info
+            .as_ref()
+            .filter(|info| Path::new(&info.workspace) == workspace)
+            .map(|_| path)
     }
 
     fn discard_closed_tmux(&mut self) -> io::Result<()> {
@@ -257,9 +265,16 @@ impl Panes {
         Ok(())
     }
 
-    fn open(&mut self, workspace: &Path, path: &str, outer: Rect) -> io::Result<Open> {
+    fn open(
+        &mut self,
+        workspace: &Path,
+        path: &str,
+        outer: Rect,
+        continuing: bool,
+    ) -> io::Result<Open> {
         let target = Target::resolve(workspace, path)?;
         self.discard_closed_tmux()?;
+        self.next = None;
         if let Some(session) = &self.session {
             self.focused = true;
             if let Backend::Tmux(pane) = &session.backend {
@@ -268,7 +283,6 @@ impl Panes {
             if self.switching.is_some() {
                 return Err(io::Error::other("An editor file switch is in progress"));
             }
-            self.next = None;
             if session.remote_ready() {
                 match session.retarget(target.clone()) {
                     Ok(job) => {
@@ -285,7 +299,9 @@ impl Panes {
             self.next = Some((workspace.into(), path.into()));
             return Ok(Open::Queued);
         }
-        if outer.width < MIN_WIDTH || outer.height < 6 {
+        // The owner tty can still report its half-width when tmux removes the old pane.
+        // A link accepted in a split continues there even during that resize.
+        if (!continuing && outer.width < MIN_WIDTH) || outer.height < 6 {
             return Ok(Open::Full(target));
         }
         self.session = Some(Session::start(workspace, target, outer)?);

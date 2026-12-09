@@ -140,6 +140,10 @@ def check(root, client, server, mode, configured=True, generic=False):
             click(fixture, owner, "Next")
             if generic:
                 visible(fixture, pane, "unsaved edit")
+                if mode == "tmux":
+                    visible(fixture, owner, "Close the current editor")
+                    # An accepted split request survives a narrow owner tty at handoff.
+                    fixture.tm("resize-window", "-t", owner, "-x", "90", "-y", "35")
                 enter(fixture, pane, ":wq")
                 if mode == "tmux":
                     pane = fixture.wait(lambda: next((p for p in fixture.tm("list-panes", "-t", owner,
