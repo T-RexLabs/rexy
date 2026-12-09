@@ -10,7 +10,8 @@ pub(crate) struct History {
 
 impl History {
     pub(crate) fn record(&mut self, sequence: i64, update: TaskUpdate) {
-        self.updates.push((sequence, update));
+        let position = self.updates.partition_point(|(at, _)| *at < sequence);
+        self.updates.insert(position, (sequence, update));
     }
 
     pub(crate) fn update_at(&self, through: i64) -> Option<(i64, &TaskUpdate)> {

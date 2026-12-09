@@ -24,6 +24,7 @@ impl App {
         poll_events: bool,
     ) -> io::Result<()> {
         // View callbacks run while drawing, so their effects wait for this tick.
+        self.request_older(connection)?;
         self.ui.run_timers(Instant::now());
         self.apply_ui_effects(connection)?;
         if poll_events {
@@ -216,15 +217,9 @@ impl App {
             }
             self.cursor = event.sequence;
             let sequence = event.sequence;
-            let anchor = page
-                .conversation
-                .as_ref()
-                .and_then(|view| {
-                    view.replies.iter().find_map(|&(output, source)| {
-                        (output == sequence && source > 0).then_some(source)
-                    })
-                })
-                .unwrap_or(sequence);
+            let anchor = page.conversation.as_ref().map_or(sequence, |view| {
+                rexy_protocol::Conversation::anchor(&view.replies, sequence)
+            });
             self.append_event(event, anchor, detailed);
         }
         self.cursor = page.through;
@@ -256,6 +251,46 @@ impl App {
         anchor: i64,
         detailed: bool,
     ) {
+        match &event.item {
+            EventItem::Started => {
+                self.activity.paused_elapsed_ms = None;
+                self.suspension_detail = None;
+                self.phase = Phase::Running;
+            }
+            EventItem::Ended if matches!(self.phase, Phase::Running | Phase::Pausing) => {
+                self.phase = Phase::Ready;
+            }
+            EventItem::Suspended { reason, .. } if reason == "user_paused" => {
+                self.activity.paused_elapsed_ms = event.turn_elapsed_ms;
+                self.phase = Phase::Paused;
+            }
+            EventItem::Suspended { reason, .. }
+                if matches!(reason.as_str(), "shutdown_requested" | "next_model_route") =>
+            {
+                self.suspension_detail = None;
+                self.phase = Phase::Queued;
+            }
+            EventItem::Suspended { reason, detail } => {
+                self.phase = if reason == "provider_retry_scheduled" {
+                    Phase::Queued
+                } else {
+                    Phase::Stopped(reason.clone())
+                };
+                self.suspension_detail.clone_from(detail);
+            }
+            EventItem::User { message_id, .. } => self.observe_sent_draft(message_id),
+            _ => {}
+        }
+        self.record_event(event, anchor, detailed);
+    }
+
+    /// Inserts immutable history without changing the live run or its draft.
+    pub(super) fn record_event(
+        &mut self,
+        event: rexy_protocol::Event,
+        anchor: i64,
+        detailed: bool,
+    ) {
         let sequence = event.sequence;
         let metadata = MessageMetadata {
             at_ms: event.at_ms,
@@ -274,8 +309,7 @@ impl App {
                     .or_default()
                     .record(sequence, *update);
             }
-            EventItem::User { message_id, text } => {
-                self.observe_sent_draft(&message_id);
+            EventItem::User { text, .. } => {
                 self.transcript.push(Line::message(
                     sequence,
                     anchor,
@@ -311,33 +345,7 @@ impl App {
                     self.activity.legacy_tool(sequence, name, outcome);
                 }
             }
-            EventItem::Started => {
-                self.activity.paused_elapsed_ms = None;
-                self.suspension_detail = None;
-                self.phase = Phase::Running;
-            }
-            EventItem::Ended if matches!(self.phase, Phase::Running | Phase::Pausing) => {
-                self.phase = Phase::Ready;
-            }
-            EventItem::Ended => {}
-            EventItem::Suspended { reason, .. } if reason == "user_paused" => {
-                self.activity.paused_elapsed_ms = event.turn_elapsed_ms;
-                self.phase = Phase::Paused;
-            }
-            EventItem::Suspended { reason, .. }
-                if matches!(reason.as_str(), "shutdown_requested" | "next_model_route") =>
-            {
-                self.suspension_detail = None;
-                self.phase = Phase::Queued;
-            }
-            EventItem::Suspended { reason, detail } => {
-                self.phase = if reason == "provider_retry_scheduled" {
-                    Phase::Queued
-                } else {
-                    Phase::Stopped(reason)
-                };
-                self.suspension_detail = detail;
-            }
+            EventItem::Started | EventItem::Ended | EventItem::Suspended { .. } => {}
         }
     }
 

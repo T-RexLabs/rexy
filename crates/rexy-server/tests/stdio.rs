@@ -112,6 +112,7 @@ impl Server {
         self.call(&Call::Open {
             session: session.into(),
             inherit_from: None,
+            recent: false,
         })
     }
 
@@ -200,6 +201,161 @@ fn ended(events: &[Event]) -> bool {
     events
         .iter()
         .any(|event| matches!(event.item, EventItem::Ended))
+}
+
+#[test]
+fn recent_open_restores_the_last_exchange_before_earlier_pages() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("saved")?;
+    server.send("saved", "first", "First prompt")?;
+    let (first_end, _) = server.until("saved", 0, |_, events| ended(events))?;
+    server.send("saved", "last", "Latest prompt")?;
+    let (end, last_turn) = server.until("saved", first_end, |_, events| ended(events))?;
+    let reply = last_turn
+        .iter()
+        .find(|event| matches!(event.item, EventItem::Assistant { .. }))
+        .ok_or("missing saved reply")?
+        .sequence;
+    drop(server);
+
+    // Keep the latest exchange outside the raw event window, just as a long
+    // series of internal events can do on a tool-heavy session.
+    let database = std::fs::read_dir(root.path().join("state"))?
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .find(|entry| {
+            entry.file_name().to_string_lossy().starts_with("offline-")
+                && entry.path().extension().is_some_and(|ext| ext == "sqlite3")
+        })
+        .ok_or("missing offline session database")?;
+    {
+        let db = rusqlite::Connection::open(database.path())?;
+        db.execute(
+            "WITH RECURSIVE padding(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM padding WHERE n<64)
+             INSERT INTO events(session_id,sequence,schema_version,run_id,kind,at_ms,payload_digest)
+             SELECT session_id,?1+n,schema_version,run_id,'model_input',at_ms,payload_digest
+             FROM events,padding WHERE session_id='saved' AND sequence=?1",
+            [end],
+        )?;
+    }
+    let mut server = Server::start(root.path(), 0)?;
+    let open = server.call(&Call::Open {
+        session: "saved".into(),
+        inherit_from: None,
+        recent: true,
+    })?;
+    let recent: rexy_protocol::RecentHistory = serde_json::from_value(open["recent"].clone())?;
+    assert_eq!(recent.page.through, end + 64);
+    assert!(recent.earlier_through > end);
+    assert!(!recent.page.more);
+    assert!(recent.page.events.iter().any(|e| e.sequence == reply));
+    assert!(recent
+        .page
+        .events
+        .iter()
+        .any(|e| matches!(&e.item, EventItem::User { text, .. } if text == "Latest prompt")));
+    assert!(!recent
+        .page
+        .events
+        .iter()
+        .any(|e| matches!(&e.item, EventItem::User { text, .. } if text == "First prompt")));
+    let mut through = recent.earlier_through;
+    let mut prompts = Vec::new();
+    while through > 0 {
+        let earlier: rexy_protocol::EarlierHistory =
+            serde_json::from_value(server.call(&Call::Earlier {
+                session: "saved".into(),
+                through,
+            })?)?;
+        assert_eq!(earlier.through, through);
+        assert!(earlier.earlier_through < through);
+        prompts.extend(
+            earlier
+                .events
+                .into_iter()
+                .filter_map(|event| match event.item {
+                    EventItem::User { text, .. } => Some((event.sequence, text)),
+                    _ => None,
+                }),
+        );
+        through = earlier.earlier_through;
+    }
+    prompts.sort();
+    assert_eq!(
+        prompts
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>(),
+        ["First prompt", "Latest prompt"]
+    );
+    server.send("saved", "new", "New live turn")?;
+    let (_, live) = server.until("saved", recent.page.through, |_, events| ended(events))?;
+    assert!(live
+        .iter()
+        .all(|event| event.sequence > recent.page.through));
+    assert!(live.iter().any(
+        |event| matches!(&event.item, EventItem::User { text, .. } if text == "New live turn")
+    ));
+    Ok(())
+}
+
+#[test]
+fn earlier_pages_cross_sparse_fork_history_without_reading_later_source_turns() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("parent")?;
+    let mut cursor = 0;
+    let mut fork_at = 0;
+    for n in 0..10 {
+        let prompt = format!("Parent message {n}");
+        server.send("parent", &format!("parent-{n}"), &prompt)?;
+        let (end, events) = server.until("parent", cursor, |_, events| ended(events))?;
+        cursor = end;
+        if n == 8 {
+            fork_at = events
+                .iter()
+                .find(|e| matches!(e.item, EventItem::Assistant { .. }))
+                .ok_or("missing fork point")?
+                .sequence;
+        }
+    }
+    server.call(&Call::SessionFork {
+        session: "parent".into(),
+        through: fork_at,
+        target: "child".into(),
+    })?;
+    server.send("child", "child-1", "Child message")?;
+    server.until("child", fork_at, |_, events| ended(events))?;
+    let mut reply = server.call(&Call::Open {
+        session: "child".into(),
+        inherit_from: None,
+        recent: true,
+    })?;
+    let recent: rexy_protocol::RecentHistory = serde_json::from_value(reply["recent"].take())?;
+    let through = recent.earlier_through;
+    assert!(through > 0 && through < fork_at);
+    let earlier: rexy_protocol::EarlierHistory =
+        serde_json::from_value(server.call(&Call::Earlier {
+            session: "child".into(),
+            through,
+        })?)?;
+    assert_eq!(earlier.earlier_through, 0);
+    let prompts: Vec<_> = earlier
+        .events
+        .iter()
+        .chain(recent.page.events.iter().filter(|e| e.sequence > through))
+        .filter_map(|e| match &e.item {
+            EventItem::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut expected = (0..9)
+        .map(|n| format!("Parent message {n}"))
+        .collect::<Vec<_>>();
+    expected.push("Child message".into());
+    assert_eq!(prompts, expected);
+    Ok(())
 }
 
 #[test]

@@ -519,11 +519,11 @@ fn reconnect_keeps_the_session_and_draft_if_the_first_open_is_interrupted() -> i
         app.accept_server(info, &connection)?;
         assert!(matches!(
             calls.try_recv(),
-            Ok(Call::Open { session, inherit_from: None }) if session == "original"
+            Ok(Call::Open { session, inherit_from: None, .. }) if session == "original"
         ));
     }
 
-    app.open_reply("original".into(), &connection)?;
+    app.open_reply("original".into(), None, &connection)?;
     assert_eq!(app.composer.text, "my draft");
     assert_eq!(app.composer.cursor, 2);
     Ok(())
@@ -677,6 +677,110 @@ fn a_held_connection_failure_preserves_the_stop_reason() -> io::Result<()> {
     }))?;
     app.events(refresh, &connection)?;
     assert!(matches!(&app.phase, Phase::Stopped(code) if code == reason));
+    Ok(())
+}
+
+#[test]
+fn older_server_retries_open_without_the_recent_parameter() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.open("saved".into(), &connection)?;
+    let open = calls.try_recv().map_err(io::Error::other)?;
+    app.notice(
+        Notice::Rejected(
+            open,
+            rexy_protocol::RemoteError {
+                code: -32602,
+                message: "Invalid method parameters".into(),
+            },
+        ),
+        &connection,
+    )?;
+    let retry = calls.try_recv().map_err(io::Error::other)?;
+    let wire = serde_json::to_value(&retry)?;
+    assert_eq!(wire["params"], serde_json::json!({"session":"saved"}));
+    app.reply(
+        retry,
+        serde_json::json!({"session":"saved","created":false}),
+        &connection,
+    )?;
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::Events { after: 0, .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn reopened_session_draws_recent_reply_and_backfills_without_changing_live_state() -> io::Result<()>
+{
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
+    use serde_json::json;
+
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    let latest = json!({"sequence": 82, "kind": "assistant", "text": "Latest saved reply"});
+    app.reply(Call::Open {session: "saved".into(), inherit_from: None, recent: true}, json!({
+        "recent": {"earlier_through": 88, "page": {
+            "events": [latest, {"sequence": 100, "kind": "started"}], "commands": [], "edits": [],
+            "through": 104, "more": false, "paused": false
+        }}
+    }), &connection)?;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &app);
+        })
+        .map_err(io::Error::other)?;
+    let display: String = frame
+        .buffer
+        .content()
+        .iter()
+        .map(ratatui_core::buffer::Cell::symbol)
+        .collect();
+    assert!(display.contains("Latest saved reply"));
+    assert!(matches!(calls.try_recv(), Ok(Call::Subscribe { .. })));
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::Events { after: 104, .. })
+    ));
+    assert!(calls.try_recv().is_err());
+
+    app.scroll_wheel(false);
+    app.tick(&connection)?;
+    let earlier = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(earlier, Call::Earlier { through: 88, .. }));
+    app.reply(
+        Call::Events {
+            session: "saved".into(),
+            after: 104,
+        },
+        json!({
+            "events": [{"sequence": 105, "kind": "assistant", "text": "New live reply"}],
+            "commands": [], "edits": [], "through": 105, "more": false, "paused": false
+        }),
+        &connection,
+    )?;
+    app.reply(
+        earlier,
+        json!({
+            "earlier_through": 0, "through": 88, "records": [], "tool_calls": [], "replies": [],
+            "events": [
+                {"sequence": 1, "kind": "user", "message_id": "old", "text": "First prompt"},
+                {"sequence": 80, "kind": "suspended", "reason": "old failure"}, latest
+            ]
+        }),
+        &connection,
+    )?;
+    assert_eq!(app.cursor, 105);
+    assert!(app.phase == Phase::Running);
+    assert_eq!(
+        app.transcript
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>(),
+        ["First prompt", "Latest saved reply", "New live reply"]
+    );
     Ok(())
 }
 
@@ -941,7 +1045,7 @@ fn new_session_from_the_palette_inherits_model_and_preserves_the_previous_draft(
 {
     let (connection, requests) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());
-    app.open_reply("saved".into(), &connection)?;
+    app.open_reply("saved".into(), None, &connection)?;
     assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
     assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
 
@@ -957,6 +1061,7 @@ fn new_session_from_the_palette_inherits_model_and_preserves_the_previous_draft(
     let Ok(Call::Open {
         session,
         inherit_from,
+        recent,
     }) = requests.try_recv()
     else {
         return Err(io::Error::other("New session did not request an open"));
@@ -964,7 +1069,7 @@ fn new_session_from_the_palette_inherits_model_and_preserves_the_previous_draft(
     assert_ne!(session, "saved");
     assert_eq!(inherit_from.as_deref(), Some("saved"));
     app.reply(
-        Call::Open { session, inherit_from },
+        Call::Open { session, inherit_from, recent },
         serde_json::json!({"created":true,"model":"gateway-model","model_provider":"OpenAI API · gateway"}),
         &connection,
     )?;
@@ -974,7 +1079,7 @@ fn new_session_from_the_palette_inherits_model_and_preserves_the_previous_draft(
         Some("OpenAI API · gateway")
     );
     assert!(app.composer.text.is_empty());
-    app.open_reply("saved".into(), &connection)?;
+    app.open_reply("saved".into(), None, &connection)?;
     assert_eq!(app.composer.text, "Unsent in saved session");
     Ok(())
 }
@@ -984,7 +1089,7 @@ fn deferred_prompt_command_preserves_unrelated_drafts_and_sends_the_selected_int
 ) -> io::Result<()> {
     let (connection, requests) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());
-    app.open_reply("saved-session".into(), &connection)?;
+    app.open_reply("saved-session".into(), None, &connection)?;
     assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
     assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
     app.composer = Composer::at_end("Unrelated draft".into());
@@ -1002,7 +1107,7 @@ fn deferred_prompt_command_preserves_unrelated_drafts_and_sends_the_selected_int
 fn line_break_shortcuts_edit_without_submitting_until_enter() -> io::Result<()> {
     let (connection, requests) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());
-    app.open_reply("saved-session".into(), &connection)?;
+    app.open_reply("saved-session".into(), None, &connection)?;
     assert!(matches!(requests.try_recv(), Ok(Call::Events { .. })));
     assert!(matches!(requests.try_recv(), Ok(Call::Subscribe { .. })));
     app.input(Input::Paste("First line".into()), &connection)?;
@@ -1038,7 +1143,7 @@ fn enter_sends_to_the_open_session_during_history_restore() -> io::Result<()> {
     assert!(app.composer.text.is_empty());
     assert!(requests.try_recv().is_err());
 
-    app.open_reply("saved-session".into(), &connection)?;
+    app.open_reply("saved-session".into(), None, &connection)?;
     assert!(app.replaying);
     assert!(matches!(
         requests.try_recv(),

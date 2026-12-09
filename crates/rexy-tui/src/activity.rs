@@ -116,14 +116,24 @@ impl Activity {
         self.work = page.work;
         self.task_stage = page.task_stage;
         self.started_at_ms = page.work_started_at_ms;
-        for call in page.tool_calls {
+        self.ingest_records(page.records, page.tool_calls, after, through);
+    }
+
+    pub(crate) fn ingest_records(
+        &mut self,
+        records: Vec<ActivityRecord>,
+        calls: Vec<ToolCallActivity>,
+        after: i64,
+        through: i64,
+    ) {
+        for call in calls {
             if (after < call.sequence && call.sequence <= through)
                 && (0 < call.turn && call.turn <= call.sequence)
             {
                 self.records.insert(call.sequence, Record::Dispatch(call));
             }
         }
-        for record in page.records {
+        for record in records {
             if (after < record.sequence && record.sequence <= through)
                 && (0 < record.turn && record.turn <= record.sequence)
             {
@@ -328,13 +338,29 @@ impl Activity {
         turns
     }
 
-    pub(crate) fn transcript(&self, turn: &Turn<'_>) -> Vec<Detail> {
+    pub(crate) fn missing_turn_start(&self, first_record: i64, earlier_through: i64) -> bool {
+        earlier_through > 0
+            && self
+                .endings
+                .range(..first_record)
+                .next_back()
+                .is_none_or(|(&end, _)| end <= earlier_through)
+    }
+
+    pub(crate) fn transcript(&self, turn: &Turn<'_>, partial: bool) -> Vec<Detail> {
         let mut lines = if self.tools == ToolVisibility::Hidden {
             turn.tools
                 .iter()
                 .filter(|tool| tool.has_issue())
                 .map(Tool::detail)
                 .collect()
+        } else if partial && !turn.tools.is_empty() {
+            let mut lines = vec![Detail::text(
+                "Earlier tool activity · Alt+T Load".into(),
+                Tone::Summary,
+            )];
+            lines.extend(turn.recent());
+            lines
         } else if turn.end.is_none()
             && !self.is_expanded(turn.id)
             && !self.expanded.contains_key(&turn.id)

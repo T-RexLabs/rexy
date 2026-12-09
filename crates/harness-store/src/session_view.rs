@@ -103,6 +103,88 @@ impl Store {
         Ok(())
     }
 
+    /// Finds the event immediately before the last `count` events through the cursor.
+    /// Includes the sparse prefix inherited by a fork.
+    ///
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn earlier_cursor(&self, session: &str, through: i64, count: u32) -> Result<i64, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT sequence FROM (
+                 SELECT sequence FROM events WHERE session_id = ?1 AND sequence <= ?2
+                 UNION ALL
+                 SELECT sequence FROM conversation_prefix WHERE session_id = ?1 AND sequence <= ?2
+             ) ORDER BY sequence DESC LIMIT 1 OFFSET ?3",
+                params![session, through, count],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Finds the recent prompt, saved reply, its prompt, and run state even when
+    /// tool activity puts them outside the opening window.
+    ///
+    /// # Errors
+    /// Returns an error if the saved events or turn links cannot be read.
+    pub fn resume_events(
+        &self,
+        session: &str,
+        through: i64,
+        delivered: i64,
+    ) -> Result<Vec<i64>, Error> {
+        let mut query = self.connection.prepare_cached(
+            "WITH timeline AS NOT MATERIALIZED (
+                 SELECT sequence, session_id AS origin FROM events WHERE session_id = ?1 AND sequence <= ?2
+                 UNION ALL
+                 SELECT sequence, origin_session FROM conversation_prefix WHERE session_id = ?1 AND sequence <= ?2
+             ), reply AS (
+                 SELECT t.sequence, m.source_through FROM timeline t
+                 JOIN events e ON e.session_id = t.origin AND e.sequence = t.sequence
+                 JOIN payloads p ON p.digest = e.payload_digest
+                 LEFT JOIN model_turns m ON m.session_id = t.origin AND m.output_sequence = t.sequence
+                 WHERE e.kind = 'model_output' AND COALESCE(m.suppressed, 0) = 0
+                 AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                     THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting') END
+                 ORDER BY t.sequence DESC LIMIT 1
+             ), prompts AS NOT MATERIALIZED (
+                 SELECT t.sequence FROM timeline t JOIN events e ON e.session_id = t.origin AND e.sequence = t.sequence
+                 WHERE e.kind = 'message'
+             )
+             SELECT sequence FROM reply
+             UNION SELECT (SELECT sequence FROM prompts ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= ?3 ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= (SELECT source_through FROM reply) ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT MAX(sequence) FROM events WHERE session_id = ?1 AND sequence <= ?2
+                 AND kind IN ('run_started','run_suspended','run_ended')
+             UNION SELECT MAX(sequence) FROM events WHERE session_id = ?1 AND sequence <= ?2
+                 AND kind IN ('run_started','run_suspended')",
+        )?;
+        let rows = query.query_map(params![session, through, delivered], |row| {
+            row.get::<_, Option<i64>>(0)
+        })?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// Reads the delivery boundary for each saved response in a history window.
+    ///
+    /// # Errors
+    /// Returns an error if the model turns cannot be read.
+    pub fn reply_sources(
+        &self,
+        session: &str,
+        after: i64,
+        through: i64,
+    ) -> Result<Vec<(i64, i64)>, Error> {
+        reply_sources(&self.connection, session, after, through)
+    }
+
     /// Derives turn boundaries and pending messages from durable records.
     ///
     /// # Errors
@@ -122,21 +204,7 @@ impl Store {
             params![session, through],
             |row| row.get(0),
         )?;
-        let mut reply_query = transaction.prepare(
-            "SELECT t.output_sequence, t.source_through FROM conversation_prefix prefix
-             JOIN model_turns t ON t.session_id = prefix.origin_session AND t.output_sequence = prefix.sequence
-             WHERE prefix.session_id = ?1 AND prefix.sequence > ?2 AND prefix.sequence <= ?3
-                   AND t.suppressed = 0
-             UNION ALL
-             SELECT output_sequence, source_through FROM model_turns
-             WHERE session_id = ?1 AND output_sequence > ?2 AND output_sequence <= ?3
-                   AND suppressed = 0",
-        )?;
-        let replies = reply_query
-            .query_map(params![session, after, through], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let replies = reply_sources(&transaction, session, after, through)?;
         let waiting: i64 = transaction.query_row(
             "SELECT COUNT(*) FROM deliverable_inbox WHERE session_id = ?1 AND kind = 'message'
              AND (consumed_sequence IS NULL OR consumed_sequence > ?2)",
@@ -159,4 +227,26 @@ impl Store {
             inbox,
         })
     }
+}
+
+fn reply_sources(
+    connection: &rusqlite::Connection,
+    session: &str,
+    after: i64,
+    through: i64,
+) -> Result<Vec<(i64, i64)>, Error> {
+    let mut reply_query = connection.prepare_cached(
+            "SELECT t.output_sequence, t.source_through FROM conversation_prefix prefix
+             JOIN model_turns t ON t.session_id = prefix.origin_session AND t.output_sequence = prefix.sequence
+             WHERE prefix.session_id = ?1 AND prefix.sequence > ?2 AND prefix.sequence <= ?3
+                   AND t.suppressed = 0
+             UNION ALL
+             SELECT output_sequence, source_through FROM model_turns
+             WHERE session_id = ?1 AND output_sequence > ?2 AND output_sequence <= ?3
+                   AND suppressed = 0",
+        )?;
+    let rows = reply_query.query_map(params![session, after, through], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

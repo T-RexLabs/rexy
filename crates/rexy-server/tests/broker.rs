@@ -242,6 +242,7 @@ fn a_subscribed_client_is_pushed_session_progress() -> Result<()> {
     follower.result(Call::Open {
         session: "shared".into(),
         inherit_from: None,
+        recent: false,
     })?;
     assert_eq!(
         follower.result(Call::Subscribe {
@@ -254,6 +255,7 @@ fn a_subscribed_client_is_pushed_session_progress() -> Result<()> {
     bystander.result(Call::Open {
         session: "shared".into(),
         inherit_from: None,
+        recent: false,
     })?;
     follower.result(message())?;
 
@@ -322,6 +324,7 @@ fn clients_share_a_broker_and_recover_after_it_restarts() -> Result<()> {
         first.result(Call::Open {
             session: "shared".into(),
             inherit_from: None,
+            recent: false,
         })?["created"],
         true
     );

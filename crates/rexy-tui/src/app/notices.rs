@@ -42,73 +42,35 @@ impl App {
                 self.error = Some("This Rexy server does not support file checks.".into());
                 Ok(())
             }
+            Notice::Rejected(
+                Call::Open {
+                    session,
+                    inherit_from,
+                    recent: true,
+                },
+                error,
+            ) if error.code == -32602 => {
+                // Older protocol-7 servers reject unknown parameters before opening.
+                connection.send(Call::Open {
+                    session,
+                    inherit_from,
+                    recent: false,
+                })
+            }
             Notice::Rejected(Call::SessionCatalog, error) if error.code == -32601 => {
                 connection.send(Call::List)
             }
+            Notice::Rejected(Call::Earlier { session, through }, error) => {
+                self.reject_earlier(&session, through, error.message);
+                Ok(())
+            }
+            Notice::Rejected(Call::Events { session, after }, _)
+                if self.session.as_ref() != Some(&session) || self.cursor != after =>
+            {
+                Ok(())
+            }
             Notice::Rejected(call, error) => {
-                match call {
-                    Call::Events { .. } => {
-                        self.unanswered.remove(&Unanswered::History);
-                        self.disconnected();
-                    }
-                    Call::ToolOutput { session, sequence } => {
-                        if !self.accept_tool_output(&session, sequence) {
-                            return Ok(());
-                        }
-                    }
-                    Call::Open { .. } | Call::SessionFork { .. } => {
-                        self.unanswered.remove(&Unanswered::Open);
-                        self.opening_training_profile = None;
-                    }
-                    Call::List | Call::SessionCatalog => {
-                        self.unanswered.remove(&Unanswered::List);
-                    }
-                    Call::SessionRename { .. } | Call::SessionTag { .. } => {
-                        self.unanswered.remove(&Unanswered::SessionEdit);
-                    }
-                    Call::SessionQueue { ref session } | Call::QueueRevise { ref session, .. }
-                        if self.session.as_ref() == Some(session) =>
-                    {
-                        if let Some(queue) = &mut self.queue {
-                            queue.waiting = false;
-                            if queue.editor.is_some() {
-                                queue.stale |= error.code == -32004
-                                    || matches!(call, Call::SessionQueue { .. });
-                            }
-                            queue.failure = Some(error.message);
-                            return Ok(());
-                        }
-                    }
-                    Call::SharedRead { .. } if self.result.is_none() => {
-                        self.result = self.return_result.take();
-                    }
-                    Call::CommandDecide { .. } => self.commands.deciding = false,
-                    Call::EditDecide { .. } => self.edits.deciding = false,
-                    Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {
-                        self.edits.save_diff(id, None);
-                    }
-                    Call::Send { .. } | Call::SendAfter { .. } => {
-                        self.submission = Submission::Idle;
-                    }
-                    Call::ModelCatalog { .. } => {
-                        self.unanswered.remove(&Unanswered::ModelCatalog);
-                        self.models = None;
-                    }
-                    Call::ModelSelect { .. } => {
-                        self.unanswered.remove(&Unanswered::ModelSelect);
-                        if let Some(picker) = &mut self.models {
-                            picker.saving = false;
-                            picker.failure = Some(error.message);
-                            return Ok(());
-                        }
-                    }
-                    Call::References { .. } => self.reference_target = None,
-                    Call::Initialize { .. } => {
-                        self.disconnected();
-                    }
-                    _ => {}
-                }
-                self.error = Some(error.message);
+                self.rejected(call, error);
                 Ok(())
             }
             Notice::Closed(reason) => {
@@ -119,11 +81,77 @@ impl App {
         }
     }
 
+    fn rejected(&mut self, call: Call, error: rexy_protocol::RemoteError) {
+        match call {
+            Call::Events { .. } => {
+                self.unanswered.remove(&Unanswered::History);
+                self.disconnected();
+            }
+            Call::ToolOutput { session, sequence } => {
+                if !self.accept_tool_output(&session, sequence) {
+                    return;
+                }
+            }
+            Call::Open { .. } | Call::SessionFork { .. } => {
+                self.unanswered.remove(&Unanswered::Open);
+                self.opening_training_profile = None;
+            }
+            Call::List | Call::SessionCatalog => {
+                self.unanswered.remove(&Unanswered::List);
+            }
+            Call::SessionRename { .. } | Call::SessionTag { .. } => {
+                self.unanswered.remove(&Unanswered::SessionEdit);
+            }
+            Call::SessionQueue { ref session } | Call::QueueRevise { ref session, .. }
+                if self.session.as_ref() == Some(session) =>
+            {
+                if let Some(queue) = &mut self.queue {
+                    queue.waiting = false;
+                    if queue.editor.is_some() {
+                        queue.stale |=
+                            error.code == -32004 || matches!(call, Call::SessionQueue { .. });
+                    }
+                    queue.failure = Some(error.message);
+                    return;
+                }
+            }
+            Call::SharedRead { .. } if self.result.is_none() => {
+                self.result = self.return_result.take();
+            }
+            Call::CommandDecide { .. } => self.commands.deciding = false,
+            Call::EditDecide { .. } => self.edits.deciding = false,
+            Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {
+                self.edits.save_diff(id, None);
+            }
+            Call::Send { .. } | Call::SendAfter { .. } => {
+                self.submission = Submission::Idle;
+            }
+            Call::ModelCatalog { .. } => {
+                self.unanswered.remove(&Unanswered::ModelCatalog);
+                self.models = None;
+            }
+            Call::ModelSelect { .. } => {
+                self.unanswered.remove(&Unanswered::ModelSelect);
+                if let Some(picker) = &mut self.models {
+                    picker.saving = false;
+                    picker.failure = Some(error.message);
+                    return;
+                }
+            }
+            Call::References { .. } => self.reference_target = None,
+            Call::Initialize { .. } => {
+                self.disconnected();
+            }
+            _ => {}
+        }
+        self.error = Some(error.message);
+    }
+
     #[allow(clippy::too_many_lines, reason = "Route every reply in one match")]
     pub(super) fn reply(
         &mut self,
         call: Call,
-        result: Value,
+        mut result: Value,
         connection: &Connection,
     ) -> io::Result<()> {
         match call {
@@ -156,11 +184,15 @@ impl App {
                 self.reference_reply(&prefix, serde_json::from_value(result)?);
             }
             Call::Open { session, .. } => {
-                self.open_reply(session, connection)?;
+                let recent = result
+                    .get_mut("recent")
+                    .map(|value| serde_json::from_value(value.take()))
+                    .transpose()?;
+                self.open_reply(session, recent, connection)?;
                 self.current_model = result["model"].as_str().map(str::to_owned);
                 self.current_provider = result["model_provider"].as_str().map(str::to_owned);
             }
-            Call::SessionFork { target, .. } => self.open_reply(target, connection)?,
+            Call::SessionFork { target, .. } => self.open_reply(target, None, connection)?,
             Call::SessionUsage { session } => {
                 if self.session.as_deref() == Some(&session) && !self.has_surface() {
                     let usage: rexy_protocol::UsageReport = serde_json::from_value(result)?;
@@ -190,7 +222,16 @@ impl App {
             call @ (Call::SessionQueue { .. } | Call::QueueRevise { .. }) => {
                 self.queue_reply(call, result, connection)?;
             }
-            Call::Events { .. } => self.history_reply(result, connection)?,
+            Call::Events { session, after } => {
+                if self.session.as_ref() == Some(&session) && self.cursor == after {
+                    self.history_reply(result, connection)?;
+                }
+            }
+            Call::Earlier { session, through } => {
+                if self.session.as_ref() == Some(&session) && self.older.accepts(through) {
+                    self.earlier_reply(serde_json::from_value(result)?, connection)?;
+                }
+            }
             Call::Subscribe { session } => self.subscribed(&session),
             Call::ToolOutput { session, sequence } => {
                 self.tool_output_reply(&session, sequence, result)?;

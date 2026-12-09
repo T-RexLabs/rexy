@@ -13,6 +13,7 @@ impl App {
     pub(super) fn open_reply(
         &mut self,
         session: String,
+        recent: Option<rexy_protocol::RecentHistory>,
         connection: &Connection,
     ) -> io::Result<()> {
         let profile = self
@@ -45,6 +46,9 @@ impl App {
         self.current_provider = None;
         self.models = None;
         self.cursor = 0;
+        self.older = super::older::Older::default();
+        self.unanswered.remove(&Unanswered::History);
+        self.suspension_detail = None;
         self.scroll_through = 0;
         self.scroll_height = None;
         self.scroll_draft = None;
@@ -77,10 +81,38 @@ impl App {
                 session: session.clone(),
             })?;
         }
-        self.refresh(connection)?;
-        connection.send(Call::Subscribe {
+        let subscribe = Call::Subscribe {
             session: session_id,
-        })
+        };
+        if let Some(window) = recent {
+            self.restore_window(window, connection)?;
+            // Subscribe first so a write racing the catch-up read is also announced.
+            connection.send(subscribe)?;
+            return self.refresh(connection);
+        }
+        self.refresh(connection)?;
+        connection.send(subscribe)
+    }
+
+    fn restore_window(
+        &mut self,
+        window: rexy_protocol::RecentHistory,
+        connection: &Connection,
+    ) -> io::Result<()> {
+        if window.earlier_through < 0
+            || window.earlier_through > window.page.through
+            || window.page.more
+        {
+            return Err(io::Error::other(
+                "Server returned an invalid opening history window",
+            ));
+        }
+        self.older.through = window.earlier_through;
+        self.events(window.page, connection)?;
+        if self.older.through > 0 {
+            self.older.recover_message = self.pending_send.as_ref().map(|(id, _)| id.clone());
+        }
+        Ok(())
     }
 
     pub(super) fn persist_draft(&mut self) {
@@ -188,6 +220,7 @@ impl App {
         connection.send(Call::Open {
             session,
             inherit_from,
+            recent: true,
         })
     }
 

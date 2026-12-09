@@ -306,8 +306,8 @@ impl App {
             Action::Usage => {
                 self.session_call(|session| Call::SessionUsage { session }, connection)?;
             }
-            Action::Context => {
-                self.session_call(|session| Call::SessionContext { session }, connection)?;
+            Action::Context | Action::Activity | Action::TaskResult => {
+                self.history_action(command.action, arguments, connection)?;
             }
             Action::Sessions => self.request_session_catalog(connection)?,
             Action::NewSession => self.new_session(connection)?,
@@ -323,7 +323,6 @@ impl App {
             Action::VerifyFile | Action::FileChecks => {
                 return self.file_goal(command.action, arguments, connection)
             }
-            Action::TaskResult => self.show_task_result(arguments),
             Action::VerifyTask => return self.set_verification(arguments, connection),
             Action::Extensions => connection.send(Call::ExtensionCatalog)?,
             Action::Permissions => return self.permissions(arguments, connection),
@@ -345,7 +344,6 @@ impl App {
                 )
             }
 
-            Action::Activity => self.show_activity(),
             Action::ToolActivity => {
                 self.activity.tools = self.activity.tools.cycle();
                 self.local_notice(format!(
