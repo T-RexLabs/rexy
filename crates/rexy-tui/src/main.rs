@@ -9,6 +9,7 @@ mod composer;
 mod connection;
 mod diff;
 mod drafts;
+mod editor;
 mod edits;
 mod follow;
 mod history;
@@ -115,6 +116,15 @@ struct ProjectOptions {
 
 #[derive(Clone, Subcommand)]
 enum ClientCommand {
+    /// Run the configured editor on the terminal allocated to its pane.
+    #[command(hide = true)]
+    EditorPane {
+        workspace: PathBuf,
+        path: String,
+        directory: PathBuf,
+        #[arg(long, allow_hyphen_values = true)]
+        editor: Option<String>,
+    },
     #[command(flatten)]
     Account(AccountCommand),
     /// Manage the shared workspace servers.
@@ -326,6 +336,14 @@ fn check(mut command: Command) -> io::Result<()> {
 
 fn run(args: &Args) -> io::Result<()> {
     match &args.command {
+        Some(ClientCommand::EditorPane {
+            workspace,
+            path,
+            directory,
+            editor,
+        }) => {
+            return editor::run_pane(workspace, path, directory, editor.as_deref());
+        }
         Some(ClientCommand::Account(account)) => {
             let server = args.server.clone().map_or_else(server_executable, Ok)?;
             return account.execute(&server);
@@ -510,6 +528,21 @@ impl Screen {
         screen.and(mode)
     }
 
+    /// Local editor failures belong in the TUI. Terminal failures end the input loop.
+    fn open_editor(
+        &mut self,
+        terminal: &mut AppTerminal,
+        workspace: &Path,
+        target: &editor::Target,
+    ) -> io::Result<Option<String>> {
+        self.restore()?;
+        let command = editor::configured(workspace);
+        let result = editor::open(target, workspace, command.as_deref(), None);
+        self.activate()?;
+        terminal.clear()?;
+        Ok(result.err().map(|error| error.to_string()))
+    }
+
     fn read(&mut self, terminal: &mut AppTerminal) -> io::Result<Option<Event>> {
         debug_assert!(self.active);
         #[cfg(not(unix))]
@@ -572,6 +605,7 @@ fn interact(
     args: &Args,
 ) -> io::Result<Option<RemoteError>> {
     let mut pending = None;
+    let mut editors = editor::Panes::default();
     let mut selection = selection::Selection::default();
     let mut next_refresh = Instant::now();
     let mut frames = redraw::Frames::new(Instant::now());
@@ -642,6 +676,9 @@ fn interact(
                 break;
             }
         }
+        if editors.update(app, screen, terminal)? {
+            frames.request();
+        }
         if Instant::now() >= next_refresh {
             let result = app.tick(connection);
             recover(result, app, connection);
@@ -654,19 +691,45 @@ fn interact(
         // in one iteration share a single draw. The idle frame keeps relative
         // times current without redrawing an unchanged screen.
         if frames.due(Instant::now()) {
-            draw_frame(terminal, app, &mut selection)?;
+            draw_frame(terminal, app, &mut selection, &mut editors)?;
             frames.drew(Instant::now());
         }
         if event::poll(input_wait(app, &frames, Instant::now()))? {
             frames.request_input();
             if let Some(input) = screen.read(terminal)? {
-                let result = terminal_input(input, app, connection, &mut selection);
-                if recover(result, app, connection) {
+                if route_input(input, app, connection, &mut selection, &mut editors) {
                     return Ok(None);
                 }
             }
         }
     }
+}
+
+/// Keep editor input and errors local to the client that owns the pane.
+fn route_input(
+    input: Event,
+    app: &mut App,
+    connection: &mut Connection,
+    selection: &mut selection::Selection,
+    editors: &mut editor::Panes,
+) -> bool {
+    match editors.route(&input) {
+        Ok(true) => return false,
+        Err(error) => {
+            app.error = Some(error.to_string());
+            return false;
+        }
+        Ok(false) => {}
+    }
+    let result = terminal_input(input, app, connection, selection);
+    if recover(result, app, connection) {
+        if editors.embedded() {
+            app.error = Some("Close the editor before quitting Rexy.".into());
+        } else {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns how long to wait for input before the loop has work again.
@@ -695,12 +758,22 @@ fn draw_frame(
     terminal: &mut AppTerminal,
     app: &mut App,
     selection: &mut selection::Selection,
+    editors: &mut editor::Panes,
 ) -> io::Result<()> {
     let mut viewport = view::Viewport::default();
     terminal.draw(|frame| {
-        let area = frame.area();
-        app.update_ui(area.width, area.height);
-        viewport = view::draw(frame, app);
+        let area = editors.layout(frame.area());
+        if !area.is_empty() {
+            app.update_ui(area.width, area.height);
+            viewport = view::draw_in(
+                frame,
+                app,
+                area,
+                !editors.focused(),
+                jiff::Timestamp::now().as_millisecond(),
+            );
+        }
+        editors.draw(frame);
         selection.draw(frame, viewport.transcript.as_slice());
     })?;
     app.update_viewport(viewport);
