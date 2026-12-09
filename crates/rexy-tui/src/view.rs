@@ -12,6 +12,7 @@ use self::status::activity_status;
 use self::style::phase_style;
 use self::workspace::{header_view, workspace_view};
 use crate::app::{App, Phase};
+#[cfg(test)]
 use jiff::Timestamp;
 use ratatui_core::{
     layout::{Constraint, Layout, Rect},
@@ -51,6 +52,7 @@ pub(crate) struct Viewport {
     activity: Vec<(Rect, i64)>,
     edits: Vec<(Rect, i64)>,
     tasks: Vec<(Rect, i64)>,
+    files: Vec<(Rect, std::rc::Rc<str>)>,
 }
 
 impl Viewport {
@@ -76,6 +78,13 @@ impl Viewport {
             .map(|(_, id)| *id)
     }
 
+    pub(crate) fn file_at(&self, column: u16, row: u16) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|(area, _)| area.contains(ratatui_core::layout::Position::new(column, row)))
+            .map(|(_, file)| file.as_ref())
+    }
+
     pub(crate) fn task_at(&self, column: u16, row: u16) -> Option<i64> {
         self.tasks
             .iter()
@@ -84,14 +93,25 @@ impl Viewport {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn draw(frame: &mut Frame, app: &App) -> Viewport {
     draw_at(frame, app, Timestamp::now().as_millisecond())
 }
 
+#[cfg(test)]
 fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
+    draw_in(frame, app, frame.area(), true, now_ms)
+}
+
+pub(crate) fn draw_in(
+    frame: &mut Frame,
+    app: &App,
+    outer: Rect,
+    chat_focus: bool,
+    now_ms: i64,
+) -> Viewport {
     let surface = &app.ui.theme.surface;
     let mut viewport = Viewport::default();
-    let outer = frame.area();
     if outer.width < 12 || outer.height < 6 {
         frame.render_widget(Paragraph::new("Enlarge terminal"), outer);
         return viewport;
@@ -169,7 +189,8 @@ fn draw_at(frame: &mut Frame, app: &App, now_ms: i64) -> Viewport {
             activity_padding,
             surface,
         );
-        let focused = dialog_rows == 0
+        let focused = chat_focus
+            && dialog_rows == 0
             && app.access_review.is_none()
             && app.references.is_none()
             && !matches!(app.phase, Phase::Connecting | Phase::Disconnected);

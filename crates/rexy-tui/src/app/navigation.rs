@@ -136,6 +136,8 @@ impl App {
             self.activity.toggle_turn(turn);
         } else if let Some(source) = self.viewport.task_at(column, row) {
             self.open_task_result(Some(source));
+        } else if let Some(path) = self.viewport.file_at(column, row) {
+            self.open_file = Some(path.to_owned());
         }
         Ok(())
     }

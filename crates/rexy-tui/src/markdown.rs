@@ -4,7 +4,8 @@ use ratatui_core::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
-use std::ops::Range;
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
+use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -18,15 +19,84 @@ enum Block {
     Text(TextRow),
     Code(String),
     Diff(Diff),
-    Table(Vec<Vec<Line<'static>>>),
+    Table(Vec<Vec<Runs>>),
     Rule,
 }
 
 #[derive(Default)]
 struct TextRow {
-    text: Line<'static>,
+    text: Runs,
     prefix: String,
     continuation: String,
+}
+
+#[derive(Clone)]
+struct Run {
+    span: Span<'static>,
+    target: Option<Rc<str>>,
+}
+
+type Runs = Vec<Run>;
+
+impl From<Span<'static>> for Run {
+    fn from(span: Span<'static>) -> Self {
+        Self { span, target: None }
+    }
+}
+
+fn runs_width(runs: &[Run]) -> usize {
+    runs.iter().map(|run| run.span.width()).sum()
+}
+
+pub(crate) struct FileLink {
+    pub(crate) row: usize,
+    pub(crate) columns: Range<u16>,
+    pub(crate) target: Rc<str>,
+}
+
+#[derive(Default)]
+pub(crate) struct Layout {
+    pub(crate) lines: Vec<Line<'static>>,
+    pub(crate) links: Vec<FileLink>,
+}
+
+impl Layout {
+    fn push_runs(&mut self, runs: Runs, style: Style) {
+        let mut column = 0u16;
+        let mut spans = Vec::with_capacity(runs.len());
+        for run in runs {
+            let end = column.saturating_add(u16::try_from(run.span.width()).unwrap_or(u16::MAX));
+            if let Some(target) = run.target {
+                self.links.push(FileLink {
+                    row: self.lines.len(),
+                    columns: column..end,
+                    target,
+                });
+            }
+            column = end;
+            spans.push(run.span);
+        }
+        self.lines.push(Line::from(spans).style(style));
+    }
+
+    /// The paragraph widget can add screen rows to unlinked text before a link.
+    fn locate_rows(&mut self, width: u16) {
+        let mut next = 0;
+        let mut screen_row = 0;
+        for link in &mut self.links {
+            for line in &self.lines[next..link.row] {
+                screen_row += if line.width() <= usize::from(width) {
+                    1
+                } else {
+                    Paragraph::new(line.clone())
+                        .wrap(Wrap { trim: false })
+                        .line_count(width)
+                };
+            }
+            next = link.row;
+            link.row = screen_row;
+        }
+    }
 }
 
 impl Document {
@@ -44,7 +114,7 @@ impl Document {
             renderer.event(event);
         }
         renderer.finish_line();
-        while matches!(renderer.document.blocks.last(), Some(Block::Text(row)) if row.text.spans.is_empty())
+        while matches!(renderer.document.blocks.last(), Some(Block::Text(row)) if row.text.is_empty())
         {
             renderer.document.blocks.pop();
         }
@@ -52,38 +122,49 @@ impl Document {
     }
 
     pub(crate) fn lines(&self, width: usize) -> Vec<Line<'static>> {
-        let mut lines = Vec::new();
+        self.layout(width).lines
+    }
+
+    pub(crate) fn layout(&self, width: usize) -> Layout {
+        let mut layout = Layout::default();
         let colors = &self.colors;
         let code = Style::new().fg(colors.code).bg(colors.code_background);
         let marker = Style::new().fg(colors.marker);
         for block in &self.blocks {
             match block {
-                Block::Text(row) => lines.extend(row.wrap(width, marker)),
-                Block::Code(text) => lines.extend(code_lines(text, width, code)),
-                Block::Diff(diff) => lines.extend(diff.lines(width, *colors, true)),
-                Block::Table(rows) => lines.extend(table_lines(rows, width, colors)),
-                Block::Rule => lines.push(Line::styled(
+                Block::Text(row) => row.wrap(width, marker, &mut layout),
+                Block::Code(text) => layout.lines.extend(code_lines(text, width, code)),
+                Block::Diff(diff) => layout.lines.extend(diff.lines(width, *colors, true)),
+                Block::Table(rows) => table_lines(rows, width, colors, &mut layout),
+                Block::Rule => layout.lines.push(Line::styled(
                     "─".repeat(width.min(36)),
                     Style::new().fg(colors.muted),
                 )),
             }
         }
-        lines
+        layout.locate_rows(u16::try_from(width).unwrap_or(u16::MAX));
+        layout
     }
 }
 
 #[derive(Default)]
 struct ParserState {
     document: Document,
-    line: Vec<Span<'static>>,
+    line: Runs,
     styles: Vec<Style>,
     lists: Vec<List>,
     quotes: usize,
     code: Option<String>,
     diff: bool,
     table: Option<Table>,
-    links: Vec<(String, usize)>,
+    links: Vec<ActiveLink>,
     item_prefix: Option<String>,
+}
+
+struct ActiveLink {
+    destination: String,
+    path: Option<Rc<str>>,
+    start: usize,
 }
 
 struct List {
@@ -107,8 +188,8 @@ impl List {
 
 #[derive(Default)]
 struct Table {
-    rows: Vec<Vec<Line<'static>>>,
-    row: Vec<Line<'static>>,
+    rows: Vec<Vec<Runs>>,
+    row: Vec<Runs>,
 }
 
 impl ParserState {
@@ -128,7 +209,16 @@ impl ParserState {
                 }
             }
             Event::Code(value) => {
-                self.push(&value, Style::new().fg(self.document.colors.inline_code));
+                let style = Style::new().fg(self.document.colors.inline_code);
+                if self.links.is_empty() && crate::editor::looks_like_path(&value) {
+                    self.push_target(
+                        &value,
+                        style.add_modifier(Modifier::UNDERLINED),
+                        Some(Rc::from(value.as_ref())),
+                    );
+                } else {
+                    self.push(&value, style);
+                }
             }
             Event::SoftBreak | Event::HardBreak => self.finish_line(),
             Event::Rule => {
@@ -177,8 +267,11 @@ impl ParserState {
                 .styles
                 .push(Style::new().add_modifier(Modifier::CROSSED_OUT)),
             Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                self.links
-                    .push((clean(&dest_url).replace('\n', " "), self.line.len()));
+                self.links.push(ActiveLink {
+                    destination: clean(&dest_url).replace('\n', " "),
+                    path: crate::editor::link_path(&dest_url),
+                    start: self.line.len(),
+                });
                 self.styles.push(
                     Style::new()
                         .fg(colors.link)
@@ -235,20 +328,26 @@ impl ParserState {
             }
             TagEnd::Link | TagEnd::Image => {
                 self.styles.pop();
-                if let Some((destination, start)) = self.links.pop() {
+                if let Some(link) = self.links.pop() {
+                    let destination = link.destination;
                     let visible: String = self
                         .line
-                        .get(start..)
+                        .get(link.start..)
                         .unwrap_or_default()
                         .iter()
-                        .map(|span| span.content.as_ref())
+                        .map(|run| run.span.content.as_ref())
                         .collect();
                     if visible.is_empty() {
-                        self.push(&destination, Style::new().fg(self.document.colors.muted));
+                        self.push_target(
+                            &destination,
+                            Style::new().fg(self.document.colors.muted),
+                            link.path,
+                        );
                     } else if !destination.is_empty() && visible != destination {
-                        self.push(
+                        self.push_target(
                             &format!(" ({destination})"),
                             Style::new().fg(self.document.colors.muted),
+                            link.path,
                         );
                     }
                 }
@@ -288,7 +387,7 @@ impl ParserState {
             }
             TagEnd::TableCell => {
                 if let Some(table) = &mut self.table {
-                    table.row.push(Line::from(std::mem::take(&mut self.line)));
+                    table.row.push(std::mem::take(&mut self.line));
                 }
             }
             TagEnd::TableHead | TagEnd::TableRow => {
@@ -307,6 +406,11 @@ impl ParserState {
     }
 
     fn push(&mut self, value: &str, style: Style) {
+        let target = self.links.last().and_then(|link| link.path.clone());
+        self.push_target(value, style, target);
+    }
+
+    fn push_target(&mut self, value: &str, style: Style, target: Option<Rc<str>>) {
         let value = clean(value);
         if value.is_empty() {
             return;
@@ -321,7 +425,10 @@ impl ParserState {
             .copied()
             .fold(base, Style::patch)
             .patch(style);
-        self.line.push(Span::styled(value, style));
+        self.line.push(Run {
+            span: Span::styled(value, style),
+            target,
+        });
     }
 
     fn finish_line(&mut self) {
@@ -340,7 +447,7 @@ impl ParserState {
                 }
             }
             self.document.blocks.push(Block::Text(TextRow {
-                text: Line::from(std::mem::take(&mut self.line)),
+                text: std::mem::take(&mut self.line),
                 prefix,
                 continuation: indent,
             }));
@@ -353,7 +460,7 @@ impl ParserState {
             .document
             .blocks
             .last()
-            .is_some_and(|block| !matches!(block, Block::Text(row) if row.text.spans.is_empty()))
+            .is_some_and(|block| !matches!(block, Block::Text(row) if row.text.is_empty()))
         {
             self.document.blocks.push(Block::Text(TextRow::default()));
         }
@@ -361,53 +468,55 @@ impl ParserState {
 }
 
 impl TextRow {
-    fn wrap(&self, width: usize, marker: Style) -> Vec<Line<'static>> {
-        if self.prefix.is_empty() {
-            // The conversation widget wraps ordinary paragraphs.
-            return vec![self.text.clone()];
+    fn wrap(&self, width: usize, marker: Style, layout: &mut Layout) {
+        let linked = self.text.iter().any(|run| run.target.is_some());
+        if self.prefix.is_empty() && !linked {
+            layout.push_runs(self.text.clone(), Style::new());
+            return;
         }
-        if self.prefix.width() + self.text.width() <= width {
-            let mut spans = vec![Span::styled(self.prefix.clone(), marker)];
-            spans.extend(self.text.spans.iter().cloned());
-            return vec![Line::from(spans)];
+        if self.prefix.width() + runs_width(&self.text) <= width {
+            let mut runs = Vec::new();
+            if !self.prefix.is_empty() {
+                runs.push(Span::styled(self.prefix.clone(), marker).into());
+            }
+            runs.extend(self.text.iter().cloned());
+            layout.push_runs(runs, Style::new());
+            return;
         }
         let text: String = self
             .text
-            .spans
             .iter()
-            .map(|span| span.content.as_ref())
+            .map(|run| run.span.content.as_ref())
             .collect();
-        let mut rows = Vec::new();
         let mut start = 0;
         let mut leader = self.prefix.as_str();
         while start < text.len() {
             let prefix = trim_prefix(leader, width.saturating_sub(2));
             let room = width.saturating_sub(prefix.width()).max(2);
             let (end, next) = wrap_break(&text[start..], room);
-            let mut spans = vec![Span::styled(prefix.to_owned(), marker)];
+            let mut spans = vec![Span::styled(prefix.to_owned(), marker).into()];
             spans.extend(self.styled_range(start..start + end));
-            rows.push(Line::from(spans));
+            layout.push_runs(spans, Style::new());
             start += next;
             leader = &self.continuation;
         }
-        rows
     }
 
-    fn styled_range(&self, range: Range<usize>) -> impl Iterator<Item = Span<'static>> + '_ {
+    fn styled_range(&self, range: Range<usize>) -> impl Iterator<Item = Run> + '_ {
         self.text
-            .spans
             .iter()
-            .scan(0, move |offset, span| {
+            .scan(0, move |offset, run| {
+                let span = &run.span;
                 if *offset >= range.end {
                     return None;
                 }
                 let start = range.start.saturating_sub(*offset);
                 let end = range.end.saturating_sub(*offset).min(span.content.len());
                 *offset += span.content.len();
-                Some(
-                    (start < end)
-                        .then(|| Span::styled(span.content[start..end].to_owned(), span.style)),
-                )
+                Some((start < end).then(|| Run {
+                    span: Span::styled(span.content[start..end].to_owned(), span.style),
+                    target: run.target.clone(),
+                }))
             })
             .flatten()
     }
@@ -473,13 +582,9 @@ fn code_row(text: &str, style: Style) -> Line<'static> {
     ])
 }
 
-fn table_lines(
-    rows: &[Vec<Line<'static>>],
-    width: usize,
-    colors: &MarkdownColors,
-) -> Vec<Line<'static>> {
+fn table_lines(rows: &[Vec<Runs>], width: usize, colors: &MarkdownColors, layout: &mut Layout) {
     let Some(header) = rows.first() else {
-        return Vec::new();
+        return;
     };
     let mut widths = vec![0; header.len()];
     let header_style = Style::new()
@@ -488,16 +593,16 @@ fn table_lines(
     let separator = Style::new().fg(colors.muted);
     for row in rows {
         for (cell, size) in row.iter().zip(&mut widths) {
-            *size = (*size).max(cell.width());
+            *size = (*size).max(runs_width(cell));
         }
     }
     if widths.iter().sum::<usize>() + widths.len().saturating_sub(1) * 3 > width {
-        return stacked_table(header, &rows[1..], header_style);
+        stacked_table(header, &rows[1..], header_style, width, layout);
+        return;
     }
-    let mut lines = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         if index == 1 {
-            lines.push(Line::styled(
+            layout.lines.push(Line::styled(
                 widths
                     .iter()
                     .map(|size| "─".repeat(*size))
@@ -509,11 +614,11 @@ fn table_lines(
         let mut cells = Vec::new();
         for (column, (cell, size)) in row.iter().zip(&widths).enumerate() {
             if column > 0 {
-                cells.push(Span::styled(" │ ", separator));
+                cells.push(Span::styled(" │ ", separator).into());
             }
-            cells.extend(cell.spans.clone());
+            cells.extend(cell.iter().cloned());
             if column + 1 < widths.len() {
-                cells.push(Span::raw(" ".repeat(size.saturating_sub(cell.width()))));
+                cells.push(Span::raw(" ".repeat(size.saturating_sub(runs_width(cell)))).into());
             }
         }
         let style = if index == 0 {
@@ -521,37 +626,49 @@ fn table_lines(
         } else {
             Style::new()
         };
-        lines.push(Line::from(cells).style(style));
+        layout.push_runs(cells, style);
     }
-    lines
 }
 
 fn stacked_table(
-    header: &[Line<'static>],
-    rows: &[Vec<Line<'static>>],
+    header: &[Runs],
+    rows: &[Vec<Runs>],
     header_style: Style,
-) -> Vec<Line<'static>> {
+    width: usize,
+    layout: &mut Layout,
+) {
     if rows.is_empty() {
-        return header.to_vec();
+        for cell in header {
+            TextRow {
+                text: cell.clone(),
+                ..TextRow::default()
+            }
+            .wrap(width, Style::new(), layout);
+        }
+        return;
     }
-    let mut lines = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         if index > 0 {
-            lines.push(Line::default());
+            layout.lines.push(Line::default());
         }
         for (label, cell) in header.iter().zip(row) {
             let mut spans: Vec<_> = label
-                .spans
                 .iter()
                 .cloned()
-                .map(|span| Span::styled(span.content, header_style.patch(span.style)))
+                .map(|mut run| {
+                    run.span.style = header_style.patch(run.span.style);
+                    run
+                })
                 .collect();
-            spans.push(Span::raw("  "));
-            spans.extend(cell.spans.clone());
-            lines.push(Line::from(spans));
+            spans.push(Span::raw("  ").into());
+            spans.extend(cell.iter().cloned());
+            TextRow {
+                text: spans,
+                ..TextRow::default()
+            }
+            .wrap(width, Style::new(), layout);
         }
     }
-    lines
 }
 
 #[cfg(test)]
@@ -580,6 +697,37 @@ mod tests {
         assert!(spans
             .iter()
             .any(|span| span.content == "Run " && span.style == Style::new()));
+    }
+
+    #[test]
+    fn local_links_keep_their_target_through_wrapping_and_table_layout() {
+        let doc = parse(
+            "preceding text that wraps on several rows
+
+> 界 [long **label**](sub/a%20b.rs)
+
+| File | Code |
+| --- | --- |
+| [label](docs/) | `src/main.rs` |
+
+[external](https://example.com)",
+        );
+        for width in [14, 80] {
+            let layout = doc.layout(width);
+            let mut found = std::collections::BTreeSet::new();
+            for link in &layout.links {
+                assert!(link.columns.start < link.columns.end);
+                assert!(usize::from(link.columns.end) <= width);
+                found.insert(link.target.as_ref());
+            }
+            assert_eq!(found, ["docs/", "src/main.rs", "sub/a b.rs"].into());
+            let first = &layout.links[0];
+            let intro_rows = Paragraph::new(layout.lines[0].clone())
+                .wrap(Wrap { trim: false })
+                .line_count(u16::try_from(width).unwrap_or_default());
+            assert_eq!(first.row, intro_rows + 1);
+            assert_eq!(first.columns.start, 5);
+        }
     }
 
     #[test]

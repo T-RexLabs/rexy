@@ -98,15 +98,7 @@ pub(super) fn transcript_view(frame: &mut Frame, app: &App, area: Rect) -> Viewp
                 height: shown,
                 ..remaining
             };
-            if block.toggle_activity {
-                viewport.activity.push((inset_row(visible), sequence));
-            }
-            if let Some((kind, link)) = block.visible_link(visible, skip) {
-                match kind {
-                    TranscriptLink::Edit(id) => viewport.edits.push((link, id)),
-                    TranscriptLink::Task(source) => viewport.tasks.push((link, source)),
-                }
-            }
+            block.register_links(&mut viewport, sequence, visible, skip);
             block.draw(frame, visible, skip, selected, surface);
         }
         let used = shown.saturating_add(1).min(remaining.height);
@@ -139,6 +131,7 @@ pub(super) fn empty_transcript(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 pub(super) struct TranscriptBlock {
+    files: Vec<crate::markdown::FileLink>,
     pub(super) paragraph: Paragraph<'static>,
     pub(super) rows: usize,
     pub(super) width: u16,
@@ -177,6 +170,7 @@ impl TranscriptBlock {
             rows = paragraph.line_count(width);
         }
         Self {
+            files: Vec::new(),
             paragraph,
             rows,
             width,
@@ -201,9 +195,12 @@ impl TranscriptBlock {
         if let Some(preview) = &entry.edit {
             return Self::applied_edit(preview, area, ui);
         }
+        let mut files = Vec::new();
         let mut lines = if let Some(markdown) = entry.markdown(ui.theme.markdown) {
             let width = usize::from(transcript_width(entry.kind, area, ui.max_width));
-            markdown.lines(width)
+            let layout = markdown.layout(width);
+            files = layout.links;
+            layout.lines
         } else if entry.kind == LineKind::Tool {
             tool_rows(&entry.text)
         } else {
@@ -221,7 +218,9 @@ impl TranscriptBlock {
             }
             lines.push(details);
         }
-        Self::new(lines, entry.kind, area, ui)
+        let mut block = Self::new(lines, entry.kind, area, ui);
+        block.files = files;
+        block
     }
 
     pub(super) fn task(update: &rexy_protocol::TaskUpdate, area: Rect, ui: &Ui) -> Self {
@@ -280,6 +279,33 @@ impl TranscriptBlock {
         let mut block = Self::new(lines, LineKind::AppliedEdit, area, ui);
         block.link = edit_link.map(|(id, width)| (TranscriptLink::Edit(id), width));
         block
+    }
+
+    fn register_links(&self, viewport: &mut Viewport, sequence: i64, visible: Rect, skip: usize) {
+        if self.toggle_activity {
+            viewport.activity.push((inset_row(visible), sequence));
+        }
+        if let Some((kind, link)) = self.visible_link(visible, skip) {
+            match kind {
+                TranscriptLink::Edit(id) => viewport.edits.push((link, id)),
+                TranscriptLink::Task(source) => viewport.tasks.push((link, source)),
+            }
+        }
+        let content = inset_row(visible);
+        for link in &self.files {
+            let Some(row) = link
+                .row
+                .checked_sub(skip)
+                .and_then(|row| u16::try_from(row).ok())
+            else {
+                continue;
+            };
+            if row < visible.height && link.columns.start < self.width {
+                let width = link.columns.end.min(self.width) - link.columns.start;
+                let area = Rect::new(content.x + link.columns.start, visible.y + row, width, 1);
+                viewport.files.push((area, link.target.clone()));
+            }
+        }
     }
 
     pub(super) fn visible_link(
@@ -490,11 +516,10 @@ pub(super) fn transcript_blocks(
         (sequence, block)
     });
     let draft = app.displayed_draft().into_iter().map(move |draft| {
-        let lines = draft.markdown.lines(width);
-        (
-            i64::MAX,
-            TranscriptBlock::new(lines, LineKind::Assistant, area, &app.ui),
-        )
+        let layout = draft.markdown.layout(width);
+        let mut block = TranscriptBlock::new(layout.lines, LineKind::Assistant, area, &app.ui);
+        block.files = layout.links;
+        (i64::MAX, block)
     });
     let queued = app
         .conversation
