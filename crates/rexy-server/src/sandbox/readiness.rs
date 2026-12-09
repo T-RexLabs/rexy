@@ -119,11 +119,11 @@ impl Readiness {
         if cfg!(target_os = "macos") {
             verification["toolchains"] = serde_json::json!({
                 "bundled_standard": ["bash", "cc", "python3"],
-                "bundled_development": ["cargo", "rustc", "mise", "go"],
+                "bundled_development": ["cargo", "rustc", "mise", "go", "clang-14"],
                 "not_provisioned_by_bundled_images": ["dotnet", "node"],
                 "development_detected": self.development.as_ref()
                     .and_then(OnceLock::get).and_then(|result| result.as_ref().ok()),
-                "note": "Host SDKs are not guest SDKs. Older development images may lack Go; a null detection means the readiness probe has not established an inventory.",
+                "note": "Host and guest SDKs have separate inventories. Older development images may lack Go or Clang. A null detection means the readiness probe has not established an inventory.",
             });
         }
         let command = if host_commands {

@@ -49,6 +49,12 @@ With tmux, Neovim, and Python 3 on macOS or Linux, run `python3 -B scripts/check
 
 On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-training`. The target installs Rexy into a temporary directory, runs the installed client, server, and checker with a scripted provider, then verifies uninstall. It exercises a false completion, a passing candidate on both cases, portable export and import, and profile use in a fresh session. The client runs with an empty executable search path.
 
+To test Rexy against its own checkout on Apple Silicon, build both macOS guests. Run the following check from the repository root. It issues the Cargo command through an offline Rexy session and checks that the provider integration test actually passed in the verification guest.
+
+```sh
+REXY_MACOS_DEV_SANDBOX_DIR="$PWD/target/debug/rexy-macos-dev-sandbox" mise exec -- cargo test --locked -p rexy-server --test stdio development_guest_runs_rexys_own_verification_test -- --ignored --exact
+```
+
 On a macOS host with both guests built, run `REXY_TEST_TASK_SANDBOX="$PWD/target/debug/rexy-macos-sandbox" mise exec -- cargo test --locked -p rexy-server --test providers default_ -- --include-ignored`. This checks rejection of a hardcoded Rust result, repair without access to the private probe, and reopening the saved verdict. It also checks recovery from a server restart during an automatic guidance draft, one paired trial with held-out cases, and review and rollback.
 
 CI also runs `bash scripts/check-bend.sh` with Bend 2.0.40 and Lean 4.34.0. The script checks the approved proofs, verifies that the bundled task checker matches the pinned compiler output, and compares the reference models with the Rust and SQLite results. To run it locally, make Lean 4.34.0 available to Bend and set `BEND_BIN` to the path of the pinned Bend executable. Bend uses `lean` and `leanc` from the matching Elan toolchain or from `PATH` to build its proof kernel. Use `bash scripts/setup-bend.sh PATH` to install the checksum-verified Bend release into a new directory on macOS or Linux.

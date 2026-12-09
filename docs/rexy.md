@@ -649,7 +649,7 @@ On macOS, the workspace opens while Rexy checks its guests. You can read history
 
 ### Development guest on macOS
 
-Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust, mise and Go releases (Go 1.27.3, pinned with official Linux archive checksums) and the dependencies in `Cargo.lock`. It then checks that Cargo can resolve the lockfile offline. Rebuild the guest after a toolchain or lockfile change.
+Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust, mise and Go releases (Go 1.27.3, pinned with official Linux archive checksums) and the dependencies in `Cargo.lock`. The guest uses Clang 14 to build Rexy’s bundled Bend checker. The builder checks that Cargo can resolve the lockfile offline. Rebuild and install the development guest after a toolchain or lockfile change. If an offline test reports a missing crate, check that the installed guest was built from the current lockfile.
 
 ```sh
 mise exec -- make macos-sandbox macos-dev-sandbox

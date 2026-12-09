@@ -3,7 +3,7 @@ FROM debian:bookworm-slim AS package
 ARG REXY_GUEST_PROFILE=standard
 RUN extras=''; \
     if [ "$REXY_GUEST_PROFILE" = development ]; then \
-        extras='ca-certificates curl e2fsprogs make pkg-config xz-utils'; \
+        extras='ca-certificates clang-14 curl e2fsprogs make pkg-config xz-utils'; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends $extras \
         bash busybox-static cpio gcc libc6-dev kmod python3 util-linux "linux-image-$(dpkg --print-architecture)" \
