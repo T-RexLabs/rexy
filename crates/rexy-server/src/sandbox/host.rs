@@ -6,7 +6,10 @@
 //! secret-named environment variables, and turn the network off when the
 //! operator's permissions say so.
 
+mod tool_state;
 mod toolchains;
+
+use tool_state::ToolState;
 
 use super::{
     output::{RunOutput, Termination},
@@ -106,8 +109,8 @@ pub(super) fn execute_with_progress(
     };
     // Keep tool state out of the operator's home. The installed toolchains
     // remain readable, but a command cannot change their installation.
-    let tool_state = tempfile::tempdir()?;
-    let resolved = match toolchains::resolve(&command, &directory, tool_state.path(), stopping) {
+    let tool_state = ToolState::new(&directory)?;
+    let resolved = match toolchains::resolve(&command, &directory, &tool_state, stopping) {
         Ok(resolved) => resolved,
         Err(reason) => {
             return Ok(RunOutput {
@@ -118,7 +121,7 @@ pub(super) fn execute_with_progress(
             })
         }
     };
-    let mut process = configured_process(&command, &directory, tool_state.path());
+    let mut process = configured_process(&command, &directory, &tool_state);
     if let Some(bin) = resolved {
         // Use an actual validated project installation, not a mise shim that
         // silently falls through to another system version.
@@ -139,8 +142,9 @@ pub(super) fn execute_with_progress(
 }
 
 /// One execution environment for host commands and their confined probes.
-fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &Path) -> Command {
-    let mut process = launcher(command, directory);
+fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolState) -> Command {
+    let mut process = launcher(command, directory, &state.read_only);
+    let state = state.private.path();
     process
         .current_dir(directory)
         .env_clear()
@@ -191,11 +195,11 @@ fn temporary_directories() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn launcher(command: &HostCommand<'_>, _directory: &Path) -> Command {
+fn launcher(command: &HostCommand<'_>, _directory: &Path, read_only: &[PathBuf]) -> Command {
     let mut process = Command::new(SANDBOX_EXEC);
     process
         .arg("-p")
-        .arg(profile(command))
+        .arg(profile(command, read_only))
         .arg("--")
         .args(command.argv);
     process
@@ -205,7 +209,7 @@ fn launcher(command: &HostCommand<'_>, _directory: &Path) -> Command {
 /// workspace and temporary directories, Git metadata writes, credential reads,
 /// and, when off, the network.
 #[cfg(target_os = "macos")]
-fn profile(command: &HostCommand<'_>) -> String {
+fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
     use std::fmt::Write as _;
     let quote = |path: &Path| format!("{:?}", path.to_string_lossy());
     let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
@@ -225,6 +229,9 @@ fn profile(command: &HostCommand<'_>) -> String {
         "(deny file-write* (subpath {}))",
         quote(&command.workspace.join(".git"))
     );
+    for directory in read_only {
+        let _ = writeln!(profile, "(deny file-write* (subpath {}))", quote(directory));
+    }
     for directory in credential_directories() {
         let _ = writeln!(
             profile,
@@ -239,7 +246,7 @@ fn profile(command: &HostCommand<'_>) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn launcher(command: &HostCommand<'_>, directory: &Path) -> Command {
+fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) -> Command {
     let mut process = Command::new(BWRAP);
     process.args([
         "--die-with-parent",
@@ -254,11 +261,17 @@ fn launcher(command: &HostCommand<'_>, directory: &Path) -> Command {
         "--proc",
         "/proc",
     ]);
-    for path in temporary_directories()
-        .iter()
-        .chain(std::iter::once(&command.workspace.to_path_buf()))
-    {
+    let mut writable = temporary_directories();
+    writable.push(command.workspace.to_path_buf());
+    for path in &writable {
         process.arg("--bind").arg(path).arg(path);
+    }
+    // The rest of the root is already read-only. Add mounts only within the
+    // trees we just exposed, before applying the Git and credential masks.
+    for path in read_only {
+        if writable.iter().any(|root| path.starts_with(root)) {
+            process.arg("--ro-bind").arg(path).arg(path);
+        }
     }
     let git = command.workspace.join(".git");
     if git.exists() {
@@ -312,7 +325,7 @@ mod tests {
 
     /// Host confinement needs Seatbelt or Bubblewrap. CI sets the variable so
     /// a missing backend fails instead of skipping.
-    fn confinement() -> bool {
+    pub(super) fn confinement() -> bool {
         let required = std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some();
         assert!(!required || unavailable().is_none(), "{:?}", unavailable());
         unavailable().is_none()

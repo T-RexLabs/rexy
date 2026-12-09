@@ -1,7 +1,7 @@
 //! Installed Go toolchains, observed without loading executable project config.
 //! This is a prerequisite check, not a command-authorization decision.
 
-use super::{configured_process, HostCommand};
+use super::{configured_process, HostCommand, ToolState};
 use rexy_server::permissions::scan::{file_name, scan, Scan};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -40,7 +40,7 @@ struct Probe<'a> {
     workspace: &'a Path,
     directory: &'a str,
     working: &'a Path,
-    state: &'a Path,
+    state: &'a ToolState,
 }
 
 impl Probe<'_> {
@@ -127,14 +127,14 @@ pub(super) fn inventory(workspace: &Path) -> Value {
     let Some(workspace) = workspace.canonicalize().ok() else {
         return json!({"status": "unavailable"});
     };
-    let Ok(state) = tempfile::tempdir() else {
+    let Ok(state) = ToolState::new(&workspace) else {
         return json!({"status": "unavailable"});
     };
     let probe = Probe {
         workspace: &workspace,
         directory: ".",
         working: &workspace,
-        state: state.path(),
+        state: &state,
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     let stopping = || Instant::now() >= deadline;
@@ -199,7 +199,7 @@ fn go_use(argv: &[String]) -> Use {
 pub(super) fn resolve(
     command: &HostCommand<'_>,
     directory: &Path,
-    state: &Path,
+    state: &ToolState,
     stopping: &impl Fn() -> bool,
 ) -> Result<Option<PathBuf>, String> {
     let usage = go_use(command.argv);
@@ -284,11 +284,12 @@ mod tests {
     #[test]
     fn an_empty_installation_directory_is_not_ready() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
+        let state = ToolState::new(temp.path())?;
         let probe = Probe {
             workspace: temp.path(),
             directory: ".",
             working: temp.path(),
-            state: temp.path(),
+            state: &state,
         };
         let version = MiseVersion {
             version: "1.25.14".into(),
