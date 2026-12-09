@@ -262,7 +262,7 @@ if test -f /etc/rexy-go-version; then
     printf 'rexy-tool:go\n'
     python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); s.close()'
 fi
-for tool in bash python3 cc mise rustc dotnet node; do
+for tool in bash python3 cc clang-14 mise rustc dotnet node; do
     if command -v "$tool" >/dev/null 2>&1; then printf 'rexy-tool:%s\n' "$tool"; fi
 done"#,
             ],

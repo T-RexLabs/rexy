@@ -2461,6 +2461,67 @@ fn outside_read_requires_one_decision_for_the_exact_session_and_file() -> Result
     Ok(())
 }
 
+/// Exercises the offline Cargo cache, the Bend C compiler and guest loopback on
+/// the actual checkout. Run explicitly after building the macOS development guest.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a provisioned macOS development guest"]
+fn development_guest_runs_rexys_own_verification_test() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let config = root.path().join("permissions.lua");
+    std::fs::write(&config, "return { permissions = { host = false } }")?;
+    let mut server = Server::start_configured(
+        root.path(),
+        checkout.to_str().ok_or("Non-UTF-8 checkout")?,
+        0,
+        &["--config", config.to_str().ok_or("Non-UTF-8 config path")?],
+        |cmd| {
+            cmd.env("XDG_STATE_HOME", root.path());
+        },
+    )?;
+    let info = server.sandbox_info()?;
+    let development = &info["sandbox"]["development"];
+    assert!(
+        development.is_object() && development["unavailable"].is_null(),
+        "{info}"
+    );
+    let test = "requested_verification_edits_before_host_review_and_never_accepts_unmapped_checks";
+    let args = json!({
+        "argv": ["cargo", "test", "--locked", "-p", "rexy-server", "--test", "providers", test, "--", "--exact"],
+        "verification": true,
+    });
+    let session = "self-development";
+    server.open(session)?;
+    server.send(session, "test", &format!(":exec {args}"))?;
+    server.until_within(session, 0, Duration::from_secs(660), |page, events| {
+        page.commands.iter().any(|command| command.state.settled())
+            || (page.commands.is_empty() && ended(events))
+    })?;
+    let page = server.history(session, 0)?;
+    let command = page.commands.first().ok_or("Missing guest test command")?;
+    assert!(
+        command
+            .policy
+            .starts_with("Apple Virtualization Rust verification"),
+        "{command:?}"
+    );
+    let output = server.call(&Call::CommandOutput {
+        session: session.into(),
+        id: command.id,
+    })?;
+    assert_eq!(output["exit_code"], 0, "{output}");
+    assert!(
+        output["stdout"]
+            .as_str()
+            .is_some_and(|text| text.contains(&format!("test {test} ... ok"))),
+        "{output}"
+    );
+    Ok(())
+}
+
 /// A native command run includes booting the guest. When the Rust development
 /// guest is installed, Rexy selects it, and its larger image boots well past
 /// the 8 second default wait.
