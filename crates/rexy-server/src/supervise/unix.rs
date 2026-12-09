@@ -67,16 +67,13 @@ pub(super) fn run(options: &Options) -> Result<(), Failure> {
         } else if quiet_since.elapsed() >= idle {
             break;
         }
-        match socket.accept(requests.len() < MAX_REQUESTS)? {
-            Some(stream) => {
-                let supervisor = Arc::clone(&supervisor);
-                requests.push(
-                    thread::Builder::new()
-                        .name("rexy-supervisor-request".into())
-                        .spawn(move || supervisor.answer(&stream))?,
-                );
-            }
-            None => thread::sleep(Duration::from_millis(25)),
+        if let Some(stream) = socket.accept(requests.len() < MAX_REQUESTS)? {
+            let supervisor = Arc::clone(&supervisor);
+            requests.push(
+                thread::Builder::new()
+                    .name("rexy-supervisor-request".into())
+                    .spawn(move || supervisor.answer(&stream))?,
+            );
         }
     }
     for request in requests {

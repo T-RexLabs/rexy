@@ -1,4 +1,5 @@
 use crate::app::Server;
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use signal_hook::{consts::signal, flag, low_level, SigId};
 use std::{
     fs::{self, File, Metadata},
@@ -14,10 +15,15 @@ use std::{
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const MAX_PEERS: usize = 16;
+/// Maximum time between shutdown, idle, and peer checks with no connections.
+const ACCEPT_TIMEOUT: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 25_000_000,
+};
 
 pub(crate) struct Socket {
     listener: UnixListener,
@@ -75,17 +81,22 @@ impl Socket {
             if watch.orphaned() {
                 break;
             }
-            match self.accept(peers.0.len() < MAX_PEERS)? {
-                Some(stream) => peers.add(stream, Arc::clone(server))?,
-                None => thread::sleep(Duration::from_millis(25)),
+            if let Some(stream) = self.accept(peers.0.len() < MAX_PEERS)? {
+                peers.add(stream, Arc::clone(server))?;
             }
         }
         Ok(())
     }
 
-    /// Accepts one same-user client when `room` allows it. Returns `None`
-    /// when no client is waiting.
+    /// Waits for a connection or the next lifecycle check. Accepts one
+    /// same-user client when `room` allows it.
     pub(crate) fn accept(&self, room: bool) -> io::Result<Option<UnixStream>> {
+        let mut fds = [PollFd::new(&self.listener, PollFlags::IN)];
+        match poll(&mut fds, Some(&ACCEPT_TIMEOUT)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(None),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
         match self.listener.accept() {
             Ok((stream, _)) if room && rexy_protocol::local::require_same_user(&stream).is_ok() => {
                 stream.set_nonblocking(false)?;
