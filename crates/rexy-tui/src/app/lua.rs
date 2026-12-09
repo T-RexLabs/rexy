@@ -140,8 +140,12 @@ impl App {
 
     pub(crate) fn update_viewport(&mut self, viewport: Viewport) {
         if let Some(scroll) = viewport.rendered_scroll {
-            self.scroll = scroll;
-            if scroll == 0 {
+            if self.older.through > 0 && scroll < self.scroll {
+                self.older.want_page = true;
+            } else {
+                self.scroll = scroll;
+            }
+            if self.scroll == 0 {
                 self.follow_latest();
             }
         }

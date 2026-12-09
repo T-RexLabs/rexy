@@ -485,10 +485,11 @@ pub(super) fn transcript_blocks(
     let turns = app.activity.turns(through);
     let mut tool_counts = std::collections::BTreeMap::new();
     for turn in &turns {
-        if let Some(reply) = turn.reply.filter(|_| turn.tool_count() > 0) {
+        let partial = app.partial_activity(turn.id);
+        if let Some(reply) = turn.reply.filter(|_| !partial && turn.tool_count() > 0) {
             tool_counts.insert(reply, turn.tool_count());
         }
-        let lines = app.activity.transcript(turn);
+        let lines = app.activity.transcript(turn, partial);
         if !lines.is_empty() {
             messages.push((
                 turn.anchor,

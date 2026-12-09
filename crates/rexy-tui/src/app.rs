@@ -108,6 +108,7 @@ pub(crate) struct App {
     following: Following,
     requested_session: Option<String>,
     cursor: i64,
+    older: older::Older,
     pub(crate) replaying: bool,
     unanswered: BTreeSet<Unanswered>,
     pending_send: Option<(String, String)>,
@@ -273,6 +274,7 @@ mod lua;
 mod model_picker;
 mod navigation;
 mod notices;
+mod older;
 mod queue;
 mod replies;
 mod results;
@@ -352,6 +354,7 @@ impl App {
             edits: Edits::default(),
             requested_session,
             cursor: 0,
+            older: older::Older::default(),
             replaying: false,
             unanswered: BTreeSet::new(),
             pending_send: None,
@@ -392,6 +395,7 @@ impl App {
         self.phase = Phase::Disconnected;
         self.submission = Submission::Idle;
         self.replaying = false;
+        self.older = older::Older::default();
         self.result = None;
         self.return_palette = None;
         self.clear_draft();

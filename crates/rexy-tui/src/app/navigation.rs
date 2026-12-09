@@ -96,6 +96,7 @@ impl App {
 
     pub(super) fn follow_latest(&mut self) {
         self.jump = None;
+        self.older.want_page = false;
         self.scroll = 0;
         self.scroll_draft = None;
     }
@@ -133,9 +134,9 @@ impl App {
         if let Some(id) = self.viewport.edit_at(column, row) {
             self.open_applied_edit(id, connection)?;
         } else if let Some(turn) = self.viewport.activity_at(column, row) {
-            self.activity.toggle_turn(turn);
+            self.toggle_activity(turn, connection)?;
         } else if let Some(source) = self.viewport.task_at(column, row) {
-            self.open_task_result(Some(source));
+            self.run_builtin("task-result", &source.to_string(), connection)?;
         } else if let Some(path) = self.viewport.file_at(column, row) {
             self.open_file = Some(path.to_owned());
         }
@@ -165,6 +166,8 @@ impl App {
                 self.scroll_draft.clone_from(&self.draft);
             }
             self.scroll = self.scroll.saturating_add(rows);
+            self.older.retry();
+            self.older.want_page = true;
         }
     }
 

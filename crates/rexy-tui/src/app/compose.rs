@@ -149,11 +149,15 @@ impl App {
                 }
             }
             KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::ALT => {
-                self.navigate_turn(key.code == KeyCode::Down);
+                if key.code == KeyCode::Up && self.older.through > 0 {
+                    self.defer_history(super::older::Pending::PreviousTurn, connection)?;
+                } else {
+                    self.navigate_turn(key.code == KeyCode::Down);
+                }
             }
             KeyCode::Char('t') if key.modifiers == KeyModifiers::ALT => {
                 if let Some(turn) = self.viewport.last_activity() {
-                    self.activity.toggle_turn(turn);
+                    self.toggle_activity(turn, connection)?;
                 }
             }
             KeyCode::Char('d')

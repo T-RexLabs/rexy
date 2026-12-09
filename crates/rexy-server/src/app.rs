@@ -24,6 +24,8 @@ use std::{
     thread::{self, Thread},
 };
 
+type SourcedEvent = (Option<String>, harness_store::Event);
+
 pub(crate) const ACTOR: &str = "rexy-user";
 const PAGE_SIZE: u32 = 16;
 const DISPLAY_BYTES: usize = 24 * 1024;
@@ -303,7 +305,8 @@ impl Server {
             Call::Open {
                 session,
                 inherit_from,
-            } => self.open(&session, inherit_from.as_deref()),
+                recent,
+            } => self.open(&session, inherit_from.as_deref(), recent),
             Call::SessionFork {
                 session,
                 through,
@@ -341,6 +344,10 @@ impl Server {
                 change,
             } => self.revise_queue(&session, ordinal, revision, &change),
             Call::Events { session, after } => self.events(&session, after),
+            Call::Earlier { session, through } => {
+                self.require_owner(&session)?;
+                encode(self.earlier_history(&session, through)?)
+            }
             Call::ToolOutput { session, sequence } => self.tool_output(&session, sequence),
             Call::Interrupt { session } => {
                 self.require_owner(&session)?;
@@ -693,7 +700,12 @@ impl Server {
         )
     }
 
-    fn open(&mut self, session: &str, inherit_from: Option<&str>) -> Result<Value, RemoteError> {
+    fn open(
+        &mut self,
+        session: &str,
+        inherit_from: Option<&str>,
+        recent: bool,
+    ) -> Result<Value, RemoteError> {
         require_id(session)?;
         let inherited = if let Some(source) = inherit_from {
             self.require_owner(source)?;
@@ -713,6 +725,13 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         self.pin_session(session)?;
 
+        if recent {
+            let history = self.recent_history(session)?;
+            return Ok(
+                json!({ "session": session, "created": created, "model": history.page.model,
+                "model_provider": history.page.model_provider, "recent": history }),
+            );
+        }
         let model = self
             .workspace
             .models
@@ -1304,16 +1323,100 @@ impl Server {
         encode(crate::activity::output(&self.store, session, sequence)?)
     }
 
-    #[allow(clippy::too_many_lines, reason = "Serialize one coherent session page")]
     fn events(&self, session: &str, after: i64) -> Result<Value, RemoteError> {
         self.require_owner(session)?;
         if after < 0 {
             return Err(rpc_error(-32602, "Event cursor must be nonnegative"));
         }
-        let draft = self.drafts.get(session);
         let page = self.conversation_events(session, after, PAGE_SIZE)?;
-        let through = page.last().map_or(after, |(_, event)| event.sequence);
         let more = page.len() >= PAGE_SIZE as usize;
+        encode(self.event_page(session, after, page, more)?)
+    }
+
+    fn backward_page(
+        &self,
+        session: &str,
+        through: i64,
+    ) -> Result<(i64, Vec<SourcedEvent>), RemoteError> {
+        if through <= 0 {
+            return Err(rpc_error(-32602, "History boundary must be positive"));
+        }
+        let earlier_through = self
+            .store
+            .earlier_cursor(session, through, PAGE_SIZE)
+            .map_err(|error| store_error(&error))?;
+        let mut events = self.conversation_events(session, earlier_through, PAGE_SIZE)?;
+        events.retain(|(_, event)| event.sequence <= through);
+        Ok((earlier_through, events))
+    }
+
+    fn earlier_history(
+        &self,
+        session: &str,
+        through: i64,
+    ) -> Result<rexy_protocol::EarlierHistory, RemoteError> {
+        let (after, events) = self.backward_page(session, through)?;
+        let mut history = self.project_history(session, after, events)?;
+        history.replies = self
+            .store
+            .reply_sources(session, after, history.through)
+            .map_err(|error| store_error(&error))?;
+        Ok(history)
+    }
+
+    fn recent_history(&self, session: &str) -> Result<rexy_protocol::RecentHistory, RemoteError> {
+        let (earlier_through, events) = self.backward_page(session, i64::MAX)?;
+        let mut page = self.event_page(session, earlier_through, events, false)?;
+        if earlier_through > 0 {
+            let delivered = page
+                .conversation
+                .as_ref()
+                .map_or(0, |view| view.source_through);
+            let markers = self
+                .store
+                .resume_events(session, page.through, delivered)
+                .map_err(|error| store_error(&error))?;
+            for sequence in markers
+                .into_iter()
+                .filter(|sequence| *sequence <= earlier_through)
+            {
+                let Some((origin, event)) =
+                    self.conversation_events(session, sequence - 1, 1)?.pop()
+                else {
+                    continue;
+                };
+                let Some(projected) = self.project(origin.as_deref().unwrap_or(session), &event)?
+                else {
+                    continue;
+                };
+                if matches!(projected.item, EventItem::Assistant { .. }) {
+                    if let Some(view) = &mut page.conversation {
+                        view.replies.extend(
+                            self.store
+                                .reply_sources(session, sequence - 1, sequence)
+                                .map_err(|error| store_error(&error))?,
+                        );
+                    }
+                }
+                page.events.push(projected);
+            }
+            page.events.sort_unstable_by_key(|event| event.sequence);
+        }
+        Ok(rexy_protocol::RecentHistory {
+            earlier_through,
+            page,
+        })
+    }
+
+    fn event_page(
+        &self,
+        session: &str,
+        after: i64,
+        page: Vec<SourcedEvent>,
+        more: bool,
+    ) -> Result<EventPage, RemoteError> {
+        let draft = self.drafts.get(session);
+        let through = page.last().map_or(after, |(_, event)| event.sequence);
         let paused = self
             .store
             .worker_pause_requested(session)
@@ -1329,31 +1432,11 @@ impl Server {
         } else {
             None
         };
-        let mut events = Vec::new();
-        let mut task_events = Vec::new();
-        let mut records = Vec::new();
-        let mut tool_calls = Vec::new();
-        for (origin, event) in page {
-            let source = origin.as_deref().unwrap_or(session);
-            let projected = self.project(source, &event)?;
-            let item = projected.as_ref().map(|event| &event.item);
-            if origin.is_none() {
-                if event.kind == EventKind::ToolIntent {
-                    tool_calls.extend(crate::activity::dispatch(&self.store, session, &event)?);
-                }
-                if let Some(record) = crate::activity::project(&self.store, session, &event, item)?
-                {
-                    records.push(record);
-                }
-            }
-            if let Some(projected) = projected {
-                if matches!(projected.item, EventItem::Task { .. }) {
-                    task_events.push(projected);
-                } else {
-                    events.push(projected);
-                }
-            }
-        }
+        let saved = self.project_history(session, after, page)?;
+        let (task_events, events) = saved
+            .events
+            .into_iter()
+            .partition(|event| matches!(event.item, EventItem::Task { .. }));
         let commands = self
             .commands
             .list(session)
@@ -1363,7 +1446,7 @@ impl Server {
             .conversation_view(session, after, through)
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
-        encode(EventPage {
+        Ok(EventPage {
             sandbox: (!more).then(|| self.workspace.readiness.info()),
             pending_findings: self
                 .store
@@ -1384,8 +1467,8 @@ impl Server {
                 &self.store,
                 session,
                 (!paused && !more).then_some(draft.is_some()),
-                records,
-                tool_calls,
+                saved.records,
+                saved.tool_calls,
             )?),
             fallback_title,
             title,
@@ -1428,12 +1511,49 @@ impl Server {
         })
     }
 
+    fn project_history(
+        &self,
+        session: &str,
+        after: i64,
+        page: Vec<SourcedEvent>,
+    ) -> Result<rexy_protocol::EarlierHistory, RemoteError> {
+        let through = page.last().map_or(after, |(_, event)| event.sequence);
+        let mut events = Vec::new();
+        let mut records = Vec::new();
+        let mut tool_calls = Vec::new();
+        for (origin, event) in page {
+            let source = origin.as_deref().unwrap_or(session);
+            let projected = self.project(source, &event)?;
+            let item = projected.as_ref().map(|event| &event.item);
+            if origin.is_none() {
+                if event.kind == EventKind::ToolIntent {
+                    tool_calls.extend(crate::activity::dispatch(&self.store, session, &event)?);
+                }
+                if let Some(record) = crate::activity::project(&self.store, session, &event, item)?
+                {
+                    records.push(record);
+                }
+            }
+            if let Some(projected) = projected {
+                events.push(projected);
+            }
+        }
+        Ok(rexy_protocol::EarlierHistory {
+            earlier_through: after,
+            through,
+            events,
+            records,
+            tool_calls,
+            replies: Vec::new(),
+        })
+    }
+
     fn conversation_events(
         &self,
         session: &str,
         after: i64,
         limit: u32,
-    ) -> Result<Vec<(Option<String>, harness_store::Event)>, RemoteError> {
+    ) -> Result<Vec<SourcedEvent>, RemoteError> {
         let prefix = self
             .store
             .inherited_conversation_page(session, after, limit)

@@ -256,6 +256,9 @@ pub enum Call {
         /// Owned source session whose selection a new session inherits.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inherit_from: Option<String>,
+        /// Include the recent transcript and live cursor in the reply.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        recent: bool,
     },
     /// Rename a session in the current workspace.
     #[serde(rename = "session.rename")]
@@ -384,6 +387,14 @@ pub enum Call {
         session: String,
         /// Last scanned sequence, or zero for the start of history.
         after: i64,
+    },
+    /// Read the preceding window of saved history, ending at an inclusive cursor.
+    #[serde(rename = "session.earlier")]
+    Earlier {
+        /// Owned session identifier.
+        session: String,
+        /// Oldest unread event sequence.
+        through: i64,
     },
     /// Read the recorded result of a tool call in an owned session.
     #[serde(rename = "session.tool_output")]
@@ -736,6 +747,32 @@ pub struct AccessRequest {
     pub replacement: Option<String>,
 }
 
+/// The opening transcript and current session state, in forward display order.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct RecentHistory {
+    /// Inclusive upper bound of the remaining older history, or zero.
+    pub earlier_through: i64,
+    /// Saved events and the state at the live end for an opening window.
+    pub page: EventPage,
+}
+
+/// Immutable records preceding the visible transcript. They can arrive after live updates.
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct EarlierHistory {
+    /// Inclusive upper bound of the remaining older history, or zero.
+    pub earlier_through: i64,
+    /// Last event included, even if it has no visible representation.
+    pub through: i64,
+    /// Transcript, task and lifecycle events in chronological order.
+    pub events: Vec<Event>,
+    /// Reply sequence and the delivery boundary of its model request.
+    pub replies: Vec<(i64, i64)>,
+    /// Tool and memory observations in the window.
+    pub records: Vec<ActivityRecord>,
+    /// Durable tool dispatches in the window.
+    pub tool_calls: Vec<ToolCallActivity>,
+}
+
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
@@ -998,6 +1035,17 @@ pub struct Conversation {
     pub waiting: usize,
     /// Bounded previews of queued prompts.
     pub previews: Vec<String>,
+}
+
+impl Conversation {
+    /// Locates a reply beside the prompt delivered to its model request.
+    #[must_use]
+    pub fn anchor(replies: &[(i64, i64)], sequence: i64) -> i64 {
+        replies
+            .iter()
+            .find_map(|&(output, source)| (output == sequence && source > 0).then_some(source))
+            .unwrap_or(sequence)
+    }
 }
 
 /// An event projected from the harness session history.

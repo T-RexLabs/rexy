@@ -23,6 +23,7 @@ impl App {
     }
 
     pub(crate) fn input(&mut self, input: Input, connection: &Connection) -> io::Result<bool> {
+        self.cancel_history_action();
         let result = self
             .handle_input(input, connection)
             .and_then(|quit| self.apply_ui_effects(connection).map(|()| quit));
@@ -396,7 +397,9 @@ impl App {
                 });
             }
             KeyCode::Char('l') => self.show_models(connection)?,
-            KeyCode::Char('f') => self.show_search(),
+            KeyCode::Char('f') => {
+                self.run_builtin("history", "", connection)?;
+            }
             KeyCode::Char('g') => self.show_queue(connection)?,
             KeyCode::End => self.follow_latest(),
             KeyCode::Char('n') => self.new_session(connection)?,

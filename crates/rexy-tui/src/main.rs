@@ -411,6 +411,12 @@ fn run(args: &Args) -> io::Result<()> {
 
 fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -> io::Result<()> {
     loop {
+        terminal.draw(|frame| {
+            frame.render_widget(
+                ratatui_widgets::paragraph::Paragraph::new("Opening session…"),
+                frame.area(),
+            );
+        })?;
         let issue = match args.connect()? {
             Ok(mut connection) => {
                 let Some(issue) = run_session(terminal, screen, &mut connection, &args)? else {
@@ -692,6 +698,8 @@ fn interact(
         // times current without redrawing an unchanged screen.
         if frames.due(Instant::now()) {
             draw_frame(terminal, app, &mut selection, &mut editors)?;
+            let result = app.request_older(connection);
+            recover(result, app, connection);
             frames.drew(Instant::now());
         }
         if event::poll(input_wait(app, &frames, Instant::now()))? {
@@ -735,7 +743,7 @@ fn route_input(
 /// Returns how long to wait for input before the loop has work again.
 fn input_wait(app: &App, frames: &redraw::Frames, now: Instant) -> Duration {
     let busy = app.sending_prompt()
-        || app.replaying
+        || app.loading_history()
         || (app.phase == app::Phase::Connecting && app.error.is_none());
     let poll = Duration::from_millis(if busy { 5 } else { 40 });
     poll.min(frames.wait(now))
