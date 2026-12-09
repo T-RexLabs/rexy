@@ -2593,28 +2593,32 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
     })?;
     assert_eq!(output["stdout"], "approved input");
 
-    let cursor = page.through;
+    // The command ledger can settle before the preceding tool result is recorded.
+    // Observe the exit-code display in its own session.
+    let session = "exit-code";
+    server.open(session)?;
     server.send(
-        "automatic",
+        session,
         "failed-command",
         &format!(":exec {}", json!({"argv": ["/bin/sh", "-c", "exit 7"]})),
     )?;
-    let page = server
-        .until_within("automatic", cursor, GUEST_RUN, |page, _| {
-            page.activity.as_ref().is_some_and(|activity| {
-                activity.records.iter().any(|record| {
-                    matches!(&record.item,
-                        ActivityItem::Tool { name, .. } if name == "workspace.command"
-                    )
-                })
+    server.until_within(session, 0, GUEST_RUN, |page, _| {
+        page.activity.as_ref().is_some_and(|activity| {
+            activity.records.iter().any(|record| {
+                matches!(&record.item,
+                    ActivityItem::Tool { name, .. } if name == "workspace.command"
+                )
             })
-        })?
-        .0;
-    let activity = server
-        .history("automatic", cursor)?
-        .activity
-        .ok_or("Missing command activity")?;
-    assert!(page > cursor);
+        })
+    })?;
+    let page = server.history(session, 0)?;
+    let command = page.commands.first().ok_or("Missing exit-code command")?;
+    let output = server.call(&Call::CommandOutput {
+        session: session.into(),
+        id: command.id,
+    })?;
+    assert_eq!(output["exit_code"], 7, "{output}");
+    let activity = page.activity.ok_or("Missing command activity")?;
     let dispatch = activity
         .tool_calls
         .iter()
