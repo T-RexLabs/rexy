@@ -683,7 +683,9 @@ fn plain_work_supplies_code_intent_without_independent_verification() {
 }
 
 #[test]
-fn deferred_mutation_tools_do_not_select_development_guidance() {
+fn discovering_an_edit_tool_adds_development_guidance_and_preserves_reply_style() {
+    let reply_style =
+        "For a simple question or narrow follow-up, one to three sentences is usually enough.";
     let mut asked = request(vec![state(&json!({"host":{"workspace_mode":"work"}}))]);
     let mut edit = turn_tool("workspace.edit");
     edit.deferred = true;
@@ -692,11 +694,14 @@ fn deferred_mutation_tools_do_not_select_development_guidance() {
     assert!(!inspection.contains("Code with Intent"));
     assert!(!inspection.contains("Before replying after making a development change"));
     assert!(inspection.contains("Match investigation depth"));
+    assert!(inspection.contains(reply_style));
 
     if let Some(tool) = asked.turn_tools.last_mut() {
         tool.deferred = false;
     }
-    assert!(prompt::system(prompt::BASE, &asked).contains("Code with Intent"));
+    let development = prompt::system(prompt::BASE, &asked);
+    assert!(development.contains("Code with Intent"));
+    assert!(development.contains(reply_style));
 }
 
 #[test]
