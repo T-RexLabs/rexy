@@ -1951,6 +1951,13 @@ impl Run<'_, '_> {
             {
                 (true, Step::Continue)
             }
+            Content::Work { calls, .. } if calls.is_empty() => {
+                if self.previous_was_standalone_plan(turn)? {
+                    (false, Step::Stop("repeated_plan_without_action"))
+                } else {
+                    (true, Step::Continue)
+                }
+            }
             Content::GoalRequest { source_sequence } => {
                 return self.handle_goal_proposal(turn, request, *source_sequence, None);
             }

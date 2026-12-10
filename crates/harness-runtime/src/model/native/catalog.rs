@@ -161,7 +161,7 @@ impl Catalog {
             };
         }
         Ok(match progress {
-            // Notes without an action cannot continue the work, so the text is the answer.
+            // Preserve a text answer sent alongside ordinary working notes.
             Some(ref progress)
                 if turn.is_empty()
                     && !reply.text.trim().is_empty()

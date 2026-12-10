@@ -192,6 +192,23 @@ struct RepeatedResult {
 }
 
 impl Run<'_, '_> {
+    pub(super) fn previous_was_standalone_plan(
+        &self,
+        turn: &harness_store::ModelTurn,
+    ) -> Result<bool, Error> {
+        let Some(sequence) = self
+            .store
+            .preceding_handled_output(self.lease.session(), turn)?
+        else {
+            return Ok(false);
+        };
+        let response: Response = self.read_record(sequence)?;
+        let Content::Work { calls, progress } = response.content else {
+            return Ok(false);
+        };
+        Ok(calls.is_empty() && progress.intent.is_none_or(|intent| intent.review.is_none()))
+    }
+
     pub(super) fn work_state(&self, request: &Request) -> Result<Message, Error> {
         let waiting = self.saved_prerequisite(request)?;
         let repeated_results = self.repeated_results()?;

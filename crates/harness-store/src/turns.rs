@@ -137,6 +137,26 @@ impl Store {
             .optional()?)
     }
 
+    /// Returns the last handled output for the same delivered input before this turn.
+    /// Suppressed responses did not take effect and are skipped.
+    ///
+    /// # Errors
+    /// Returns an error if the storage read fails.
+    pub fn preceding_handled_output(
+        &self,
+        session: &str,
+        turn: &ModelTurn,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT output_sequence FROM model_turns
+             WHERE session_id = ?1 AND input_sequence < ?2 AND input_sequence > ?3
+             AND source_through = ?3 AND handled = 1 AND suppressed = 0 AND output_sequence IS NOT NULL
+             ORDER BY input_sequence DESC LIMIT 1",
+            params![session, turn.input_sequence, turn.source_through],
+            |row| row.get(0),
+        ).optional()?)
+    }
+
     /// Reads an event payload using its session and sequence.
     ///
     /// # Errors
@@ -1320,6 +1340,24 @@ impl Store {
         let transaction = self.write()?;
         let cleared =
             transaction.execute("DELETE FROM worker_pauses WHERE session_id = ?1", [session])?;
+        // Older workers settled standalone plans as empty tool batches. Restore the
+        // follow-up before routing so an explicit resume uses the original request.
+        transaction.execute(
+            "UPDATE model_turns SET followup = 1
+             WHERE session_id = ?1 AND handled = 1 AND followup = 0 AND suppressed = 0
+             AND input_sequence = (SELECT MAX(input_sequence) FROM model_turns WHERE session_id = ?1)
+             AND EXISTS (
+               SELECT 1 FROM events output JOIN payloads body ON body.digest = output.payload_digest
+               JOIN events stop ON stop.session_id = output.session_id AND stop.run_id = output.run_id
+               JOIN payloads reason ON reason.digest = stop.payload_digest
+               WHERE output.session_id = ?1 AND output.sequence = model_turns.output_sequence
+               AND stop.sequence > output.sequence AND stop.kind = 'run_suspended'
+               AND CAST(reason.bytes AS TEXT) = 'empty_tool_response'
+               AND CASE WHEN json_valid(CAST(body.bytes AS TEXT)) THEN
+                 json_extract(CAST(body.bytes AS TEXT), '$.content.finish') = 'work'
+                 AND json_array_length(CAST(body.bytes AS TEXT), '$.content.calls') = 0 END)",
+            [session],
+        )?;
         let queued = queue_activation(
             &transaction,
             session,

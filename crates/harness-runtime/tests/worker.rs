@@ -937,6 +937,104 @@ fn run_with_answers(
 }
 
 #[test]
+fn a_standalone_plan_continues_with_its_saved_next_step() -> TestResult {
+    let (outcome, seen) = run_with_answers(&mut |call, _| {
+        if call == 1 {
+            standalone_plan()
+        } else {
+            reply("Finished.")
+        }
+    })?;
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(seen.len(), 2);
+    let state = seen[1]
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.kind == "work_state")
+        .ok_or("missing work state")?;
+    let state: Value = serde_json::from_str(&state.text)?;
+    assert_eq!(
+        state["progress"]["next_step"],
+        "Inspect the command service"
+    );
+    Ok(())
+}
+
+fn standalone_plan() -> Response {
+    response(
+        Content::Work {
+            progress: model::WorkProgress {
+                objective: "Implement operator commands".into(),
+                intent: None,
+                findings: Vec::new(),
+                next_step: "Inspect the command service".into(),
+            },
+            calls: Vec::new(),
+        },
+        "plan",
+    )
+}
+
+#[test]
+fn consecutive_standalone_plans_stop_without_an_inference_loop() -> TestResult {
+    let (outcome, seen) = run_with_answers(&mut |call, _| {
+        assert!(call <= 2);
+        standalone_plan()
+    })?;
+    assert_eq!(outcome, Outcome::Suspended("repeated_plan_without_action"));
+    assert_eq!(seen.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn resuming_an_old_empty_tool_stop_recovers_only_a_standalone_plan() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    for (name, previous, should_continue) in [
+        ("plan", standalone_plan(), true),
+        (
+            "empty-tools",
+            response(Content::TurnTools { calls: vec![] }, "empty"),
+            false,
+        ),
+    ] {
+        let path = dir.path().join(name);
+        let mut store = Store::open(&path)?;
+        store.open_session(SESSION, "owner")?;
+        enqueue(&mut store, "go", b"go ahead then")?;
+        let lease = store.claim_next(2, 1000)?.ok_or("missing run")?;
+        store.import_inbox(&lease, 2)?;
+        let (source, _) = store
+            .latest_user_message(SESSION)?
+            .ok_or("missing request")?;
+        let input = store.begin_model_turn(&lease, source, b"{}", 2)?;
+        store.record_model_response(&lease, input, &serde_json::to_vec(&previous)?, false, 2)?;
+        store.finish_model_turn(&lease, input, false, 2)?;
+        store.suspend_worker(&lease, "empty_tool_response", 2)?;
+        drop(store);
+
+        let mut store = Store::open(&path)?;
+        store.resume_worker(SESSION, 3)?;
+        assert_eq!(
+            store.settled_model_source(SESSION)? < source,
+            should_continue
+        );
+        let mut continued = false;
+        let mut model = Probe(|_: &Request| {
+            continued = true;
+            Ok(reply("Finished."))
+        });
+        let worker = Worker::new(Limits::default())?.with_continuous_context();
+        assert_eq!(
+            worker.run_next(&mut store, &mut model, &mut Gateway::new(), &|| 3)?,
+            Outcome::Finished
+        );
+        assert_eq!(continued, should_continue);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_reply_cut_off_at_its_output_limit_is_retried_once_with_more_room() -> TestResult {
     let (outcome, seen) = run_with_answers(&mut |call, _| {
         if call == 1 {
