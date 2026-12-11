@@ -333,6 +333,16 @@ pub enum Call {
         /// Session to inspect.
         session: String,
     },
+    /// Run an operator command without requesting a model response.
+    #[serde(rename = "session.command")]
+    OperatorCommand {
+        /// Owned destination session.
+        session: String,
+        /// Retry identity within the session.
+        message_id: String,
+        /// Executable and quoted arguments, without the leading bang.
+        command: String,
+    },
     /// Admit a user message once by its stable ID.
     #[serde(rename = "session.send")]
     Send {
@@ -1068,9 +1078,21 @@ pub struct Event {
     /// ID of the applied edit that owns the preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_diff_id: Option<i64>,
+    /// Transcript detail for a command submitted by the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_command: Option<OperatorCommandDisplay>,
     /// The UI-relevant part of this event.
     #[serde(flatten)]
     pub item: EventItem,
+}
+
+/// Provider measurements for one completed reply.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct OperatorCommandDisplay {
+    /// Quoted executable and arguments, without the composer prefix.
+    pub command: String,
+    /// Captured terminal output or the executor's status when there is no output.
+    pub output: String,
 }
 
 /// Provider measurements for one completed reply.

@@ -137,6 +137,15 @@ impl App {
             self.toggle_activity(turn, connection)?;
         } else if let Some(source) = self.viewport.task_at(column, row) {
             self.run_builtin("task-result", &source.to_string(), connection)?;
+        } else if let Some(sequence) = self.viewport.command_at(column, row) {
+            if let Some(expanded) = self
+                .transcript
+                .iter_mut()
+                .find(|line| line.sequence == sequence)
+                .and_then(|line| line.command_expanded.as_mut())
+            {
+                *expanded = !*expanded;
+            }
         } else if let Some(path) = self.viewport.file_at(column, row) {
             self.open_file = Some(path.to_owned());
         }

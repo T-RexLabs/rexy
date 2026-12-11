@@ -166,6 +166,7 @@ pub(crate) struct Line {
     pub(crate) anchor: i64,
     pub(crate) metadata: MessageMetadata,
     pub(crate) edit: Option<Preview>,
+    pub(crate) command_expanded: Option<bool>,
     markdown: OnceCell<crate::markdown::Document>,
 }
 
@@ -204,6 +205,7 @@ impl Line {
             metadata,
             edit: None,
             markdown: OnceCell::new(),
+            command_expanded: None,
         }
     }
 

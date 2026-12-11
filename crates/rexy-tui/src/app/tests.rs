@@ -918,6 +918,54 @@ fn task_verdict_follows_a_long_reply_and_retains_prior_attempts() -> io::Result<
 }
 
 #[test]
+fn operator_output_is_visible_and_long_results_toggle_inline() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+    use serde_json::json;
+
+    let (connection, _requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("active".into());
+    let result = |sequence, output| {
+        json!({"sequence":sequence, "kind":"tool",
+        "name":"workspace.command", "outcome":"succeeded",
+        "operator_command":{"command":"git status", "output":output}})
+    };
+    let page = json!({"through":2,"more":false,"paused":false,"edits":[],"commands":[],
+        "events":[result(1,"working tree clean"),result(2,"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nlast file")]});
+    app.events(serde_json::from_value(page)?, &connection)?;
+    let mut terminal = Terminal::new(TestBackend::new(80, 45)).map_err(io::Error::other)?;
+    for (expanded, label) in [
+        (false, "Expand output"),
+        (true, "Collapse output"),
+        (false, "Expand output"),
+    ] {
+        let frame = terminal
+            .draw(|frame| app.viewport = crate::view::draw(frame, &app))
+            .map_err(io::Error::other)?;
+        let rows: Vec<String> = frame
+            .buffer
+            .content()
+            .chunks(80)
+            .map(|row| row.iter().map(Cell::symbol).collect())
+            .collect();
+        assert!(rows.iter().any(|row| row.contains("!git status")));
+        assert!(rows.iter().any(|row| row.contains("working tree clean")));
+        assert_eq!(rows.iter().any(|row| row.contains("last file")), expanded);
+        let (row, column) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(row, text)| text.find(label).map(|column| (row, column)))
+            .ok_or_else(|| io::Error::other("missing inline toggle"))?;
+        app.click_transcript(
+            u16::try_from(column).map_err(io::Error::other)?,
+            u16::try_from(row).map_err(io::Error::other)?,
+            &connection,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn rejected_task_explains_the_stop_and_opens_details_from_the_transcript() -> io::Result<()> {
     use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
     use serde_json::json;

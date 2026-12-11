@@ -326,6 +326,34 @@ impl Server {
                 )?;
                 Ok(json!({ "title": title.trim() }))
             }
+            Call::OperatorCommand {
+                session,
+                message_id,
+                command,
+            } => {
+                self.require_owner(&session)?;
+                require_id(&message_id)?;
+                validate_prompt(&command)?;
+                if !crate::mode::writable(&self.store, &session) {
+                    return Err(rpc_error(-32602, "Operator commands require Work mode"));
+                }
+                let arguments = crate::commands::operator_arguments(&command)
+                    .map_err(|code| rpc_error(-32602, code))?;
+                let added = self
+                    .store
+                    .enqueue_operator_command(
+                        &session,
+                        ACTOR,
+                        &message_id,
+                        &arguments,
+                        super::now_ms(),
+                    )
+                    .map_err(|error| store_error(&error))?;
+                if added {
+                    self.worker.unpark();
+                }
+                Ok(json!({"message_id": message_id, "added": added}))
+            }
             Call::Send {
                 session,
                 message_id,
@@ -1686,12 +1714,35 @@ impl Server {
         }))
     }
 
+    fn project_operator_command(
+        &self,
+        session: &str,
+        event: &harness_store::Event,
+    ) -> Result<Option<rexy_protocol::OperatorCommandDisplay>, RemoteError> {
+        let Some(id) = &event.action_id else {
+            return Ok(None);
+        };
+        let Some(arguments) = self
+            .store
+            .operator_arguments_for_action(session, id)
+            .map_err(|error| store_error(&error))?
+        else {
+            return Ok(None);
+        };
+        let bytes = self
+            .store
+            .payload(&event.payload_digest)
+            .map_err(|error| store_error(&error))?;
+        Ok(crate::commands::transcript_display(&arguments, &bytes))
+    }
+
     fn project(
         &self,
         session: &str,
         event: &harness_store::Event,
     ) -> Result<Option<Event>, RemoteError> {
         let mut generation = None;
+        let mut operator_command = None;
         let mut edit_diff = None;
         let item = match event.kind {
             EventKind::Request
@@ -1741,6 +1792,10 @@ impl Server {
                     return Ok(None);
                 };
                 edit_diff = tool.edit_diff;
+                if matches!(&tool.item, EventItem::Tool { name, .. } if name == "workspace.command")
+                {
+                    operator_command = self.project_operator_command(session, event)?;
+                }
                 tool.item
             }
             EventKind::RunStarted => EventItem::Started,
@@ -1775,6 +1830,7 @@ impl Server {
             turn_elapsed_ms: crate::activity::elapsed(&self.store, session, event, &item)?,
             edit_diff,
             edit_diff_id,
+            operator_command,
             item,
         }))
     }
