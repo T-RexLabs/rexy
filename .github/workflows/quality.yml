@@ -25,10 +25,10 @@ jobs:
         run: |
           rustup toolchain install 1.89.0 --profile minimal --component rustfmt --component clippy
           "$CC" --version
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends apparmor-profiles bubblewrap tmux
-          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
-          /usr/bin/bwrap --version
+          if ! command -v tmux; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends tmux
+          fi
 
       - name: Test and build the base harness
         shell: bash

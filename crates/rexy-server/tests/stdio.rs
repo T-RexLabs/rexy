@@ -2678,19 +2678,30 @@ fn development_guest_runs_rexys_own_verification_test() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn operator_command_retry_records_one_tool_call() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let config = root.path().join("commands.lua");
+fn operator_command_server(root: &Path) -> Result<(Server, bool)> {
+    let config = root.join("commands.lua");
     std::fs::write(
         &config,
         r#"return { permissions = {host = true, network = false, commands = {allow = {"cat *"}}} }"#,
     )?;
     let mut server = Server::with_options(
-        root.path(),
+        root,
         0,
         &["--config", config.to_str().ok_or("invalid config path")?],
     )?;
+    let permissions: rexy_protocol::PermissionsInfo =
+        serde_json::from_value(server.call(&Call::Permissions)?)?;
+    if std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some() {
+        assert!(permissions.host, "native test requires host confinement");
+    }
+    let can_execute = permissions.host || server.sandbox_info()?["commands_unavailable"].is_null();
+    Ok((server, can_execute))
+}
+
+#[test]
+fn host_commands_run_once_on_operator_retry() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut server, can_execute) = operator_command_server(root.path())?;
     let session = "operator";
     server.open(session)?;
     std::fs::write(
@@ -2755,8 +2766,16 @@ fn operator_command_retry_records_one_tool_call() -> Result<()> {
         .tool_result_page(session, "session.tool_result", sequence, 0, 16384)?
         .ok_or("missing saved output")?;
     assert_eq!(saved.tool, "workspace.command");
-    assert!(std::str::from_utf8(&saved.bytes)?.contains("manual observation"));
-    assert!(display.output.contains("manual observation"));
+    if can_execute {
+        assert!(std::str::from_utf8(&saved.bytes)?.contains("manual observation"));
+        assert!(display.output.contains("manual observation"));
+    } else {
+        assert_eq!(
+            serde_json::from_slice::<Value>(&saved.bytes)?,
+            json!({"code":"turn_tool_unavailable"})
+        );
+        assert_eq!(display.output, "turn_tool_unavailable");
+    }
     let records = store.conversation_records(session, 0, sequence, 32, 16384)?;
     let intent = records
         .iter()
