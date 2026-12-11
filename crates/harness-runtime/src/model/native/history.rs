@@ -219,6 +219,8 @@ struct Pair {
 
 #[derive(Deserialize)]
 struct SavedIntent {
+    #[serde(default)]
+    origin: String,
     name: String,
     arguments: String,
     #[serde(default)]
@@ -235,6 +237,10 @@ fn pair_of(message: &Message, run: &[&Message], catalog: &Catalog) -> Option<Pai
         .iter()
         .find(|other| other.kind == "tool_result" && other.action_id.as_deref() == Some(id))?;
     let intent: SavedIntent = serde_json::from_str(&message.text).ok()?;
+    // Keep manual commands as tagged user context, never assistant function calls.
+    if intent.origin == "operator" {
+        return None;
+    }
     let arguments = if intent.arguments.trim().is_empty() {
         "{}".to_owned()
     } else {

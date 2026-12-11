@@ -1029,6 +1029,36 @@ pub const SHUTDOWN_REQUESTED: &str = "shutdown_requested";
 pub const LEASE_LOST: &str = "lease_lost";
 
 impl Run<'_, '_> {
+    fn dispatch_operator_command(&mut self) -> Result<bool, Error> {
+        let Some((id, arguments)) = self.store.next_operator_command(self.lease.session())? else {
+            return Ok(false);
+        };
+        let grant = TurnGrant {
+            operator_command: Some(id),
+            input_sequence: 0,
+            discovery_source: None,
+            capability: Capability {
+                name: "workspace.command",
+                version: "1",
+            },
+        };
+        let action_id = format!("operator:{id}");
+        let call = Call {
+            id: &action_id,
+            name: grant.capability.name,
+            arguments: serde_json::from_slice(&arguments)?,
+        };
+        self.gateway.execute_turn_tool(
+            self.store,
+            &self.lease,
+            &grant,
+            &call,
+            self.clock,
+            self.deadline,
+        )?;
+        Ok(true)
+    }
+
     fn advance(&mut self) -> Result<Outcome, Error> {
         loop {
             if let Some(reason) = self.stop_requested()? {
@@ -1038,6 +1068,9 @@ impl Run<'_, '_> {
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
             self.store.import_inbox(&self.lease, (self.clock)())?;
+            if self.dispatch_operator_command()? {
+                continue;
+            }
             let Some(tools) = self.tool_definitions()? else {
                 return self.suspend(PINNED_TOOL_UNAVAILABLE);
             };
@@ -2610,6 +2643,7 @@ fn turn_call<'r>(
 ) -> TurnCall<'r> {
     TurnCall {
         grant: TurnGrant {
+            operator_command: None,
             input_sequence,
             discovery_source,
             capability: Capability {

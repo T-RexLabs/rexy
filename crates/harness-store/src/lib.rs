@@ -17,6 +17,7 @@ mod memory;
 mod message_queue;
 mod migrations;
 mod notifications;
+mod operator_commands;
 mod scheduler;
 mod session_activity;
 mod session_models;

@@ -325,6 +325,31 @@ fn intent_and_result_pairs_render_as_native_calls_and_results() -> Result<(), St
 }
 
 #[test]
+fn operator_commands_render_as_context_instead_of_assistant_calls() -> Result<(), String> {
+    let mut command = intent(1, "operator:1", "workspace.command", "{}");
+    command.text =
+        serde_json::json!({"origin":"operator","name":"workspace.command","arguments":"{}"})
+            .to_string();
+    let asked = request(vec![
+        command,
+        result(2, "operator:1", "manual output"),
+        message(3, "message", "Explain it"),
+    ]);
+    let Conversation { stable, .. } = conversation(&asked, &Catalog::of(&asked));
+    let mut context = String::new();
+    for entry in stable {
+        let NativeMessage::User(text) = entry else {
+            return Err(format!("unexpected role for operator history: {entry:?}"));
+        };
+        context.push_str(&text);
+    }
+    assert!(context.contains("operator"));
+    assert!(context.contains("manual output"));
+    assert!(context.contains("Explain it"));
+    Ok(())
+}
+
+#[test]
 fn a_broken_pair_renders_as_tagged_text_not_as_a_native_call() {
     let mut truncated = intent(9, "act-4", "workspace.read", r#"{"path":"a"#);
     truncated.truncated = true;

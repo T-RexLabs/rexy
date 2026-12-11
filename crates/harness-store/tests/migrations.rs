@@ -3,6 +3,33 @@
 use harness_store::{ActivationReason, ActivationStatus, Store};
 use rusqlite::Connection;
 
+/// Build the historical schema itself rather than partially undoing the current one.
+fn previous_schema(
+    path: &std::path::Path,
+    version: u32,
+) -> Result<Connection, Box<dyn std::error::Error>> {
+    let connection = Connection::open(path)?;
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut files = std::fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
+    files.sort_by_key(std::fs::DirEntry::file_name);
+    for file in files {
+        let name = file.file_name();
+        let Some((number, _)) = name.to_str().and_then(|name| name.split_once('_')) else {
+            continue;
+        };
+        if number.parse::<u32>()? <= version {
+            connection.execute_batch(&std::fs::read_to_string(file.path())?)?;
+        }
+    }
+    connection.pragma_update(None, "user_version", version)?;
+    connection.execute(
+        "INSERT INTO sessions(id, owner) VALUES ('session','owner')",
+        [],
+    )?;
+    Ok(connection)
+}
+
 #[test]
 fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -62,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 35);
+    assert_eq!(version, 36);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -75,41 +102,13 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("previous.db");
-    let mut previous = Store::open(&path)?;
-    previous.open_session("session", "owner")?;
-    assert!(previous.set_session_tag("owner", "session", "review", true)?);
-    drop(previous);
-    let metadata = Connection::open(&path)?;
-    metadata.execute_batch(
-        "DROP TABLE model_routes;
-         DROP TABLE verification_executions;
-         DROP VIEW context_deliveries;
-         DROP VIEW wakeable_inbox;
-         DROP TABLE deferred_messages;
-         DROP TABLE related_findings;
-         DELETE FROM event_kinds WHERE name = 'related_finding';
-         DROP INDEX session_context_checkpoints;
-         DELETE FROM event_kinds WHERE name IN ('context_compacted', 'context_overflow');
-         DROP INDEX suppressed_model_outputs;
-         ALTER TABLE model_turns DROP COLUMN suppressed;
-         DROP VIEW deliverable_inbox;
-         DROP TABLE message_revisions;
-         DROP TABLE conversation_prefix;
-         DROP TABLE conversation_forks;
-         DROP INDEX model_turns_by_response;
-         ALTER TABLE model_turns DROP COLUMN response_duration_ms;
-         DROP INDEX memory_capture_once;
-         DELETE FROM event_kinds WHERE name = 'memory_captured';
-         DROP TABLE session_titles;
-         DROP TABLE session_connections;
-         DROP TABLE session_models;
-         DELETE FROM event_kinds WHERE name = 'model_replaced';
-         PRAGMA user_version = 16;",
-    )?;
+    let metadata = previous_schema(&path, 16)?;
+    metadata.execute_batch(include_str!("../migrations/017_session_tags.sql"))?;
+    metadata.execute("INSERT INTO session_tags VALUES ('session','review')", [])?;
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 35);
+    assert_eq!(upgraded.schema_version()?, 36);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -386,30 +385,15 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("previous.db");
-    let mut store = Store::open(&path)?;
-    store.open_session("session", "owner")?;
-    store.enqueue_owned(
-        &harness_store::Message {
-            session: "session",
-            actor: "owner",
-            id: "old",
-            payload: b"Existing prompt",
-        },
-        1,
+    let previous = previous_schema(&path, 30)?;
+    previous.execute_batch(
+        "INSERT INTO payloads VALUES ('prompt', CAST('Existing prompt' AS BLOB));
+        INSERT INTO inbox(session_id,kind,message_id,actor,payload_digest,arrived_at_ms)
+        VALUES ('session','message','old','owner','prompt',1);",
     )?;
-    drop(store);
-    let previous = Connection::open(&path)?;
-    previous.execute_batch("DROP TABLE model_routes;
-        DROP VIEW wakeable_inbox;
-        DROP TABLE deferred_messages;
-        DROP TABLE session_connections;
-        CREATE VIEW wakeable_inbox AS
-        SELECT i.* FROM deliverable_inbox i
-        WHERE NOT EXISTS (SELECT 1 FROM related_findings f WHERE f.inbox_ordinal=i.ordinal AND f.wakes=0);
-        PRAGMA user_version=30;")?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 35);
+    assert_eq!(store.schema_version()?, 36);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -423,14 +407,10 @@ fn schema_thirty_one_preserves_existing_provider_model_choices(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("previous.db");
-    let mut store = Store::open(&path)?;
-    store.open_session("session", "owner")?;
-    store.select_session_model("session", "owner", "original-provider", "chosen-model")?;
-    drop(store);
-
-    let previous = Connection::open(&path)?;
-    previous.execute_batch(
-        "DROP TABLE model_routes; DROP TABLE session_connections; PRAGMA user_version=31;",
+    let previous = previous_schema(&path, 31)?;
+    previous.execute(
+        "INSERT INTO session_models(session_id,provider,model) VALUES ('session','original-provider','chosen-model')",
+        [],
     )?;
     drop(previous);
 

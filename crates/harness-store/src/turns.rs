@@ -105,7 +105,7 @@ const CONTEXT_SELECT: &str = concat!(
       WHERE e.session_id = ?1 AND e.kind IN (
          'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
          'tool_rejected', 'goal_proposal_rejected', 'related_finding', 'work_review_required'
-      ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
+      ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL OR a.operator_command IS NOT NULL
              OR a.attempt_number = action_goal.current_attempt)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                       AND t.output_sequence = e.sequence AND t.suppressed = 1)"
@@ -385,7 +385,9 @@ impl Store {
                     ) END),
                     CASE WHEN e.kind = 'tool_intent' THEN CAST(json_object(
                         'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT),
-                        'turn_input_sequence', a.turn_input_sequence
+                        'turn_input_sequence', a.turn_input_sequence,
+                        'origin', CASE WHEN a.operator_command IS NOT NULL THEN 'operator'
+                                       WHEN a.turn_input_sequence IS NOT NULL THEN 'model' ELSE 'goal' END
                     ) AS BLOB) ELSE ",
             clipped_payload!(),
             " END,
@@ -400,7 +402,7 @@ impl Store {
                  (delivery.sequence IS NOT NULL AND e.sequence <= ?5)
                  OR (delivery.sequence IS NULL AND e.kind IN ('tool_rejected','goal_proposal_rejected','related_finding','work_review_required'))
                  OR (e.kind IN ('tool_intent','tool_result') AND
-                     (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt))
+                     (a.turn_input_sequence IS NOT NULL OR a.operator_command IS NOT NULL OR a.attempt_number = g.current_attempt))
                  OR (e.kind = 'model_output' AND EXISTS (
                      SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                        AND t.output_sequence = e.sequence AND t.suppressed = 0)
