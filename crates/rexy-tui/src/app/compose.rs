@@ -226,6 +226,9 @@ impl App {
             return Ok(());
         }
         let input = self.composer.text.trim();
+        if let Some(command) = self.composer.text.strip_prefix('!') {
+            return self.submit_text(command.trim().to_owned(), false, true, connection);
+        }
         let (command, arguments) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
         if let Some(name) = actions::slash_prefix(command).filter(|name| !name.is_empty()) {
             let name = name.to_ascii_lowercase();
@@ -325,6 +328,16 @@ impl App {
         after_current: bool,
         connection: &Connection,
     ) -> io::Result<()> {
+        self.submit_text(text, after_current, false, connection)
+    }
+
+    fn submit_text(
+        &mut self,
+        text: String,
+        after_current: bool,
+        operator_command: bool,
+        connection: &Connection,
+    ) -> io::Result<()> {
         if self.sending_prompt()
             || matches!(self.phase, Phase::Connecting | Phase::Disconnected)
             || self.unanswered.contains(&Unanswered::Open)
@@ -344,7 +357,13 @@ impl App {
             self.status = None;
             self.activity.edit_notice = None;
             self.persist_draft();
-            let call = if after_current {
+            let call = if operator_command {
+                Call::OperatorCommand {
+                    session,
+                    message_id: id,
+                    command: text,
+                }
+            } else if after_current {
                 Call::SendAfter {
                     session,
                     message_id: id,

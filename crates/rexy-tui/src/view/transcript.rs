@@ -143,6 +143,7 @@ pub(super) struct TranscriptBlock {
 
 #[derive(Clone, Copy)]
 pub(super) enum TranscriptLink {
+    Command(i64),
     Edit(i64),
     Task(i64),
 }
@@ -192,6 +193,9 @@ impl TranscriptBlock {
         tool_count: Option<usize>,
         today: Date,
     ) -> Self {
+        if let Some(expanded) = entry.command_expanded {
+            return Self::command(entry, expanded, area, ui);
+        }
         if let Some(preview) = &entry.edit {
             return Self::applied_edit(preview, area, ui);
         }
@@ -220,6 +224,37 @@ impl TranscriptBlock {
         }
         let mut block = Self::new(lines, entry.kind, area, ui);
         block.files = files;
+        block
+    }
+
+    fn command(entry: &crate::app::Line, expanded: bool, area: Rect, ui: &Ui) -> Self {
+        let (title, output) = entry.text.split_once('\n').unwrap_or((&entry.text, ""));
+        let long = output.lines().count() > 8 || output.chars().count() > 640;
+        let mut lines = text_rows(title);
+        if expanded || !long {
+            lines.extend(text_rows(output));
+        } else {
+            let preview: String = output.chars().take(640).collect();
+            lines.extend(text_rows(&preview).into_iter().take(8));
+        }
+        let label = if expanded {
+            "Collapse output"
+        } else {
+            "Expand output"
+        };
+        if long {
+            lines.push(Line::styled(
+                label,
+                Style::new().fg(ui.theme.surface.accent),
+            ));
+        }
+        let mut block = Self::new(lines, entry.kind, area, ui);
+        if long {
+            block.link = Some((
+                TranscriptLink::Command(entry.sequence),
+                u16::try_from(label.len()).unwrap_or_default(),
+            ));
+        }
         block
     }
 
@@ -287,6 +322,7 @@ impl TranscriptBlock {
         }
         if let Some((kind, link)) = self.visible_link(visible, skip) {
             match kind {
+                TranscriptLink::Command(sequence) => viewport.commands.push((link, sequence)),
                 TranscriptLink::Edit(id) => viewport.edits.push((link, id)),
                 TranscriptLink::Task(source) => viewport.tasks.push((link, source)),
             }

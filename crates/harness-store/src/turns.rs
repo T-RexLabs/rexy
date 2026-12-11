@@ -105,7 +105,7 @@ const CONTEXT_SELECT: &str = concat!(
       WHERE e.session_id = ?1 AND e.kind IN (
          'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
          'tool_rejected', 'goal_proposal_rejected', 'related_finding', 'work_review_required'
-      ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL
+      ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL OR a.operator_command IS NOT NULL
              OR a.attempt_number = action_goal.current_attempt)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                       AND t.output_sequence = e.sequence AND t.suppressed = 1)"
@@ -135,6 +135,26 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// Returns the last handled output for the same delivered input before this turn.
+    /// Suppressed responses did not take effect and are skipped.
+    ///
+    /// # Errors
+    /// Returns an error if the storage read fails.
+    pub fn preceding_handled_output(
+        &self,
+        session: &str,
+        turn: &ModelTurn,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT output_sequence FROM model_turns
+             WHERE session_id = ?1 AND input_sequence < ?2 AND input_sequence > ?3
+             AND source_through = ?3 AND handled = 1 AND suppressed = 0 AND output_sequence IS NOT NULL
+             ORDER BY input_sequence DESC LIMIT 1",
+            params![session, turn.input_sequence, turn.source_through],
+            |row| row.get(0),
+        ).optional()?)
     }
 
     /// Reads an event payload using its session and sequence.
@@ -365,7 +385,9 @@ impl Store {
                     ) END),
                     CASE WHEN e.kind = 'tool_intent' THEN CAST(json_object(
                         'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT),
-                        'turn_input_sequence', a.turn_input_sequence
+                        'turn_input_sequence', a.turn_input_sequence,
+                        'origin', CASE WHEN a.operator_command IS NOT NULL THEN 'operator'
+                                       WHEN a.turn_input_sequence IS NOT NULL THEN 'model' ELSE 'goal' END
                     ) AS BLOB) ELSE ",
             clipped_payload!(),
             " END,
@@ -380,7 +402,7 @@ impl Store {
                  (delivery.sequence IS NOT NULL AND e.sequence <= ?5)
                  OR (delivery.sequence IS NULL AND e.kind IN ('tool_rejected','goal_proposal_rejected','related_finding','work_review_required'))
                  OR (e.kind IN ('tool_intent','tool_result') AND
-                     (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt))
+                     (a.turn_input_sequence IS NOT NULL OR a.operator_command IS NOT NULL OR a.attempt_number = g.current_attempt))
                  OR (e.kind = 'model_output' AND EXISTS (
                      SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                        AND t.output_sequence = e.sequence AND t.suppressed = 0)
@@ -1013,6 +1035,46 @@ impl Store {
         Ok(())
     }
 
+    /// Reconsiders a reply once if the current request has only produced a plan.
+    /// A tool attempt or a previous correction leaves the reply for normal handling.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease or storage failure.
+    pub fn recheck_unstarted_plan(
+        &mut self,
+        lease: &Lease,
+        turn: &ModelTurn,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let started: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND sequence > ?2
+                AND kind IN ('tool_intent','tool_rejected','work_review_required'))",
+            params![lease.session(), turn.source_through],
+            |row| row.get(0),
+        )?;
+        if started {
+            return Ok(false);
+        }
+        let payload = serde_json::json!({
+            "code": "plan_without_action",
+            "source_sequence": turn.source_through,
+            "retrying": true,
+            "detail": "You recorded an implementation plan but have not attempted a tool for this request. If the user asked to build, take the next authorized step with a tool now. If the user only wanted a plan, answer it. If work is blocked, explain the specific prerequisite."
+        });
+        record_work_review(
+            &transaction,
+            lease,
+            turn.input_sequence,
+            &payload,
+            true,
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
     /// Suppresses a premature ordinary work reply and records the review diagnostic.
     /// Returns whether one repair may be attempted for this user request.
     /// # Errors
@@ -1027,24 +1089,14 @@ impl Store {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
         let retry = !transaction.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND sequence > ?2
-               AND kind = 'work_review_required')",
+            "SELECT EXISTS (SELECT 1 FROM events e JOIN payloads p ON p.digest = e.payload_digest
+               WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'work_review_required'
+               AND json_extract(CAST(p.bytes AS TEXT), '$.code') = 'work_review_required')",
             params![lease.session(), source],
             |row| row.get::<_, bool>(0),
         )?;
-        close_turn(&transaction, lease, input, retry)?;
-        transaction.execute(
-            "UPDATE model_turns SET suppressed = 1 WHERE session_id = ?1 AND input_sequence = ?2",
-            params![lease.session(), input],
-        )?;
         let payload = serde_json::json!({"code":"work_review_required", "source_sequence":source, "retrying":retry});
-        append_worker_record(
-            &transaction,
-            lease,
-            "work_review_required",
-            payload.to_string().as_bytes(),
-            now_ms,
-        )?;
+        record_work_review(&transaction, lease, input, &payload, retry, now_ms)?;
         transaction.commit()?;
         Ok(retry)
     }
@@ -1320,6 +1372,24 @@ impl Store {
         let transaction = self.write()?;
         let cleared =
             transaction.execute("DELETE FROM worker_pauses WHERE session_id = ?1", [session])?;
+        // Older workers settled standalone plans as empty tool batches. Restore the
+        // follow-up before routing so an explicit resume uses the original request.
+        transaction.execute(
+            "UPDATE model_turns SET followup = 1
+             WHERE session_id = ?1 AND handled = 1 AND followup = 0 AND suppressed = 0
+             AND input_sequence = (SELECT MAX(input_sequence) FROM model_turns WHERE session_id = ?1)
+             AND EXISTS (
+               SELECT 1 FROM events output JOIN payloads body ON body.digest = output.payload_digest
+               JOIN events stop ON stop.session_id = output.session_id AND stop.run_id = output.run_id
+               JOIN payloads reason ON reason.digest = stop.payload_digest
+               WHERE output.session_id = ?1 AND output.sequence = model_turns.output_sequence
+               AND stop.sequence > output.sequence AND stop.kind = 'run_suspended'
+               AND CAST(reason.bytes AS TEXT) = 'empty_tool_response'
+               AND CASE WHEN json_valid(CAST(body.bytes AS TEXT)) THEN
+                 json_extract(CAST(body.bytes AS TEXT), '$.content.finish') = 'work'
+                 AND json_array_length(CAST(body.bytes AS TEXT), '$.content.calls') = 0 END)",
+            [session],
+        )?;
         let queued = queue_activation(
             &transaction,
             session,
@@ -1364,6 +1434,29 @@ fn map_context(row: &Row<'_>) -> rusqlite::Result<ContextRecord> {
         action_id: row.get(6)?,
         action_state: row.get(7)?,
     })
+}
+
+fn record_work_review(
+    transaction: &rusqlite::Transaction<'_>,
+    lease: &Lease,
+    input: i64,
+    payload: &serde_json::Value,
+    retry: bool,
+    now_ms: i64,
+) -> Result<(), Error> {
+    close_turn(transaction, lease, input, retry)?;
+    transaction.execute(
+        "UPDATE model_turns SET suppressed = 1 WHERE session_id = ?1 AND input_sequence = ?2",
+        params![lease.session(), input],
+    )?;
+    append_worker_record(
+        transaction,
+        lease,
+        "work_review_required",
+        payload.to_string().as_bytes(),
+        now_ms,
+    )?;
+    Ok(())
 }
 
 fn close_turn(

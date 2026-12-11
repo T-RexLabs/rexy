@@ -2678,6 +2678,152 @@ fn development_guest_runs_rexys_own_verification_test() -> Result<()> {
     Ok(())
 }
 
+fn operator_command_server(root: &Path) -> Result<(Server, bool)> {
+    let config = root.join("commands.lua");
+    std::fs::write(
+        &config,
+        r#"return { permissions = {host = true, network = false, commands = {allow = {"cat *"}}} }"#,
+    )?;
+    let mut server = Server::with_options(
+        root,
+        0,
+        &["--config", config.to_str().ok_or("invalid config path")?],
+    )?;
+    let permissions: rexy_protocol::PermissionsInfo =
+        serde_json::from_value(server.call(&Call::Permissions)?)?;
+    if std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some() {
+        assert!(permissions.host, "native test requires host confinement");
+    }
+    let can_execute = permissions.host || server.sandbox_info()?["commands_unavailable"].is_null();
+    Ok((server, can_execute))
+}
+
+#[test]
+fn host_commands_run_once_on_operator_retry() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut server, can_execute) = operator_command_server(root.path())?;
+    let session = "operator";
+    server.open(session)?;
+    std::fs::write(
+        root.path().join("project/operator notes.txt"),
+        "manual observation",
+    )?;
+    let command = serde_json::from_value(json!({
+        "method": "session.command",
+        "params": {"session": session, "message_id": "once", "command": "cat 'operator notes.txt'"}
+    }))?;
+    assert_eq!(server.call(&command)?["added"], true);
+    assert_eq!(server.call(&command)?["added"], false);
+    assert!(server
+        .call(&Call::OperatorCommand {
+            session: session.into(),
+            message_id: "once".into(),
+            command: "git status".into(),
+        })
+        .is_err());
+    server.until_within(session, 0, Duration::from_secs(90), |page, _| {
+        page.activity.as_ref().is_some_and(|activity| {
+            activity
+                .tool_calls
+                .iter()
+                .filter(|call| call.name == "workspace.command")
+                .count()
+                == 1
+        })
+    })?;
+    let (_, events) = server.until_within(session, 0, Duration::from_secs(90), |_, events| {
+        events.iter().any(|e| matches!(e.item, EventItem::Ended))
+    })?;
+    let event = events
+        .iter()
+        .find(|e| matches!(e.item, EventItem::Tool { .. }))
+        .ok_or("missing tool result")?;
+    let display = event
+        .operator_command
+        .as_ref()
+        .ok_or("missing inline result")?;
+    assert_eq!(
+        shlex::split(&display.command).ok_or("invalid display command")?,
+        ["cat", "operator notes.txt"]
+    );
+    assert!(!display.output.is_empty());
+    let sequence = event.sequence;
+    drop(server);
+    let files =
+        std::fs::read_dir(root.path().join("state"))?.collect::<std::io::Result<Vec<_>>>()?;
+    let database = files
+        .iter()
+        .map(std::fs::DirEntry::path)
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("offline-") && n.ends_with(".sqlite3"))
+        })
+        .ok_or("missing session database")?;
+    let store = harness_store::Store::open_read_only(database)?;
+    assert!(store.latest_model_turn(session)?.is_none());
+    let saved = store
+        .tool_result_page(session, "session.tool_result", sequence, 0, 16384)?
+        .ok_or("missing saved output")?;
+    assert_eq!(saved.tool, "workspace.command");
+    if can_execute {
+        assert!(std::str::from_utf8(&saved.bytes)?.contains("manual observation"));
+        assert!(display.output.contains("manual observation"));
+    } else {
+        assert_eq!(
+            serde_json::from_slice::<Value>(&saved.bytes)?,
+            json!({"code":"turn_tool_unavailable"})
+        );
+        assert_eq!(display.output, "turn_tool_unavailable");
+    }
+    let records = store.conversation_records(session, 0, sequence, 32, 16384)?;
+    let intent = records
+        .iter()
+        .find(|r| r.kind == "tool_intent")
+        .ok_or("missing intent")?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&intent.bytes)?["origin"],
+        "operator"
+    );
+    let result = records
+        .iter()
+        .find(|r| r.sequence == sequence)
+        .ok_or("missing context output")?;
+    assert_eq!(result.bytes, saved.bytes);
+    Ok(())
+}
+
+#[test]
+fn operator_commands_respect_session_mode_and_reject_malformed_arguments() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("mode")?;
+    let command = |text: &str| Call::OperatorCommand {
+        session: "mode".into(),
+        message_id: "manual".into(),
+        command: text.into(),
+    };
+    assert!(server.call(&command("cat 'unfinished")).is_err());
+    server.call(&Call::SessionMode {
+        session: "mode".into(),
+        mode: rexy_protocol::WorkspaceMode::ReadOnly,
+    })?;
+    assert!(server.call(&command("git status")).is_err());
+    server.send("mode", "ordinary", "!git status")?;
+    let (_, events) = server.until("mode", 0, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event.item, EventItem::Assistant { .. }))
+    })?;
+    assert!(!events.is_empty());
+    assert!(server
+        .history("mode", 0)?
+        .activity
+        .iter()
+        .all(|activity| activity.tool_calls.is_empty()));
+    Ok(())
+}
+
 /// A native command run includes booting the guest. When the Rust development
 /// guest is installed, Rexy selects it, and its larger image boots well past
 /// the 8 second default wait.

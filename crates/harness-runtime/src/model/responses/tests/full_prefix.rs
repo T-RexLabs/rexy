@@ -58,8 +58,14 @@ fn fixture_output(step: usize, body: &Value) -> std::io::Result<Value> {
         "type":"reasoning", "id":format!("rs_{step}"), "summary":[],
         "encrypted_content":format!("opaque-{step}")
     })];
-    if step < 2 {
-        for index in 0..(2 - step) {
+    if step == 0 {
+        let plan = json!({"objective":"Inspect the project", "findings":[], "next_step":"Read the project files"});
+        output.push(json!({
+            "type":"function_call", "id":"fc_plan", "call_id":"call_plan", "name":"update_plan",
+            "arguments":plan.to_string(), "status":"completed"
+        }));
+    } else if step <= 2 {
+        for index in 0..(3 - step) {
             output.push(json!({
                 "type":"function_call", "id":format!("fc_{step}_{index}"),
                 "call_id":format!("call_{step}_{index}"), "name":name,
@@ -79,7 +85,7 @@ fn fixture_output(step: usize, body: &Value) -> std::io::Result<Value> {
 fn serve(listener: &TcpListener) -> std::io::Result<Vec<WireTurn>> {
     listener.set_nonblocking(true)?;
     let mut turns = Vec::new();
-    for step in 0..4 {
+    for step in 0..5 {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut connection = loop {
             match listener.accept() {

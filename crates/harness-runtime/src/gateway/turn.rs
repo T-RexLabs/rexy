@@ -204,6 +204,7 @@ pub(crate) type TurnPolicy<'a> =
 
 /// Authority selected by the worker from the saved model turn.
 pub(crate) struct TurnGrant<'a> {
+    pub(crate) operator_command: Option<i64>,
     pub(crate) input_sequence: i64,
     // Discovery scope, not a capability grant.
     pub(crate) discovery_source: Option<i64>,
@@ -381,10 +382,12 @@ impl<'a> Gateway<'a> {
             capability: grant.capability,
             input: &input,
         };
-        Ok(match store.begin_turn_action(lease, &intent, clock())? {
-            TurnActionStart::Existing(action) => TurnStart::Existing(action),
-            TurnActionStart::Dispatch => TurnStart::Dispatched { actor },
-        })
+        Ok(
+            match store.begin_session_action(lease, &intent, grant.operator_command, clock())? {
+                TurnActionStart::Existing(action) => TurnStart::Existing(action),
+                TurnActionStart::Dispatch => TurnStart::Dispatched { actor },
+            },
+        )
     }
 
     /// Runs a contiguous batch of concurrent-read calls and records their results.

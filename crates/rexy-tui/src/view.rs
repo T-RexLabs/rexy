@@ -52,6 +52,7 @@ pub(crate) struct Viewport {
     activity: Vec<(Rect, i64)>,
     edits: Vec<(Rect, i64)>,
     tasks: Vec<(Rect, i64)>,
+    commands: Vec<(Rect, i64)>,
     files: Vec<(Rect, std::rc::Rc<str>)>,
 }
 
@@ -83,6 +84,13 @@ impl Viewport {
             .iter()
             .find(|(area, _)| area.contains(ratatui_core::layout::Position::new(column, row)))
             .map(|(_, file)| file.as_ref())
+    }
+
+    pub(crate) fn command_at(&self, column: u16, row: u16) -> Option<i64> {
+        self.commands
+            .iter()
+            .find(|(area, _)| area.contains(ratatui_core::layout::Position::new(column, row)))
+            .map(|(_, sequence)| *sequence)
     }
 
     pub(crate) fn task_at(&self, column: u16, row: u16) -> Option<i64> {

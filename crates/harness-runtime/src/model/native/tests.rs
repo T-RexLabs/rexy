@@ -325,6 +325,31 @@ fn intent_and_result_pairs_render_as_native_calls_and_results() -> Result<(), St
 }
 
 #[test]
+fn operator_commands_render_as_context_instead_of_assistant_calls() -> Result<(), String> {
+    let mut command = intent(1, "operator:1", "workspace.command", "{}");
+    command.text =
+        serde_json::json!({"origin":"operator","name":"workspace.command","arguments":"{}"})
+            .to_string();
+    let asked = request(vec![
+        command,
+        result(2, "operator:1", "manual output"),
+        message(3, "message", "Explain it"),
+    ]);
+    let Conversation { stable, .. } = conversation(&asked, &Catalog::of(&asked));
+    let mut context = String::new();
+    for entry in stable {
+        let NativeMessage::User(text) = entry else {
+            return Err(format!("unexpected role for operator history: {entry:?}"));
+        };
+        context.push_str(&text);
+    }
+    assert!(context.contains("operator"));
+    assert!(context.contains("manual output"));
+    assert!(context.contains("Explain it"));
+    Ok(())
+}
+
+#[test]
 fn a_broken_pair_renders_as_tagged_text_not_as_a_native_call() {
     let mut truncated = intent(9, "act-4", "workspace.read", r#"{"path":"a"#);
     truncated.truncated = true;
@@ -683,7 +708,9 @@ fn plain_work_supplies_code_intent_without_independent_verification() {
 }
 
 #[test]
-fn deferred_mutation_tools_do_not_select_development_guidance() {
+fn discovering_an_edit_tool_adds_development_guidance_and_preserves_reply_style() {
+    let reply_style =
+        "For a simple question or narrow follow-up, one to three sentences is usually enough.";
     let mut asked = request(vec![state(&json!({"host":{"workspace_mode":"work"}}))]);
     let mut edit = turn_tool("workspace.edit");
     edit.deferred = true;
@@ -692,11 +719,14 @@ fn deferred_mutation_tools_do_not_select_development_guidance() {
     assert!(!inspection.contains("Code with Intent"));
     assert!(!inspection.contains("Before replying after making a development change"));
     assert!(inspection.contains("Match investigation depth"));
+    assert!(inspection.contains(reply_style));
 
     if let Some(tool) = asked.turn_tools.last_mut() {
         tool.deferred = false;
     }
-    assert!(prompt::system(prompt::BASE, &asked).contains("Code with Intent"));
+    let development = prompt::system(prompt::BASE, &asked);
+    assert!(development.contains("Code with Intent"));
+    assert!(development.contains(reply_style));
 }
 
 #[test]

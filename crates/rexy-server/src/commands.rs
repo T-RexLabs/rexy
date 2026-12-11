@@ -28,6 +28,47 @@ use std::{
 };
 use store::Ledger;
 
+/// Project the bounded executor result, without interpreting terminal output as markup.
+pub(crate) fn transcript_display(
+    arguments: &[u8],
+    result: &[u8],
+) -> Option<rexy_protocol::OperatorCommandDisplay> {
+    let args: Arguments = serde_json::from_slice(arguments).ok()?;
+    let command = shlex::try_join(args.argv.iter().map(String::as_str)).ok()?;
+    let result: serde_json::Value = serde_json::from_slice(result).ok()?;
+    let capture = &result["output"];
+    let mut lines = Vec::new();
+    for stream in ["stdout", "stderr"] {
+        if let Some(text) = capture[stream].as_str().filter(|s| !s.is_empty()) {
+            lines.push(text.strip_suffix('\n').unwrap_or(text));
+        }
+    }
+    if lines.is_empty() || result["state"] == "failed" {
+        let detail = [
+            &capture["detail"],
+            &result["reason"],
+            &result["code"],
+            &result["state"],
+        ]
+        .into_iter()
+        .find_map(|value| value.as_str())
+        .unwrap_or("No output");
+        lines.push(detail);
+    }
+    Some(rexy_protocol::OperatorCommandDisplay {
+        command,
+        output: lines.join("\n"),
+    })
+}
+
+/// Parse argv once, before queue admission, using the executor's schema limits.
+pub(crate) fn operator_arguments(command: &str) -> Result<Vec<u8>, &'static str> {
+    let argv = shlex::split(command).ok_or("Unclosed quote or invalid escape")?;
+    let arguments = serde_json::json!({"argv": argv, "preview": false, "resume": false});
+    Arguments::parse(&arguments)?;
+    serde_json::to_vec(&arguments).map_err(|_| "invalid_command_arguments")
+}
+
 use crate::sandbox::POLICY;
 const MAX_ARG_BYTES: usize = 1_600;
 /// Host commands run in the live workspace, so they bind to no snapshot. The

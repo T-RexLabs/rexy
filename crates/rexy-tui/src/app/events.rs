@@ -341,6 +341,17 @@ impl App {
                 ));
             }
             EventItem::Tool { name, outcome } => {
+                if let Some(command) = event.operator_command {
+                    let mut line = Line::message(
+                        sequence,
+                        anchor,
+                        LineKind::Tool,
+                        format!("!{}\n{}", command.command, command.output),
+                        metadata,
+                    );
+                    line.command_expanded = Some(false);
+                    self.transcript.push(line);
+                }
                 if !detailed {
                     self.activity.legacy_tool(sequence, name, outcome);
                 }

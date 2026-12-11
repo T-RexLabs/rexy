@@ -51,7 +51,7 @@ pub struct TurnAction {
 }
 
 const COLUMNS: &str =
-    "id, session_id, turn_input_sequence, actor, tool, tool_version, input_digest, state";
+    "id, session_id, coalesce(turn_input_sequence, 0), actor, tool, tool_version, input_digest, state";
 
 impl Store {
     /// Records versioned tools allowed for future turns in an owned session.
@@ -144,6 +144,19 @@ impl Store {
         intent: &TurnActionIntent<'_>,
         now_ms: i64,
     ) -> Result<TurnActionStart, Error> {
+        self.begin_session_action(lease, intent, None, now_ms)
+    }
+
+    /// Begin a leased action authorized by a model turn or matching operator request.
+    /// # Errors
+    /// Rejects stale leases, invalid pins and requests whose arguments differ.
+    pub fn begin_session_action(
+        &mut self,
+        lease: &Lease,
+        intent: &TurnActionIntent<'_>,
+        operator: Option<i64>,
+        now_ms: i64,
+    ) -> Result<TurnActionStart, Error> {
         require_value(intent.id, "action ID")?;
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
@@ -169,24 +182,32 @@ impl Store {
         }
 
         // New dispatches require a saved response with unsettled work.
-        let inserted = transaction.execute(
-            "INSERT INTO actions (id, session_id, turn_input_sequence, dispatched_run_id,
+        let inserted = if let Some(command) = operator {
+            transaction.execute("INSERT INTO actions (id, session_id, operator_command, dispatched_run_id, actor, tool, tool_version, input_digest, state)
+                SELECT ?1,c.session_id,c.id,?4,?5,s.name,s.version,?8,'dispatched'
+                FROM operator_commands c JOIN session_tools s ON s.session_id=c.session_id
+                WHERE c.session_id=?2 AND c.id=?3 AND s.name='workspace.command' AND s.name=?6 AND s.version=?7 AND c.arguments=?9",
+                params![intent.id,lease.session(),command,lease.run_id(),intent.actor,intent.capability.name,intent.capability.version,digest,intent.input])?
+        } else {
+            transaction.execute(
+                "INSERT INTO actions (id, session_id, turn_input_sequence, dispatched_run_id,
                                   actor, tool, tool_version, input_digest, state)
              SELECT ?1, t.session_id, t.input_sequence, ?4, ?5, s.name, s.version, ?8, 'dispatched'
              FROM model_turns t JOIN session_tools s ON s.session_id = t.session_id
              WHERE t.session_id = ?2 AND t.input_sequence = ?3 AND t.output_sequence IS NOT NULL
                AND t.handled = 0 AND s.name = ?6 AND s.version = ?7",
-            params![
-                intent.id,
-                lease.session(),
-                intent.input_sequence,
-                lease.run_id(),
-                intent.actor,
-                intent.capability.name,
-                intent.capability.version,
-                digest,
-            ],
-        )?;
+                params![
+                    intent.id,
+                    lease.session(),
+                    intent.input_sequence,
+                    lease.run_id(),
+                    intent.actor,
+                    intent.capability.name,
+                    intent.capability.version,
+                    digest,
+                ],
+            )?
+        };
         if inserted == 0 {
             return Err(Error::ToolUnapproved);
         }
@@ -229,7 +250,7 @@ impl Store {
         require_lease(&transaction, lease, now_ms)?;
         let sql = format!(
             "SELECT {COLUMNS} FROM actions WHERE session_id = ?1 AND state = 'dispatched'
-             AND dispatched_run_id <> ?2 AND turn_input_sequence IS NOT NULL
+             AND dispatched_run_id <> ?2 AND (turn_input_sequence IS NOT NULL OR operator_command IS NOT NULL)
              ORDER BY dispatched_run_id, rowid"
         );
         let mut statement = transaction.prepare(&sql)?;
@@ -278,7 +299,7 @@ impl Store {
 
 fn read(connection: &Connection, id: &str) -> Result<Option<TurnAction>, Error> {
     let sql =
-        format!("SELECT {COLUMNS} FROM actions WHERE id = ?1 AND turn_input_sequence IS NOT NULL");
+        format!("SELECT {COLUMNS} FROM actions WHERE id = ?1 AND (turn_input_sequence IS NOT NULL OR operator_command IS NOT NULL)");
     Ok(connection.query_row(&sql, [id], map_action).optional()?)
 }
 

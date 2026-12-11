@@ -42,7 +42,7 @@ pub(crate) const RESULTS: &str = "FROM events e
     JOIN actions a ON a.id = e.action_id AND a.session_id = e.session_id
     LEFT JOIN goals g ON g.id = a.goal_id
     WHERE e.session_id = ?1 AND e.kind = 'tool_result' AND a.tool <> ?2
-      AND (a.turn_input_sequence IS NOT NULL OR a.attempt_number = g.current_attempt)";
+      AND (a.turn_input_sequence IS NOT NULL OR a.operator_command IS NOT NULL OR a.attempt_number = g.current_attempt)";
 
 const RECENT: &str = "AND e.sequence > COALESCE((
     SELECT output_sequence FROM model_turns WHERE session_id = ?1
