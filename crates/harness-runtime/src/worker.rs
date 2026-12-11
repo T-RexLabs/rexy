@@ -1952,7 +1952,7 @@ impl Run<'_, '_> {
                 (true, Step::Continue)
             }
             Content::Work { calls, .. } if calls.is_empty() => {
-                if self.previous_was_standalone_plan(turn)? {
+                if self.preceding_plan(turn)?.is_some() {
                     (false, Step::Stop("repeated_plan_without_action"))
                 } else {
                     (true, Step::Continue)

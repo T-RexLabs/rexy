@@ -192,21 +192,26 @@ struct RepeatedResult {
 }
 
 impl Run<'_, '_> {
-    pub(super) fn previous_was_standalone_plan(
+    pub(super) fn preceding_plan(
         &self,
         turn: &harness_store::ModelTurn,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<WorkProgress>, Error> {
         let Some(sequence) = self
             .store
             .preceding_handled_output(self.lease.session(), turn)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let response: Response = self.read_record(sequence)?;
         let Content::Work { calls, progress } = response.content else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(calls.is_empty() && progress.intent.is_none_or(|intent| intent.review.is_none()))
+        Ok((calls.is_empty()
+            && progress
+                .intent
+                .as_ref()
+                .is_none_or(|intent| intent.review.is_none()))
+        .then_some(progress))
     }
 
     pub(super) fn work_state(&self, request: &Request) -> Result<Message, Error> {

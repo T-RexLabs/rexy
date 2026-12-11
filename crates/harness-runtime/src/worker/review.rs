@@ -3,7 +3,7 @@
 use super::{Error, Run, Step};
 use crate::{
     gateway::SAVED_TOOL_RESULT,
-    model::{Content, Response},
+    model::{task_profile::TaskProfile, Content, Response},
 };
 use harness_store::ModelTurn;
 
@@ -11,7 +11,28 @@ impl Run<'_, '_> {
     /// Allows the reply only after current planned-outcome coverage.
     /// An incomplete review gets one repair, without a formal task verdict.
     pub(super) fn review_reply(&mut self, turn: &ModelTurn) -> Result<Option<Step>, Error> {
-        if self.finalizer.is_some() || !self.route_requires_plan {
+        if self.finalizer.is_some() {
+            return Ok(None);
+        }
+        let session = self.lease.session();
+        if self
+            .preceding_plan(turn)?
+            .and_then(|plan| plan.intent)
+            .is_some_and(|intent| {
+                intent.has_plan()
+                    && !matches!(intent.profile, TaskProfile::Research | TaskProfile::Review)
+            })
+            && self
+                .gateway
+                .host_status(self.store, session)
+                .is_some_and(|host| host["workspace_mode"] == "work")
+            && self
+                .store
+                .recheck_unstarted_plan(&self.lease, turn, (self.clock)())?
+        {
+            return Ok(Some(Step::Continue));
+        }
+        if !self.route_requires_plan {
             return Ok(None);
         }
         let Some(source) = self.route_source else {

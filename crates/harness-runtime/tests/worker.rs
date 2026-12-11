@@ -977,6 +977,70 @@ fn standalone_plan() -> Response {
 }
 
 #[test]
+fn implementation_plan_recap_gets_one_chance_to_start_work() -> TestResult {
+    use model::task_profile::TaskProfile;
+
+    for (mode, profile, repair) in [
+        ("work", TaskProfile::Feature, true),
+        ("plan", TaskProfile::Feature, false),
+        ("read_only", TaskProfile::BugFix, false),
+        ("work", TaskProfile::Research, false),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path().join("harness.db"))?;
+        let admitted = store.submit_with_tools(&submission(), &[NOTIFY], 1)?;
+        let count = Cell::new(0);
+        let mut gateway = Gateway::new();
+        gateway.set_host_status(json!({"workspace_mode": mode}));
+        gateway.register(Notify(&count))?;
+        let mut calls = 0;
+        let mut model = Probe(|request: &Request| {
+            calls += 1;
+            Ok(match calls {
+                1 => {
+                    let mut plan = standalone_plan();
+                    if let Content::Work { progress, .. } = &mut plan.content {
+                        progress.intent = Some(model::WorkIntent {
+                            profile,
+                            steps: vec!["Inspect the command service".into(), "Build it".into()],
+                            acceptance: vec!["Command result is recorded".into()],
+                            constraints: vec![],
+                            review: None,
+                        });
+                    }
+                    plan
+                }
+                2 => reply("I will start building. The plan is recorded."),
+                3 => {
+                    assert!(request.messages.iter().any(|message| {
+                        message.kind == "work_review_required"
+                            && message.text.contains("plan_without_action")
+                    }));
+                    response(
+                        Content::Tools {
+                            calls: vec![Proposal {
+                                goal_id: admitted.goal_id,
+                                name: NOTIFY.name.into(),
+                                arguments: json!({"fixture":"record-104"}),
+                            }],
+                        },
+                        "action",
+                    )
+                }
+                _ => reply("Command result is recorded."),
+            })
+        });
+        let outcome = Worker::new(Limits::default())?
+            .with_continuous_context()
+            .run_next(&mut store, &mut model, &mut gateway, &|| 2)?;
+        assert_eq!(outcome, Outcome::Finished);
+        assert_eq!(count.get(), usize::from(repair));
+        assert_eq!(calls, if repair { 4 } else { 2 });
+    }
+    Ok(())
+}
+
+#[test]
 fn consecutive_standalone_plans_stop_without_an_inference_loop() -> TestResult {
     let (outcome, seen) = run_with_answers(&mut |call, _| {
         assert!(call <= 2);
