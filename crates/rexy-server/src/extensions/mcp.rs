@@ -1,3 +1,5 @@
+mod schema;
+
 use harness_runtime::gateway::{
     Capability, Exposure, Outcome, TurnContext, TurnTool, MAX_PAYLOAD_BYTES,
 };
@@ -39,6 +41,8 @@ pub(crate) struct Config {
     pub(super) url: String,
     pub(super) token_env: Option<String>,
     pub(super) tools: Vec<String>,
+    #[serde(default)]
+    pub(super) program_tools: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -307,6 +311,8 @@ pub(super) struct RemoteTool {
     remote_name: String,
     description: String,
     schema: Value,
+    supported: bool,
+    group: Option<String>,
 }
 
 impl RemoteTool {
@@ -329,8 +335,14 @@ impl RemoteTool {
             upstream: Arc::clone(client),
             remote_name: tool.name,
             description: tool.description,
+            supported: schema::supported(&tool.input_schema),
+            group: None,
             schema: tool.input_schema,
         }
+    }
+
+    pub(super) fn share_reads(&mut self, connection: &str) {
+        self.group = Some(format!("mcp-group.{connection}"));
     }
 
     pub(super) fn label(&self) -> &str {
@@ -352,7 +364,8 @@ impl TurnTool for RemoteTool {
     }
 
     fn program_source(&self) -> Option<&str> {
-        Some(&self.name)
+        self.supported
+            .then(|| self.group.as_deref().unwrap_or(&self.name))
     }
 
     fn exposure(&self, _store: &harness_store::Store, _session: &str) -> Exposure {
@@ -364,7 +377,14 @@ impl TurnTool for RemoteTool {
     }
 
     fn session_description(&self, _: &harness_store::Store, _: &str) -> Option<String> {
-        Some(format!("Lua read name: {}", self.name))
+        if !self.supported {
+            return Some("Direct calls only. Input schema unavailable in Lua.".into());
+        }
+        let group = self.group.as_deref().unwrap_or("single tool");
+        Some(format!(
+            "Lua read name: {} ({group}). End pagination on nil or rexy.json.null.",
+            self.name
+        ))
     }
 
     fn argument_schema(&self) -> Value {
@@ -376,7 +396,10 @@ impl TurnTool for RemoteTool {
     }
 
     fn validate(&self, args: &Value) -> Result<(), &'static str> {
-        if args.is_object() && args.to_string().len() <= 16_384 {
+        if args.is_object()
+            && args.to_string().len() <= 16_384
+            && (!self.supported || schema::accepts(&self.schema, args))
+        {
             Ok(())
         } else {
             Err("invalid_mcp_arguments")

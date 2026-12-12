@@ -170,7 +170,7 @@ fn mcp_reads_can_follow_a_cursor_but_cannot_receive_local_files() -> Result<(), 
     let mcp = TcpListener::bind(("127.0.0.1", 0))?;
     mcp.set_nonblocking(true)?;
     let address = mcp.local_addr()?;
-    let fixture = thread::spawn(move || serve_pages(&mcp));
+    let fixture = thread::spawn(move || serve_pages(&mcp, 1));
     let extensions =
         format!(r#"extensions={{mcp={{docs={{url="http://{address}/mcp",tools={{"lookup"}}}}}}}}"#);
     run_session_with_programs(&extensions, "work", |listener, connection, input| {
@@ -205,15 +205,14 @@ fn mcp_reads_can_follow_a_cursor_but_cannot_receive_local_files() -> Result<(), 
     fixture.join().map_err(|_| "MCP fixture stopped")?
 }
 
-fn serve_pages(listener: &TcpListener) -> Result<(), Failure> {
+fn serve_pages(listener: &TcpListener, connections: usize) -> Result<(), Failure> {
     let mut ids = Vec::new();
-    for method in [
-        "initialize",
-        "notifications/initialized",
-        "tools/list",
-        "tools/call",
-        "tools/call",
-    ] {
+    let mut methods = ["initialize", "notifications/initialized", "tools/list"].repeat(connections);
+    methods.extend(["tools/call", "tools/call"]);
+    if connections > 1 {
+        methods.extend(["tools/call", "tools/call"]);
+    }
+    for method in methods {
         let (mut connection, _, body) = read_provider_request(listener)?;
         assert_eq!(body["method"], method);
         let result = match method {
@@ -225,17 +224,26 @@ fn serve_pages(listener: &TcpListener) -> Result<(), Failure> {
                 )?;
                 continue;
             }
-            "tools/list" => json!({"tools":[{"name":"lookup","description":"Read one page",
-                "inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}),
+            "tools/list" => {
+                let tools = ["lookup","follow","other","unsupported"].map(|name| {
+                    let mut rule = json!({"type":"object","properties":{"cursor":{"type":"string"}},"required":["cursor"],"additionalProperties":false});
+                    if name == "unsupported" {rule["properties"]["cursor"]["pattern"]=json!(".*");}
+                    json!({"name":name,"inputSchema":rule,"annotations":{"readOnlyHint":true}})
+                });
+                json!({"tools":tools})
+            }
             _ => {
-                let cursor = &body["params"]["arguments"]["cursor"];
-                let next = if ids.is_empty() {
-                    assert_eq!(cursor, "first");
-                    "second"
-                } else {
-                    assert_eq!(cursor, "second");
-                    "done"
-                };
+                let second = ids.len() == 1;
+                let follow = second && connections > 1;
+                assert_eq!(
+                    body["params"]["name"],
+                    if follow { "follow" } else { "lookup" }
+                );
+                assert_eq!(
+                    body["params"]["arguments"]["cursor"],
+                    if second { "second" } else { "first" }
+                );
+                let next = if second { "done" } else { "second" };
                 ids.push(body["params"]["_meta"]["rexy/action-id"].clone());
                 json!({"content":[{"type":"text","text":next}]})
             }
@@ -245,4 +253,62 @@ fn serve_pages(listener: &TcpListener) -> Result<(), Failure> {
     }
     assert_ne!(ids[0], ids[1]);
     Ok(())
+}
+
+#[test]
+fn only_granted_reads_on_one_connection_can_share_results() -> Result<(), Failure> {
+    if !rexy_server::lua_runner::Runner::confined(env!("CARGO_BIN_EXE_rexy-lua-runner").into())
+        .sandboxed()
+    {
+        return Ok(());
+    }
+    let mcp = TcpListener::bind(("127.0.0.1", 0))?;
+    mcp.set_nonblocking(true)?;
+    let address = mcp.local_addr()?;
+    let fixture = thread::spawn(move || serve_pages(&mcp, 2));
+    let grant = format!(
+        r#"{{url="http://{address}/mcp",tools={{"lookup","follow","other","unsupported"}},program_tools={{"lookup","follow","unsupported"}}}}"#
+    );
+    let extensions = format!("extensions={{mcp={{docs={grant},separate={grant}}}}}");
+    run_session_with_programs(&extensions, "work", |listener, connection, input| {
+        let tools = input["turn_tools"].as_array().ok_or("missing tools")?;
+        let name = |prefix: &str| {
+            tools
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .find(|s| s.starts_with(prefix))
+                .ok_or("missing remote")
+        };
+        let lookup = name("mcp.docs.lookup.")?;
+        let chain = |next: &str| {
+            program(&format!("local p=rexy.call('{lookup}',{{cursor='first'}}) return rexy.call('{next}',{{cursor=p.content[1].text}}).content[1].text"))
+        };
+        let unsupported = name("mcp.docs.unsupported.")?;
+        send_programs(
+            connection,
+            &[
+                program(&format!("return rexy.call('{lookup}',{{cursor=1}})")),
+                program(&format!(
+                    "return rexy.call('{lookup}',{{cursor='first',extra=true}})"
+                )),
+                program(&format!(
+                    "return rexy.call('{unsupported}',{{cursor='first'}})"
+                )),
+                chain(name("mcp.docs.follow.")?),
+                chain(name("mcp.docs.other.")?),
+                chain(name("mcp.separate.follow.")?),
+            ],
+        )?;
+        let (connection, _, body) = read_provider_request(listener)?;
+        let observed = results(&body)?;
+        assert_eq!(observed.len(), 6);
+        assert_eq!(observed[0]["code"], "invalid_mcp_arguments");
+        assert_eq!(observed[1]["code"], "invalid_mcp_arguments");
+        assert_eq!(observed[2]["code"], "program_tool_denied");
+        assert_eq!(observed[3]["result"], "done");
+        assert_eq!(observed[4]["code"], "program_source_changed");
+        assert_eq!(observed[5]["code"], "program_source_changed");
+        Ok(connection)
+    })?;
+    fixture.join().map_err(|_| "MCP fixture stopped")?
 }
