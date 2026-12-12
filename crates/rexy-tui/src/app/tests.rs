@@ -657,6 +657,29 @@ fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
 }
 
 #[test]
+fn a_scheduled_model_retry_stays_queued_until_the_final_timeout() -> io::Result<()> {
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    for (start, reason) in [(1, "provider_retry_scheduled"), (4, "provider_deadline")] {
+        let page = serde_json::from_value(serde_json::json!({
+            "through": start + 2, "more": false, "paused": false, "edits": [], "commands": [],
+            "events": [
+                {"sequence": start, "kind": "started"},
+                {"sequence": start + 1, "kind": "suspended", "reason": reason},
+                {"sequence": start + 2, "kind": "ended"}
+            ]
+        }))?;
+        app.events(page, &connection)?;
+        if start == 1 {
+            assert!(app.phase == Phase::Queued);
+        } else {
+            assert!(matches!(&app.phase, Phase::Stopped(code) if code == reason));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_held_connection_failure_preserves_the_stop_reason() -> io::Result<()> {
     let (connection, _) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());

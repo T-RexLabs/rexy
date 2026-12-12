@@ -15,6 +15,7 @@ use crate::{
         TurnProposal, TurnToolDefinition,
     },
 };
+pub use harness_store::DEADLINE_RETRY_SCHEDULED;
 use harness_store::{ActionState, GoalStatus, Lease, ModelTurn, RunOutcome, Store, Suspension};
 pub use projection::WindowPolicy;
 use projection::{
@@ -1262,20 +1263,37 @@ impl Run<'_, '_> {
     }
 
     /// Chooses between a delayed retry and a stop. A transient failure wakes the session
-    /// again while the budget for this model input lasts. A model deadline wakes it once, so
-    /// the next call is a smaller request. Anything else stops.
+    /// again while the budget for this model input lasts. An interactive deadline
+    /// gets one automatic wake per delivered request, including its tool follow-ups.
     fn provider_recovery(&self, input: i64, error: &model::Error) -> Result<Recovery, Error> {
         let session = self.lease.session();
         let cause = error.detail.as_deref().unwrap_or(error.code);
         if error.code == "provider_deadline" {
-            let used = self
-                .store
-                .count_suspensions(session, input, "provider_deadline")?;
-            if used == 0 && self.retry.attempts > 0 {
+            // Replacement inputs and tool follow-ups have new event sequences
+            // but still serve the same delivery. Only new work resets this budget.
+            let boundary = if self.continuous {
+                self.store
+                    .latest_model_turn(session)?
+                    .filter(|turn| turn.input_sequence == input && turn.source_through > 0)
+                    .map_or(input, |turn| turn.source_through)
+            } else {
+                input
+            };
+            // Older sessions recorded the same reason for a retry and a stop.
+            if self.retry.attempts > 0
+                && self
+                    .store
+                    .count_suspensions(session, boundary, DEADLINE_RETRY_SCHEDULED)?
+                    == 0
+                && self
+                    .store
+                    .count_suspensions(session, boundary, "provider_deadline")?
+                    == 0
+            {
                 return Ok(Recovery::WakeLater {
                     delay: self.retry.base,
-                    reason: "provider_deadline",
-                    detail: "The model request timed out; retrying once with a smaller request."
+                    reason: DEADLINE_RETRY_SCHEDULED,
+                    detail: "The model request timed out. Rexy will retry once automatically."
                         .to_owned(),
                 });
             }
@@ -1640,6 +1658,9 @@ impl Run<'_, '_> {
             let response: Response = self.read_record(output_sequence)?;
             if response.schema != model::SCHEMA {
                 return Err(Error::Protocol);
+            }
+            if self.continuous {
+                self.checkpoint_deadline_retry(turn, &request)?;
             }
             return self.handle_response(turn, output_sequence, &request, &response.content);
         }

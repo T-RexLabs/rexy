@@ -4,7 +4,7 @@ use crate::model::{
     Message, Provider, Request, Response, ResponseCache, Selection, ToolDefinition,
     TurnToolDefinition, SCHEMA,
 };
-use harness_store::ContextRecord;
+use harness_store::{ContextRecord, ModelTurn};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -193,6 +193,49 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    /// On a successful deadline retry, keep the reduced history for the next
+    /// tool call. Use only records present in that request. Events appended
+    /// while the provider was unavailable must still be delivered.
+    pub(super) fn checkpoint_deadline_retry(
+        &mut self,
+        turn: &ModelTurn,
+        request: &Request,
+    ) -> Result<(), Error> {
+        if !request
+            .messages
+            .iter()
+            .any(|message| message.kind == DEADLINE_RETRY)
+        {
+            return Ok(());
+        }
+        // A crash during tool dispatch can bring the same saved response here again.
+        if let Some(bytes) = self.store.context_checkpoint(self.lease.session())? {
+            let checkpoint: Checkpoint = serde_json::from_slice(&bytes)?;
+            if checkpoint.retry_input == Some(turn.input_sequence) {
+                return Ok(());
+            }
+        }
+        let through = request
+            .messages
+            .iter()
+            .filter(|message| !transient(message))
+            .map(|message| message.sequence)
+            .max()
+            .unwrap_or_default();
+        let compaction = Compaction {
+            through,
+            kind: CheckpointKind::Excerpt,
+            summary: None,
+            fallback: None,
+        };
+        self.save_checkpoint(
+            request,
+            compaction,
+            Some(turn.input_sequence),
+            turn.source_through,
+        )
+    }
+
     /// Saves the shrunk request as the session's checkpoint so later requests
     /// append to it instead of rebuilding from the log.
     fn save_checkpoint(
@@ -213,9 +256,7 @@ impl Run<'_, '_> {
         let messages = request
             .messages
             .iter()
-            .filter(|message| {
-                message.sequence <= through && message.kind != super::work::WORK_STATE
-            })
+            .filter(|message| message.sequence <= through && !transient(message))
             .cloned()
             .collect();
         let checkpoint = Checkpoint {

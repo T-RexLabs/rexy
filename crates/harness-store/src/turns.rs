@@ -843,19 +843,23 @@ impl Store {
     /// # Errors
     /// Returns an error if storage cannot read the suspension.
     pub fn model_request_timed_out(&self, session: &str, input: i64) -> Result<bool, Error> {
-        Ok(self
+        let last = self
             .connection
             .query_row(
-                "SELECT CAST(p.bytes AS TEXT) = ?3
-                 OR substr(CAST(p.bytes AS TEXT), 1, length(?3) + 1) = ?3 || char(10)
+                "SELECT CAST(p.bytes AS TEXT)
              FROM events e JOIN payloads p ON p.digest = e.payload_digest
              WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'run_suspended'
              ORDER BY e.sequence DESC LIMIT 1",
-                params![session, input, "provider_deadline"],
-                |row| row.get(0),
+                params![session, input],
+                |row| row.get::<_, String>(0),
             )
-            .optional()?
-            .unwrap_or(false))
+            .optional()?;
+        Ok(last.is_some_and(|text| {
+            matches!(
+                Suspension::parse(&text).reason,
+                "provider_deadline" | DEADLINE_RETRY_SCHEDULED
+            )
+        }))
     }
 
     /// Reads bounded excerpts from the first and most recent tool outcomes
@@ -1475,6 +1479,9 @@ fn close_turn(
     }
     Ok(())
 }
+
+/// A model deadline with an automatic wake-up, distinct from a terminal timeout.
+pub const DEADLINE_RETRY_SCHEDULED: &str = "provider_deadline_retry_scheduled";
 
 /// Why a run paused, with an optional credential-free explanation.
 ///

@@ -2186,7 +2186,8 @@ fn model_deadline_resume_sends_a_smaller_request_without_repeating_tools() -> Re
             json!({"session":"shared","message_id":"review","text":REVIEW_REQUEST}),
         )?;
         // The first timeout wakes the session once on its own; the retry times out too.
-        let stopped = wait_for_suspensions(&mut call, "provider_deadline", 2)?;
+        wait_for_suspensions(&mut call, "provider_retry_scheduled", 1)?;
+        let stopped = wait_for_suspensions(&mut call, "provider_deadline", 1)?;
         wait_for_idle(
             &mut call,
             stopped["through"].as_i64().ok_or("Missing event cursor")?,
