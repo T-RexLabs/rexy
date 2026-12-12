@@ -202,6 +202,46 @@ impl Store {
         ).optional()?)
     }
 
+    /// Reads complete owner messages after a settled boundary, in delivery order.
+    /// Returns `None` if the turn is stale or a count, size or UTF-8 limit
+    /// would hide part of an instruction. Tool traffic does not use this budget.
+    ///
+    /// # Errors
+    /// Returns an error if session history cannot be read.
+    pub fn bounded_owner_messages(
+        &self,
+        session: &str,
+        after: i64,
+        through: i64,
+        limit: u32,
+        bytes_per_message: u32,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let mut query = self.connection.prepare(
+            "SELECT e.sequence, substr(p.bytes, 1, ?3 + 1)
+             FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'message'
+             AND e.actor = (SELECT owner FROM sessions WHERE id = ?1)
+             ORDER BY e.sequence LIMIT ?4 + 1",
+        )?;
+        let mut rows = query.query(params![session, after, bytes_per_message, limit])?;
+        let mut messages = Vec::new();
+        while let Some(row) = rows.next()? {
+            let sequence: i64 = row.get(0)?;
+            if sequence > through || messages.len() == limit as usize {
+                return Ok(None);
+            }
+            let bytes: Vec<u8> = row.get(1)?;
+            if bytes.len() > bytes_per_message as usize {
+                return Ok(None);
+            }
+            let Ok(text) = String::from_utf8(bytes) else {
+                return Ok(None);
+            };
+            messages.push(text);
+        }
+        Ok(Some(messages))
+    }
+
     /// Reports whether a turn dispatched after the request has an unresolved outcome.
     ///
     /// # Errors

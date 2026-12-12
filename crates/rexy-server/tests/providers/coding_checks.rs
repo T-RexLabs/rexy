@@ -300,6 +300,7 @@ fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
         )?;
         assert_eq!(input["argv"], json!(["touch", file]));
         assert_eq!(input["network"], false);
+        assert_eq!(input["steering"], json!([]));
         assert!(input["request"]
             .as_str()
             .is_some_and(|text| text.contains("Create allowed.txt")));
