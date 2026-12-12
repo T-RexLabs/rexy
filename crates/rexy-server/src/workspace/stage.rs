@@ -1,4 +1,6 @@
 use super::{open_directory, open_regular, plain, valid_path, Workspace};
+#[cfg(target_os = "macos")]
+use crate::scratch::Directory as TempDir;
 use cap_std::fs::Dir;
 use sha2::{Digest, Sha256};
 use std::{
@@ -7,6 +9,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+#[cfg(not(target_os = "macos"))]
 use tempfile::TempDir;
 
 const MAX_ENTRIES: usize = 16_384;
@@ -15,7 +18,7 @@ const MAX_TOTAL_BYTES: u64 = 384 * 1024 * 1024;
 
 pub(crate) struct Snapshot {
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(any(target_os = "linux", target_os = "macos")),
         expect(
             dead_code,
             reason = "Owns the staged files until result collection ends"
@@ -50,6 +53,24 @@ impl Snapshot {
     pub(crate) fn workspace(&self) -> &Path {
         &self.workspace
     }
+
+    /// Keep launch files beside the filtered tree, outside the guest input.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn scratch(&self) -> io::Result<tempfile::TempDir> {
+        tempfile::tempdir_in(self.root.path())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn staging_root() -> io::Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("rexy-stage-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
 }
 
 impl Workspace {
@@ -77,14 +98,10 @@ impl Workspace {
     }
 
     pub(crate) fn stage(&self, stop: &impl Fn() -> bool) -> io::Result<Snapshot> {
-        let mut staging_directory = tempfile::Builder::new();
-        staging_directory.prefix("rexy-stage-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            staging_directory.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let root = staging_directory.tempdir()?;
+        #[cfg(target_os = "macos")]
+        let root = TempDir::new()?;
+        #[cfg(not(target_os = "macos"))]
+        let root = staging_root()?;
         let path = root.path().join("workspace");
         fs::create_dir(&path)?;
         let mut staging = Staging {

@@ -4,6 +4,7 @@ mod images;
 
 use super::output::{RunOutput, Termination};
 use super::process::{capture, capture_parent_bound, RawOutput};
+use crate::scratch::Directory;
 use crate::workspace::{self, Snapshot};
 use std::{
     cell::Cell,
@@ -235,7 +236,7 @@ pub(super) fn development_readiness(stopping: &impl Fn() -> bool) -> Result<Vec<
             return Ok(Vec::new());
         };
         profile.artifacts.verify(stopping)?;
-        let root = tempfile::tempdir()?;
+        let root = Directory::new()?;
         let source = root.path().join("project");
         fs::create_dir(&source)?;
         let snapshot = workspace::Workspace::open(&source)?.stage(stopping)?;
@@ -317,7 +318,7 @@ pub(super) fn execute_development(
     if stopped_while_verifying(&profile.artifacts, stopping)? {
         return Ok(RunOutput::empty(Termination::Cancelled));
     }
-    let scratch = tempfile::tempdir()?;
+    let scratch = snapshot.scratch()?;
     let mut disk = if let Some(cache_root) = &profile.cache_root {
         cache::Disk::for_workspace(cache_root, snapshot, &profile.identity, scratch.path())?
     } else {
@@ -352,7 +353,7 @@ pub(super) fn readiness(stopping: &impl Fn() -> bool) -> Result<(), String> {
     let check = || {
         let artifacts = Artifacts::locate()?;
         artifacts.verify(stopping)?;
-        let temp = tempfile::tempdir()?;
+        let temp = Directory::new()?;
         let workspace = workspace::Workspace::open(temp.path())?;
         let snapshot = workspace.stage(stopping)?;
         let (output, _) = invoke(
@@ -424,10 +425,7 @@ fn invoke(
     if stopping() {
         return Ok((RunOutput::empty(Termination::Cancelled), false));
     }
-    let temporary = tempfile::Builder::new()
-        .prefix("rexy-vm-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()?;
+    let temporary = snapshot.scratch()?;
     let disk = temporary.path().join("initramfs");
     let staged_kernel = temporary.path().join("kernel");
     let kernel = match &artifacts.development {
@@ -671,7 +669,7 @@ pub(super) fn qualify_development(checks: &mut Vec<&'static str>) -> io::Result<
         return Err(io::Error::other("The development guest is not configured"));
     };
     profile.artifacts.verify(&|| false)?;
-    let root = tempfile::tempdir()?;
+    let root = Directory::new()?;
     let source = root.path().join("project");
     fs::create_dir(&source)?;
     let snapshot = workspace::Workspace::open(&source)?.stage(&|| false)?;
@@ -788,7 +786,7 @@ func TestLocalTCP(t *testing.T) {
 "#,
     )?;
     let snapshot = workspace::Workspace::open(source)?.stage(&|| false)?;
-    let scratch = tempfile::tempdir()?;
+    let scratch = snapshot.scratch()?;
     let disk = cache::Disk::scratch(scratch.path())?;
     profile.artifacts.development = Some(DevelopmentLaunch {
         cache: disk.path().into(),

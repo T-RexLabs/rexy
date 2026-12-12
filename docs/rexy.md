@@ -676,6 +676,8 @@ The standard guest supplies Bash, GCC, Python 3, and system utilities. Python pr
 
 On macOS, the workspace opens while Rexy checks its guests. You can read history, write prompts, and use workspace reads during that check. A command waits for its guest to become ready. Press F1 to see the standard and Rust guest status.
 
+Rexy keeps each staged workspace and its temporary VM files in a private directory under `$TMPDIR/rexy-stage-v1-<uid>`. The server removes the files when the work ends. If a server stops abruptly, the next sandbox allocation in the same temporary directory removes abandoned files. Each active run holds a directory lock so another server can safely skip it. Recovery leaves installed guest images, the development build cache and older standalone temporary directories alone.
+
 ### Development guest on macOS
 
 Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust, mise and Go releases (Go 1.27.3, pinned with official Linux archive checksums) and the dependencies in `Cargo.lock`. The guest uses Clang 14 to build Rexy’s bundled Bend checker. The builder checks that Cargo can resolve the lockfile offline. Rebuild and install the development guest after a toolchain or lockfile change. If an offline test reports a missing crate, check that the installed guest was built from the current lockfile.

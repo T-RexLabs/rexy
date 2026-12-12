@@ -18,6 +18,8 @@ mod policy;
 mod program;
 mod progress;
 mod sandbox;
+#[cfg(target_os = "macos")]
+mod scratch;
 mod session_title;
 mod shares;
 mod startup;
