@@ -591,6 +591,12 @@ Type `@` and the start of a relative path, then press Tab. If several paths matc
 
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
 
+## Local project knowledge
+
+Ask Rexy to search the project docs, for example: “Find the runbook for restoring snapshots and cite the passage.” `knowledge.search` takes `{"query":"restore snapshot"}`. It builds a transient local SQLite FTS5 index of `README.md` and Markdown under `docs/`, `adr/`, `adrs/`, and `runbooks/`. All alphanumeric query terms must match within one passage, in any order. Literal substring matches (including punctuation, ignoring ASCII case) rank first, then FTS5 relevance. The ten best hits carry the workspace-relative `path`, SHA-256 `revision`, and one-based inclusive `first` and `last` lines. Pass a citation unchanged to `knowledge.open` to get its exact text. If the file changed, search again.
+
+Search and open use the current workspace file policy, skip hidden paths, nested repositories, instruction files and common build directories, and exclude ignored untracked paths in a workspace-root Git repository. If that repository cannot be inspected safely, retrieval fails closed. Passages are bounded to eight lines and 4 KiB. Each query indexes at most 8 MiB of source text and 8,192 passages across at most 128 visited directories. A file larger than the remaining byte budget is skipped, not partially indexed. Oversize lines, workspace read/list limits, and scan limits can leave gaps: `incomplete` flags partial coverage; `truncated` flags more ranked hits. No index is written to disk or uploaded. Nothing is loaded as instructions or captured as workspace memory. As with other agent reads, requested results become session evidence and may be sent to the configured model.
+
 ## Workspace memory
 
 Use `/remember KEY TEXT` to save memory for the current workspace. `/memory` lists recent visible items. `/memory QUERY` searches their keys and contents. `/forget KEY` removes an item you own and its sharing grants.

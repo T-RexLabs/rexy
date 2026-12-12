@@ -347,7 +347,11 @@ impl Workspace {
         })
     }
 
-    fn file_text_until(&self, path: &str, stop: &impl Fn() -> bool) -> Result<String, Error> {
+    pub(crate) fn file_text_until(
+        &self,
+        path: &str,
+        stop: &impl Fn() -> bool,
+    ) -> Result<String, Error> {
         let (parent, name) = split_file(path)?;
         let directory = self.directory(parent, stop)?;
         require_visible_name(&directory, name, stop)?;
