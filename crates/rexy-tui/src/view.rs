@@ -4,7 +4,6 @@ use self::activity::render_activity;
 use self::bottom_pane::{feedback, footer, Editor};
 use self::dialog::{draw_access_review, draw_dialog, modal_rows};
 use self::layout::{conversation_area, inset_row};
-use self::menu::INLINE_MENU_CHROME;
 use self::palette::Suggestions;
 use self::panels::panels_view;
 use self::results::result_view;
@@ -38,6 +37,7 @@ mod status;
 mod style;
 #[cfg(test)]
 mod tests;
+mod theme_menu;
 mod transcript;
 mod workspace;
 
@@ -122,6 +122,7 @@ pub(crate) fn draw_in(
     now_ms: i64,
 ) -> Viewport {
     let surface = &app.ui.theme.surface;
+    canvas(frame, outer, surface);
     let mut viewport = Viewport::default();
     if outer.width < 12 || outer.height < 6 {
         frame.render_widget(Paragraph::new("Enlarge terminal"), outer);
@@ -138,7 +139,11 @@ pub(crate) fn draw_in(
         height: outer.height - header_rows,
         ..outer
     };
-    let dialog_rows = if auxiliary { 0 } else { modal_rows(app, scene) };
+    let dialog_rows = if auxiliary && app.theme_picker.is_none() {
+        0
+    } else {
+        modal_rows(app, scene)
+    };
     let suggestions = if auxiliary || dialog_rows > 0 || app.phase == Phase::Disconnected {
         None
     } else {
@@ -159,14 +164,9 @@ pub(crate) fn draw_in(
     let activity_rows =
         u16::from(show_activity || (composer_rows > 0 && area.height >= 18)) + 2 * activity_padding;
     let spare = available.saturating_sub(activity_rows);
-    let inline_rows = suggestions.as_ref().map_or(0, |menu| {
-        let rows = menu.height().min(spare.saturating_sub(1));
-        if rows > INLINE_MENU_CHROME {
-            rows
-        } else {
-            0
-        }
-    });
+    let inline_rows = suggestions
+        .as_ref()
+        .map_or(0, |menu| menu.visible_height(spare));
     let [header, body, inline, activity_area, composer, status] = Layout::vertical([
         Constraint::Length(header_rows),
         Constraint::Min(0),
@@ -234,4 +234,16 @@ fn draw_overlays(frame: &mut Frame, app: &App, status: Rect, scene: Rect, dialog
     if let Some((request, (_, scroll))) = app.access.as_ref().zip(app.access_review.as_ref()) {
         draw_access_review(frame, scene, request, *scroll, surface);
     }
+}
+
+pub(crate) fn canvas(frame: &mut Frame, area: Rect, surface: &crate::theme::SurfaceColors) {
+    if surface.background == ratatui_core::style::Color::Reset
+        && surface.foreground == ratatui_core::style::Color::Reset
+    {
+        return;
+    }
+    let style = ratatui_core::style::Style::new()
+        .bg(surface.background)
+        .fg(surface.foreground);
+    frame.buffer_mut().set_style(area, style);
 }

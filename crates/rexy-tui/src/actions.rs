@@ -4,6 +4,7 @@ use rexy_protocol::Call;
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
     Models,
+    Theme,
     Mode,
     Sessions,
     NewSession,
@@ -363,6 +364,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         arguments: None,
     },
     Builtin {
+        action: Action::Theme,
+        name: "theme",
+        description: "Preview and save a terminal theme",
+        arguments: None,
+    },
+    Builtin {
         action: ReloadUi,
         name: "reload-ui",
         description: "Load ui.lua again without restarting",
@@ -387,6 +394,7 @@ impl From<&Builtin> for Entry {
     fn from(builtin: &Builtin) -> Self {
         let (title, group, shortcut) = match builtin.action {
             Action::Mode => ("Switch mode", "Session", Some("Shift+Tab")),
+            Action::Theme => ("Change theme", "Appearance", None),
             Action::Models => ("Switch model", "Session", Some("Ctrl+L")),
             Sessions => ("Open session", "Session", Some("Ctrl+S")),
             Action::DraftImprovement => ("Draft improvement", "Review", None),

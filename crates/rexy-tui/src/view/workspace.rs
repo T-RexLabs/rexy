@@ -2,7 +2,7 @@
 
 use super::layout::{section, single_line};
 use super::menu::trim_menu_text;
-use super::style::{activity_style, muted};
+use super::style::{accent, activity_style, muted};
 use crate::{
     activity::Tone,
     app::{clean, App, Phase},
@@ -29,7 +29,18 @@ pub(super) fn header_view(frame: &mut Frame, app: &App, area: Rect) {
     if area.is_empty() {
         return;
     }
-    let row = Rect { height: 1, ..area };
+    let mut row = Rect { height: 1, ..area };
+    if app.ui.theme.components.header == crate::theme::PanelStyle::Instrument && area.width >= 32 {
+        let id = Line::styled("REXY  /  ", accent(surface));
+        let width = u16::try_from(id.width()).unwrap_or_default();
+        frame.render_widget(id, row);
+        row.x += width;
+        row.width -= width;
+        if area.height > 1 {
+            let rule = Line::styled("─".repeat(usize::from(area.width)), surface.menu_border);
+            frame.render_widget(rule, Rect::new(area.x, area.y + 1, area.width, 1));
+        }
+    }
     let project = project.map_or_else(String::new, |name| {
         trim_menu_text(&single_line(name), usize::from(area.width / 3).min(24))
     });

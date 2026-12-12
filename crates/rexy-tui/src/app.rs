@@ -83,6 +83,7 @@ pub(crate) struct App {
     pub(crate) palette: Option<Palette>,
     pub(crate) slash: Option<usize>,
     pub(crate) models: Option<models::Picker>,
+    pub(crate) theme_picker: Option<theme_picker::ThemePicker>,
     pub(crate) current_model: Option<String>,
     pub(crate) context_window_tokens: Option<u32>,
     pub(crate) current_provider: Option<String>,
@@ -285,6 +286,7 @@ mod session;
 mod session_info;
 #[cfg(test)]
 mod tests;
+mod theme_picker;
 
 impl App {
     pub(crate) fn new(requested_session: Option<String>, ui: Ui) -> Self {
@@ -331,6 +333,7 @@ impl App {
             palette: None,
             slash: None,
             models: None,
+            theme_picker: None,
             current_model: None,
             context_window_tokens: None,
             current_provider: None,
@@ -394,6 +397,7 @@ impl App {
     }
 
     fn disconnected(&mut self) {
+        self.cancel_theme();
         self.phase = Phase::Disconnected;
         self.submission = Submission::Idle;
         self.replaying = false;

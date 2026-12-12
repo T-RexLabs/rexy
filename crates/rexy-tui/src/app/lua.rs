@@ -81,6 +81,7 @@ impl App {
         }
         match self.ui.reload() {
             Ok(()) => {
+                self.refresh_markdown();
                 self.local_notice("Reloaded ui.lua.".into());
                 true
             }

@@ -24,14 +24,9 @@ __       .'          |   __
     '-.____________.' / ~~~~ \
         _|      |_    '------'";
 
-/// The workspace theme is available only after the server connects.
-pub(crate) fn opening_workspace(frame: &mut Frame) {
-    draw(
-        frame,
-        frame.area(),
-        &SurfaceColors::default(),
-        OPENING_WORKSPACE,
-    );
+pub(crate) fn opening_workspace(frame: &mut Frame, surface: &SurfaceColors) {
+    super::canvas(frame, frame.area(), surface);
+    draw(frame, frame.area(), surface, OPENING_WORKSPACE);
 }
 
 pub(super) fn label(app: &App) -> Option<&'static str> {

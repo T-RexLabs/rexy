@@ -7,7 +7,7 @@ use super::style::{accent, activity_style, muted};
 use crate::{
     activity::Detail,
     app::App,
-    theme::{ActivityColors, SurfaceColors},
+    theme::{ActivityColors, PanelStyle, SurfaceColors},
 };
 use ratatui_core::{
     layout::Rect,
@@ -42,7 +42,12 @@ pub(super) fn render_activity(
         && width >= action.width() + 8
         && !(status.shortcut.starts_with("Ctrl+") && width < 22);
     let action_width = if show_action { action.width() + 3 } else { 0 };
-    let left_width = width - action_width;
+    let timer = status
+        .elapsed_ms
+        .filter(|_| status.timer == PanelStyle::Instrument)
+        .map(|ms| format!("{:02}:{:02}", ms / 60_000, ms / 1000 % 60))
+        .filter(|clock| width >= action_width + clock.len() + 16);
+    let left_width = width - action_width - timer.as_ref().map_or(0, |clock| clock.len() + 3);
     let marker = status
         .spinner
         .as_ref()
@@ -63,6 +68,12 @@ pub(super) fn render_activity(
         Span::styled(label, style),
         Span::styled(details, muted(surface)),
     ]);
+    if let Some(clock) = timer {
+        row.spans.push(Span::raw(
+            " ".repeat(left_width.saturating_sub(row.width()) + 3),
+        ));
+        row.spans.push(Span::styled(clock, style));
+    }
     if show_action {
         row.spans
             .push(Span::raw(" ".repeat(width - row.width() - action.width())));

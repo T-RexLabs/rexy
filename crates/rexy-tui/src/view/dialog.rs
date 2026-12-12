@@ -140,7 +140,7 @@ pub(super) fn draw_access_review(
     };
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Block::default().style(Style::new().bg(surface.menu_background)),
+        Block::default().style(Style::new().bg(surface.menu_background).fg(surface.text)),
         area,
     );
     let [title, content, keys] = Layout::vertical([
@@ -178,6 +178,9 @@ pub(super) fn draw_access_review(
 }
 
 pub(super) fn modal_rows(app: &App, scene: Rect) -> usize {
+    if let Some(picker) = &app.theme_picker {
+        return picker.choices.len() + if scene.width >= 38 { 7 } else { 4 };
+    }
     if app.search.is_some() || app.context.is_some() || app.queue.is_some() {
         return 1;
     }
@@ -219,6 +222,10 @@ pub(super) fn modal_rows(app: &App, scene: Rect) -> usize {
 }
 
 pub(super) fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize) {
+    if app.theme_picker.is_some() {
+        super::theme_menu::draw(frame, app, scene, rows);
+        return;
+    }
     if session_popup::draw(frame, app, scene) {
         return;
     }
@@ -238,6 +245,7 @@ pub(super) fn draw_dialog(frame: &mut Frame, app: &App, scene: Rect, rows: usize
     let menu = Menu {
         area,
         dialog: true,
+        border: app.ui.theme.components.menu.border,
         input_rows: input_rows(scene),
     };
     if let Some(dialog) = &app.lua_dialog {

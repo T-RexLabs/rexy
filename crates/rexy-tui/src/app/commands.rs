@@ -290,6 +290,7 @@ impl App {
         self.status = None;
         match command.action {
             Action::Models => self.show_models(connection)?,
+            Action::Theme => self.show_themes(),
             Action::Mode => self.switch_mode(connection)?,
             Action::History => self.show_search(),
             Action::WorkspaceHistory | Action::OpenFinding | Action::SendFinding => {

@@ -7,7 +7,7 @@ use crate::{
     activity::Tone,
     app::{clean, App, ConnectionMode, Phase},
     composer::{Composer, WrapLayout},
-    theme::SurfaceColors,
+    theme::{ComposerFrame, PanelStyle, SurfaceColors},
     ui::ModelAlignment,
 };
 use ratatui_core::{
@@ -16,7 +16,7 @@ use ratatui_core::{
     terminal::Frame,
     text::{Line, Span},
 };
-use ratatui_widgets::paragraph::Paragraph;
+use ratatui_widgets::{block::Block, paragraph::Paragraph};
 use rexy_protocol::CommandState;
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
@@ -124,69 +124,7 @@ pub(super) fn footer(frame: &mut Frame, app: &App, area: Rect) {
     let surface = &app.ui.theme.surface;
     let [hints, message] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-    let improvement_shortcuts;
-    let shortcuts = if app.phase == Phase::Disconnected {
-        if app.mode == ConnectionMode::Attached {
-            "Ctrl+R Reconnect  Ctrl+Q Quit"
-        } else {
-            "Ctrl+R Restart server  Ctrl+Q Quit"
-        }
-    } else if app.edits.visible {
-        app.edits.shortcuts()
-    } else if app.commands.visible {
-        command_shortcuts(app, area.width)
-    } else if app.show_workspace {
-        "Esc Back"
-    } else if let Some(result) = &app.result {
-        let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
-        if let Some(suggestion) = &result.suggestion {
-            if suggestion.can_draft {
-                actions.insert(0, "Enter Draft");
-            }
-            actions.extend(["D Dismiss", "R Refresh"]);
-        }
-        if !actions.is_empty() {
-            actions.extend(["↑↓ Scroll", "Esc Back"]);
-            improvement_shortcuts = actions.join("  ");
-            &improvement_shortcuts
-        } else if result.title == crate::app::HISTORY_RESULTS_TITLE
-            && !app.history_findings.is_empty()
-        {
-            "↑↓ Move  Enter Open  F5 Send to this session  Esc Back"
-        } else if result.shares.is_empty() {
-            "↑↓ Scroll  Esc Back"
-        } else {
-            "↑↓ Move  Enter Open  Esc Back"
-        }
-    } else if app.slash.is_some() {
-        "↑↓ Move  Tab Fill"
-    } else if app.phase == Phase::Connecting {
-        "Ctrl+Q Quit"
-    } else if app.jump.is_some() {
-        if area.width >= 59 {
-            "Alt+↑/↓ Turns  PgUp/PgDn Scroll  Esc Latest"
-        } else {
-            "PgUp/PgDn Scroll  Esc Latest"
-        }
-    } else if app.commands.pending() != 0 && app.edits.pending() {
-        "F2 Review command  F3 Review edit"
-    } else if app.commands.pending() != 0 {
-        "F2 Review command"
-    } else if app.edits.pending() {
-        "F3 Review edit"
-    } else if area.width < 22 && matches!(app.phase, Phase::Running | Phase::Queued) {
-        "Ctrl+C Pause"
-    } else if area.width < 22 && app.phase == Phase::Paused {
-        "Ctrl+R Resume"
-    } else if matches!(app.phase, Phase::Running | Phase::Pausing | Phase::Paused) {
-        "Ctrl+P Commands"
-    } else if matches!(app.phase, Phase::Stopped(_)) {
-        "Ctrl+R Resume  Ctrl+P Commands"
-    } else if area.width < 58 {
-        "Ctrl+P Menu  Ctrl+S Sessions  Ctrl+L Model"
-    } else {
-        "Ctrl+P Commands  Ctrl+S Sessions  Ctrl+L Model"
-    };
+    let shortcuts = footer_shortcuts(app, area.width);
     let hint = app.latest_hint();
     let width = usize::from(hints.width);
     let status = app
@@ -204,9 +142,15 @@ pub(super) fn footer(frame: &mut Frame, app: &App, area: Rect) {
             Cow::Borrowed("Ctrl+End Latest")
         }
     } else {
-        Cow::Borrowed(shortcuts)
+        shortcuts
     };
-    frame.render_widget(Paragraph::new(hints_text).style(muted(surface)), hints);
+    let instrument = app.ui.theme.components.footer == PanelStyle::Instrument;
+    let hints_line = if instrument {
+        instrument_hints(&hints_text, surface, width)
+    } else {
+        Line::raw(hints_text.as_ref())
+    };
+    frame.render_widget(Paragraph::new(hints_line).style(muted(surface)), hints);
     if let Some(status) = status {
         frame.render_widget(
             Paragraph::new(status.render(&app.ui.theme)).alignment(Alignment::Right),
@@ -214,11 +158,103 @@ pub(super) fn footer(frame: &mut Frame, app: &App, area: Rect) {
         );
     }
     if let Some((text, style)) = feedback(app) {
-        frame.render_widget(
-            Paragraph::new(clean(text.lines().next().unwrap_or_default())).style(style),
-            message,
-        );
+        let mut line = clean(text.lines().next().unwrap_or_default());
+        if instrument && line.width() > width {
+            if let Some(status) = line.strip_suffix(" · F1 Workspace") {
+                line = format!("{} · F1", trim_menu_text(status, width.saturating_sub(5)));
+            } else {
+                line = trim_menu_text(&line, width);
+            }
+        }
+        frame.render_widget(Paragraph::new(line).style(style), message);
     }
+}
+
+fn footer_shortcuts(app: &App, width: u16) -> Cow<'static, str> {
+    let shortcuts = if app.phase == Phase::Disconnected {
+        if app.mode == ConnectionMode::Attached {
+            "Ctrl+R Reconnect  Ctrl+Q Quit"
+        } else {
+            "Ctrl+R Restart server  Ctrl+Q Quit"
+        }
+    } else if app.edits.visible {
+        app.edits.shortcuts()
+    } else if app.commands.visible {
+        command_shortcuts(app, width)
+    } else if app.show_workspace {
+        "Esc Back"
+    } else if let Some(result) = &app.result {
+        let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
+        if let Some(suggestion) = &result.suggestion {
+            if suggestion.can_draft {
+                actions.insert(0, "Enter Draft");
+            }
+            actions.extend(["D Dismiss", "R Refresh"]);
+        }
+        if !actions.is_empty() {
+            actions.extend(["↑↓ Scroll", "Esc Back"]);
+            return Cow::Owned(actions.join("  "));
+        } else if result.title == crate::app::HISTORY_RESULTS_TITLE
+            && !app.history_findings.is_empty()
+        {
+            "↑↓ Move  Enter Open  F5 Send to this session  Esc Back"
+        } else if result.shares.is_empty() {
+            "↑↓ Scroll  Esc Back"
+        } else {
+            "↑↓ Move  Enter Open  Esc Back"
+        }
+    } else if app.slash.is_some() {
+        "↑↓ Move  Tab Fill"
+    } else if app.phase == Phase::Connecting {
+        "Ctrl+Q Quit"
+    } else if app.jump.is_some() {
+        if width >= 59 {
+            "Alt+↑/↓ Turns  PgUp/PgDn Scroll  Esc Latest"
+        } else {
+            "PgUp/PgDn Scroll  Esc Latest"
+        }
+    } else if app.commands.pending() != 0 && app.edits.pending() {
+        "F2 Review command  F3 Review edit"
+    } else if app.commands.pending() != 0 {
+        "F2 Review command"
+    } else if app.edits.pending() {
+        "F3 Review edit"
+    } else if width < 22 && matches!(app.phase, Phase::Running | Phase::Queued) {
+        "Ctrl+C Pause"
+    } else if width < 22 && app.phase == Phase::Paused {
+        "Ctrl+R Resume"
+    } else if matches!(app.phase, Phase::Running | Phase::Pausing | Phase::Paused) {
+        "Ctrl+P Commands"
+    } else if matches!(app.phase, Phase::Stopped(_)) {
+        "Ctrl+R Resume  Ctrl+P Commands"
+    } else if width < 58 {
+        "Ctrl+P Menu  Ctrl+S Sessions  Ctrl+L Model"
+    } else {
+        "Ctrl+P Commands  Ctrl+S Sessions  Ctrl+L Model"
+    };
+    Cow::Borrowed(shortcuts)
+}
+
+fn instrument_hints<'a>(mut text: &'a str, surface: &SurfaceColors, width: usize) -> Line<'a> {
+    let key_style = Style::new().fg(surface.text).add_modifier(Modifier::BOLD);
+    let mut line = Line::default();
+    while !text.is_empty() {
+        let group = text.trim_start();
+        let gap = &text[..text.len() - group.len()];
+        let hint = group.split("  ").next().unwrap_or_default();
+        if line.width() + gap.width() + hint.width() > width {
+            if line.spans.is_empty() {
+                line.push_span(trim_menu_text(hint, width));
+            }
+            break;
+        }
+        let (key, action) = hint.split_at(hint.find(' ').unwrap_or(hint.len()));
+        line.push_span(gap);
+        line.push_span(Span::styled(key, key_style));
+        line.push_span(action);
+        text = &group[hint.len()..];
+    }
+    line
 }
 
 pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
@@ -290,18 +326,28 @@ impl Editor {
         if area.is_empty() {
             return;
         }
-        paint_surface(
-            frame,
-            area,
-            surface.composer_background,
-            if focused {
+        let padding = u16::from(area.height > height + 1);
+        let edge = if focused {
+            surface.accent
+        } else {
+            surface.menu_border
+        };
+        let instrument = app.ui.theme.components.composer.frame == ComposerFrame::Instrument
+            && padding != 0
+            && area.width >= 24;
+        if instrument {
+            let block = Block::bordered()
+                .style(Style::new().bg(surface.composer_background))
+                .border_style(Style::new().fg(edge));
+            frame.render_widget(block, area);
+        } else {
+            let rail = if focused {
                 surface.accent
             } else {
                 surface.text_muted
-            },
-            false,
-        );
-        let padding = u16::from(area.height > height + 1);
+            };
+            paint_surface(frame, area, surface.composer_background, rail, false);
+        }
         let inner = inset_row(area);
         let [input, context] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(Rect {
@@ -333,7 +379,8 @@ impl Editor {
             input,
         );
         if !context.is_empty() {
-            composer_context(frame, app, context, focused);
+            let border = instrument.then_some(area);
+            composer_context(frame, app, context, focused, border);
         }
         if focused && !input.is_empty() {
             frame.set_cursor_position((
@@ -345,7 +392,7 @@ impl Editor {
     }
 }
 
-pub(super) fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
+fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool, border: Option<Rect>) {
     let surface = &app.ui.theme.surface;
     let width = usize::from(area.width);
     let model = app.current_model.as_deref().or_else(|| {
@@ -371,13 +418,23 @@ pub(super) fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused
     let mode = app
         .workspace_mode
         .map_or("", rexy_protocol::WorkspaceMode::label);
+    let mode = if app.ui.theme.components.composer.frame == ComposerFrame::Instrument {
+        Cow::Owned(mode.to_uppercase())
+    } else {
+        Cow::Borrowed(mode)
+    };
     let reserved = action.width()
         + 2 * usize::from(!action.is_empty())
         + mode.width()
         + 2 * usize::from(!mode.is_empty());
     let provider = app.provider_label();
-    let identity = model_label(model, provider, width.saturating_sub(reserved), surface);
-    let mut context = Line::styled(mode, Style::new().fg(surface.accent));
+    let room = if border.is_some() {
+        width.saturating_sub(2)
+    } else {
+        width.saturating_sub(reserved)
+    };
+    let identity = model_label(model, provider, room, surface);
+    let mut context = Line::styled(mode.as_ref(), Style::new().fg(surface.accent));
     if !action.is_empty() {
         if !mode.is_empty() {
             context.spans.push(Span::raw("  "));
@@ -387,6 +444,12 @@ pub(super) fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused
             .push(Span::styled(action, Style::new().fg(surface.text_muted)));
     }
 
+    if let Some(border) = border {
+        let model_left = app.ui.model_alignment == ModelAlignment::Left;
+        border_label(frame, area, border.top(), context, !model_left);
+        border_label(frame, area, border.bottom() - 1, identity, model_left);
+        return;
+    }
     let (mut left, right) = match app.ui.model_alignment {
         ModelAlignment::Left => (identity, context),
         ModelAlignment::Right => (context, identity),
@@ -395,6 +458,20 @@ pub(super) fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused
     left.spans.push(Span::raw(" ".repeat(padding)));
     left.spans.extend(right.spans);
     frame.render_widget(Paragraph::new(left), area);
+}
+
+fn border_label(frame: &mut Frame, area: Rect, row: u16, mut label: Line<'_>, left: bool) {
+    if label.width() == 0 {
+        return;
+    }
+    label.spans.insert(0, Span::raw(" "));
+    label.spans.push(Span::raw(" "));
+    let alignment = if left {
+        Alignment::Left
+    } else {
+        Alignment::Right
+    };
+    frame.render_widget(label.alignment(alignment), Rect { y: row, ..area });
 }
 
 pub(super) fn model_label(
