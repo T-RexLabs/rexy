@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   linux-native:
     runs-on: ubuntu-24.04
@@ -27,6 +31,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends apparmor-profiles bubblewrap clang-18 tmux util-linux
           sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
           /usr/bin/bwrap --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the Lua runner inside Bubblewrap
         env:
