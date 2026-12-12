@@ -3,7 +3,7 @@ FROM debian:bookworm-slim AS package
 ARG REXY_GUEST_PROFILE=standard
 RUN extras=''; \
     if [ "$REXY_GUEST_PROFILE" = development ]; then \
-        extras='ca-certificates clang-14 curl e2fsprogs make pkg-config xz-utils'; \
+        extras='ca-certificates clang-14 curl e2fsprogs make pkg-config xz-utils zstd'; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends $extras \
         bash busybox-static cpio gcc libc6-dev kmod python3 util-linux "linux-image-$(dpkg --print-architecture)" \
@@ -12,6 +12,7 @@ RUN extras=''; \
 COPY guest-init /guest-init
 COPY provision-rust /provision-rust
 COPY provision-go /provision-go
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN --mount=type=bind,from=project,target=/source \
     --mount=type=tmpfs,target=/rootfs \
     set -eu; \
@@ -52,7 +53,12 @@ RUN --mount=type=bind,from=project,target=/source \
     cp /guest-init /rootfs/init; \
     chmod 0755 /rootfs/init; \
     cd /rootfs; \
-    find . -print0 | cpio --null -o --format=newc --quiet | gzip -n > /image/initramfs
+    compressor=(gzip -n); \
+    if [ "$REXY_GUEST_PROFILE" = development ]; then \
+        grep -qx CONFIG_RD_ZSTD=y "/boot/config-$version"; \
+        compressor=(zstd -q -3 -T2 -c); \
+    fi; \
+    find . -print0 | cpio --null -o --format=newc --quiet | "${compressor[@]}" > /image/initramfs
 
 FROM scratch
 COPY --from=package /image/ /
