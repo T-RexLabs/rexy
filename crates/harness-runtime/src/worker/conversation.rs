@@ -41,6 +41,21 @@ struct Checkpoint {
     fallback: Option<String>,
 }
 
+impl Checkpoint {
+    fn reusable_for(&self, selection: &Selection) -> bool {
+        // A clearing pass can inherit summary messages from an earlier pass.
+        // Only a prefix of ordinary records and result stubs is model-independent.
+        self.selection == *selection
+            || (self.selection.provider == selection.provider
+                && self.kind == CheckpointKind::Clearing
+                && self.retry_input.is_none()
+                && !self
+                    .messages
+                    .iter()
+                    .any(|message| matches!(message.kind.as_str(), SUMMARY | CONVERSATION_SUMMARY)))
+    }
+}
+
 /// How aggressively `compact` shrinks a request.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Mode {
@@ -111,7 +126,7 @@ impl Run<'_, '_> {
             .context_checkpoint(session)?
             .map(|payload| serde_json::from_slice::<Checkpoint>(&payload))
             .transpose()?
-            .filter(|checkpoint| checkpoint.selection == selection);
+            .filter(|checkpoint| checkpoint.reusable_for(&selection));
         let force = retry_input.is_some()
             && checkpoint
                 .as_ref()
@@ -713,6 +728,31 @@ mod tests {
         let expected = current.clone();
         append_context(&saved, &mut current);
         assert_eq!(current, expected);
+    }
+
+    #[test]
+    fn later_clearing_does_not_make_an_inherited_summary_portable() {
+        let selection = request(Vec::new()).selection;
+        let other_model = Selection {
+            model: "other".into(),
+            ..selection.clone()
+        };
+        for kind in [super::SUMMARY, super::CONVERSATION_SUMMARY] {
+            let checkpoint = Checkpoint {
+                selection: selection.clone(),
+                through: 9,
+                retry_input: None,
+                messages: vec![
+                    note(7, kind, "earlier compaction"),
+                    note(9, "tool_result", "stub"),
+                ],
+                kind: CheckpointKind::Clearing,
+                summary_response: None,
+                fallback: None,
+            };
+            assert!(checkpoint.reusable_for(&selection));
+            assert!(!checkpoint.reusable_for(&other_model));
+        }
     }
 
     #[test]
