@@ -58,6 +58,7 @@ impl Fixture {
 
 struct Server {
     child: Child,
+    temporary: tempfile::TempDir,
     origin: String,
     startup: Vec<String>,
 }
@@ -86,9 +87,18 @@ impl Server {
     }
 
     fn spawn(command: &mut Command) -> Result<Self> {
-        let child = command.stdout(Stdio::piped()).spawn()?;
+        // The parent removes checker binaries and evaluation databases after
+        // killing and reaping the server, even if an evaluation was active.
+        let temporary = tempfile::tempdir()?;
+        let child = command
+            .env("TMPDIR", temporary.path())
+            .env("TEMP", temporary.path())
+            .env("TMP", temporary.path())
+            .stdout(Stdio::piped())
+            .spawn()?;
         let mut server = Self {
             child,
+            temporary,
             origin: String::new(),
             startup: Vec::new(),
         };
@@ -214,7 +224,6 @@ fn job(value: &Value) -> Result<&str> {
 #[test]
 fn demo_uses_disposable_fixtures_with_provider_credentials_and_a_busy_port() -> Result {
     let workspace = tempfile::tempdir()?;
-    let state_parent = tempfile::tempdir()?;
     let existing = workspace.path().join("rexy-platform-state");
     fs::create_dir(&existing)?;
     let marker = existing.join("github-connection.json");
@@ -224,8 +233,6 @@ fn demo_uses_disposable_fixtures_with_provider_credentials_and_a_busy_port() -> 
     let server = Server::spawn(
         Command::new(HOST)
             .current_dir(workspace.path())
-            .env("TMPDIR", state_parent.path())
-            .env("TEMP", state_parent.path())
             .env("PLATFORM_STATE", &existing)
             .env("PLATFORM_PORT", &port)
             .env("REMOTE_DRAFTS", "1")
@@ -242,7 +249,8 @@ fn demo_uses_disposable_fixtures_with_provider_credentials_and_a_busy_port() -> 
         .find_map(|line| line.strip_prefix("State directory: "))
         .ok_or("Missing state path")?;
     assert!(Path::new(path).is_absolute());
-    assert!(Path::new(path).starts_with(state_parent.path()));
+    let state_parent = server.temporary.path().to_owned();
+    assert!(Path::new(path).starts_with(&state_parent));
     assert!(summary.contains("fixtures (seed 101)"));
     assert!(summary.contains("GitHub CI: Personal fixtures; Checkout Engineering fixtures"));
     assert!(summary.contains("Models: chat local fixture; routing local rules"));
@@ -267,6 +275,8 @@ fn demo_uses_disposable_fixtures_with_provider_credentials_and_a_busy_port() -> 
         .is_some_and(|documents| !documents.is_empty()));
     assert_eq!(fs::read_to_string(marker)?, "not a connection");
     assert_eq!(fs::read_dir(existing)?.count(), 1);
+    drop(server);
+    assert!(!state_parent.try_exists()?);
     Ok(())
 }
 

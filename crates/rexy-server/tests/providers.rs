@@ -732,6 +732,8 @@ fn connect_configured(
     let executable = std::env::var_os("REXY_TEST_SERVER")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
     let mut command = Command::new(executable);
+    #[cfg(target_os = "macos")]
+    command.env("TMPDIR", root);
     command
         .arg("--workspace")
         .arg(workspace)

@@ -9,6 +9,7 @@ import shlex
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -38,7 +39,7 @@ class Fixture:
             self.client += ["--attach", str(self.endpoint)]
         else:
             self.client += ["--server", str(server), *self.options]
-        self.env = {**os.environ, "XDG_STATE_HOME": str(root / "client")}
+        self.env = {**os.environ, "XDG_STATE_HOME": str(root / "client"), "TMPDIR": str(root)}
         self.env.pop("REXY_MACOS_DEV_SANDBOX_DIR", None)
         self.env.pop("REXY_MACOS_DEV_CACHE_DIR", None)
 
@@ -222,7 +223,9 @@ def main():
     parser.add_argument("server", type=Path)
     parser.add_argument("--attached", action="store_true")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="rexy-recovery-") as directory:
+    # Keep the supervisor socket below the macOS Unix socket path limit.
+    parent = "/private/tmp" if sys.platform == "darwin" else None
+    with tempfile.TemporaryDirectory(prefix="rexy-recovery-", dir=parent) as directory:
         fixture = Fixture(Path(directory).resolve(), args.client.resolve(), args.server.resolve(), args.attached)
         try:
             fixture.start()
