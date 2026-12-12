@@ -105,7 +105,7 @@ fn read(context: &TurnContext<'_>, arguments: &Value) -> Result<Value, &'static 
             (sequence, offset)
         }
     };
-    let page = context
+    let Some(page) = context
         .store
         .tool_result_page(
             context.session,
@@ -115,7 +115,17 @@ fn read(context: &TurnContext<'_>, arguments: &Value) -> Result<Value, &'static 
             PAGE_BYTES,
         )
         .map_err(|_| "saved_tool_history_unavailable")?
-        .ok_or("saved_tool_result_unavailable")?;
+    else {
+        let kind = context
+            .store
+            .event_kind(context.session, sequence)
+            .map_err(|_| "saved_tool_history_unavailable")?;
+        return Err(if kind.as_deref() == Some("tool_intent") {
+            "tool_intent_use_tool_result_sequence"
+        } else {
+            "saved_tool_result_unavailable"
+        });
+    };
     render(sequence, offset, &page)
 }
 
@@ -158,6 +168,86 @@ mod tests {
             size: u32::try_from(saved.len()).unwrap_or(u32::MAX),
             bytes: saved.as_bytes()[start..end].to_vec(),
         }
+    }
+
+    #[test]
+    fn only_a_local_intent_reference_requests_the_result_sequence(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use harness_store::{ActionOutcome, EventKind, Message, Store, TurnActionIntent};
+
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path().join("history.db"))?;
+        store.open_session("local", "owner")?;
+        store.open_session("other", "owner")?;
+        store.pin_session_tools("local", "owner", &[SAVED_TOOL_RESULT])?;
+        store.enqueue_owned(
+            &Message {
+                session: "local",
+                actor: "owner",
+                id: "request",
+                payload: b"read",
+            },
+            1,
+        )?;
+        store.activate("local", 1)?;
+        let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+        store.import_inbox(&lease, 2)?;
+        let (source, _) = store
+            .latest_user_message("local")?
+            .ok_or("missing message")?;
+        let input = store.begin_model_turn(&lease, source, b"{}", 3)?;
+        store.record_model_response(&lease, input, b"{}", false, 4)?;
+        store.begin_turn_action(
+            &lease,
+            &TurnActionIntent {
+                id: "read",
+                input_sequence: input,
+                actor: "owner",
+                capability: SAVED_TOOL_RESULT,
+                input: b"{}",
+            },
+            5,
+        )?;
+        store.record_turn_action_outcome(&lease, "read", ActionOutcome::Succeeded(b"{}"), 6)?;
+        let events = store.events("local", 0)?;
+        let sequence = |kind| {
+            events
+                .iter()
+                .find(|event| event.kind == kind)
+                .map(|event| event.sequence)
+                .ok_or("missing event")
+        };
+        let intent = sequence(EventKind::ToolIntent)?;
+        let recursive_result = sequence(EventKind::ToolResult)?;
+        let lookup = |session, sequence| {
+            let context = TurnContext {
+                session,
+                action_id: "lookup",
+                input_sequence: input,
+                actor: "owner",
+                deadline_ms: 100,
+                store: &store,
+                extension_tools: &[],
+                discovery_source: None,
+            };
+            read(&context, &json!({"sequence":sequence}))
+        };
+        for (session, reference) in [
+            ("other", intent),
+            ("local", source),
+            ("local", recursive_result),
+            ("local", i64::MAX),
+        ] {
+            assert_eq!(
+                lookup(session, reference),
+                Err("saved_tool_result_unavailable")
+            );
+        }
+        assert_eq!(
+            lookup("local", intent),
+            Err("tool_intent_use_tool_result_sequence")
+        );
+        Ok(())
     }
 
     #[test]

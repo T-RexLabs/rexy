@@ -128,9 +128,11 @@ impl Arguments {
     fn check(&self) -> Result<(), &'static str> {
         if !workspace::valid_path(&self.path)
             || self.path.chars().any(crate::review_character_is_hidden)
-            || !valid_revision(&self.revision)
         {
             return Err("invalid_replace_arguments");
+        }
+        if !valid_revision(&self.revision) {
+            return Err("invalid_revision_use_64_lowercase_hex_from_workspace.read");
         }
         let mut total = 0;
         for (index, entry) in self.entries.iter().enumerate() {
@@ -210,6 +212,18 @@ mod tests {
             "path":"file.txt","revision":workspace::text_revision(original),
             "expected_text":expected,"replacement":replacement
         })
+    }
+
+    #[test]
+    fn malformed_revision_requests_the_complete_lowercase_hex_revision() {
+        for revision in ["a".repeat(57), "G".repeat(64), "A".repeat(64)] {
+            let mut call = arguments("old", "old", "new");
+            call["revision"] = json!(revision);
+            assert_eq!(
+                Arguments::parse(&call).err(),
+                Some("invalid_revision_use_64_lowercase_hex_from_workspace.read")
+            );
+        }
     }
 
     #[test]
