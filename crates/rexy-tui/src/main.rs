@@ -411,12 +411,7 @@ fn run(args: &Args) -> io::Result<()> {
 
 fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -> io::Result<()> {
     loop {
-        terminal.draw(|frame| {
-            frame.render_widget(
-                ratatui_widgets::paragraph::Paragraph::new("Opening session…"),
-                frame.area(),
-            );
-        })?;
+        terminal.draw(view::opening_workspace)?;
         let issue = match args.connect()? {
             Ok(mut connection) => {
                 let Some(issue) = run_session(terminal, screen, &mut connection, &args)? else {

@@ -47,6 +47,59 @@ fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<Stri
 }
 
 #[test]
+fn startup_keeps_rexy_in_place_until_the_session_opens() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    let workspace = screen(&app, 80, 24)?;
+    let rows = workspace.lines().collect::<Vec<_>>();
+    assert_eq!(
+        rows[5].trim_end(),
+        r"                                          .  /\  ."
+    );
+    assert_eq!(
+        rows[15].trim_end(),
+        "                                 _|      |_    '------'"
+    );
+    assert_eq!(
+        rows[17].trim_end(),
+        "                               Opening workspace…"
+    );
+    assert!(workspace.contains("Ctrl+Q Quit"));
+    assert!(!workspace.contains("Write a prompt"));
+
+    app.info = Some(serde_json::from_value(serde_json::json!({
+        "version": rexy_protocol::VERSION,
+        "workspace": "/local/project",
+        "model": "Offline",
+        "sandbox": {"backend": "fixture"}
+    }))?);
+    let session = screen(&app, 80, 24)?;
+    assert!(session.lines().take(17).eq(rows[..17].iter().copied()));
+    assert!(session.contains("Opening session…"));
+
+    app.phase = Phase::Ready;
+    let ready = screen(&app, 80, 24)?;
+    assert!(ready.contains("Write a prompt"));
+    assert!(!ready.contains("~~~~"));
+    Ok(())
+}
+
+#[test]
+fn startup_fits_small_terminals_and_steps_aside_for_errors() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    for (width, height) in [(29, 24), (80, 12), (12, 6)] {
+        let display = screen(&app, width, height)?;
+        assert!(display.contains("Opening"), "{display}");
+        assert!(!display.contains("~~~~"), "{display}");
+    }
+
+    app.error = Some("Cannot open this session".into());
+    let display = screen(&app, 80, 24)?;
+    assert!(display.contains("Cannot open this session"));
+    assert!(!display.contains("~~~~"));
+    Ok(())
+}
+
+#[test]
 fn work_row_uses_one_timer_and_stops_animating_during_pause() -> io::Result<()> {
     use rexy_protocol::{ActivityPage, WorkStep};
 

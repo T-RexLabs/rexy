@@ -33,6 +33,7 @@ mod session_menu;
 mod session_popup;
 #[cfg(test)]
 mod snapshots;
+mod startup;
 mod status;
 mod style;
 #[cfg(test)]
@@ -42,6 +43,7 @@ mod workspace;
 
 pub(crate) use layout::{centered, composer_width, review_areas, section};
 pub(crate) use session_popup::queue_editor_width;
+pub(crate) use startup::opening_workspace;
 
 #[derive(Default)]
 pub(crate) struct Viewport {
@@ -173,6 +175,11 @@ pub(crate) fn draw_in(
         Constraint::Length(status_rows),
     ])
     .areas(area);
+    if let Some(label) = startup::label(app) {
+        startup::draw(frame, outer, surface, label);
+        footer(frame, app, inset_row(status));
+        return viewport;
+    }
     header_view(frame, app, inset_row(header));
     let review = Rect::new(body.x, body.y, body.width, body.height + composer.height);
     if app.edits.visible {
