@@ -3174,11 +3174,8 @@ fn serve_host_owned_note(
                 review["work_intent"]["constraints"],
                 json!(["Use note.txt"])
             );
-            let until = Instant::now() + Duration::from_secs(5);
-            while fs::read_to_string(project.join("note.txt"))? == "Pending\n" {
-                assert!(Instant::now() < until, "Work was blocked by the reviewer");
-                thread::sleep(Duration::from_millis(10));
-            }
+            let expected = if wrong_first { "Wrong\n" } else { "Approved\n" };
+            wait_for_note_edit(project, expected)?;
             let source = &review["source_sequence"];
             let coverage = if valid {
                 json!([{"requirement_id":"note","requirement":"Note contents", "reference_sequence":source,"reference":"User request","rule_indices":[0]}])
@@ -3227,6 +3224,26 @@ fn serve_host_owned_note(
         serve_host_owned_repair(listener)?;
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_note_edit(project: &Path, expected: &str) -> Result<(), Failure> {
+    let path = project.join("note.txt");
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::read_to_string(&path) {
+            Ok(text) if text != "Pending\n" => {
+                assert_eq!(text, expected);
+                return Ok(());
+            }
+            Ok(_) => {}
+            // The editor moves the original into its journal before publishing the replacement.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        assert!(Instant::now() < until, "Work was blocked by the reviewer");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -4804,6 +4821,11 @@ fn observed_command_failure_qualifies_a_reviewed_guidance_change() -> Result<(),
             command
                 .env("REXY_IMPROVEMENT_SUITE", &suite)
                 .env("REXY_GOAL_REGISTRY", &registry)
+                // The three approved checkout commands use the standard guest.
+                .env(
+                    "REXY_MACOS_DEV_SANDBOX_DIR",
+                    root.path().join("no-rust-guest"),
+                )
                 .env_remove("REXY_MACOS_SANDBOX_DIR");
         })?;
     let handshake = sandbox_info(&mut call)?;

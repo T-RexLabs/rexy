@@ -47,7 +47,13 @@ impl Server {
     }
 
     fn in_workspace(root: &Path, name: &str, delay: u64, options: &[&str]) -> Result<Self> {
-        Self::start_configured(root, name, delay, options, |_| {})
+        Self::start_configured(root, name, delay, options, |command| {
+            // Only probe the large guest when the test run explicitly selects it.
+            if cfg!(target_os = "macos") && std::env::var_os("REXY_MACOS_DEV_SANDBOX_DIR").is_none()
+            {
+                command.env("REXY_MACOS_DEV_SANDBOX_DIR", root.join("no-rust-guest"));
+            }
+        })
     }
 
     fn start_configured(
@@ -2824,11 +2830,23 @@ fn operator_commands_respect_session_mode_and_reject_malformed_arguments() -> Re
     Ok(())
 }
 
-/// A native command run includes booting the guest. When the Rust development
-/// guest is installed, Rexy selects it, and its larger image boots well past
-/// the 8 second default wait.
+/// Native acceptance also boots the larger development guest on macOS.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const GUEST_RUN: Duration = Duration::from_secs(180);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn expected_automatic_policy() -> Result<String> {
+    if cfg!(target_os = "macos") {
+        if let Some(directory) = std::env::var_os("REXY_MACOS_DEV_SANDBOX_DIR") {
+            let identity = std::fs::read_to_string(Path::new(&directory).join("development"))?;
+            return Ok(format!(
+                "Apple Virtualization Rust development v1 · {}",
+                identity.trim()
+            ));
+        }
+    }
+    Ok("Native sandbox v2 · isolated workspace · network off".into())
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
@@ -2843,6 +2861,7 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
         }
         return Ok(());
     }
+    let policy = expected_automatic_policy()?;
     server.open("automatic")?;
     server.send("automatic", "execute", &format!(":exec {}", json!({
         "argv": ["/bin/sh", "-c", "if touch no-write 2>/dev/null; then exit 3; fi; printf 'sandboxed result'"]
@@ -2855,6 +2874,7 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
     assert!(!root.path().join("project/no-write").exists());
     let page = server.history("automatic", 0)?;
     assert_eq!(page.commands.len(), 1);
+    assert_eq!(page.commands[0].policy, policy);
     let output = server.call(&Call::CommandOutput {
         session: "automatic".into(),
         id: page.commands[0].id,
@@ -2889,6 +2909,7 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
         .iter()
         .find(|command| command.id != 1)
         .ok_or("Missing command")?;
+    assert_eq!(command.policy, policy);
     let output = server.call(&Call::CommandOutput {
         session: "automatic".into(),
         id: command.id,
@@ -2915,6 +2936,7 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
     })?;
     let page = server.history(session, 0)?;
     let command = page.commands.first().ok_or("Missing exit-code command")?;
+    assert_eq!(command.policy, policy);
     let output = server.call(&Call::CommandOutput {
         session: session.into(),
         id: command.id,

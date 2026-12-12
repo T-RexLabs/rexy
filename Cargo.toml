@@ -3,6 +3,15 @@ members = ["crates/harness-core", "crates/harness-store", "crates/harness-runtim
 default-members = ["crates/harness-cli"]
 resolver = "2"
 
+# Cargo keeps unpacked debug objects for every rebuild on macOS.
+# The test profile inherits this setting. Keep debug assertions enabled.
+[profile.dev]
+debug = 0
+
+# Each development guest launch hashes its kernel and filesystem image.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [workspace.package]
 edition = "2021"
 rust-version = "1.89"
