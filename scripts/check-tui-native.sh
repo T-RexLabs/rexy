@@ -54,18 +54,18 @@ PYTHON
 
 python3 scripts/check-tui-recovery.py "$bin/rexy" "$bin/rexy-server"
 python3 scripts/check-tui-recovery.py "$bin/rexy" "$bin/rexy-server" --attached
-run_provider_test() {
-    local name=$1
-    # Sandbox-backed provider tests are ignored by default so that ordinary runs show the skip.
-    cargo test --locked -p rexy-server --test providers "$name" -- --exact --include-ignored \
-        | tee "$fixture/provider-test.log"
+run_native_test() {
+    local suite=$1 name=$2
+    cargo test --locked -p rexy-server --test "$suite" "$name" -- --exact --include-ignored \
+        | tee "$fixture/native-test.log"
     # Cargo succeeds when a filter selects zero tests.
-    grep -Fqx "test $name ... ok" "$fixture/provider-test.log"
+    grep -Fqx "test $name ... ok" "$fixture/native-test.log"
 }
 
-run_provider_test coding_checks::named_check_resumes_after_restart_and_repairs_a_grouped_patch
-run_provider_test autonomous_repository_task_rejects_a_hardcoded_cli_and_repairs_it
+run_native_test providers coding_checks::named_check_resumes_after_restart_and_repairs_a_grouped_patch
+run_native_test providers autonomous_repository_task_rejects_a_hardcoded_cli_and_repairs_it
 if [[ $(uname -s) == Darwin ]]; then
-    run_provider_test default_bend_task_builds_a_rust_regression_in_the_private_guest
+    run_native_test stdio native_automatic_command_runs_without_review_and_keeps_the_live_workspace_read_only
+    run_native_test providers default_bend_task_builds_a_rust_regression_in_the_private_guest
 fi
 printf 'Installed native TUI acceptance passed with %s.\n' "$backend"
