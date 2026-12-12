@@ -333,7 +333,7 @@ fn resumes_the_selected_profile_after_an_interrupted_model_call() -> TestResult 
             &|| 2,
             Some(&mut Verifying),
         )?,
-        Outcome::Suspended("provider_deadline")
+        Outcome::Suspended(harness_runtime::worker::DEADLINE_RETRY_SCHEDULED)
     );
     let source = store
         .latest_user_message(SESSION)?

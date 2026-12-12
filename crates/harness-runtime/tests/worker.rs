@@ -224,7 +224,7 @@ fn upgrading_an_unanswered_interactive_request_keeps_the_original_record() -> Te
     let worker = Worker::new(Limits::default())?;
     assert_eq!(
         worker.run_next(&mut store, &mut interrupted, &mut Gateway::new(), &|| 2)?,
-        Outcome::Suspended("provider_deadline")
+        Outcome::Suspended(harness_runtime::worker::DEADLINE_RETRY_SCHEDULED)
     );
     let turn = store
         .latest_model_turn(SESSION)?

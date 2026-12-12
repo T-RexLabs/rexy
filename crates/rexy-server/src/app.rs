@@ -1805,12 +1805,7 @@ impl Server {
                     .store
                     .payload(&event.payload_digest)
                     .map_err(|error| store_error(&error))?;
-                let payload = String::from_utf8_lossy(&bytes);
-                let suspension = harness_store::Suspension::parse(&payload);
-                EventItem::Suspended {
-                    reason: display_text(suspension.reason),
-                    detail: suspension.detail.map(display_text),
-                }
+                project_suspension(&bytes)
             }
             _ => return Ok(None),
         };
@@ -1839,6 +1834,25 @@ impl Server {
 struct ToolResult {
     item: EventItem,
     edit_diff: Option<(i64, String)>,
+}
+
+fn project_suspension(bytes: &[u8]) -> EventItem {
+    let payload = String::from_utf8_lossy(bytes);
+    let suspension = harness_store::Suspension::parse(&payload);
+    // Protocol 7 clients already distinguish scheduled retries from stops.
+    let reason = match suspension.reason {
+        harness_runtime::worker::DEADLINE_RETRY_SCHEDULED => {
+            harness_runtime::worker::PROVIDER_RETRY_SCHEDULED
+        }
+        other => other,
+    };
+    EventItem::Suspended {
+        reason: display_text(reason),
+        detail: suspension
+            .detail
+            .filter(|detail| reason != "provider_deadline" || *detail != reason)
+            .map(display_text),
+    }
 }
 
 fn excerpt(bytes: &[u8]) -> String {

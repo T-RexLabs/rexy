@@ -6,7 +6,9 @@ use harness_runtime::{
     model::{self, Content, Proposal, Provider, Request, Response, Selection, Usage},
     worker::{Limits, Outcome, Worker},
 };
-use harness_store::{ContractPin, EventKind, GoalKind, Message, Store, Submission};
+use harness_store::{
+    ActivationStatus, ContractPin, EventKind, GoalKind, Message, Store, Submission,
+};
 use serde_json::{json, Value};
 use std::{num::NonZeroU32, time::Duration};
 
@@ -102,7 +104,8 @@ fn reply(text: &str) -> Response {
 
 /// One session with a goal whose model reads a numbered result on each call.
 struct Session {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+    now_ms: i64,
     store: Store,
     goal: i64,
 }
@@ -129,7 +132,8 @@ impl Session {
         )?;
         store.activate(SESSION, 1)?;
         Ok(Self {
-            _dir: dir,
+            dir,
+            now_ms: 2,
             store,
             goal: admitted.goal_id,
         })
@@ -188,7 +192,7 @@ impl Session {
                 &mut self.store,
                 &mut Probe(answer, overhead, reported),
                 &mut gateway,
-                &|| 2,
+                &|| self.now_ms,
             )?)
     }
 
@@ -200,9 +204,9 @@ impl Session {
                 id,
                 payload: b"one more thing",
             },
-            2,
+            self.now_ms,
         )?;
-        self.store.activate(SESSION, 2)?;
+        self.store.activate(SESSION, self.now_ms)?;
         Ok(())
     }
 }
@@ -626,5 +630,111 @@ fn a_restart_after_a_summary_reuses_it_without_calling_the_model_for_one() -> Te
     assert!(requests[0].messages.iter().any(
         |message| message.kind == "conversation_summary" && message.text.contains(SUMMARY_TEXT)
     ));
+    Ok(())
+}
+
+impl Session {
+    /// Build a tool history that fits in the window, then time out the next call.
+    fn deadline_after_reads(&mut self) -> TestResult {
+        let read = self.read_call();
+        let mut remaining = 12_u32;
+        let outcome = self.run(100_000, 0, &mut |_| {
+            if remaining == 0 {
+                return Err(model::Error::new("provider_deadline"));
+            }
+            remaining -= 1;
+            Ok(read.clone())
+        })?;
+        assert_eq!(
+            outcome,
+            Outcome::Suspended(harness_runtime::worker::DEADLINE_RETRY_SCHEDULED)
+        );
+        let activations = self.store.activations(SESSION)?;
+        let retry = activations.last().ok_or("missing retry")?;
+        assert_eq!(retry.status, ActivationStatus::Pending);
+        assert_eq!(retry.ready_at_ms, self.now_ms + 1_000);
+        self.now_ms = retry.ready_at_ms;
+        self.store = Store::open(self.dir.path().join("harness.db"))?;
+        Ok(())
+    }
+}
+
+#[test]
+fn replacing_a_timed_out_input_does_not_reset_the_retry_budget() -> TestResult {
+    let mut session = Session::start()?;
+    session.deadline_after_reads()?;
+    let before = session.store.activations(SESSION)?.len();
+    let stopped = session.run(100_000, 12, &mut |request| {
+        assert!(results(request).len() < 12);
+        Err(model::Error::new("provider_deadline"))
+    })?;
+    assert_eq!(stopped, Outcome::Suspended("provider_deadline"));
+    assert_eq!(session.store.activations(SESSION)?.len(), before);
+    Ok(())
+}
+
+#[test]
+fn tool_followups_keep_the_reduced_context_and_deadline_budget() -> TestResult {
+    let mut session = Session::start()?;
+    session.deadline_after_reads()?;
+    let before = session.store.activations(SESSION)?.len();
+    let read = session.read_call();
+    let mut requests = Vec::new();
+    let stopped = session.run(100_000, 12, &mut |request| {
+        requests.push(request.clone());
+        if requests.len() <= 2 {
+            Ok(read.clone())
+        } else {
+            Err(model::Error::new("provider_deadline"))
+        }
+    })?;
+    assert_eq!(stopped, Outcome::Suspended("provider_deadline"));
+    assert_eq!(requests.len(), 3);
+    let retained = results(&requests[0]);
+    assert!(retained.len() < 12);
+    for (offset, request) in requests.iter().enumerate().skip(1) {
+        let next = results(request);
+        assert_eq!(next.len(), retained.len() + offset);
+        assert!(next.starts_with(&retained));
+        assert!(next
+            .last()
+            .is_some_and(|item| item.text.contains(&format!("RESULT-{}-", 12 + offset))));
+        assert!(request
+            .messages
+            .iter()
+            .any(|item| item.text == "audit the repository"));
+        assert!(!request
+            .messages
+            .iter()
+            .any(|item| item.kind == "model_deadline_retry"));
+        assert_eq!(
+            request
+                .messages
+                .iter()
+                .filter(|item| item.kind == "work_state")
+                .count(),
+            1
+        );
+    }
+    assert_eq!(session.store.activations(SESSION)?.len(), before);
+    let saved = checkpoints(&session.store)?;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["kind"], "excerpt");
+    assert!(session.store.resume_worker(SESSION, session.now_ms)?);
+    let finished = session.run(100_000, 14, &mut |_| Ok(reply("done")))?;
+    assert_eq!(finished, Outcome::Finished);
+    session.follow_up("second")?;
+    let scheduled = session.run(100_000, 14, &mut |_| {
+        Err(model::Error::new("provider_deadline"))
+    })?;
+    assert_eq!(
+        scheduled,
+        Outcome::Suspended(harness_runtime::worker::DEADLINE_RETRY_SCHEDULED)
+    );
+    assert!(session
+        .store
+        .activations(SESSION)?
+        .last()
+        .is_some_and(|wake| wake.status == ActivationStatus::Pending));
     Ok(())
 }
