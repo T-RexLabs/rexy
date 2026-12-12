@@ -4804,6 +4804,11 @@ fn observed_command_failure_qualifies_a_reviewed_guidance_change() -> Result<(),
             command
                 .env("REXY_IMPROVEMENT_SUITE", &suite)
                 .env("REXY_GOAL_REGISTRY", &registry)
+                // The three approved checkout commands use the standard guest.
+                .env(
+                    "REXY_MACOS_DEV_SANDBOX_DIR",
+                    root.path().join("no-rust-guest"),
+                )
                 .env_remove("REXY_MACOS_SANDBOX_DIR");
         })?;
     let handshake = sandbox_info(&mut call)?;

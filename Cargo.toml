@@ -8,6 +8,10 @@ resolver = "2"
 [profile.dev]
 debug = 0
 
+# Each development guest launch hashes its kernel and filesystem image.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [workspace.package]
 edition = "2021"
 rust-version = "1.89"
