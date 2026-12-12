@@ -157,6 +157,20 @@ impl Store {
         ).optional()?)
     }
 
+    /// Looks up a session-local reference without loading its payload.
+    /// # Errors
+    /// Returns an error if storage cannot read the event.
+    pub fn event_kind(&self, session: &str, sequence: i64) -> Result<Option<String>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT kind FROM events WHERE session_id = ?1 AND sequence = ?2",
+                params![session, sequence],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Reads an event payload using its session and sequence.
     ///
     /// # Errors
@@ -1090,6 +1104,26 @@ impl Store {
         source: i64,
         now_ms: i64,
     ) -> Result<bool, Error> {
+        self.reject_work_reply_with_detail(
+            lease,
+            input,
+            source,
+            "Complete the planned outcome review with update_plan.",
+            now_ms,
+        )
+    }
+
+    /// Records a bounded repair instruction under the same one-retry rule.
+    /// # Errors
+    /// Returns an error for a stale lease or storage failure.
+    pub fn reject_work_reply_with_detail(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        source: i64,
+        detail: &str,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
         let retry = !transaction.query_row(
@@ -1099,7 +1133,10 @@ impl Store {
             params![lease.session(), source],
             |row| row.get::<_, bool>(0),
         )?;
-        let payload = serde_json::json!({"code":"work_review_required", "source_sequence":source, "retrying":retry});
+        let payload = serde_json::json!({
+            "code": "work_review_required", "source_sequence": source, "retrying": retry,
+            "detail": detail.chars().take(512).collect::<String>()
+        });
         record_work_review(&transaction, lease, input, &payload, retry, now_ms)?;
         transaction.commit()?;
         Ok(retry)

@@ -44,13 +44,14 @@ impl Run<'_, '_> {
         else {
             return Ok(None);
         };
-        if self.review_is_current(source, change)? {
+        let Some(detail) = self.review_problem(source, change)? else {
             return Ok(None);
-        }
-        let retry = self.store.reject_work_reply(
+        };
+        let retry = self.store.reject_work_reply_with_detail(
             &self.lease,
             turn.input_sequence,
             source,
+            &detail,
             (self.clock)(),
         )?;
         Ok(Some(if retry {
@@ -60,63 +61,70 @@ impl Run<'_, '_> {
         }))
     }
 
-    fn review_is_current(&self, source: i64, change: i64) -> Result<bool, Error> {
+    /// Return the first repair needed, without projecting any cited payload.
+    fn review_problem(&self, source: i64, change: i64) -> Result<Option<String>, Error> {
+        const PLAN: &str = "Use update_plan with the full original intent and acceptance outcomes.";
+        const COVERAGE: &str = "Use update_plan with one coverage entry per acceptance index, an observation or gap note, and saved tool_result sequences for checked entries.";
         let Some((sequence, bytes)) = self
             .store
             .model_work_response(self.lease.session(), "work")?
         else {
-            return Ok(false);
+            return Ok(Some(PLAN.into()));
         };
         if sequence <= change {
-            return Ok(false);
+            return Ok(Some(format!(
+                "Review must follow the latest development result #{change}. {COVERAGE}"
+            )));
         }
         let response: Response = serde_json::from_slice(&bytes)?;
         let Content::Work { progress, .. } = response.content else {
-            return Ok(false);
+            return Ok(Some(PLAN.into()));
         };
         let Some(intent) = progress.intent.map(crate::model::WorkIntent::bounded) else {
-            return Ok(false);
+            return Ok(Some(PLAN.into()));
         };
         let Some(initial) = self.store.initial_work_plan(self.lease.session(), source)? else {
-            return Ok(false);
+            return Ok(Some(PLAN.into()));
         };
         let initial: Response = serde_json::from_slice(&initial)?;
         let Content::Work { progress, .. } = initial.content else {
-            return Ok(false);
+            return Ok(Some(PLAN.into()));
         };
         let Some(original) = progress.intent.map(crate::model::WorkIntent::bounded) else {
-            return Ok(false);
+            return Ok(Some(PLAN.into()));
         };
         if !original
             .acceptance
             .iter()
             .all(|outcome| intent.acceptance.contains(outcome))
         {
-            return Ok(false);
+            return Ok(Some(PLAN.into()));
         }
         let Some(review) = intent.review else {
-            return Ok(false);
+            return Ok(Some(COVERAGE.into()));
         };
         if !review.covers(intent.acceptance.len()) {
-            return Ok(false);
+            return Ok(Some(COVERAGE.into()));
         }
-        for evidence in review.coverage.iter().flat_map(|entry| &entry.evidence) {
-            if *evidence <= source
-                || *evidence >= sequence
-                || self
-                    .store
-                    .tool_result_page(
-                        self.lease.session(),
-                        SAVED_TOOL_RESULT.name,
-                        *evidence,
-                        0,
-                        0,
-                    )?
-                    .is_none()
-            {
-                return Ok(false);
+        let session = self.lease.session();
+        for entry in review.coverage {
+            for evidence in entry.evidence {
+                if evidence > source
+                    && evidence < sequence
+                    && self
+                        .store
+                        .tool_result_page(session, SAVED_TOOL_RESULT.name, evidence, 0, 0)?
+                        .is_some()
+                {
+                    continue;
+                }
+                let kind = self.store.event_kind(session, evidence)?;
+                return Ok(Some(format!(
+                    "Invalid evidence #{evidence} ({}) for requirement {}. Use update_plan to cite an eligible saved tool_result after source #{source} and before the review, or mark the requirement unchecked without evidence and explain the gap.",
+                    kind.as_deref().unwrap_or("not found"), entry.requirement
+                )));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 }
