@@ -141,6 +141,34 @@ pub trait ConcurrentRead: Sync {
     fn execute_read(&self, context: &ReadContext<'_>, arguments: &Value) -> Outcome;
 }
 
+/// Restricted interface passed to a host's isolated program interpreter.
+pub trait ProgramHost {
+    /// Dispatches a single read or a batch of independent reads in order.
+    /// # Errors
+    /// Refusals, failures and uncertain reads stop the program.
+    fn read(&mut self, calls: &[crate::model::TurnProposal]) -> Result<Vec<Value>, &'static str>;
+
+    /// Records a numeric source location without exposing script error text.
+    fn failure_line(&mut self, line: u32);
+
+    /// Requests review of a missing key that was present in a child object.
+    fn nested_field_warning(&mut self);
+
+    /// Reports a pause, shutdown or expired worker deadline.
+    fn cancelled(&self) -> bool;
+}
+
+/// An isolated computation that can request reads through the worker.
+pub trait ToolProgram {
+    /// Returns only the value selected by the program or a safe failure code.
+    fn run(&self, arguments: &Value, host: &mut dyn ProgramHost) -> Outcome;
+}
+
+pub(crate) enum Dispatch {
+    Recorded(TurnAction),
+    Program(Box<dyn ToolProgram>),
+}
+
 /// A host-registered adapter for ordinary model turns.
 pub trait TurnTool {
     /// Returns the tool name and version.
@@ -180,6 +208,16 @@ pub trait TurnTool {
     /// Returns a credential-free code for invalid input.
     fn validate(&self, arguments: &Value) -> Result<(), &'static str>;
 
+    /// Opts a read into programs. A program may use only one data source.
+    fn program_source(&self) -> Option<&str> {
+        None
+    }
+
+    /// Detaches the interpreter so the worker can dispatch reads on this gateway.
+    fn program(&self) -> Option<Box<dyn ToolProgram>> {
+        None
+    }
+
     /// Returns the concurrent execution half when this tool's calls are read-only and may
     /// run beside other such calls. Tools default to sequential execution.
     fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
@@ -205,6 +243,7 @@ pub(crate) type TurnPolicy<'a> =
 /// Authority selected by the worker from the saved model turn.
 pub(crate) struct TurnGrant<'a> {
     pub(crate) operator_command: Option<i64>,
+    pub(crate) program_parent: Option<&'a str>,
     pub(crate) input_sequence: i64,
     // Discovery scope, not a capability grant.
     pub(crate) discovery_source: Option<i64>,
@@ -382,12 +421,15 @@ impl<'a> Gateway<'a> {
             capability: grant.capability,
             input: &input,
         };
-        Ok(
-            match store.begin_session_action(lease, &intent, grant.operator_command, clock())? {
-                TurnActionStart::Existing(action) => TurnStart::Existing(action),
-                TurnActionStart::Dispatch => TurnStart::Dispatched { actor },
-            },
-        )
+        let start = if let Some(parent) = grant.program_parent {
+            store.begin_program_read(lease, &intent, parent, clock())?
+        } else {
+            store.begin_session_action(lease, &intent, grant.operator_command, clock())?
+        };
+        Ok(match start {
+            TurnActionStart::Existing(action) => TurnStart::Existing(action),
+            TurnActionStart::Dispatch => TurnStart::Dispatched { actor },
+        })
     }
 
     /// Runs a contiguous batch of concurrent-read calls and records their results.
@@ -574,9 +616,9 @@ impl<'a> Gateway<'a> {
         call: &Call<'_>,
         clock: &dyn Fn() -> i64,
         deadline_ms: i64,
-    ) -> Result<TurnAction, Error> {
+    ) -> Result<Dispatch, Error> {
         let actor = match self.start_turn_action(store, lease, grant, call, clock)? {
-            TurnStart::Existing(action) => return Ok(action),
+            TurnStart::Existing(action) => return Ok(Dispatch::Recorded(action)),
             TurnStart::Dispatched { actor } => actor,
         };
         let extension_tools = self.searchable_tools(store, lease.session(), grant)?;
@@ -602,14 +644,20 @@ impl<'a> Gateway<'a> {
             .and_then(|policy| policy(&context, call.name, &call.arguments));
         let outcome = if let Some(code) = refusal {
             Outcome::Failed(code)
-        } else if tool.available_for(store, lease.session()) {
-            tool.execute(&context, &call.arguments)
-        } else {
+        } else if !tool.available_for(store, lease.session()) {
             Outcome::Failed("turn_tool_unavailable")
+        } else if let Some(program) = tool.program() {
+            if grant.program_parent.is_none() && grant.operator_command.is_none() {
+                return Ok(Dispatch::Program(program));
+            }
+            Outcome::Failed("program_nested")
+        } else {
+            tool.execute(&context, &call.arguments)
         };
         record_outcome(outcome, |record| {
             store.record_turn_action_outcome(lease, call.id, record, clock())
         })
+        .map(Dispatch::Recorded)
     }
 
     pub(crate) fn recover_turn_tools(

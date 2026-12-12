@@ -190,3 +190,10 @@ fn reports_a_missing_entry_point() {
         "{report:?}"
     );
 }
+
+#[test]
+fn shared_values_are_bounded_before_json_conversion() {
+    let source = "return {run=function() local t=string.rep('x', 8192)
+        for i=1,10 do t={t,t} end return t end}";
+    assert!(script_error(&run(source)).contains("expansion limit"));
+}

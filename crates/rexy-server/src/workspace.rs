@@ -32,7 +32,7 @@ const MAX_LIST_ITEMS: usize = 500;
 const MAX_REFERENCE_ITEMS: usize = 40;
 pub(crate) const MAX_READ_LINES: usize = 2_000;
 /// Bytes of one line a read returns before it cuts the line and says where to resume.
-const MAX_READ_LINE_BYTES: usize = 2_000;
+pub(crate) const MAX_READ_LINE_BYTES: usize = 2_000;
 const MAX_SEARCH_HITS: usize = 100;
 const MAX_LINE_BYTES: usize = 320;
 
@@ -375,6 +375,7 @@ impl Workspace {
         let ReadPosition { first, offset } = range.start;
         let mut lines = text.lines().enumerate().skip(first.saturating_sub(1));
         let mut items = Vec::new();
+        let mut continuation = None;
         for (number, line) in lines.by_ref().take(range.count.min(MAX_READ_LINES)) {
             if stop() {
                 return Err(Error::Interrupted);
@@ -384,18 +385,28 @@ impl Workspace {
             if !line.is_char_boundary(start) {
                 return Err(Error::InvalidReadOffset);
             }
+            let (text, resume) = capped_line(line, line_number, start);
             items.push(Excerpt {
                 path: path.into(),
                 line: line_number,
-                text: capped_line(line, line_number, start),
+                text,
             });
+            if let Some(offset) = resume {
+                continuation = Some(ReadPosition {
+                    first: line_number,
+                    offset,
+                });
+                break;
+            }
         }
         if offset != 0 && items.is_empty() {
             return Err(Error::InvalidReadOffset);
         }
-        let next = lines.next().map(|(number, _)| ReadPosition {
-            first: number + 1,
-            offset: 0,
+        let next = continuation.or_else(|| {
+            lines.next().map(|(number, _)| ReadPosition {
+                first: number + 1,
+                offset: 0,
+            })
         });
         Ok(ReadPage {
             items,
@@ -658,20 +669,23 @@ impl<F: Fn() -> bool> Search<'_, F> {
 }
 
 /// Returns the line from `start`, cut at the per-line limit with the position to resume from.
-fn capped_line(line: &str, number: usize, start: usize) -> String {
+fn capped_line(line: &str, number: usize, start: usize) -> (String, Option<usize>) {
     let rest = &line[start..];
     let mut end = rest.len().min(MAX_READ_LINE_BYTES);
     while !rest.is_char_boundary(end) {
         end -= 1;
     }
     if end == rest.len() {
-        return rest.to_owned();
+        return (rest.to_owned(), None);
     }
-    format!(
-        "{}… [{} more bytes; read first={number} offset={} to continue]",
-        &rest[..end],
-        rest.len() - end,
-        start + end
+    (
+        format!(
+            "{}… [{} more bytes; read first={number} offset={} to continue]",
+            &rest[..end],
+            rest.len() - end,
+            start + end
+        ),
+        Some(start + end),
     )
 }
 

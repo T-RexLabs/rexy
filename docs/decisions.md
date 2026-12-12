@@ -160,6 +160,16 @@ Server-side Lua runs in `rexy-lua-runner`, a separate executable installed with 
 
 Where the platform provides a sandbox launcher, the host also starts the runner inside it. On Linux, Bubblewrap gives it new user, process, network, IPC, and UTS namespaces, mounts only the system library directories and the runner itself read-only, and adds an empty `/tmp`. On macOS, a Seatbelt profile denies everything except starting the runner, reading system libraries and the loader cache, and reading file metadata. The server checks once at startup that the sandboxed runner can return a value and starts it directly when it cannot, for example on a Linux host without user namespaces; `/extensions` shows which applies. The command sandbox's VM and AppContainer backends are not used here because each call starts a fresh process, and a VM boot per hook would dominate every tool call. The TUI's `ui.lua` continues to run in the client process, because it can only describe display changes and call host-mediated client actions.
 
+## Model-written read programs
+
+The terminal server hosts an ephemeral Lua interpreter through the shared worker's `ToolProgram` interface. A model can filter results and choose dependent reads without another provider request. Installed plugins retain their operator pins and grants. Generated code requires a working OS sandbox and never uses the direct launch fallback.
+
+The worker checks the saved request and the adapter's explicit `program_source` before dispatch. One program can read from one source. This prevents a local read from becoming an argument to an external service in the same program. MCP calls retain their Work-mode restriction. Each read passes through the usual validation, policy and session pin checks. Only adapters that support concurrent reads can run in a batch.
+
+Schema 37 adds the nullable `actions.program_parent` reference. Existing actions remain top-level actions. A child belongs to a dispatched parent in the same session, turn, run and actor. The store commits each intent before execution. The worker holds no write transaction while the runner or adapters execute. The model history excludes child calls and results so each provider call has exactly one matching result. The audit history retains the reads and the parent carries their result sequences on success.
+
+An interrupted program has no saved interpreter state. Recovery accounts for each dispatched read and leaves the parent outcome unknown instead of restarting the script. Program output is model-authored and cannot certify a goal. Hosts must opt into both the interpreter and individual read adapters.
+
 ## Host hooks for turn actions
 
 `Gateway::set_turn_policy` lets a host refuse a turn action after the gateway records its dispatch and before the adapter runs. The refusal is saved as the action's failed outcome, so it appears in history like any other tool failure. The policy receives the tool name and arguments and can only return a refusal code; it cannot grant a capability, alter arguments, or skip the record. Recovery of interrupted actions does not consult it, because recovery only observes an earlier dispatch.

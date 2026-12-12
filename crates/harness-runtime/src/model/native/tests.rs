@@ -759,3 +759,25 @@ fn prompt_digest_tracks_composed_policy_and_not_progress() {
         wire::prompt_revision("Different host instructions", &asked)
     );
 }
+
+#[test]
+fn program_guidance_requires_an_offered_tool_and_keeps_the_mode() {
+    for mode in ["read_only", "plan", "work"] {
+        let mut asked = request(vec![state(&json!({"host":{"workspace_mode":mode}}))]);
+        let mut tool = turn_tool("tools.execute");
+        tool.deferred = true;
+        asked.turn_tools.push(tool);
+        let before = prompt::system(prompt::BASE, &asked);
+        assert!(!before.contains("tools_execute"));
+        if let Some(program) = asked.turn_tools.last_mut() {
+            program.deferred = false;
+        }
+        let after = prompt::system(prompt::BASE, &asked);
+        assert!(after.contains("Choose tools_execute"));
+        assert!(after.contains("Use direct tools for simple lookups"));
+        assert_eq!(
+            before.split("## Mode").nth(1),
+            after.split("## Mode").nth(1)
+        );
+    }
+}

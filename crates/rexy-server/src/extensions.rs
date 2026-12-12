@@ -33,6 +33,7 @@ type Failure = super::Failure;
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
+    pub(crate) code_mode: Option<bool>,
     skills: Vec<PathBuf>,
     plugins: Vec<PathBuf>,
     mcp: BTreeMap<String, mcp::Config>,
@@ -56,6 +57,7 @@ impl Settings {
 
 #[derive(Default)]
 pub(crate) struct Registry {
+    pub(crate) code_mode_disabled: bool,
     catalog: Vec<Extension>,
     skills: BTreeMap<String, Skill>,
     library: SkillLibrary,
@@ -115,7 +117,10 @@ impl Registry {
         {
             return Err("Workspace extension limit exceeded.".into());
         }
-        let mut registry = Self::default();
+        let mut registry = Self {
+            code_mode_disabled: settings.code_mode == Some(false),
+            ..Self::default()
+        };
         let root = Dir::open_ambient_dir(workspace, ambient_authority())?;
         for path in settings.skills {
             let directory = configured_dir(&root, &path)?;
@@ -137,6 +142,13 @@ impl Registry {
             if !mcp::valid_name(&name) {
                 return Err("Invalid MCP server name.".into());
             }
+            let group: BTreeSet<_> = configuration.program_tools.iter().collect();
+            if group.len() != configuration.program_tools.len()
+                || !group.iter().all(|tool| configuration.tools.contains(tool))
+            {
+                return Err("MCP program_tools must be a unique subset of tools.".into());
+            }
+            let start = registry.remotes.len();
             registry.add_mcp(
                 &name,
                 Some(&configuration.url),
@@ -145,6 +157,17 @@ impl Registry {
                 offline,
                 deadline,
             )?;
+            // Each configured name owns exactly one initialized client.
+            // Imported plugins and other accounts never join this group.
+            for remote in &mut registry.remotes[start..] {
+                if configuration
+                    .program_tools
+                    .iter()
+                    .any(|t| t == remote.label())
+                {
+                    remote.share_reads(&name);
+                }
+            }
         }
         for grant in &settings.lua {
             let directory = configured_dir(&root, &grant.path)?;

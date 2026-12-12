@@ -2,6 +2,7 @@
 
 mod compaction;
 mod conversation;
+mod program;
 mod projection;
 mod review;
 mod saved_context;
@@ -1036,6 +1037,7 @@ impl Run<'_, '_> {
         };
         let grant = TurnGrant {
             operator_command: Some(id),
+            program_parent: None,
             input_sequence: 0,
             discovery_source: None,
             capability: Capability {
@@ -2486,7 +2488,19 @@ impl Run<'_, '_> {
                     self.clock,
                     self.deadline,
                 );
-                self.resolve_dispatch(id, result.map(|action| action.state))
+                match result {
+                    Ok(gateway::Dispatch::Program(program)) => self.execute_program(
+                        id,
+                        request,
+                        turn,
+                        &proposal.arguments,
+                        program.as_ref(),
+                    ),
+                    Ok(gateway::Dispatch::Recorded(action)) => {
+                        Ok(action.state == ActionState::Unknown)
+                    }
+                    Err(error) => self.resolve_dispatch(id, Err(error)),
+                }
             }
         }
     }
@@ -2665,6 +2679,7 @@ fn turn_call<'r>(
     TurnCall {
         grant: TurnGrant {
             operator_command: None,
+            program_parent: None,
             input_sequence,
             discovery_source,
             capability: Capability {

@@ -157,6 +157,30 @@ impl Store {
         operator: Option<i64>,
         now_ms: i64,
     ) -> Result<TurnActionStart, Error> {
+        self.begin_dispatch(lease, intent, operator, None, now_ms)
+    }
+
+    /// Starts a read under a running program in this same model turn.
+    /// # Errors
+    /// Rejects stale parents, nested programs and mismatched turn authority.
+    pub fn begin_program_read(
+        &mut self,
+        lease: &Lease,
+        intent: &TurnActionIntent<'_>,
+        parent: &str,
+        now_ms: i64,
+    ) -> Result<TurnActionStart, Error> {
+        self.begin_dispatch(lease, intent, None, Some(parent), now_ms)
+    }
+
+    fn begin_dispatch(
+        &mut self,
+        lease: &Lease,
+        intent: &TurnActionIntent<'_>,
+        operator: Option<i64>,
+        parent: Option<&str>,
+        now_ms: i64,
+    ) -> Result<TurnActionStart, Error> {
         require_value(intent.id, "action ID")?;
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
@@ -165,7 +189,13 @@ impl Store {
         }
         let digest = save_payload(&transaction, intent.input)?;
         if let Some(existing) = read(&transaction, intent.id)? {
-            let same = existing.session == lease.session()
+            let recorded_parent: Option<String> = transaction.query_row(
+                "SELECT program_parent FROM actions WHERE id=?1",
+                [intent.id],
+                |row| row.get(0),
+            )?;
+            let same = recorded_parent.as_deref() == parent
+                && existing.session == lease.session()
                 && existing.input_sequence == intent.input_sequence
                 && existing.actor == intent.actor
                 && existing.tool == intent.capability.name
@@ -191,11 +221,16 @@ impl Store {
         } else {
             transaction.execute(
                 "INSERT INTO actions (id, session_id, turn_input_sequence, dispatched_run_id,
-                                  actor, tool, tool_version, input_digest, state)
-             SELECT ?1, t.session_id, t.input_sequence, ?4, ?5, s.name, s.version, ?8, 'dispatched'
+                                  actor, tool, tool_version, input_digest, state, program_parent)
+             SELECT ?1, t.session_id, t.input_sequence, ?4, ?5, s.name, s.version, ?8, 'dispatched', ?9
              FROM model_turns t JOIN session_tools s ON s.session_id = t.session_id
              WHERE t.session_id = ?2 AND t.input_sequence = ?3 AND t.output_sequence IS NOT NULL
-               AND t.handled = 0 AND s.name = ?6 AND s.version = ?7",
+               AND t.handled = 0 AND s.name = ?6 AND s.version = ?7
+               AND (?9 IS NULL OR EXISTS (
+                   SELECT 1 FROM actions p WHERE p.id = ?9 AND p.program_parent IS NULL
+                   AND p.session_id = ?2 AND p.turn_input_sequence = ?3 AND p.dispatched_run_id = ?4
+                   AND p.actor = ?5 AND p.state = 'dispatched'
+               ))",
                 params![
                     intent.id,
                     lease.session(),
@@ -205,6 +240,7 @@ impl Store {
                     intent.capability.name,
                     intent.capability.version,
                     digest,
+                    parent,
                 ],
             )?
         };
@@ -234,6 +270,20 @@ impl Store {
     /// Returns an error if the database rejects the read.
     pub fn turn_action(&self, id: &str) -> Result<Option<TurnAction>, Error> {
         read(&self.connection, id)
+    }
+
+    /// Loads a program read by its exact parent and action identity.
+    /// # Errors
+    /// Returns an error if the read has no recorded outcome.
+    pub fn program_read_result(&self, parent: &str, id: &str) -> Result<(i64, Vec<u8>), Error> {
+        Ok(self.connection.query_row(
+            "SELECT e.sequence, p.bytes FROM actions a JOIN events e
+             ON e.session_id=a.session_id AND e.action_id=a.id AND e.kind='tool_result'
+             JOIN payloads p ON p.digest=a.result_digest
+             WHERE a.program_parent=?1 AND a.id=?2",
+            params![parent, id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
     }
 
     /// Reads outstanding turn actions from earlier runs of this session.

@@ -23,16 +23,25 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Supervisor {
     child: Child,
     socket: PathBuf,
+    _runtime: tempfile::TempDir,
 }
 
 impl Supervisor {
     fn start(root: &Path, extra: &[&str]) -> Result<Self> {
+        // Keep socket paths short and remove logs and lock files after a kill.
+        let runtime = tempfile::tempdir_in("/tmp")?;
+        let directory = supervisor::run_dir(Some(&root.join("state")))?;
+        let name = directory
+            .file_name()
+            .ok_or("Missing runtime directory name")?;
+        let socket = runtime.path().join(name).join(SUPERVISOR_SOCKET);
         let mut command = Command::new(env!("CARGO_BIN_EXE_rexy-server"));
         command
             .arg("supervise")
             .arg("--state-dir")
             .arg(root.join("state"))
             .args(extra)
+            .env("XDG_RUNTIME_DIR", runtime.path())
             .env("REXY_MACOS_SANDBOX_DIR", root.join("absent"))
             .stdin(Stdio::null())
             .stdout(Stdio::null());
@@ -49,7 +58,8 @@ impl Supervisor {
         }
         let supervisor = Self {
             child: command.spawn()?,
-            socket: supervisor::run_dir(Some(&root.join("state")))?.join(SUPERVISOR_SOCKET),
+            socket,
+            _runtime: runtime,
         };
         let until = Instant::now() + Duration::from_secs(12);
         while !supervisor.socket.exists() {

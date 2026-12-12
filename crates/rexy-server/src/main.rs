@@ -15,8 +15,11 @@ mod lua_check;
 mod mode;
 mod models;
 mod policy;
+mod program;
 mod progress;
 mod sandbox;
+#[cfg(target_os = "macos")]
+mod scratch;
 mod session_title;
 mod shares;
 mod startup;
@@ -466,6 +469,12 @@ fn worker_gateway(
     )?;
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
+    // Resolve existing pins even when the operator has disabled new programs.
+    gateway.register_turn_tool(program::Program(
+        (!extensions.code_mode_disabled)
+            .then(rexy_server::lua_runner::Runner::installed)
+            .transpose()?,
+    ))?;
     gateway.register_turn_tool(workspace_git::Git(workspace.clone()))?;
     access::register(&mut gateway, access)?;
     gateway.register_turn_tool(harness_runtime::gateway::SavedToolResult)?;
@@ -541,6 +550,9 @@ fn pin_tools(
 
 fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     let mut pins = Vec::from(workspace_tools::PINS);
+    if !extensions.code_mode_disabled {
+        pins.push(program::PIN);
+    }
     pins.push(workspace_git::PIN);
     pins.extend([workspace_history::PIN, workspace_history::READ_PIN]);
     pins.push(harness_runtime::gateway::SAVED_TOOL_RESULT);

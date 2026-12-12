@@ -222,3 +222,89 @@ fn saved_context_search_is_scoped_to_the_session() -> Result<(), Box<dyn std::er
     }
     Ok(())
 }
+
+#[test]
+fn program_reads_keep_their_parent_and_stay_out_of_model_history(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("program.sqlite3");
+    let mut store = Store::open(&path)?;
+    let program = ToolPin {
+        name: "tools.execute",
+        version: "1",
+    };
+    let read = ToolPin {
+        name: "read",
+        version: "1",
+    };
+    let (lease, input) = start_turn(&mut store, program, program)?;
+    store.pin_session_tools("workspace", "owner", &[read])?;
+    store.record_model_response(&lease, input, b"{}", false, 4)?;
+    let parent = TurnActionIntent {
+        id: "parent",
+        input_sequence: input,
+        actor: "owner",
+        capability: program,
+        input: b"{}",
+    };
+    let child = TurnActionIntent {
+        id: "child",
+        capability: read,
+        ..parent
+    };
+    assert!(matches!(
+        store.begin_program_read(&lease, &child, parent.id, 5),
+        Err(Error::ToolUnapproved)
+    ));
+    store.begin_turn_action(&lease, &parent, 5)?;
+    store.begin_program_read(&lease, &child, parent.id, 6)?;
+    assert!(matches!(
+        store.begin_turn_action(&lease, &child, 6),
+        Err(Error::IdempotencyConflict)
+    ));
+    let nested = TurnActionIntent {
+        id: "nested",
+        ..child
+    };
+    assert!(matches!(
+        store.begin_program_read(&lease, &nested, child.id, 6),
+        Err(Error::ToolUnapproved)
+    ));
+    store.record_turn_action_outcome(&lease, child.id, ActionOutcome::Succeeded(b"raw"), 7)?;
+    store.record_turn_action_outcome(
+        &lease,
+        parent.id,
+        ActionOutcome::Succeeded(b"filtered"),
+        8,
+    )?;
+    assert!(matches!(
+        store.begin_program_read(&lease, &nested, parent.id, 9),
+        Err(Error::ToolUnapproved)
+    ));
+    drop(store);
+
+    let store = Store::open(&path)?;
+    let (sequence, raw) = store.program_read_result(parent.id, child.id)?;
+    assert_eq!(raw, b"raw");
+    assert_eq!(
+        store
+            .tool_result_page("workspace", "session.tool_result", sequence, 0, 100)?
+            .ok_or("missing read")?
+            .bytes,
+        raw
+    );
+    for records in [
+        store.model_context("workspace", 2, 32, 1024)?,
+        store.conversation_records("workspace", 0, 2, 32, 1024)?,
+        store.unfinished_tool_progress("workspace")?,
+    ] {
+        assert!(records
+            .iter()
+            .all(|record| record.action_id.as_deref() != Some(child.id)));
+        assert!(records.iter().any(|record| record.bytes == b"filtered"));
+    }
+    let observations = store.tool_observations("workspace", "session.tool_result")?;
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].tool, program.name);
+    Ok(())
+}

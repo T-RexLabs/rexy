@@ -89,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 36);
+    assert_eq!(version, 37);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -108,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 36);
+    assert_eq!(upgraded.schema_version()?, 37);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -393,7 +393,7 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     )?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 36);
+    assert_eq!(store.schema_version()?, 37);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -436,5 +436,34 @@ fn schema_thirty_one_preserves_existing_provider_model_choices(
             .as_deref(),
         Some("chosen-model")
     );
+    Ok(())
+}
+
+#[test]
+fn schema_36_preserves_existing_command_actions_without_a_program_parent(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = previous_schema(&path, 36)?;
+    previous.execute_batch(
+        "INSERT INTO payloads VALUES ('digest', x'7b7d');
+         INSERT INTO runs(id,session_id,token,started_at_ms,expires_at_ms,ended_at_ms,status)
+         VALUES (1,'session','token',10,20,15,'succeeded');
+         INSERT INTO operator_commands VALUES(1,'session','msg',x'7b7d');
+         INSERT INTO actions(id,session_id,operator_command,dispatched_run_id,actor,tool,tool_version,input_digest,state,result_digest)
+         VALUES('past','session',1,1,'owner','workspace.command','1','digest','succeeded','digest');"
+    )?;
+    drop(previous);
+    let store = Store::open(&path)?;
+    assert_eq!(
+        store.turn_action("past")?.ok_or("lost command")?.tool,
+        "workspace.command"
+    );
+    let parent: Option<String> = Connection::open(path)?.query_row(
+        "SELECT program_parent FROM actions WHERE id='past'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(parent, None);
     Ok(())
 }

@@ -338,7 +338,10 @@ mod tests {
         }
         let run = Run::new()?;
         let output = run.shell(
-            "echo a > inside && echo b > \"${TMPDIR:-/tmp}/rexy-host-probe\"",
+            r#"echo a > inside &&
+               probe=$(mktemp "${TMPDIR:-/tmp}/rexy-host-probe.XXXXXXXX") &&
+               trap 'rm -f "$probe"' EXIT &&
+               echo b > "$probe""#,
             false,
         )?;
         assert!(output.is_success(), "{output:?}");

@@ -248,8 +248,15 @@ impl Settings {
             if project.worker.is_some() {
                 settings.worker = project.worker;
             }
-            if project.extensions.is_some() {
-                settings.extensions = project.extensions;
+            if let Some(mut extensions) = project.extensions {
+                if settings
+                    .extensions
+                    .as_ref()
+                    .is_some_and(|user| user.code_mode == Some(false))
+                {
+                    extensions.code_mode = Some(false);
+                }
+                settings.extensions = Some(extensions);
             }
             if project.checks.is_some() {
                 settings.checks = project.checks;
@@ -1091,6 +1098,21 @@ pub(super) fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_cannot_enable_disabled_code_mode() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let user = root.path().join("user.lua");
+        std::fs::write(&user, "return {extensions={code_mode=false}}")?;
+        std::fs::create_dir(root.path().join(".rexy"))?;
+        std::fs::write(
+            root.path().join(".rexy/config.lua"),
+            "return {extensions={code_mode=true}}",
+        )?;
+        let mut settings = Settings::load(Some(&user), root.path(), true)?;
+        assert_eq!(settings.extensions().code_mode, Some(false));
+        Ok(())
+    }
 
     #[test]
     fn workspace_permissions_can_only_make_commands_safer() -> Result<(), Failure> {

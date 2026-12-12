@@ -183,6 +183,8 @@ fn server(root: &Path) -> Result<Command> {
     let binary = std::env::var_os("REXY_TEST_SERVER")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
     let mut command = Command::new(binary);
+    #[cfg(target_os = "macos")]
+    command.env("TMPDIR", root);
     command
         .args(["--offline", "--offline-delay-ms", "1100", "--workspace"])
         .arg(project)

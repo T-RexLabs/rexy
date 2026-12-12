@@ -21,6 +21,8 @@ mod coding_checks;
 mod native;
 #[path = "providers/openai_responses.rs"]
 mod openai_responses;
+#[path = "providers/programs.rs"]
+mod programs;
 #[path = "providers/routing.rs"]
 mod routing;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -730,6 +732,8 @@ fn connect_configured(
     let executable = std::env::var_os("REXY_TEST_SERVER")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
     let mut command = Command::new(executable);
+    #[cfg(target_os = "macos")]
+    command.env("TMPDIR", root);
     command
         .arg("--workspace")
         .arg(workspace)

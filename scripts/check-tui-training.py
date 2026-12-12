@@ -9,7 +9,6 @@ import json
 import native_provider
 from pathlib import Path
 import shutil
-import tempfile
 import threading
 
 SPEC = importlib.util.spec_from_file_location(
@@ -130,7 +129,7 @@ def main():
     parser.add_argument("bin_dir", type=Path)
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="rexy-train-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
+    with TERMINAL.supervisor_directory("rexy-train-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         root = Path(directory)
         programs = args.bin_dir.resolve(strict=True)
         provider.errors = []

@@ -1,6 +1,6 @@
 //! Formats shared by the Rexy host and its helper processes.
 
-/// Restricted process that runs operator-installed Lua.
+/// Restricted process for Lua plugins, hooks and tool programs.
 pub mod lua_runner;
 /// Whether a command runs on the host, asks the operator, or is refused.
 pub mod permissions;

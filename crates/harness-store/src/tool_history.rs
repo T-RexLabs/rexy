@@ -144,6 +144,7 @@ impl Store {
              JOIN events previous ON previous.action_id = prior.id AND previous.session_id = a.session_id
                  AND previous.kind = 'tool_result'
              WHERE a.session_id = ?1 AND a.turn_input_sequence IN (SELECT input_sequence FROM recent)
+                 AND a.program_parent IS NULL AND prior.program_parent IS NULL
                  AND a.tool <> ?2 AND prior.turn_input_sequence < a.turn_input_sequence
                  AND a.state = 'succeeded' AND prior.state = 'succeeded'
              GROUP BY a.tool, a.tool_version, a.input_digest ORDER BY MAX(previous.sequence) DESC LIMIT 5",
@@ -170,7 +171,7 @@ impl Store {
         let mut statement = self.connection.prepare(&format!(
             "WITH recent AS (
                  SELECT e.sequence, a.tool, a.tool_version, a.input_digest, a.state
-                 {RESULTS} {RECENT}
+                 {RESULTS} {RECENT} AND a.program_parent IS NULL
                  ORDER BY e.sequence DESC LIMIT 128
              )
              SELECT r.sequence, r.tool, substr(p.bytes, 1, 180), length(p.bytes) > 180,
