@@ -20,6 +20,8 @@
 ---@field rows integer
 
 ---@class rexy.SurfaceColors
+---@field background rexy.Color?
+---@field foreground rexy.Color?
 ---@field accent rexy.Color?
 ---@field muted rexy.Color?
 ---@field text rexy.Color?
@@ -31,6 +33,23 @@
 ---@field composer_background rexy.Color?
 ---@field message_background rexy.Color?
 ---@field message_border rexy.Color?
+
+---@alias rexy.PanelStyle "plain"|"instrument"
+
+---@class rexy.ThemeComponents
+---@field header rexy.PanelStyle?
+---@field footer rexy.PanelStyle?
+---@field menu { border: ("rounded"|"square"|"minimal")? }?
+---@field composer { frame: ("rail"|"instrument")? }?
+---@field activity { spinner: ("braille"|"line"|"none")?, interval_ms: integer?, timer: rexy.PanelStyle? }?
+
+---@class rexy.Theme
+---@field preset ("default"|"flight-deck")?
+---@field components rexy.ThemeComponents?
+---@field metadata rexy.Color?
+---@field markdown table?
+---@field activity table?
+---@field surface rexy.SurfaceColors?
 
 ---@class rexy.StyledSpan
 ---@field text string
@@ -90,7 +109,7 @@
 ---@field layout { max_width: integer|"full"|nil }?
 ---@field transcript { user_alignment: ("left"|"right")?, tools: ("summary"|"expanded"|"hidden")?, activity_notices: boolean? }?
 ---@field composer { model_alignment: ("left"|"right")? }?
----@field theme { metadata: rexy.Color?, markdown: table?, activity: table?, surface: rexy.SurfaceColors? }?
+---@field theme rexy.Theme?
 ---@field commands table<string, rexy.Command>?
 ---@field keymaps table<string, string|false|table<string, string|false>>? Conversation maps, plus tables named edits, commands, queue, history, or palette.
 ---@field on rexy.Events?
