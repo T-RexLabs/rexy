@@ -94,7 +94,12 @@ impl ToolProfile {
     pub fn includes(self, name: &str) -> bool {
         let workspace_read = matches!(
             name,
-            "workspace.list" | "workspace.read" | "workspace.search" | "tools.execute"
+            "workspace.list"
+                | "workspace.read"
+                | "workspace.search"
+                | "tools.execute"
+                | "knowledge.search"
+                | "knowledge.open"
         );
         let utility = matches!(name, "session.tool_result" | "session.search_context");
         match self {

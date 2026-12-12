@@ -17,6 +17,8 @@ use std::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "providers/coding_checks.rs"]
 mod coding_checks;
+#[path = "providers/knowledge.rs"]
+mod knowledge;
 #[path = "providers/native.rs"]
 mod native;
 #[path = "providers/openai_responses.rs"]

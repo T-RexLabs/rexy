@@ -11,6 +11,7 @@ mod edits;
 mod extensions;
 mod goals;
 mod improvements;
+mod knowledge;
 mod lua_check;
 mod mode;
 mod models;
@@ -469,6 +470,7 @@ fn worker_gateway(
     )?;
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
+    knowledge::register(&mut gateway, workspace)?;
     // Resolve existing pins even when the operator has disabled new programs.
     gateway.register_turn_tool(program::Program(
         (!extensions.code_mode_disabled)
@@ -550,6 +552,7 @@ fn pin_tools(
 
 fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     let mut pins = Vec::from(workspace_tools::PINS);
+    pins.extend(knowledge::PINS);
     if !extensions.code_mode_disabled {
         pins.push(program::PIN);
     }

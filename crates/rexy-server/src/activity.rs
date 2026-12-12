@@ -184,6 +184,8 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
         "workspace.list"
             | "workspace.read"
             | "workspace.search"
+            | "knowledge.search"
+            | "knowledge.open"
             | "web.search"
             | "web.fetch"
             | "workspace.git"
@@ -203,8 +205,17 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
     let Ok(args) = serde_json::from_slice::<Value>(&bytes) else {
         return Ok(None);
     };
+    Ok(argument_label(name, &args))
+}
+
+fn argument_label(name: &str, args: &Value) -> Option<String> {
     let path = || args["path"].as_str().map(short_text);
-    let label = match name {
+    match name {
+        "knowledge.search" => Some(format!(
+            "Search project docs for \"{}\"",
+            short_text(args["query"].as_str()?)
+        )),
+        "knowledge.open" => Some(format!("Open {}", passage_location(args)?)),
         "workspace.list" => path().map(|path| format!("List {path}")),
         "workspace.read" => path().map(|path| format!("Read {path}")),
         "workspace.search" => path().map(|path| {
@@ -251,8 +262,7 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
                     .map(|tool| format!("Retrieve saved result for {}", short_text(tool)))
             }),
         _ => None,
-    };
-    Ok(label)
+    }
 }
 
 fn result_activity(
@@ -270,6 +280,7 @@ fn result_activity(
         && !matches!(
             name,
             "tools.execute"
+                | "knowledge.search"
                 | "workspace.command"
                 | "workspace.command_result"
                 | "workspace.edit"
@@ -302,6 +313,7 @@ fn result_activity(
         }
         ToolOutcome::Succeeded if workspace_read => workspace_summary(name, &result),
         ToolOutcome::Succeeded => match name {
+            "knowledge.search" => knowledge_hits(&result),
             "tools.execute" => result["reads"].as_array().map(|reads| match reads.len() {
                 1 => "1 read".into(),
                 count => format!("{count} reads"),
@@ -347,6 +359,33 @@ fn command_activity(result: &Value) -> (ToolOutcome, Option<String>) {
         (Some(false), Some("succeeded")) => (ToolOutcome::Succeeded, Some("Exit code 0".into())),
         _ => (ToolOutcome::Succeeded, None),
     }
+}
+
+fn passage_location(citation: &Value) -> Option<String> {
+    let path = short_text(citation["path"].as_str()?);
+    let first = citation["first"].as_u64()?;
+    let last = citation["last"].as_u64()?;
+    if first == last {
+        Some(format!("{path}:{first}"))
+    } else {
+        Some(format!("{path}:{first}–{last}"))
+    }
+}
+
+fn knowledge_hits(result: &Value) -> Option<String> {
+    let count = result["citations"].as_array()?.len();
+    let mut summary = if count == 1 {
+        "1 hit".to_owned()
+    } else {
+        format!("{count} hits")
+    };
+    if result["incomplete"] == true {
+        summary.push_str(" · partial coverage");
+    }
+    if result["truncated"] == true {
+        summary.push_str(" · more hits omitted");
+    }
+    Some(summary)
 }
 
 fn workspace_summary(name: &str, result: &Value) -> Option<String> {
@@ -445,6 +484,72 @@ fn memory_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knowledge_activity_labels_show_query_and_location() {
+        let query = serde_json::json!({"query":"Ctrl+S"});
+        let citation = serde_json::json!({"path":"docs/rexy.md","first":199,"last":201});
+        assert_eq!(
+            argument_label("knowledge.search", &query).as_deref(),
+            Some("Search project docs for \"Ctrl+S\"")
+        );
+        assert_eq!(
+            argument_label("knowledge.open", &citation).as_deref(),
+            Some("Open docs/rexy.md:199–201")
+        );
+        assert_eq!(
+            passage_location(&citation).as_deref(),
+            Some("docs/rexy.md:199–201")
+        );
+    }
+
+    #[test]
+    fn knowledge_open_activity_shows_the_location_once() -> Result<(), Box<dyn std::error::Error>> {
+        let store = Store::open(":memory:")?;
+        let result = Event {
+            sequence: 2,
+            schema_version: 1,
+            run_id: 1,
+            kind: EventKind::ToolResult,
+            actor: None,
+            message_id: None,
+            at_ms: 0,
+            // A successful open does not need to load the result payload for its summary.
+            payload_digest: String::new(),
+            goal_id: None,
+            action_id: None,
+        };
+        let (outcome, summary) =
+            result_activity(&store, &result, "knowledge.open", ToolOutcome::Succeeded)
+                .map_err(|error| error.message)?;
+        assert!(matches!(outcome, ToolOutcome::Succeeded));
+
+        for (first, last, expected) in [
+            (3, 3, "Open docs/runbook.md:3 · Done"),
+            (3, 5, "Open docs/runbook.md:3–5 · Done"),
+        ] {
+            let args = serde_json::json!({"path":"docs/runbook.md", "first":first, "last":last});
+            let label = argument_label("knowledge.open", &args).ok_or("Missing call label")?;
+            // Expanded activity appends the summary, or “Done” when there is none.
+            let detail = format!("{label} · {}", summary.as_deref().unwrap_or("Done"));
+            assert_eq!(detail, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn knowledge_activity_distinguishes_coverage_from_omitted_hits() {
+        for (incomplete, truncated, expected) in [
+            (false, false, "1 hit"),
+            (true, false, "1 hit · partial coverage"),
+            (false, true, "1 hit · more hits omitted"),
+            (true, true, "1 hit · partial coverage · more hits omitted"),
+        ] {
+            let result =
+                serde_json::json!({"citations":[{}],"incomplete":incomplete,"truncated":truncated});
+            assert_eq!(knowledge_hits(&result).as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn command_failure_prefers_a_runner_diagnostic_to_an_exit_code() {
