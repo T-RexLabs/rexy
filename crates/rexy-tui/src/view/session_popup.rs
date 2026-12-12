@@ -97,6 +97,7 @@ fn sheet(frame: &mut Frame, scene: Rect, content: &Sheet<'_>, surface: &SurfaceC
     }
     if scene.width < 58 || scene.height < 11 {
         frame.render_widget(Clear, scene);
+        crate::view::canvas(frame, scene, surface);
     } else {
         frame
             .buffer_mut()

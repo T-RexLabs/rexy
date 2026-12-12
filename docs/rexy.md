@@ -310,7 +310,48 @@ Put shared Lua code in a `lua` directory next to `ui.lua` and load it with `requ
 
 The model and provider appear on the right side of the composer. Set `composer.model_alignment` to `"left"` to move them to the left.
 
-Set `theme` in `ui.lua` to change the colors of reply details, Markdown, tool activity, and the client's menus, dialogs, and composer. Omitted colors use their defaults. Use a hex color such as `"#9aa8bc"`, a terminal color name such as `"light cyan"`, a palette index as a string such as `"214"`, or `"reset"` for the terminal default.
+### Terminal themes
+
+Run `/theme` or press Ctrl+P and select **Change theme**. Use ↑, ↓, or Tab to preview a theme in the current session. Press Esc to cancel or Enter to save. Wide terminals show a color sample for each theme. On small terminals the list scrolls and the composer uses a compact layout.
+
+| Theme | Lua preset | Appearance |
+| --- | --- | --- |
+| Default | `"default"` | Original Rexy colors with the terminal background |
+| Flight Deck | `"flight-deck"` | Graphite panels, orange controls, cyan activity, and a framed composer |
+| Mission Control | `"mission-control"` | Light instrument panels, dark text, burnt orange controls, and a segmented work indicator |
+| Phosphor | `"phosphor"` | Green text on near black, minimal borders, and an ASCII spinner |
+| Blueprint | `"blueprint"` | Deep blue panels, cyan lines, a ruled header, and an amber work indicator |
+| Carbon | `"carbon"` | Neutral grays, minimal borders, and cool blue activity |
+| Nostromo | `"nostromo"` | Olive panels, amber accents, heavy frames, and a segmented work indicator |
+| Expedition | `"expedition"` | Forest green panels, brass accents, rounded menus, and an elapsed time display in minutes and seconds |
+
+Rexy stores the choice in `theme.json` in the client state directory. A saved preset takes precedence over the `theme` table in `ui.lua`. If the file defines a theme, select **From ui.lua** to use it again. The picker leaves the file intact. The selected theme also applies to the startup and provider setup screens.
+
+To customize a preset, set `theme.preset` in `ui.lua` to a Lua preset from the table. Omit the preset to start from Default. Each setting you omit keeps its value from the preset. This example changes the spinner and accent on Flight Deck.
+
+```lua
+return {
+  theme = {
+    preset = "flight-deck",
+    surface = { accent = "#ffab6b" },
+    components = {
+      activity = { spinner = "line", interval_ms = 120 },
+    },
+  },
+}
+```
+
+| Setting under `theme.components` | Default | Flight Deck | Other values |
+| --- | --- | --- | --- |
+| `header` | `"plain"` | `"instrument"` | `"ruler"` |
+| `footer` | `"plain"` | `"instrument"` | |
+| `menu.border` | `"rounded"` | `"square"` | `"minimal"`, `"heavy"` |
+| `composer.frame` | `"rail"` | `"instrument"` | `"heavy"` |
+| `activity.timer` | `"plain"` | `"instrument"` | |
+| `activity.spinner` | `"braille"` | `"braille"` | `"line"`, `"segments"`, `"none"` |
+| `activity.interval_ms` | `80` | `80` | Integers from 40 to 1000 |
+
+Use `/reload-ui` to apply changes to existing replies and the reply in progress. For colors, use a hex value such as `"#9aa8bc"`, a terminal color name such as `"light cyan"`, a palette index as a string such as `"214"`, or `"reset"` for the terminal default.
 
 ```lua
 return {
@@ -338,9 +379,11 @@ return {
 
 Markdown also accepts `emphasis`, `link`, `code` (fenced code text), `code_language`, `quote`, `marker` (list and quote markers), `table_header`, and `muted` (separators and link destinations). Activity also accepts `working`, `summary`, and `notice`. Rexy uses the activity colors in the transcript, Activity details, work status, and the states of reviewed edits and commands. If the file has an invalid color or an unknown theme key, Rexy shows a configuration error and starts with the default UI settings.
 
-`theme.surface` colors the client itself. `accent` colors keys, markers, titles, and the focused composer frame, and `muted` colors hints. `text` and `text_muted` color text on menus, dialogs, and the composer. The backgrounds are `menu_background`, `field_background` (search and input fields), `selection_background`, `composer_background`, and `message_background` (sent messages). `menu_border` and `message_border` color the menu edge and the rail beside sent messages. The first-run setup screen keeps the default colors.
+`theme.surface.foreground` and `theme.surface.background` set the base text and background colors. Within `theme.surface`, `accent` colors keys, markers, titles, and the focused composer frame, and `muted` colors hints. `text` and `text_muted` color text on menus, dialogs, and the composer. The backgrounds are `menu_background`, `field_background` (search and input fields), `selection_background`, `composer_background`, and `message_background` (sent messages). `menu_border` and `message_border` color the menu edge and the rail beside sent messages.
 
 Set `theme.markdown.diff` to customize `added`, `removed`, `added_background`, and `removed_background` in both the transcript and edit review.
+
+### Lua commands and callbacks
 
 Commands appear in the palette and in slash completion. A command that takes arguments can also define `complete = function(typed, state)`. Press Tab after `/name ` to call it with the arguments typed so far. It returns up to 50 choices, each a string or `{ value, description }`. One choice replaces the typed arguments directly; several open a list.
 

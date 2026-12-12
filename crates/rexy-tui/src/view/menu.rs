@@ -4,7 +4,7 @@ use super::dialog;
 use super::dialog::DIALOG_CHROME;
 use super::layout::single_line;
 use super::style::{accent, muted};
-use crate::theme::SurfaceColors;
+use crate::theme::{Border, SurfaceColors};
 use ratatui_core::{
     layout::Rect,
     style::{Modifier, Style},
@@ -140,6 +140,7 @@ pub(super) fn search_menu(
 pub(super) struct Menu {
     pub(super) area: Rect,
     pub(super) dialog: bool,
+    pub(super) border: Border,
     pub(super) input_rows: u16,
 }
 
@@ -186,7 +187,7 @@ impl Menu {
         if area.is_empty() {
             return;
         }
-        let borders = if self.outlined() {
+        let borders = if self.outlined() && self.border != Border::Minimal {
             Borders::ALL
         } else {
             Borders::TOP
@@ -196,7 +197,11 @@ impl Menu {
         frame.render_widget(
             Block::new()
                 .borders(borders)
-                .border_type(BorderType::Rounded)
+                .border_type(match self.border {
+                    Border::Rounded => BorderType::Rounded,
+                    Border::Heavy => BorderType::Thick,
+                    Border::Square | Border::Minimal => BorderType::Plain,
+                })
                 .border_style(Style::new().fg(surface.menu_border))
                 .style(Style::new().bg(surface.menu_background)),
             area,

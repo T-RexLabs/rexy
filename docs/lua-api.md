@@ -13,7 +13,7 @@ Run `rexy ui check` to load the file outside the terminal. It runs the view call
 | `transcript.tools` | `"summary"`, `"expanded"`, or `"hidden"` | Startup tool view. |
 | `transcript.activity_notices` | boolean | Startup notice visibility. |
 | `composer.model_alignment` | `"left"` or `"right"` | Side for the model label. |
-| `theme` | table | Colors: `metadata`, `markdown`, `activity`, and `surface`. See the terminal guide. |
+| `theme` | table | Choose a built-in `preset` from the [terminal themes](rexy.md#terminal-themes) table. Override `components` and colors in `metadata`, `markdown`, `activity`, and `surface`. |
 | `commands` | table of `{ description, takes_arguments, run, complete }` | Palette and slash commands. Up to 32. `complete(typed, state)` returns up to 50 strings or `{ value, description }` tables for Tab. |
 | `keymaps` | table of key → command name or `false` | Key maps in the conversation. A nested table named `edits`, `commands`, `queue`, `history`, or `palette` holds maps for that screen. Up to 64 in total. |
 | `on` | table of event → function | Event handlers. |

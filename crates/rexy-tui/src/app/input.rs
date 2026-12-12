@@ -37,6 +37,9 @@ impl App {
         connection: &Connection,
     ) -> io::Result<bool> {
         if let Input::Paste(text) = &input {
+            if self.theme_picker.is_some() {
+                return Ok(false);
+            }
             if let Some(modal) = self.active_modal() {
                 if let Modal::Lua(dialog) = modal {
                     dialog.insert(text);
@@ -267,6 +270,10 @@ impl App {
     /// Gives a key to a dialog that takes every key: an access review or a
     /// `rexy.ui` dialog. Reports whether one did.
     pub(super) fn modal_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
+        if self.theme_picker.is_some() {
+            self.theme_key(self.list_navigation_key(key).code);
+            return Ok(true);
+        }
         if key.code == KeyCode::F(7) && self.access_review.is_none() {
             self.access_review = self.access.as_ref().map(|request| (request.id.clone(), 0));
             return Ok(true);
@@ -365,7 +372,8 @@ impl App {
     }
 
     pub(crate) fn has_surface(&self) -> bool {
-        self.session_editor.is_some()
+        self.theme_picker.is_some()
+            || self.session_editor.is_some()
             || self.picker.is_some()
             || self.search.is_some()
             || self.context.is_some()

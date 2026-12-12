@@ -93,6 +93,15 @@ impl Suggestions {
         })
     }
 
+    pub(super) fn visible_height(&self, spare: u16) -> u16 {
+        let rows = self.height().min(spare.saturating_sub(1));
+        if rows > INLINE_MENU_CHROME {
+            rows
+        } else {
+            0
+        }
+    }
+
     pub(super) fn height(&self) -> u16 {
         let rows = u16::try_from(self.rows.len().clamp(1, 6)).unwrap_or(6);
         rows + INLINE_MENU_CHROME + u16::from(self.title.is_some())
@@ -106,6 +115,7 @@ impl Suggestions {
         let menu = Menu {
             area,
             dialog: false,
+            border: crate::theme::Border::Minimal,
             input_rows: 0,
         };
         let rows = menu

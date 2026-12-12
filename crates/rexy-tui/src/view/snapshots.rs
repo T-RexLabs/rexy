@@ -106,7 +106,7 @@ fn streamed_reply_mid_draft() -> io::Result<()> {
 
 
 
-    ⠸ Working                                           Ctrl+C Pause
+    ⠋ Working                                           Ctrl+C Pause
 
   ▏  Write a follow-up
   ▏ Enter queue

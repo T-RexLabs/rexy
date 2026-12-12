@@ -44,6 +44,7 @@ impl App {
         self.current_model = None;
         self.context_window_tokens = None;
         self.current_provider = None;
+        self.cancel_theme();
         self.models = None;
         self.cursor = 0;
         self.older = super::older::Older::default();

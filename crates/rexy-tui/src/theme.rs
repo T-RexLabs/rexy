@@ -1,9 +1,22 @@
 use ratatui_core::style::Color;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Deserialize)]
+mod components;
+mod palette;
+mod preference;
+mod preset;
+
+pub(crate) use components::{
+    ActivityStyle, Border, ComposerFrame, HeaderStyle, PanelStyle, SpinnerStyle,
+};
+pub(crate) use preference::Preference;
+pub(crate) use preset::Preset;
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Theme {
+    pub(crate) preset: Preset,
+    pub(crate) components: components::Components,
     pub(crate) metadata: Color,
     pub(crate) surface: SurfaceColors,
     pub(crate) markdown: MarkdownColors,
@@ -13,6 +26,8 @@ pub(crate) struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
+            preset: Preset::Default,
+            components: components::Components::default(),
             metadata: Color::Rgb(151, 164, 182),
             surface: SurfaceColors::default(),
             markdown: MarkdownColors::default(),
@@ -23,9 +38,11 @@ impl Default for Theme {
 
 /// Colors of the client's own chrome: menus, dialogs, the composer, sent
 /// messages, and shortcut hints.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SurfaceColors {
+    pub(crate) background: Color,
+    pub(crate) foreground: Color,
     /// Keys, markers, focused frames, and titles.
     pub(crate) accent: Color,
     /// Hints and secondary labels.
@@ -50,6 +67,8 @@ pub(crate) struct SurfaceColors {
 impl Default for SurfaceColors {
     fn default() -> Self {
         Self {
+            background: Color::Reset,
+            foreground: Color::Reset,
             accent: Color::LightCyan,
             muted: Color::Gray,
             text: Color::Rgb(227, 232, 240),
@@ -65,7 +84,7 @@ impl Default for SurfaceColors {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MarkdownColors {
     pub(crate) heading: Color,
@@ -103,7 +122,7 @@ impl Default for MarkdownColors {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DiffColors {
     pub(crate) added: Color,
@@ -123,7 +142,7 @@ impl Default for DiffColors {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ActivityColors {
     pub(crate) working: Color,

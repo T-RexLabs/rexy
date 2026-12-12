@@ -19,6 +19,7 @@ impl App {
             || self.picker.is_some()
             || self.session_editor.is_some()
             || self.palette.is_some()
+            || self.theme_picker.is_some()
             || self.search.is_some()
             || self.context.is_some()
             || self.queue.is_some()

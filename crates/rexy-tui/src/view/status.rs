@@ -1,17 +1,43 @@
 //! The work status row: phase label, elapsed time, and the current work description.
 
 use super::layout::single_line;
-use crate::app::{App, Phase};
+use crate::{
+    app::{App, Phase},
+    theme::{ActivityStyle, PanelStyle, SpinnerStyle},
+};
 use rexy_protocol::CommandState;
-use std::{borrow::Cow, fmt::Write as _};
+use std::{borrow::Cow, fmt::Write as _, time::Duration};
 
-pub(super) const WORK_FRAMES: [char; 8] = ['⠋', '⠙', '⠸', '⠴', '⠦', '⠇', '⠏', '⠹'];
+pub(super) struct Spinner {
+    pub(super) frame: &'static str,
+    pub(super) redraw_after: Duration,
+}
+
+impl Spinner {
+    fn at(now_ms: i64, style: ActivityStyle) -> Option<Self> {
+        let frames: &[&str] = match style.spinner {
+            SpinnerStyle::Braille => &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
+            SpinnerStyle::Line => &["|", "/", "-", "\\"],
+            SpinnerStyle::Segments => &["█··", "·█·", "··█", "·█·"],
+            SpinnerStyle::None => return None,
+        };
+
+        // A redraw for input or streamed text must not restart the current step.
+        let ms = now_ms.unsigned_abs();
+        let step = (ms / style.interval_ms) % frames.len() as u64;
+        Some(Self {
+            frame: frames[usize::try_from(step).unwrap_or_default()],
+            redraw_after: Duration::from_millis(style.interval_ms - ms % style.interval_ms),
+        })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct WorkStatus<'a> {
     pub(super) label: Cow<'a, str>,
-    pub(super) marker: Option<char>,
+    pub(super) spinner: Option<Spinner>,
     pub(super) elapsed_ms: Option<u64>,
+    pub(super) timer: PanelStyle,
     pub(super) paused: bool,
     pub(super) queued: usize,
     pub(super) shortcut: &'static str,
@@ -21,7 +47,7 @@ pub(super) struct WorkStatus<'a> {
 impl WorkStatus<'_> {
     pub(super) fn details(&self) -> String {
         let mut details = String::new();
-        if let Some(elapsed) = self.elapsed_ms {
+        if let Some(elapsed) = self.elapsed_ms.filter(|_| self.timer == PanelStyle::Plain) {
             let duration = elapsed_label(elapsed);
             details = if self.paused {
                 format!(" after {duration}")
@@ -71,13 +97,15 @@ pub(super) fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
     } else {
         None
     };
-    let marker = running.then(|| {
-        let step = (now_ms / 120).rem_euclid(8);
-        WORK_FRAMES[usize::try_from(step).unwrap_or_default()]
-    });
+    let style = app.ui.theme.components.activity;
     WorkStatus {
         label,
-        marker,
+        spinner: if running {
+            Spinner::at(now_ms, style)
+        } else {
+            None
+        },
+        timer: style.timer,
         elapsed_ms,
         paused,
         queued,

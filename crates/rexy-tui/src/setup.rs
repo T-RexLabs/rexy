@@ -1,12 +1,12 @@
-use crate::AppTerminal;
 use crate::{
     app::clean,
     composer::{self, Composer},
 };
+use crate::{theme::Theme, AppTerminal};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui_core::{
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     terminal::Frame,
     text::Line,
 };
@@ -21,10 +21,6 @@ use std::{
     time::Duration,
 };
 use unicode_width::UnicodeWidthStr;
-
-const ACCENT: Style = Style::new().fg(Color::LightCyan);
-const MUTED: Style = Style::new().fg(Color::Gray);
-const WARNING: Style = Style::new().fg(Color::LightYellow);
 
 pub(crate) enum Choice {
     Quit,
@@ -115,6 +111,35 @@ enum Activity {
     Save,
 }
 
+impl Activity {
+    fn lines(self, theme: &Theme) -> Vec<Line<'static>> {
+        match self {
+            Activity::Login => vec![
+                Line::raw("Complete ChatGPT sign-in in your browser."),
+                Line::styled(
+                    "Waiting for your account.",
+                    Style::new().fg(theme.surface.muted),
+                ),
+            ],
+            Activity::Models { .. } => {
+                vec![Line::raw("Loading models for your ChatGPT account.")]
+            }
+            Activity::Check { provider, .. } => vec![
+                Line::raw(format!(
+                    "Checking {} with {}.",
+                    provider.key_name(),
+                    provider.name()
+                )),
+                Line::styled(
+                    "Rexy lists the models this key can use.",
+                    Style::new().fg(theme.surface.muted),
+                ),
+            ],
+            Activity::Save => vec![Line::raw("Checking and saving provider settings.")],
+        }
+    }
+}
+
 enum Action {
     None,
     Choose(Choice),
@@ -127,6 +152,7 @@ pub(crate) fn run(
     server: &Path,
     workspace: &Path,
     issue: RemoteError,
+    theme: &Theme,
 ) -> io::Result<Choice> {
     let path = workspace.join(".env");
     let env_file = path
@@ -144,7 +170,7 @@ pub(crate) fn run(
         if let Some(choice) = setup.poll(server) {
             return Ok(choice);
         }
-        terminal.draw(|frame| setup.draw(frame))?;
+        terminal.draw(|frame| setup.draw(frame, theme))?;
         if event::poll(Duration::from_millis(40))? {
             let Some(input) = screen.read(terminal)? else {
                 continue;
@@ -424,7 +450,8 @@ impl Setup {
         self.error = Some(message);
     }
 
-    fn draw(&self, frame: &mut Frame) {
+    fn draw(&self, frame: &mut Frame, theme: &Theme) {
+        crate::view::canvas(frame, frame.area(), &theme.surface);
         let outer = frame.area();
         let area = crate::view::centered(outer, 68);
         let height = area.height.min(18);
@@ -440,12 +467,14 @@ impl Setup {
             Page::Credential { .. } => "Set up Rexy · Credentials",
             Page::Model(_) | Page::CatalogUnavailable(_) => "Set up Rexy · Model",
         };
-        let inner =
-            crate::view::section(frame, body, stage, &crate::theme::SurfaceColors::default());
-        let mut lines = self.lines(usize::from(inner.height), usize::from(inner.width));
+        let inner = crate::view::section(frame, body, stage, &theme.surface);
+        let mut lines = self.lines(usize::from(inner.height), usize::from(inner.width), theme);
         if let Some(error) = &self.error {
             lines.push(Line::raw(""));
-            lines.push(Line::styled(clean(error), Style::new().fg(Color::LightRed)));
+            lines.push(Line::styled(
+                clean(error),
+                Style::new().fg(theme.activity.error),
+            ));
         }
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         if self.task.is_none() && inner.height > 3 && inner.width > 2 {
@@ -466,29 +495,15 @@ impl Setup {
                 "↑↓ Move   Enter Select   Esc Back"
             }
         };
-        frame.render_widget(Paragraph::new(keys).style(MUTED), footer);
+        frame.render_widget(
+            Paragraph::new(keys).style(Style::new().fg(theme.surface.muted)),
+            footer,
+        );
     }
 
-    fn lines(&self, rows: usize, columns: usize) -> Vec<Line<'_>> {
+    fn lines(&self, rows: usize, columns: usize, theme: &Theme) -> Vec<Line<'_>> {
         if let Some(task) = &self.task {
-            return match task.activity {
-                Activity::Login => vec![
-                    Line::raw("Complete ChatGPT sign-in in your browser."),
-                    Line::styled("Waiting for your account.", MUTED),
-                ],
-                Activity::Models { .. } => {
-                    vec![Line::raw("Loading models for your ChatGPT account.")]
-                }
-                Activity::Check { provider, .. } => vec![
-                    Line::raw(format!(
-                        "Checking {} with {}.",
-                        provider.key_name(),
-                        provider.name()
-                    )),
-                    Line::styled("Rexy lists the models this key can use.", MUTED),
-                ],
-                Activity::Save => vec![Line::raw("Checking and saving provider settings.")],
-            };
+            return task.activity.lines(theme);
         }
         match &self.page {
             Page::Welcome(index) => {
@@ -507,7 +522,7 @@ impl Setup {
                     labels
                         .iter()
                         .enumerate()
-                        .map(|(i, label)| option(label, i == *index)),
+                        .map(|(i, label)| option(theme, label, i == *index)),
                 );
                 lines.push(Line::raw(""));
                 let hint = if self.managed() {
@@ -515,7 +530,7 @@ impl Setup {
                 } else {
                     "Fix your settings and press Ctrl+R to retry."
                 };
-                lines.push(Line::styled(hint, MUTED));
+                lines.push(Line::styled(hint, Style::new().fg(theme.surface.muted)));
                 lines
             }
             Page::Credential { provider, selected } => {
@@ -523,39 +538,49 @@ impl Setup {
                 let mut lines = vec![
                     Line::raw(title),
                     Line::raw(""),
-                    option("Use the terminal environment", *selected == 0),
+                    option(theme, "Use the terminal environment", *selected == 0),
                 ];
                 if self.env_file.is_some() {
-                    lines.push(option("Use this workspace’s .env file", *selected == 1));
+                    lines.push(option(
+                        theme,
+                        "Use this workspace’s .env file",
+                        *selected == 1,
+                    ));
                     lines.push(Line::raw(""));
                     lines.push(Line::styled(
                         "Rexy saves the file path. The key stays in .env.",
-                        MUTED,
+                        Style::new().fg(theme.surface.muted),
                     ));
                 } else {
                     lines.push(Line::raw(""));
-                    lines.push(Line::styled("Export the key before starting Rexy.", MUTED));
+                    lines.push(Line::styled(
+                        "Export the key before starting Rexy.",
+                        Style::new().fg(theme.surface.muted),
+                    ));
                 }
                 lines.push(Line::styled(
                     format!(
                         "For a gateway, set {} next to the key.",
                         provider.base_url_name()
                     ),
-                    MUTED,
+                    Style::new().fg(theme.surface.muted),
                 ));
                 lines
             }
             Page::CatalogUnavailable(selected) => {
-                let mut lines = vec![Line::styled("ChatGPT models", ACCENT), Line::raw("")];
+                let mut lines = vec![
+                    Line::styled("ChatGPT models", Style::new().fg(theme.surface.accent)),
+                    Line::raw(""),
+                ];
                 lines.extend(
                     ["Retry the model list", "Sign in again", "Enter a model ID"]
                         .iter()
                         .enumerate()
-                        .map(|(index, label)| option(label, index == *selected)),
+                        .map(|(index, label)| option(theme, label, index == *selected)),
                 );
                 lines
             }
-            Page::Model(form) => form.lines(rows, columns),
+            Page::Model(form) => form.lines(rows, columns, theme),
         }
     }
 }
@@ -645,17 +670,17 @@ impl Form {
         )
     }
 
-    fn lines(&self, rows: usize, columns: usize) -> Vec<Line<'_>> {
+    fn lines(&self, rows: usize, columns: usize, theme: &Theme) -> Vec<Line<'_>> {
         let mut lines = vec![Line::styled(
             format!("{} model", self.provider.name()),
-            ACCENT,
+            Style::new().fg(theme.surface.accent),
         )];
         let hint = match (self.catalog.is_empty(), self.provider) {
             (false, _) => "Type to filter, or enter any model ID.",
             (true, Provider::ChatGpt) => "Enter a model ID from your provider.",
             (true, _) => "Your key works. This endpoint lists no models, so enter a model ID.",
         };
-        lines.push(Line::styled(hint, MUTED));
+        lines.push(Line::styled(hint, Style::new().fg(theme.surface.muted)));
         lines.push(Line::raw(""));
         lines.push(Line::raw(self.visible_input(columns).0));
         if self.catalog.is_empty() {
@@ -684,19 +709,19 @@ impl Form {
                 .enumerate()
                 .skip(start)
                 .take(count)
-                .map(|(i, label)| option(label, i == self.selected)),
+                .map(|(i, label)| option(theme, label, i == self.selected)),
         );
         if options.len() > start + count {
             lines.push(Line::styled(
                 format!("  {} more", options.len() - start - count),
-                MUTED,
+                Style::new().fg(theme.surface.muted),
             ));
         }
         if self.selected == listed && self.custom().is_some() {
             lines.push(Line::raw(""));
             lines.push(Line::styled(
                 "This endpoint does not list that model, so requests may fail.",
-                WARNING,
+                Style::new().fg(theme.activity.warning),
             ));
         }
         lines
@@ -711,10 +736,12 @@ fn move_selection(selection: &mut usize, count: usize, key: KeyCode) {
     }
 }
 
-fn option(label: &str, selected: bool) -> Line<'static> {
+fn option(theme: &Theme, label: &str, selected: bool) -> Line<'static> {
     let prefix = if selected { "›" } else { " " };
     let style = if selected {
-        ACCENT.add_modifier(Modifier::BOLD)
+        Style::new()
+            .fg(theme.surface.accent)
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::new()
     };
@@ -859,7 +886,7 @@ mod tests {
         );
         assert_eq!(form.model(), "fixture-id");
         assert!(form
-            .lines(18, 48)
+            .lines(18, 48, &Theme::default())
             .iter()
             .any(|line| line.to_string().contains("Fixture Model")));
     }
@@ -961,7 +988,7 @@ mod tests {
         assert_eq!(form.model(), "gpt-5.4-mini");
         let warning = "This endpoint does not list that model";
         let shown = |form: &Form, text: &str| {
-            form.lines(18, 80)
+            form.lines(18, 80, &Theme::default())
                 .iter()
                 .any(|line| line.to_string().contains(text))
         };

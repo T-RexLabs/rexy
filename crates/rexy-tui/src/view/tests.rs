@@ -47,6 +47,91 @@ fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<Stri
 }
 
 #[test]
+fn startup_keeps_rexy_in_place_until_the_session_opens() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    let workspace = screen(&app, 80, 24)?;
+    let rows = workspace.lines().collect::<Vec<_>>();
+    assert_eq!(
+        rows[5].trim_end(),
+        r"                                          .  /\  ."
+    );
+    assert_eq!(
+        rows[15].trim_end(),
+        "                                 _|      |_    '------'"
+    );
+    assert_eq!(
+        rows[17].trim_end(),
+        "                               Opening workspace…"
+    );
+    assert!(workspace.contains("Ctrl+Q Quit"));
+    assert!(!workspace.contains("Write a prompt"));
+
+    app.info = Some(serde_json::from_value(serde_json::json!({
+        "version": rexy_protocol::VERSION,
+        "workspace": "/local/project",
+        "model": "Offline",
+        "sandbox": {"backend": "fixture"}
+    }))?);
+    let session = screen(&app, 80, 24)?;
+    assert!(session.lines().take(17).eq(rows[..17].iter().copied()));
+    assert!(session.contains("Opening session…"));
+
+    app.phase = Phase::Ready;
+    let ready = screen(&app, 80, 24)?;
+    assert!(ready.contains("Write a prompt"));
+    assert!(!ready.contains("~~~~"));
+    Ok(())
+}
+
+#[test]
+fn startup_fits_small_terminals_and_steps_aside_for_errors() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    for (width, height) in [(29, 24), (80, 12), (12, 6)] {
+        let display = screen(&app, width, height)?;
+        assert!(display.contains("Opening"), "{display}");
+        assert!(!display.contains("~~~~"), "{display}");
+    }
+
+    app.error = Some("Cannot open this session".into());
+    let display = screen(&app, 80, 24)?;
+    assert!(display.contains("Cannot open this session"));
+    assert!(!display.contains("~~~~"));
+    Ok(())
+}
+
+#[test]
+fn spinner_redraws_on_step_boundaries_only_while_work_is_visible() -> io::Result<()> {
+    use std::time::Duration;
+
+    let mut terminal = Terminal::new(TestBackend::new(76, 22)).map_err(io::Error::other)?;
+    let mut delay = |app: &App, now_ms| -> io::Result<_> {
+        let mut viewport = Viewport::default();
+        terminal
+            .draw(|frame| viewport = draw_at(frame, app, now_ms))
+            .map_err(io::Error::other)?;
+        Ok(viewport.redraw_after)
+    };
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    assert_eq!(delay(&app, 0)?, Some(Duration::from_millis(80)));
+    assert_eq!(delay(&app, 55)?, Some(Duration::from_millis(25)));
+    assert!(screen_at(&app, 76, 22, 79)?.contains("⠋ Working"));
+    assert!(screen_at(&app, 76, 22, 80)?.contains("⠙ Working"));
+
+    app.show_workspace = true;
+    assert_eq!(delay(&app, 80)?, None);
+    app.show_workspace = false;
+    app.replaying = true;
+    assert_eq!(delay(&app, 80)?, None);
+    app.replaying = false;
+    app.phase = Phase::Paused;
+    assert_eq!(delay(&app, 80)?, None);
+    app.phase = Phase::Ready;
+    assert_eq!(delay(&app, 80)?, None);
+    Ok(())
+}
+
+#[test]
 fn work_row_uses_one_timer_and_stops_animating_during_pause() -> io::Result<()> {
     use rexy_protocol::{ActivityPage, WorkStep};
 
@@ -150,17 +235,26 @@ fn configured_colors_reach_saved_replies_drafts_and_tool_results() -> io::Result
             draw(frame, &app);
         })
         .map_err(io::Error::other)?;
-    let buffer = terminal.backend().buffer();
-    for (label, color) in [
-        ("Saved heading", Color::Rgb(202, 135, 240)),
-        ("Draft heading", Color::Rgb(202, 135, 240)),
-        ("Bold text", Color::Rgb(251, 176, 169)),
-        ("a command", Color::Rgb(131, 228, 187)),
-        ("15 output tokens", Color::Rgb(135, 155, 188)),
-        ("Read workspace file", Color::Rgb(169, 238, 113)),
-        ("outcome unknown", Color::Indexed(214)),
-        ("failed", Color::Rgb(255, 136, 138)),
-    ] {
+    check_colors(
+        terminal.backend().buffer(),
+        &[
+            ("Saved heading", Color::Rgb(202, 135, 240)),
+            ("Draft heading", Color::Rgb(202, 135, 240)),
+            ("Bold text", Color::Rgb(251, 176, 169)),
+            ("a command", Color::Rgb(131, 228, 187)),
+            ("15 output tokens", Color::Rgb(135, 155, 188)),
+            ("Read workspace file", Color::Rgb(169, 238, 113)),
+            ("outcome unknown", Color::Indexed(214)),
+            ("failed", Color::Rgb(255, 136, 138)),
+        ],
+    )
+}
+
+fn check_colors(
+    buffer: &ratatui_core::buffer::Buffer,
+    expected: &[(&str, Color)],
+) -> io::Result<()> {
+    for &(label, color) in expected {
         let cells = buffer
             .content
             .windows(label.len())
@@ -1833,4 +1927,168 @@ fn layout_preserves_a_wide_grapheme_and_cursor() {
     let editor = Editor::new(&composer, 3);
     assert_eq!(editor.rows, ["a界", "b"]);
     assert_eq!((editor.row, editor.column), (1, 0));
+}
+
+#[test]
+fn reload_recolors_cached_and_streaming_replies_only_on_success() -> io::Result<()> {
+    use crate::{app::Input, connection::Connection};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let config = tempfile::NamedTempFile::new()?;
+    std::fs::write(
+        config.path(),
+        "return {theme={markdown={heading='#123456'}}}",
+    )?;
+    let mut app = App::new(None, Ui::load(Some(config.path()), true));
+    app.phase = Phase::Running;
+    app.transcript.push(TranscriptLine::message(
+        1,
+        1,
+        LineKind::Assistant,
+        "# Saved".into(),
+        MessageMetadata::default(),
+    ));
+    app.update_draft(Some("# Draft".into()));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let mut check = |app: &App, color| {
+        terminal
+            .draw(|frame| {
+                draw(frame, app);
+            })
+            .map_err(io::Error::other)?;
+        check_colors(
+            terminal.backend().buffer(),
+            &[("Saved", color), ("Draft", color)],
+        )
+    };
+    let (connection, calls) = Connection::test_requests();
+    let reload = |app: &mut App, source| -> io::Result<()> {
+        std::fs::write(config.path(), source)?;
+        app.input(Input::Paste("/reload-ui".into()), &connection)?;
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )?;
+        Ok(())
+    };
+    check(&app, Color::Rgb(18, 52, 86))?;
+    reload(&mut app, "return {theme={preset='flight-deck'}}")?;
+    check(&app, Color::Rgb(242, 237, 225))?;
+    reload(&mut app, "return {theme={preset='unknown'}}")?;
+    assert!(app.error.is_some());
+    check(&app, Color::Rgb(242, 237, 225))?;
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn flight_deck_styles_startup_and_work_and_compacts_the_frame() -> io::Result<()> {
+    let ui = Ui::from_source("return {theme={preset='flight-deck', components={activity={spinner='line', interval_ms=120}}}}")
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| opening_workspace(frame, &ui.theme.surface))
+        .map_err(io::Error::other)?;
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 0)].bg, Color::Rgb(15, 20, 23));
+    check_colors(
+        buffer,
+        &[
+            ("______", Color::Rgb(255, 146, 83)),
+            ("Opening workspace", Color::Rgb(242, 237, 225)),
+        ],
+    )?;
+    let mut app = App::new(None, ui);
+    app.workspace_mode = Some(rexy_protocol::WorkspaceMode::Work);
+    app.phase = Phase::Running;
+    app.activity.started_at_ms = Some(0);
+    let work = screen_at(&app, 80, 24, 61_000)?;
+    assert!(
+        work.contains("REXY  /  ") && work.contains("┌─ WORK"),
+        "{work}"
+    );
+    assert!(work.contains("01:01") && !work.contains("1m 1s"), "{work}");
+    assert!(screen_at(&app, 80, 24, 119)?.contains("| Working"));
+    assert!(screen_at(&app, 80, 24, 120)?.contains("/ Working"));
+    let compact = screen_at(&app, 32, 12, 120)?;
+    assert!(
+        compact.contains("WORK") && !compact.contains("┌"),
+        "{compact}"
+    );
+    app.phase = Phase::Ready;
+    let compact = screen(&app, 32, 12)?;
+    assert!(
+        compact.contains("Ctrl+P Menu") && !compact.contains("Ctrl+S"),
+        "{compact}"
+    );
+    Ok(())
+}
+
+#[test]
+fn theme_picker_keeps_the_selection_and_draft_visible_while_scrolling() -> io::Result<()> {
+    use crate::{app::Input, connection::Connection, theme::Preset};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let key = |code| Input::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.input(Input::Paste("/theme".into()), &connection)?;
+    app.input(key(KeyCode::Enter), &connection)?;
+    app.composer = Composer::at_end("Unsent draft".into());
+    for &(name, preset) in Preset::ALL {
+        let compact = screen(&app, 32, 12)?;
+        assert!(
+            compact.contains(&format!("› {name}")) && compact.contains("Unsent draft"),
+            "{compact}"
+        );
+        assert_eq!(app.ui.theme.preset, preset);
+        let full = screen(&app, 88, 23)?;
+        assert!(
+            full.contains("Mission Control") && full.contains("Expedition"),
+            "{full}"
+        );
+        assert!(
+            full.contains("+ Added") && full.contains("Esc Cancel"),
+            "{full}"
+        );
+        app.input(key(KeyCode::Down), &connection)?;
+    }
+    assert_eq!(app.ui.theme.preset, Preset::Default);
+    app.input(key(KeyCode::Up), &connection)?;
+    app.input(key(KeyCode::Esc), &connection)?;
+    assert_eq!(app.ui.theme.preset, Preset::Default);
+    assert_eq!(app.composer.text, "Unsent draft");
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn preset_frames_and_activity_indicators_work_at_two_widths() -> io::Result<()> {
+    use crate::theme::Preset;
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    app.workspace_mode = Some(rexy_protocol::WorkspaceMode::Work);
+    app.activity.started_at_ms = Some(0);
+    for (preset, frame, indicator) in [
+        (Preset::MissionControl, "┌─ WORK", "█·· Working"),
+        (Preset::Phosphor, "▏ Work", "| Working"),
+        (Preset::Blueprint, "┼─────────┼", "| Working"),
+        (Preset::Carbon, "▏ Work", "⠋ Working"),
+        (Preset::Nostromo, "┏━ WORK", "█·· Working"),
+        (Preset::Expedition, "▏ Work", "⠋ Working"),
+    ] {
+        app.ui.apply_theme(Some(preset));
+        let wide = screen_at(&app, 88, 24, 0)?;
+        assert!(
+            wide.contains(frame) && wide.contains(indicator),
+            "{preset:?}\n{wide}"
+        );
+        let narrow = screen_at(&app, 32, 12, 0)?;
+        assert!(
+            narrow.contains("Ctrl+C") && !narrow.contains('┏'),
+            "{preset:?}\n{narrow}"
+        );
+    }
+    app.ui.apply_theme(Some(Preset::MissionControl));
+    assert!(screen_at(&app, 88, 24, 140)?.contains("·█· Working"));
+    Ok(())
 }

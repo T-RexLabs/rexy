@@ -7,7 +7,7 @@ use super::style::{accent, activity_style, muted};
 use crate::{
     activity::Detail,
     app::App,
-    theme::{ActivityColors, SurfaceColors},
+    theme::{ActivityColors, PanelStyle, SurfaceColors},
 };
 use ratatui_core::{
     layout::Rect,
@@ -16,8 +16,10 @@ use ratatui_core::{
     text::{Line, Span},
 };
 use ratatui_widgets::paragraph::Paragraph;
+use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
+/// Returns the delay until the visible spinner changes.
 pub(super) fn render_activity(
     frame: &mut Frame,
     status: &WorkStatus<'_>,
@@ -25,10 +27,10 @@ pub(super) fn render_activity(
     area: Rect,
     padding: u16,
     surface: &SurfaceColors,
-) {
+) -> Option<Duration> {
     let area = inset_row(area);
     if status.label.is_empty() || area.is_empty() {
-        return;
+        return None;
     }
     let width = usize::from(area.width);
     let action = if status.label.width() + status.action.width() + 3 <= width {
@@ -40,10 +42,16 @@ pub(super) fn render_activity(
         && width >= action.width() + 8
         && !(status.shortcut.starts_with("Ctrl+") && width < 22);
     let action_width = if show_action { action.width() + 3 } else { 0 };
-    let left_width = width - action_width;
+    let timer = status
+        .elapsed_ms
+        .filter(|_| status.timer == PanelStyle::Instrument)
+        .map(|ms| format!("{:02}:{:02}", ms / 60_000, ms / 1000 % 60))
+        .filter(|clock| width >= action_width + clock.len() + 16);
+    let left_width = width - action_width - timer.as_ref().map_or(0, |clock| clock.len() + 3);
     let marker = status
-        .marker
-        .map(|mark| format!("{mark} "))
+        .spinner
+        .as_ref()
+        .map(|spinner| format!("{} ", spinner.frame))
         .unwrap_or_default();
     let details = status.details();
     let details = if marker.width() + details.width() + 10 <= left_width {
@@ -60,6 +68,12 @@ pub(super) fn render_activity(
         Span::styled(label, style),
         Span::styled(details, muted(surface)),
     ]);
+    if let Some(clock) = timer {
+        row.spans.push(Span::raw(
+            " ".repeat(left_width.saturating_sub(row.width()) + 3),
+        ));
+        row.spans.push(Span::styled(clock, style));
+    }
     if show_action {
         row.spans
             .push(Span::raw(" ".repeat(width - row.width() - action.width())));
@@ -73,6 +87,7 @@ pub(super) fn render_activity(
             ..area
         },
     );
+    status.spinner.as_ref().map(|spinner| spinner.redraw_after)
 }
 
 pub(super) fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {

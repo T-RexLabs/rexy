@@ -411,15 +411,12 @@ fn run(args: &Args) -> io::Result<()> {
 
 fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -> io::Result<()> {
     loop {
-        terminal.draw(|frame| {
-            frame.render_widget(
-                ratatui_widgets::paragraph::Paragraph::new("Opening session…"),
-                frame.area(),
-            );
-        })?;
+        let ui = load_ui(&args);
+        let theme = ui.theme;
+        terminal.draw(|frame| view::opening_workspace(frame, &theme.surface))?;
         let issue = match args.connect()? {
             Ok(mut connection) => {
-                let Some(issue) = run_session(terminal, screen, &mut connection, &args)? else {
+                let Some(issue) = run_session(terminal, screen, &mut connection, &args, ui)? else {
                     return Ok(());
                 };
                 issue
@@ -432,6 +429,7 @@ fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -
             &args.server_path()?,
             &args.workspace,
             issue,
+            &theme,
         )? {
             setup::Choice::Quit => return Ok(()),
             setup::Choice::Retry => {}
@@ -445,11 +443,18 @@ fn run_client(terminal: &mut AppTerminal, screen: &mut Screen, mut args: Args) -
     }
 }
 
-/// Loads `ui.lua` with the `rexy.store` file for the draft store's workspace.
-///
-/// After a workspace switch, the Lua message log carries over from `previous`.
-fn workspace_ui(args: &Args, drafts: Option<&drafts::Store>, previous: Option<&ui::Ui>) -> ui::Ui {
+fn load_ui(args: &Args) -> ui::Ui {
     let mut ui = ui::Ui::load(args.ui_config.as_deref(), args.offline);
+    ui.load_preference(args.state_dir.as_deref());
+    ui
+}
+
+/// Bind the already loaded UI to this workspace's store.
+fn workspace_ui(
+    mut ui: ui::Ui,
+    drafts: Option<&drafts::Store>,
+    previous: Option<&ui::Ui>,
+) -> ui::Ui {
     if let Some(previous) = previous {
         ui.continue_log(previous);
     }
@@ -465,12 +470,13 @@ fn run_session(
     screen: &mut Screen,
     connection: &mut Connection,
     args: &Args,
+    ui: ui::Ui,
 ) -> io::Result<Option<RemoteError>> {
     let draft_store = args.draft_store(
         args.attach.as_deref().unwrap_or(&args.workspace),
         args.attach.is_some(),
     );
-    let ui = workspace_ui(args, draft_store.as_ref(), None);
+    let ui = workspace_ui(ui, draft_store.as_ref(), None);
     let mut app = App::new(args.session.clone(), ui);
     app.draft_store = draft_store;
     if args.attach.is_some() {
@@ -632,7 +638,7 @@ fn interact(
                     let next = pending
                         .take()
                         .ok_or_else(|| io::Error::other("Workspace switch ended"))?;
-                    let ui = workspace_ui(args, next.draft_store.as_ref(), Some(&app.ui));
+                    let ui = workspace_ui(load_ui(args), next.draft_store.as_ref(), Some(&app.ui));
                     let mut fresh = App::new(None, ui);
                     fresh.mode = next.mode;
                     fresh.draft_store = next.draft_store;
@@ -693,14 +699,12 @@ fn interact(
         if app.pace_draft(Instant::now()) {
             frames.request();
         }
-        // Input, replies and paced text request frames, and the requests made
-        // in one iteration share a single draw. The idle frame keeps relative
-        // times current without redrawing an unchanged screen.
+        // Input, replies, paced text and animation share one draw per iteration.
         if frames.due(Instant::now()) {
             draw_frame(terminal, app, &mut selection, &mut editors)?;
             let result = app.request_older(connection);
             recover(result, app, connection);
-            frames.drew(Instant::now());
+            frames.drew(Instant::now(), app.viewport.redraw_after);
         }
         if event::poll(input_wait(app, &frames, Instant::now()))? {
             frames.request_input();

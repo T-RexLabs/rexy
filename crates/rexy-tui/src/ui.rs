@@ -9,6 +9,7 @@ mod modules;
 pub(crate) mod prompts;
 mod store;
 mod style;
+mod theme;
 mod timers;
 
 pub(crate) use annotations::Message as AnnotatedMessage;
@@ -80,6 +81,7 @@ pub(crate) struct Ui {
     pub(crate) tools: ToolVisibility,
     pub(crate) activity_notices: bool,
     pub(crate) theme: Theme,
+    pub(crate) preference: crate::theme::Preference,
     pub(crate) error: Option<String>,
     /// Set when a callback may have changed what panels or the status show.
     view_dirty: bool,
@@ -145,6 +147,7 @@ impl Default for Ui {
             tools: ToolVisibility::default(),
             activity_notices: true,
             theme: Theme::default(),
+            preference: crate::theme::Preference::default(),
             error: None,
             annotations: annotations::Annotations::default(),
         }
@@ -155,7 +158,7 @@ struct Script {
     max_width: Option<u16>,
     transcript: TranscriptSettings,
     composer: ComposerSettings,
-    theme: Theme,
+    theme: Option<Theme>,
     engine: Engine,
     commands: BTreeMap<String, Command>,
     keymap: keymap::Keymap,
@@ -291,8 +294,10 @@ impl Ui {
             path: Some(path),
             tools,
             activity_notices,
+            preference: std::mem::take(&mut self.preference),
             ..Self::with_script(script, runtime)
         };
+        self.restore_theme();
         Ok(())
     }
 
@@ -303,7 +308,7 @@ impl Ui {
             model_alignment: script.composer.model_alignment,
             tools: script.transcript.tools,
             activity_notices: script.transcript.activity_notices.unwrap_or(true),
-            theme: script.theme,
+            theme: script.theme.unwrap_or_default(),
             script: Some(script),
             runtime,
             ..Self::default()
@@ -739,7 +744,7 @@ impl Script {
             engine.lua().from_value(config.get("transcript")?)?;
         let composer: Option<ComposerSettings> =
             engine.lua().from_value(config.get("composer")?)?;
-        let theme: Option<Theme> = engine.lua().from_value(config.get("theme")?)?;
+        let theme = theme::parse(engine.lua(), &config)?;
         let mut commands = BTreeMap::new();
         if let Some(registered) = config.get::<Option<Table>>("commands")? {
             for item in registered.pairs::<String, Table>() {
@@ -786,7 +791,7 @@ impl Script {
             max_width,
             transcript: transcript.unwrap_or_default(),
             composer: composer.unwrap_or_default(),
-            theme: theme.unwrap_or_default(),
+            theme,
             engine,
             commands,
             keymap,
