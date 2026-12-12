@@ -118,6 +118,10 @@ impl TurnTool for Adapter {
         self.kind.parse(arguments).map(|_| ())
     }
 
+    fn program_source(&self) -> Option<&str> {
+        Some("workspace")
+    }
+
     fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
         Some(self)
     }

@@ -18,8 +18,11 @@ pub use discovery::{
 pub use escaped::{escaped_prefix, escaped_suffix};
 pub use history::{SavedToolResult, SAVED_TOOL_RESULT};
 pub use task_draft::{SavedTaskDraft, SAVED_TASK_DRAFT};
-pub use turn::{ConcurrentRead, Exposure, ReadContext, ToolSummary, TurnContext, TurnTool};
-pub(crate) use turn::{TurnCall, TurnGrant};
+pub use turn::{
+    ConcurrentRead, Exposure, ProgramHost, ReadContext, ToolProgram, ToolSummary, TurnContext,
+    TurnTool,
+};
+pub(crate) use turn::{Dispatch, TurnCall, TurnGrant};
 
 /// Maximum size of serialized tool arguments and successful results.
 pub const MAX_PAYLOAD_BYTES: usize = 65_536;
@@ -358,7 +361,7 @@ impl<'a> Gateway<'a> {
     }
 }
 
-fn record_outcome<T>(
+pub(crate) fn record_outcome<T>(
     outcome: Outcome,
     persist: impl FnOnce(ActionOutcome<'_>) -> Result<T, harness_store::Error>,
 ) -> Result<T, Error> {

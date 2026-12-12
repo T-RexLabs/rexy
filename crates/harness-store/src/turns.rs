@@ -102,7 +102,7 @@ const CONTEXT_SELECT: &str = concat!(
       LEFT JOIN context_deliveries delivery ON delivery.session_id = e.session_id AND delivery.sequence = e.sequence
       LEFT JOIN actions a ON a.id = e.action_id
       LEFT JOIN goals action_goal ON action_goal.id = a.goal_id
-      WHERE e.session_id = ?1 AND e.kind IN (
+      WHERE e.session_id = ?1 AND a.program_parent IS NULL AND e.kind IN (
          'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
          'tool_rejected', 'goal_proposal_rejected', 'related_finding', 'work_review_required'
       ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL OR a.operator_command IS NOT NULL
@@ -398,7 +398,7 @@ impl Store {
              LEFT JOIN context_deliveries delivery ON delivery.session_id = e.session_id AND delivery.sequence = e.sequence
              LEFT JOIN actions a ON a.id = e.action_id
              LEFT JOIN goals g ON g.id = a.goal_id
-             WHERE e.session_id = ?1 AND e.sequence > ?2 AND (
+             WHERE e.session_id = ?1 AND a.program_parent IS NULL AND e.sequence > ?2 AND (
                  (delivery.sequence IS NOT NULL AND e.sequence <= ?5)
                  OR (delivery.sequence IS NULL AND e.kind IN ('tool_rejected','goal_proposal_rejected','related_finding','work_review_required'))
                  OR (e.kind IN ('tool_intent','tool_result') AND
@@ -876,7 +876,7 @@ impl Store {
                       FROM events e JOIN payloads p ON p.digest = e.payload_digest
                       LEFT JOIN actions a ON a.id = e.action_id
                       LEFT JOIN goals g ON g.id = a.goal_id
-                      WHERE e.session_id = ?1 AND e.sequence > COALESCE((
+                      WHERE e.session_id = ?1 AND a.program_parent IS NULL AND e.sequence > COALESCE((
                           SELECT output_sequence FROM model_turns WHERE session_id = ?1
                           AND handled = 1 AND followup = 0 ORDER BY input_sequence DESC LIMIT 1
                       ), 0) AND (e.kind IN ('tool_rejected', 'goal_proposal_rejected')

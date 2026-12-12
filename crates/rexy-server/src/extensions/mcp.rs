@@ -351,12 +351,20 @@ impl TurnTool for RemoteTool {
         crate::mode::writable(store, session)
     }
 
+    fn program_source(&self) -> Option<&str> {
+        Some(&self.name)
+    }
+
     fn exposure(&self, _store: &harness_store::Store, _session: &str) -> Exposure {
         Exposure::Extension
     }
 
     fn description(&self) -> &'static str {
         "Call a workspace-authorized read-only MCP tool."
+    }
+
+    fn session_description(&self, _: &harness_store::Store, _: &str) -> Option<String> {
+        Some(format!("Lua read name: {}", self.name))
     }
 
     fn argument_schema(&self) -> Value {

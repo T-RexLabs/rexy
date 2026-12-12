@@ -1,4 +1,4 @@
-//! Runs one operator-installed Lua function in a restricted process.
+//! Runs one plugin, hook or model-written function in a restricted process.
 //!
 //! The process lowers its own resource limits before it reads any Lua. It
 //! reaches the host only through `rexy.call`, which writes a request to
@@ -62,7 +62,36 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
     let argument = lua.to_value_with(&request.argument, options())?;
     engine.reset_budget();
     let value: mlua::Value = function.call(argument)?;
-    Ok(lua.from_value(value)?)
+    Ok(json_value(lua, value)?)
+}
+
+/// Bound the expanded tree before allocating Rust values. A small Lua table
+/// can reference the same large string or subtree many times.
+fn json_value(lua: &mlua::Lua, value: mlua::Value) -> mlua::Result<Value> {
+    let mut budget = 2 * MAX_LINE;
+    check_expansion(&value, 0, &mut budget)?;
+    lua.from_value(value)
+}
+
+fn check_expansion(value: &mlua::Value, depth: usize, budget: &mut usize) -> mlua::Result<()> {
+    let cost = match value {
+        mlua::Value::String(text) => text.as_bytes().len().max(1),
+        _ => 1,
+    };
+    if depth > 64 || cost > *budget {
+        return Err(mlua::Error::RuntimeError(
+            "Lua value exceeds expansion limit".into(),
+        ));
+    }
+    *budget -= cost;
+    if let mlua::Value::Table(table) = value {
+        for pair in table.pairs::<mlua::Value, mlua::Value>() {
+            let (key, item) = pair?;
+            check_expansion(&key, depth + 1, budget)?;
+            check_expansion(&item, depth + 1, budget)?;
+        }
+    }
+    Ok(())
 }
 
 /// Asks the host to perform one granted capability and returns its result.
@@ -70,7 +99,7 @@ fn call(
     lua: &mlua::Lua,
     (capability, argument): (String, mlua::Value),
 ) -> mlua::Result<mlua::Value> {
-    let argument: Value = lua.from_value(argument)?;
+    let argument = json_value(lua, argument)?;
     write(&Message::Call {
         capability: capability.clone(),
         argument,

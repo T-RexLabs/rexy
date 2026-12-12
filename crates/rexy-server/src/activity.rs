@@ -176,6 +176,9 @@ pub(crate) fn dispatch(
 }
 
 fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>, RemoteError> {
+    if name == crate::program::PIN.name {
+        return Ok(Some("Run Lua program".into()));
+    }
     if !matches!(
         name,
         "workspace.list"
@@ -266,7 +269,8 @@ fn result_activity(
         && !workspace_read
         && !matches!(
             name,
-            "workspace.command"
+            "tools.execute"
+                | "workspace.command"
                 | "workspace.command_result"
                 | "workspace.edit"
                 | "workspace.apply_patch"
@@ -298,6 +302,10 @@ fn result_activity(
         }
         ToolOutcome::Succeeded if workspace_read => workspace_summary(name, &result),
         ToolOutcome::Succeeded => match name {
+            "tools.execute" => result["reads"].as_array().map(|reads| match reads.len() {
+                1 => "1 read".into(),
+                count => format!("{count} reads"),
+            }),
             "workspace.edit" => Some("Review requested".into()),
             "workspace.apply_patch" if result["approval_required"] == true => {
                 Some("Review requested".into())

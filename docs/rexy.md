@@ -585,6 +585,35 @@ For manual and General routing, extension tools stay out of the way of the built
 
 Rexy loads the shared skill and MCP components of Agent Plugins 1.0 and 1.1, legacy Codex packages, and Copilot packages. An imported MCP server requires an explicit allow list. Rexy supports Streamable HTTP and exposes only allowed tools advertised as read-only. Configure bearer credentials through a direct MCP entry. Stdio servers, hosted app registrations, hooks, and client-specific commands or agents are outside the current import support. [OpenAI plugin packaging](https://developers.openai.com/plugins/build/plugins) · [Copilot plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) · [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
+### Read-only tool programs
+
+Rexy can write a short Lua program when one read determines the next or when you need only part of a large result. For example, ask it to find a function named in an index and compare it with its tests. The model can still call individual tools directly.
+
+The terminal server offers `tools.execute` (`tools_execute` on native providers) when the installed Lua runner passes the OS sandbox check on macOS or Linux. Its `code` argument is a Lua function body. This example reads a filename from the first line of `entry.txt`, then inspects two files in parallel.
+
+```lua
+local filename = rexy.lines("entry.txt")[1]
+local files = rexy.lines({filename, "test_" .. filename})
+local selected = {}
+for i, lines in ipairs(files) do
+    for number, line in ipairs(lines) do
+        if line:match("^%s*return ") or line:match("^%s*assert ") then
+            table.insert(selected, {file=i, line=number, text=line})
+        end
+    end
+end
+return selected
+```
+
+- `rexy.lines(path)` returns plain lines. A list of paths returns one array per file, in order. A truncated page or line stops this helper. Use `rexy.call("workspace.read", {path=path})` for paged reads.
+- `rexy.call(name, arguments)` uses the ordinary arguments for `workspace.list`, `workspace.read` or `workspace.search`. Check the result for incomplete coverage and continuation positions.
+- `rexy.batch({{name="workspace.read", arguments={path="a"}}, {name="workspace.read", arguments={path="b"}}})` runs up to eight independent workspace reads and preserves their order.
+- In Work mode a program can instead make sequential calls to one configured read-only MCP tool. Use its advertised dotted name. The program cannot combine different MCP tools or send a workspace read to MCP.
+
+Each program has a 10-second deadline, up to 32 reads, 8 KiB of source and 16 KiB of JSON output. Worker limits also apply. The program cannot run commands, change files, invoke other programs or directly access files, credentials or the network. A refused or failed read stops the program. Other reads in a batch can already be in progress.
+
+The next model input contains the selected `result` and an ordered `reads` array of saved result sequences. Each read has its own action record. Use `session.tool_result` with a sequence to retrieve an original result. A program can select incorrect or incomplete information. Check the original observations when the distinction matters.
+
 ### Lua plugins
 
 A Lua plugin implements one read-only tool. Start one with `rexy plugin new plugins/word-count`, which writes a working plugin, and try it with `rexy plugin check plugins/word-count --run '{"path": "README.md"}'`. Its directory holds `rexy-plugin.json` and the entry point the manifest names. The entry point returns a table with a `run(arguments)` function, which receives the model's arguments and returns a JSON-compatible value.

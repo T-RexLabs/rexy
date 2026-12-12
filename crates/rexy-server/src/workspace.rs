@@ -32,7 +32,7 @@ const MAX_LIST_ITEMS: usize = 500;
 const MAX_REFERENCE_ITEMS: usize = 40;
 pub(crate) const MAX_READ_LINES: usize = 2_000;
 /// Bytes of one line a read returns before it cuts the line and says where to resume.
-const MAX_READ_LINE_BYTES: usize = 2_000;
+pub(crate) const MAX_READ_LINE_BYTES: usize = 2_000;
 const MAX_SEARCH_HITS: usize = 100;
 const MAX_LINE_BYTES: usize = 320;
 

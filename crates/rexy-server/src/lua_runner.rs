@@ -87,6 +87,11 @@ pub enum Reply {
 
 /// Effects the host performs for Lua code.
 pub trait Capabilities {
+    /// Lets a bridge consult its worker while it owns the dispatch handle.
+    fn cancelled(&self) -> bool {
+        false
+    }
+
     /// Performs a capability that the operator granted.
     ///
     /// # Errors
@@ -352,7 +357,7 @@ impl Process {
 
     fn next(&mut self, access: &Access<'_>) -> Result<Message, Failure> {
         loop {
-            if (access.cancelled)() {
+            if (access.cancelled)() || access.capabilities.cancelled() {
                 return Err(Failure::Cancelled);
             }
             let remaining = access

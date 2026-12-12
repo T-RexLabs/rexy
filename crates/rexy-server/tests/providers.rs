@@ -21,6 +21,8 @@ mod coding_checks;
 mod native;
 #[path = "providers/openai_responses.rs"]
 mod openai_responses;
+#[path = "providers/programs.rs"]
+mod programs;
 #[path = "providers/routing.rs"]
 mod routing;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
