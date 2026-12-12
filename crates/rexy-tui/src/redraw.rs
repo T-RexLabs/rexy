@@ -13,7 +13,7 @@ pub(crate) struct Frames {
     /// A key press or paste, which is drawn without waiting for the spacing.
     input: bool,
     drawn: Option<Instant>,
-    idle_at: Instant,
+    refresh_at: Instant,
 }
 
 impl Frames {
@@ -23,7 +23,7 @@ impl Frames {
             requested: true,
             input: false,
             drawn: None,
-            idle_at: now + IDLE_FRAME,
+            refresh_at: now + IDLE_FRAME,
         }
     }
 
@@ -41,14 +41,14 @@ impl Frames {
 
     /// Returns whether a frame should be drawn at `now`.
     pub(crate) fn due(&self, now: Instant) -> bool {
-        now >= self.idle_at || self.input || (self.requested && self.spacing_elapsed(now))
+        now >= self.refresh_at || self.input || (self.requested && self.spacing_elapsed(now))
     }
 
     /// Returns how long until the next frame can be due.
     pub(crate) fn wait(&self, now: Instant) -> Duration {
-        let idle = self.idle_at.saturating_duration_since(now);
+        let refresh = self.refresh_at.saturating_duration_since(now);
         if !self.requested {
-            return idle;
+            return refresh;
         }
         if self.input {
             return Duration::ZERO;
@@ -56,15 +56,18 @@ impl Frames {
         let spacing = self.drawn.map_or(Duration::ZERO, |at| {
             MIN_INTERVAL.saturating_sub(now.duration_since(at))
         });
-        spacing.min(idle)
+        spacing.min(refresh)
     }
 
-    /// Records a drawn frame, which satisfies every request made so far.
-    pub(crate) fn drew(&mut self, now: Instant) {
+    /// Satisfies pending requests and schedules the next animation or idle frame.
+    pub(crate) fn drew(&mut self, now: Instant, redraw_after: Option<Duration>) {
         self.requested = false;
         self.input = false;
         self.drawn = Some(now);
-        self.idle_at = now + IDLE_FRAME;
+        let delay = redraw_after
+            .unwrap_or(IDLE_FRAME)
+            .clamp(MIN_INTERVAL, IDLE_FRAME);
+        self.refresh_at = now + delay;
     }
 
     fn spacing_elapsed(&self, now: Instant) -> bool {
@@ -81,7 +84,7 @@ mod tests {
     fn many_requests_before_a_draw_produce_one_frame() {
         let start = Instant::now();
         let mut frames = Frames::new(start);
-        frames.drew(start);
+        frames.drew(start, None);
         let now = start + Duration::from_millis(20);
         for _ in 0..100 {
             frames.request();
@@ -89,7 +92,7 @@ mod tests {
 
         let mut drawn = 0;
         while frames.due(now) {
-            frames.drew(now);
+            frames.drew(now, None);
             drawn += 1;
         }
 
@@ -100,7 +103,7 @@ mod tests {
     fn frames_are_spaced_to_about_120_per_second() {
         let start = Instant::now();
         let mut frames = Frames::new(start);
-        frames.drew(start);
+        frames.drew(start, None);
         frames.request();
 
         assert!(!frames.due(start + Duration::from_millis(3)));
@@ -115,20 +118,36 @@ mod tests {
     fn input_is_drawn_without_waiting_for_the_spacing() {
         let start = Instant::now();
         let mut frames = Frames::new(start);
-        frames.drew(start);
+        frames.drew(start, None);
 
         frames.request_input();
 
         assert!(frames.due(start + Duration::from_millis(1)));
-        frames.drew(start + Duration::from_millis(1));
+        frames.drew(start + Duration::from_millis(1), None);
         assert!(!frames.due(start + Duration::from_millis(2)));
+    }
+
+    #[test]
+    fn animation_wakes_a_quiet_screen_until_the_next_draw_clears_it() {
+        let start = Instant::now();
+        let mut frames = Frames::new(start);
+        let step = Duration::from_millis(80);
+        frames.drew(start, Some(step));
+
+        assert_eq!(frames.wait(start), step);
+        assert!(!frames.due(start + step / 2));
+        assert!(frames.due(start + step));
+
+        frames.drew(start + step, None);
+        assert_eq!(frames.wait(start + step), IDLE_FRAME);
+        assert!(!frames.due(start + step * 2));
     }
 
     #[test]
     fn an_idle_screen_redraws_once_per_idle_interval() {
         let start = Instant::now();
         let mut frames = Frames::new(start);
-        frames.drew(start);
+        frames.drew(start, None);
 
         assert!(!frames.due(start + Duration::from_millis(500)));
         assert!(frames.due(start + IDLE_FRAME));

@@ -100,6 +100,38 @@ fn startup_fits_small_terminals_and_steps_aside_for_errors() -> io::Result<()> {
 }
 
 #[test]
+fn spinner_redraws_on_step_boundaries_only_while_work_is_visible() -> io::Result<()> {
+    use std::time::Duration;
+
+    let mut terminal = Terminal::new(TestBackend::new(76, 22)).map_err(io::Error::other)?;
+    let mut delay = |app: &App, now_ms| -> io::Result<_> {
+        let mut viewport = Viewport::default();
+        terminal
+            .draw(|frame| viewport = draw_at(frame, app, now_ms))
+            .map_err(io::Error::other)?;
+        Ok(viewport.redraw_after)
+    };
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    assert_eq!(delay(&app, 0)?, Some(Duration::from_millis(80)));
+    assert_eq!(delay(&app, 55)?, Some(Duration::from_millis(25)));
+    assert!(screen_at(&app, 76, 22, 79)?.contains("⠋ Working"));
+    assert!(screen_at(&app, 76, 22, 80)?.contains("⠙ Working"));
+
+    app.show_workspace = true;
+    assert_eq!(delay(&app, 80)?, None);
+    app.show_workspace = false;
+    app.replaying = true;
+    assert_eq!(delay(&app, 80)?, None);
+    app.replaying = false;
+    app.phase = Phase::Paused;
+    assert_eq!(delay(&app, 80)?, None);
+    app.phase = Phase::Ready;
+    assert_eq!(delay(&app, 80)?, None);
+    Ok(())
+}
+
+#[test]
 fn work_row_uses_one_timer_and_stops_animating_during_pause() -> io::Result<()> {
     use rexy_protocol::{ActivityPage, WorkStep};
 

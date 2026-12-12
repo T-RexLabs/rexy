@@ -688,14 +688,12 @@ fn interact(
         if app.pace_draft(Instant::now()) {
             frames.request();
         }
-        // Input, replies and paced text request frames, and the requests made
-        // in one iteration share a single draw. The idle frame keeps relative
-        // times current without redrawing an unchanged screen.
+        // Input, replies, paced text and animation share one draw per iteration.
         if frames.due(Instant::now()) {
             draw_frame(terminal, app, &mut selection, &mut editors)?;
             let result = app.request_older(connection);
             recover(result, app, connection);
-            frames.drew(Instant::now());
+            frames.drew(Instant::now(), app.viewport.redraw_after);
         }
         if event::poll(input_wait(app, &frames, Instant::now()))? {
             frames.request_input();

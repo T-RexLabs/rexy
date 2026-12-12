@@ -3,14 +3,32 @@
 use super::layout::single_line;
 use crate::app::{App, Phase};
 use rexy_protocol::CommandState;
-use std::{borrow::Cow, fmt::Write as _};
+use std::{borrow::Cow, fmt::Write as _, time::Duration};
 
-pub(super) const WORK_FRAMES: [char; 8] = ['⠋', '⠙', '⠸', '⠴', '⠦', '⠇', '⠏', '⠹'];
+pub(super) struct Spinner {
+    pub(super) glyph: char,
+    pub(super) redraw_after: Duration,
+}
+
+impl Spinner {
+    fn at(now_ms: i64) -> Self {
+        const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        const STEP_MS: u64 = 80;
+
+        // A redraw for input or streamed text must not restart the current step.
+        let ms = now_ms.unsigned_abs();
+        let step = (ms / STEP_MS) % FRAMES.len() as u64;
+        Self {
+            glyph: FRAMES[usize::try_from(step).unwrap_or_default()],
+            redraw_after: Duration::from_millis(STEP_MS - ms % STEP_MS),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct WorkStatus<'a> {
     pub(super) label: Cow<'a, str>,
-    pub(super) marker: Option<char>,
+    pub(super) spinner: Option<Spinner>,
     pub(super) elapsed_ms: Option<u64>,
     pub(super) paused: bool,
     pub(super) queued: usize,
@@ -71,13 +89,9 @@ pub(super) fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
     } else {
         None
     };
-    let marker = running.then(|| {
-        let step = (now_ms / 120).rem_euclid(8);
-        WORK_FRAMES[usize::try_from(step).unwrap_or_default()]
-    });
     WorkStatus {
         label,
-        marker,
+        spinner: running.then(|| Spinner::at(now_ms)),
         elapsed_ms,
         paused,
         queued,

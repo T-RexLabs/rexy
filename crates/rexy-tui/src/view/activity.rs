@@ -16,8 +16,10 @@ use ratatui_core::{
     text::{Line, Span},
 };
 use ratatui_widgets::paragraph::Paragraph;
+use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
+/// Returns the delay until the visible spinner changes.
 pub(super) fn render_activity(
     frame: &mut Frame,
     status: &WorkStatus<'_>,
@@ -25,10 +27,10 @@ pub(super) fn render_activity(
     area: Rect,
     padding: u16,
     surface: &SurfaceColors,
-) {
+) -> Option<Duration> {
     let area = inset_row(area);
     if status.label.is_empty() || area.is_empty() {
-        return;
+        return None;
     }
     let width = usize::from(area.width);
     let action = if status.label.width() + status.action.width() + 3 <= width {
@@ -42,8 +44,9 @@ pub(super) fn render_activity(
     let action_width = if show_action { action.width() + 3 } else { 0 };
     let left_width = width - action_width;
     let marker = status
-        .marker
-        .map(|mark| format!("{mark} "))
+        .spinner
+        .as_ref()
+        .map(|spinner| format!("{} ", spinner.glyph))
         .unwrap_or_default();
     let details = status.details();
     let details = if marker.width() + details.width() + 10 <= left_width {
@@ -73,6 +76,7 @@ pub(super) fn render_activity(
             ..area
         },
     );
+    status.spinner.as_ref().map(|spinner| spinner.redraw_after)
 }
 
 pub(super) fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {

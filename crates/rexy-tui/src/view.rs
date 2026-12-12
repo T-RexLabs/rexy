@@ -47,6 +47,7 @@ pub(crate) use startup::opening_workspace;
 
 #[derive(Default)]
 pub(crate) struct Viewport {
+    pub(crate) redraw_after: Option<std::time::Duration>,
     pub(crate) height: Option<u16>,
     pub(crate) transcript: Option<Rect>,
     pub(crate) rendered_scroll: Option<usize>,
@@ -196,7 +197,7 @@ pub(crate) fn draw_in(
         result_view(frame, app, result, body);
     } else {
         viewport = panels_view(frame, app, body);
-        render_activity(
+        viewport.redraw_after = render_activity(
             frame,
             &activity,
             phase_style(&app.phase, &app.ui.theme.activity),
@@ -216,6 +217,7 @@ pub(crate) fn draw_in(
     }
     if dialog_rows > 0 || app.access_review.is_some() || app.references.is_some() {
         viewport.transcript = None;
+        viewport.redraw_after = None;
     }
     draw_overlays(frame, app, status, scene, dialog_rows);
     viewport
