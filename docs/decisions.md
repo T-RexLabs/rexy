@@ -124,6 +124,12 @@ Workspace history joins committed local records under the current workspace and 
 
 The turn gateway registers a single Git capability with typed, read-only operations. The server locates a repository within the workspace and checks that its metadata and object store are local. Local external includes and alternate object stores are outside this capability. The Git adapter builds its own arguments and disables optional writes, external diff commands, and network protocols. Each child process has an elapsed time and output limit. The ordinary workspace path policy continues to protect raw Git metadata.
 
+## Named Markdown knowledge authority
+
+Knowledge has no implicit corpus or index. Trusted project Lua can opt in a workspace-relative directory only; user Lua alone can assign an absolute directory to workspaces or their component-wise ancestor scopes. A project may not shadow a user alias. `AGENTS.md` is guidance and cannot grant this authority. Returned text is reference evidence only.
+
+The host resolves aliases, uses the regular file boundary and action controls, and exposes only reads to Code Mode. Saves require an explicitly writable collection, Work mode and create-or-replace revision semantics. Retired v1 `knowledge.search` and `knowledge.open` pins resolve to unavailable adapters without changing stored pins or reviving implicit access. Named search uses `knowledge.find` so it can be added to both existing and new sessions.
+
 ## Autonomous task completion
 
 The interactive host can admit a goal from the latest owned user message under the active session lease. The owner approves the task contract and the evaluator executable together. The evaluator checks intent and coverage. The task checker compares actual observations with the qualified rules. This keeps rule generation open to the working model and keeps the completion decision in the coordinator. The host requires typed file or CLI predicates so a generated rule cannot run an arbitrary checker on the host.

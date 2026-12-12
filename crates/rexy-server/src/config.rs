@@ -105,6 +105,7 @@ pub(crate) struct Config {
     pub(crate) shares_path: PathBuf,
     pub(crate) memory_policy: MemoryPolicy,
     pub(crate) extension_settings: crate::extensions::Settings,
+    pub(crate) knowledge_roots: crate::knowledge::Roots,
     pub(crate) workspace_path: PathBuf,
     pub(crate) offline: bool,
     pub(crate) listen: Option<PathBuf>,
@@ -138,6 +139,7 @@ impl Args {
             .memory()
             .map_err(|error| Issue::repair(error.as_ref()))?;
         let mut extension_settings = settings.extensions();
+        let knowledge_roots = settings.knowledge();
         if self.workspace_config {
             extension_settings.discover_workspace_skills();
         }
@@ -223,6 +225,7 @@ impl Args {
             shares_path,
             memory_policy,
             extension_settings,
+            knowledge_roots,
             workspace_path: workspace,
             offline: self.offline,
             listen: self.listen,

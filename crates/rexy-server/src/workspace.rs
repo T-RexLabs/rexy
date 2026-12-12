@@ -14,6 +14,8 @@ use std::{
 };
 
 mod edit;
+mod knowledge_files;
+pub(crate) use knowledge_files::read_knowledge_prefix;
 mod pattern;
 mod stage;
 
@@ -608,7 +610,7 @@ fn walk_entries(
     Ok(true)
 }
 
-fn path_order(left: &str, right: &str) -> std::cmp::Ordering {
+pub(crate) fn path_order(left: &str, right: &str) -> std::cmp::Ordering {
     left.split('/').cmp(right.split('/'))
 }
 
@@ -884,13 +886,25 @@ pub(crate) fn text_revision(text: &str) -> String {
 }
 
 fn read_text(directory: &Dir, name: &str, stop: &impl Fn() -> bool) -> Result<String, Error> {
+    let mut budget = MAX_FILE_BYTES + 1;
+    read_text_limited(directory, name, &mut budget, stop)
+}
+
+pub(crate) fn read_text_limited(
+    directory: &Dir,
+    name: &str,
+    budget: &mut usize,
+    stop: &impl Fn() -> bool,
+) -> Result<String, Error> {
     if stop() {
         return Err(Error::Interrupted);
     }
-    let (mut file, metadata) = open_regular(directory, name)?;
-    if metadata.len() > MAX_FILE_BYTES as u64 {
+    let (file, metadata) = open_regular(directory, name)?;
+    let limit = budget.saturating_sub(1).min(MAX_FILE_BYTES);
+    if metadata.len() > limit as u64 {
         return Err(Error::FileTooLarge);
     }
+    let mut file = file.take(limit as u64 + 1);
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
     loop {
@@ -898,10 +912,11 @@ fn read_text(directory: &Dir, name: &str, stop: &impl Fn() -> bool) -> Result<St
             return Err(Error::Interrupted);
         }
         let count = file.read(&mut chunk).map_err(|_| Error::Unavailable)?;
+        *budget -= count;
         if count == 0 {
             break;
         }
-        if bytes.len() + count > MAX_FILE_BYTES {
+        if bytes.len() + count > limit {
             return Err(Error::FileTooLarge);
         }
         bytes.extend_from_slice(&chunk[..count]);

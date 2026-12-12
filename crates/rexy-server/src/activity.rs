@@ -184,7 +184,14 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
         "workspace.list"
             | "workspace.read"
             | "workspace.search"
+            | "knowledge.discover"
+            | "knowledge.list"
+            | "knowledge.find"
             | "knowledge.search"
+            | "knowledge.read"
+            | "knowledge.outline"
+            | "knowledge.edit"
+            | "knowledge.save"
             | "knowledge.open"
             | "web.search"
             | "web.fetch"
@@ -210,7 +217,19 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
 
 fn argument_label(name: &str, args: &Value) -> Option<String> {
     let path = || args["path"].as_str().map(short_text);
+    let collection = || args["name"].as_str().map(short_text);
     match name {
+        "knowledge.discover" => Some("Discover knowledge directories".into()),
+        "knowledge.list" => Some(format!("List knowledge in {}", collection()?)),
+        "knowledge.find" => Some(format!(
+            "Search {} for \"{}\"",
+            collection()?,
+            short_text(args["query"].as_str()?)
+        )),
+        "knowledge.read" => Some(format!("Read {}:{}", collection()?, path()?)),
+        "knowledge.outline" => Some(format!("Outline {}:{}", collection()?, path()?)),
+        "knowledge.edit" => Some(format!("Edit {}:{}", collection()?, path()?)),
+        "knowledge.save" => Some(format!("Save {}:{}", collection()?, path()?)),
         "knowledge.search" => Some(format!(
             "Search project docs for \"{}\"",
             short_text(args["query"].as_str()?)
@@ -280,7 +299,10 @@ fn result_activity(
         && !matches!(
             name,
             "tools.execute"
+                | "knowledge.find"
                 | "knowledge.search"
+                | "knowledge.save"
+                | "knowledge.edit"
                 | "workspace.command"
                 | "workspace.command_result"
                 | "workspace.edit"
@@ -313,7 +335,9 @@ fn result_activity(
         }
         ToolOutcome::Succeeded if workspace_read => workspace_summary(name, &result),
         ToolOutcome::Succeeded => match name {
-            "knowledge.search" => knowledge_hits(&result),
+            "knowledge.find" | "knowledge.search" => knowledge_hits(&result),
+            "knowledge.save" if result["created"] == true => Some("Note created".into()),
+            "knowledge.save" | "knowledge.edit" => Some("Note updated".into()),
             "tools.execute" => result["reads"].as_array().map(|reads| match reads.len() {
                 1 => "1 read".into(),
                 count => format!("{count} reads"),
@@ -373,7 +397,10 @@ fn passage_location(citation: &Value) -> Option<String> {
 }
 
 fn knowledge_hits(result: &Value) -> Option<String> {
-    let count = result["citations"].as_array()?.len();
+    let count = result["items"]
+        .as_array()
+        .or_else(|| result["citations"].as_array())?
+        .len();
     let mut summary = if count == 1 {
         "1 hit".to_owned()
     } else {
@@ -487,11 +514,11 @@ mod tests {
 
     #[test]
     fn knowledge_activity_labels_show_query_and_location() {
-        let query = serde_json::json!({"query":"Ctrl+S"});
+        let query = serde_json::json!({"name":"team","query":"Ctrl+S"});
         let citation = serde_json::json!({"path":"docs/rexy.md","first":199,"last":201});
         assert_eq!(
-            argument_label("knowledge.search", &query).as_deref(),
-            Some("Search project docs for \"Ctrl+S\"")
+            argument_label("knowledge.find", &query).as_deref(),
+            Some("Search team for \"Ctrl+S\"")
         );
         assert_eq!(
             argument_label("knowledge.open", &citation).as_deref(),
@@ -546,7 +573,7 @@ mod tests {
             (true, true, "1 hit · partial coverage · more hits omitted"),
         ] {
             let result =
-                serde_json::json!({"citations":[{}],"incomplete":incomplete,"truncated":truncated});
+                serde_json::json!({"items":[{}],"incomplete":incomplete,"truncated":truncated});
             assert_eq!(knowledge_hits(&result).as_deref(), Some(expected));
         }
     }

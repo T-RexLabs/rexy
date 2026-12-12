@@ -37,6 +37,10 @@ pub(super) struct Settings {
     worker: Option<WorkerSettings>,
     checks: Option<crate::commands::ProjectChecks>,
     permissions: Option<Permissions>,
+    #[serde(default)]
+    knowledge: crate::knowledge::Declarations,
+    #[serde(skip)]
+    knowledge_roots: crate::knowledge::Roots,
     #[serde(skip)]
     hooks: crate::policy::Hooks,
 }
@@ -211,6 +215,9 @@ impl Settings {
         } else {
             None
         };
+        let project_knowledge = project.as_ref().map(|settings| &settings.knowledge);
+        settings.knowledge_roots =
+            crate::knowledge::Roots::resolve(workspace, &settings.knowledge, project_knowledge)?;
         if let Some(project) = project {
             if project.routing.is_some()
                 || project
@@ -293,6 +300,10 @@ impl Settings {
 
     pub(super) fn worker(&self) -> WorkerSettings {
         self.worker.unwrap_or_default()
+    }
+
+    pub(super) fn knowledge(&mut self) -> crate::knowledge::Roots {
+        std::mem::take(&mut self.knowledge_roots)
     }
 
     /// Project checks and host commands, which stay off where Seatbelt or
