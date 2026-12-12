@@ -591,11 +591,70 @@ Type `@` and the start of a relative path, then press Tab. If several paths matc
 
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
 
-## Local project knowledge
+## Named Markdown knowledge directories
 
-Ask Rexy to search the project docs, for example: “Find the runbook for restoring snapshots and cite the passage.” `knowledge.search` takes `{"query":"restore snapshot"}`. It builds a transient local SQLite FTS5 index of `README.md` and Markdown under `docs/`, `adr/`, `adrs/`, and `runbooks/`. All alphanumeric query terms must match within one passage, in any order. Literal substring matches (including punctuation, ignoring ASCII case) rank first, then FTS5 relevance. The ten best hits carry the workspace-relative `path`, SHA-256 `revision`, and one-based inclusive `first` and `last` lines. Pass a citation unchanged to `knowledge.open` to get its exact text. If the file changed, search again.
+Knowledge is opt-in. Nothing is loaded or indexed automatically. `AGENTS.md` is guidance, not a way to grant or publish knowledge. Ordinary workspace tools still work as before.
 
-Search and open use the current workspace file policy, skip hidden paths, nested repositories, instruction files and common build directories, and exclude ignored untracked paths in a workspace-root Git repository. If that repository cannot be inspected safely, retrieval fails closed. Passages are bounded to eight lines and 4 KiB. Each query indexes at most 8 MiB of source text and 8,192 passages across at most 128 visited directories. A file larger than the remaining byte budget is skipped, not partially indexed. Oversize lines, workspace read/list limits, and scan limits can leave gaps: `incomplete` flags partial coverage; `truncated` flags more ranked hits. No index is written to disk or uploaded. Nothing is loaded as instructions or captured as workspace memory. As with other agent reads, requested results become session evidence and may be sent to the configured model.
+Add this field to the table returned by a **trusted project** `.rexy/config.lua` to expose repo-local notes:
+
+```lua
+knowledge = {
+  team = { path = "docs/team" },
+},
+```
+
+Add this field to your **user** `init.lua` to make shared and personal notes visible in selected workspaces:
+
+```lua
+knowledge = {
+  shared = { path = "/work/alpha-notes", workspaces = { "/work/alpha" } },
+  personal = {
+    path = "/home/me/.local/share/notes",
+    workspaces = { "/work/alpha", "/work/beta/repo" },
+    writable = true,
+  },
+},
+```
+
+`/work/alpha` covers both `/work/alpha/repo1` and `/work/alpha/repo2`, not `/work/alphabet`. `team`, `shared`, and `personal` can coexist. Only user config can grant an absolute root or select workspaces. Projects cannot reuse a user alias. Use existing root directories and their real filesystem spelling, not symlink aliases. Discovery returns alias and writable status, not configured filesystem paths.
+
+- `knowledge.discover {}` lists configured aliases.
+- `knowledge.list {name, directory?}` returns relative Markdown paths without opening notes. With `include_metadata: true`, it returns up to eight `{path, metadata?}` items per page instead. Metadata is limited to `title`, `description`, and up to eight `tags` from leading `---` YAML frontmatter closed by `---` or `...` within the first 8 KiB. The `metadata` key is omitted when unavailable or invalid, so Lua can safely check `if item.metadata then`. Values are clipped for display. If `next_after` is neither `nil` nor `rexy.json.null`, pass it as `after` with the same `name`, `directory`, and `include_metadata` to continue in component-wise path order. If `truncated` is true without a cursor, narrow the directory; the scan could not cover it fully.
+- `knowledge.find {name, query, directory?}` matches literal, case-sensitive text. Hits include the relative `path`, line, byte `offset`, and `revision`. Narrow the directory or choose a more specific query when results are `truncated` or `incomplete`. This replaces the retired implicit `knowledge.search` and `knowledge.open` tools, including in existing sessions.
+- `knowledge.outline {name, path, revision?, offset?}` parses one note on demand. The `items` page lists Markdown sections and top-level blocks without body prose. Each item has a `kind`, opaque `selector`, `parent` (the enclosing section's selector or `null`), and a half-open source byte range (`start`, `end`). Sections also have `title` and `level` and cover the heading and its descendants up to the next heading of equal or higher rank. A list, quote, table, or code block is selected as one unit. Duplicate headings and duplicate paragraphs have separate selectors. Continue with `next_offset` as `offset` (an item index) and the returned `revision`, until `next_offset` is `null`.
+- `knowledge.read {name, path, revision?, offset?, selector?}` returns exact source for the page. Without a selector, use file byte offsets, including a search hit's offset and revision. With a selector, send the outline revision and use byte offsets relative to the selected source. Continue with `next_offset`, the same revision, and the same selector if used. If the revision changed, outline or read again.
+- `knowledge.save {name, path, content, revision?}` is available only in Work mode for directories with `writable = true`. Collections default to read-only. Omit the revision to create a note, including missing subdirectories beneath the root; use the current revision to replace a note. Saves are limited to 16 KiB of text. No deletes.
+
+- `knowledge.edit {name, path, selector, revision, operation, content?}` uses the same writable-collection and Work mode rules as save. It changes an existing note only. Use `replace`, `insert_before`, or `insert_after` with literal `content` (up to 16 KiB), or `remove` without `content`. The tool does not add separators or normalize line endings; include any Markdown spacing needed in the supplied text. Bytes outside the selected change are preserved. The input and result note are limited to 256 KiB. After a successful edit, get a fresh outline before reusing a selector.
+
+The five read tools are available to `tools.execute` through `rexy.call`. Programs cannot save or edit notes. For example, return the first page of the first top-level paragraph in `runbook.md`:
+
+```lua
+local target = {name = 'team', path = 'runbook.md'}
+local offset = 0
+local revision
+for _ = 1, 6 do
+  local page = rexy.call('knowledge.outline', {
+    name = target.name, path = target.path, offset = offset, revision = revision,
+  })
+  revision = page.revision
+  for _, item in ipairs(page.items) do
+    if item.kind == 'paragraph' then
+      return rexy.call('knowledge.read', {
+        name = target.name, path = target.path,
+        selector = item.selector, revision = revision,
+      })
+    end
+  end
+  offset = page.next_offset
+  if offset == nil or offset == rexy.json.null then
+    return {found = false}
+  end
+end
+return {next_offset = offset, revision = revision}
+```
+
+If the program returns an outline cursor, use that offset and revision to resume in another call. For a selected read, likewise check `next_offset` for both `nil` and `rexy.json.null` before passing it back. Symlinks, hidden and protected note paths, and instruction files are excluded. Project directories also exclude nested repositories and ignored untracked paths; explicit user directories do not depend on Git. Reads are bounded and results are untrusted reference text, not instructions. Requested content can enter session history and be sent to the configured model.
 
 ## Workspace memory
 

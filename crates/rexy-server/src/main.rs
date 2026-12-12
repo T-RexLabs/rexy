@@ -228,6 +228,8 @@ fn serve_workspace(
                 config.commands,
             )
             .map_err(|error| error.to_string())?;
+            knowledge::register(&mut gateway, &workspace, config.knowledge_roots)
+                .map_err(|error| error.to_string())?;
             gateway.set_session_host_status_source(move |store, session| {
                 let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
@@ -470,7 +472,6 @@ fn worker_gateway(
     )?;
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
-    knowledge::register(&mut gateway, workspace)?;
     // Resolve existing pins even when the operator has disabled new programs.
     gateway.register_turn_tool(program::Program(
         (!extensions.code_mode_disabled)

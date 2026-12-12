@@ -65,6 +65,23 @@ pub(crate) fn ignored_untracked_paths(
     )
 }
 
+/// Checks a prospective path as well as an existing untracked path.
+pub(crate) fn is_ignored(root: &Path, path: &str, stop: &impl Fn() -> bool) -> Option<bool> {
+    let repository = Repository::find(root, ".").ok()?;
+    let start = Instant::now();
+    let stopping = || stop() || start.elapsed() >= TIME_LIMIT;
+    repository.validate(&stopping).ok()?;
+    repository.check_config(true, &stopping).ok()?;
+    let mut command = repository.command();
+    command.args(["check-ignore", "-q", "--", path]);
+    let result = repository::capture_bounded(command, &stopping, 1024).ok()?;
+    match result.code {
+        Some(0) if !result.limited => Some(true),
+        Some(1) if !result.limited => Some(false),
+        _ => None,
+    }
+}
+
 impl TurnTool for Git {
     fn capability(&self) -> Capability<'_> {
         PIN

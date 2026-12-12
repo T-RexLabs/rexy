@@ -235,6 +235,7 @@ pub(super) struct Capture {
     pub(super) text: String,
     pub(super) success: bool,
     pub(super) limited: bool,
+    pub(super) code: Option<i32>,
 }
 
 pub(super) fn capture(command: Command, stop: &impl Fn() -> bool) -> Result<Capture, &'static str> {
@@ -293,5 +294,6 @@ pub(super) fn capture_bounded(
         text: String::from_utf8_lossy(&bytes).into_owned(),
         success: status.is_some_and(|status| status.success()),
         limited,
+        code: status.and_then(|status| status.code()),
     })
 }

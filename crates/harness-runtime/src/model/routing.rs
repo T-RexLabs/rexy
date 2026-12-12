@@ -98,8 +98,11 @@ impl ToolProfile {
                 | "workspace.read"
                 | "workspace.search"
                 | "tools.execute"
-                | "knowledge.search"
-                | "knowledge.open"
+                | "knowledge.discover"
+                | "knowledge.list"
+                | "knowledge.find"
+                | "knowledge.read"
+                | "knowledge.outline"
         );
         let utility = matches!(name, "session.tool_result" | "session.search_context");
         match self {
@@ -114,6 +117,8 @@ impl ToolProfile {
                         "workspace.apply_patch"
                             | "workspace.edit"
                             | "workspace.replace"
+                            | "knowledge.save"
+                            | "knowledge.edit"
                             | "workspace.command"
                             | "workspace.command_result"
                             | "workspace.command_stop"
