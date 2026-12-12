@@ -6,7 +6,7 @@ use crate::{
     gateway::{self, Dispatch, Outcome, ProgramHost, ToolProgram},
     model::{Request, TurnProposal},
 };
-use harness_store::{ActionState, ModelTurn, TurnAction};
+use harness_store::{ActionOutcome, ActionState, ModelTurn, TurnAction};
 use serde_json::{json, Value};
 
 const MAX_READS: usize = 32;
@@ -22,6 +22,8 @@ struct Reads<'a, 'run, 'tool> {
     source: Option<String>,
     sequences: Vec<i64>,
     failure: Option<Outcome>,
+    details: Value,
+    pending: Vec<Continuation>,
     error: Option<Error>,
 }
 
@@ -46,15 +48,29 @@ impl Run<'_, '_> {
             source: None,
             sequences: Vec::new(),
             failure: None,
+            details: json!({}),
+            pending: Vec::new(),
             error: None,
         };
         let result = program.run(arguments, &mut reads);
         if let Some(error) = reads.error {
             return Err(error);
         }
+        let mut details = reads.details;
+        if !reads.pending.is_empty() {
+            details["pending_pages"] = Value::Array(
+                reads
+                    .pending
+                    .into_iter()
+                    .map(|page| page.position)
+                    .collect(),
+            );
+        }
         let outcome = match reads.failure.unwrap_or(result) {
             Outcome::Succeeded(value) => {
-                let output = json!({"result":value,"reads":reads.sequences});
+                let mut output = details.clone();
+                output["result"] = value;
+                output["reads"] = json!(reads.sequences);
                 if serde_json::to_vec(&output)?.len() > gateway::MAX_PAYLOAD_BYTES {
                     Outcome::Failed("program_output_limit")
                 } else {
@@ -63,6 +79,16 @@ impl Run<'_, '_> {
             }
             other => other,
         };
+        if let Outcome::Failed(code) = outcome {
+            details["code"] = json!(code);
+            self.store.record_turn_action_outcome(
+                &self.lease,
+                parent,
+                ActionOutcome::Failed(&serde_json::to_vec(&details)?),
+                (self.clock)(),
+            )?;
+            return Ok(false);
+        }
         let action = gateway::record_outcome(outcome, |record| {
             self.store
                 .record_turn_action_outcome(&self.lease, parent, record, (self.clock)())
@@ -72,6 +98,14 @@ impl Run<'_, '_> {
 }
 
 impl ProgramHost for Reads<'_, '_, '_> {
+    fn failure_line(&mut self, line: u32) {
+        self.details["line"] = json!(line);
+    }
+
+    fn nested_field_warning(&mut self) {
+        self.details["warning"] = json!("A missing field was found inside a nested object. Verify the requested field paths before using this result.");
+    }
+
     fn cancelled(&self) -> bool {
         (self.run.clock)() >= self.deadline || !matches!(self.run.stop_requested(), Ok(None))
     }
@@ -180,15 +214,17 @@ impl Reads<'_, '_, '_> {
                 Err(error) => vec![Err(error)],
             }
         };
-        self.collect(results)
+        self.collect(calls, results)
     }
 
     fn collect(
         &mut self,
+        calls: &[TurnProposal],
         results: Vec<Result<TurnAction, gateway::Error>>,
     ) -> Result<Vec<Value>, Error> {
         let mut values = Vec::new();
-        for result in results {
+        let start = self.sequences.len() + 1;
+        for (index, (call, result)) in calls.iter().zip(results).enumerate() {
             match result {
                 Ok(action) if action.state == ActionState::Succeeded => {
                     let (sequence, bytes) = self
@@ -196,11 +232,28 @@ impl Reads<'_, '_, '_> {
                         .store
                         .program_read_result(self.parent, &action.id)?;
                     self.sequences.push(sequence);
-                    values.push(serde_json::from_slice(&bytes)?);
+                    let page = serde_json::from_slice(&bytes)?;
+                    if call.name == "workspace.read" {
+                        Continuation::observe(&mut self.pending, &call.arguments, &page, sequence);
+                    }
+                    values.push(page);
                 }
                 Ok(action) if action.state == ActionState::Failed => {
-                    self.failure
-                        .get_or_insert(Outcome::Failed("program_read_failed"));
+                    if self.failure.is_none() {
+                        let (sequence, bytes) = self
+                            .run
+                            .store
+                            .program_read_result(self.parent, &action.id)?;
+                        let failure: Value = serde_json::from_slice(&bytes)?;
+                        self.details["read_index"] = json!(start + index);
+                        self.details["sequence"] = json!(sequence);
+                        if let Some(code) = failure["code"].as_str().filter(|s| {
+                            s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                        }) {
+                            self.details["cause"] = json!(code);
+                        }
+                        self.failure = Some(Outcome::Failed("program_read_failed"));
+                    }
                 }
                 Ok(_) => self.failure = Some(Outcome::Unknown("program_read_unknown")),
                 Err(error) => {
@@ -210,5 +263,32 @@ impl Reads<'_, '_, '_> {
             }
         }
         Ok(values)
+    }
+}
+
+// Only a continuation at the exact position and revision closes a page.
+// Expose its saved sequence, never a path or text selected by a child read.
+struct Continuation {
+    path: Value,
+    position: Value,
+}
+
+impl Continuation {
+    fn observe(pending: &mut Vec<Self>, args: &Value, page: &Value, sequence: i64) {
+        pending.retain(|p| {
+            !(p.path == args["path"]
+                && p.position["revision"] == args["revision"]
+                && p.position["first"] == args["first"]
+                && p.position["offset"] == args["offset"].as_u64().unwrap_or(0))
+        });
+        if page["next"].is_object() {
+            let mut position = page["next"].clone();
+            position["sequence"] = json!(sequence);
+            position["revision"] = page["revision"].clone();
+            pending.push(Self {
+                path: args["path"].clone(),
+                position,
+            });
+        }
     }
 }

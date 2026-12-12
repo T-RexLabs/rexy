@@ -605,14 +605,50 @@ end
 return selected
 ```
 
-- `rexy.lines(path)` returns plain lines. A list of paths returns one array per file, in order. A truncated page or line stops this helper. Use `rexy.call("workspace.read", {path=path})` for paged reads.
-- `rexy.call(name, arguments)` uses the ordinary arguments for `workspace.list`, `workspace.read` or `workspace.search`. Check the result for incomplete coverage and continuation positions.
+For a whole file, use `rexy.each_line(path)`. It yields the text and the line number. It follows page positions, pins the file revision and joins UTF-8 fragments before returning a line. This example reads JSON Lines and selects records with an explicit null field.
+
+```lua
+local ids = rexy.json.array()
+for line, number in rexy.each_line("records.jsonl") do
+    local record = rexy.json.decode(line)
+    if record.assignee == rexy.json.null then
+        ids[#ids + 1] = {id=record.id, line=number}
+    end
+end
+return ids
+```
+
+- `rexy.lines(path)` returns plain lines from a small file. A list of paths returns one array per file, in order. A truncated page or line stops this helper with `program_use_paged_read`.
+- `rexy.call(name, arguments)` uses the ordinary arguments for `workspace.list`, `workspace.read` or `workspace.search`. Check for incomplete coverage. Continue a file read with `next.first`, `next.offset` and `revision`. The final workspace page has no `next` in Lua.
 - `rexy.batch({{name="workspace.read", arguments={path="a"}}, {name="workspace.read", arguments={path="b"}}})` runs up to eight independent workspace reads and preserves their order.
-- In Work mode a program can instead make sequential calls to one configured read-only MCP tool. Use its advertised dotted name. The program cannot combine different MCP tools or send a workspace read to MCP.
+- `rexy.json.decode(text)` and `rexy.json.encode(value)` convert JSON data. A missing field is `nil`. JSON null is `rexy.json.null`, which is true in a Lua condition. Check for both when following an MCP cursor.
+- Return one value. Use consecutive array indices starting at 1 or string keys for an object. Sparse arrays, mixed keys, cycles and non-finite numbers cause an error. Empty tables default to arrays in results and objects in call arguments. Use `rexy.json.array()` or `rexy.json.object()` to specify the type. Decoded containers retain their type.
 
-Each program has a 10-second deadline, up to 32 reads, 8 KiB of source and 16 KiB of JSON output. Worker limits also apply. The program cannot run commands, change files, invoke other programs or directly access files, credentials or the network. A refused or failed read stops the program. Other reads in a batch can already be in progress.
+Each program has a 10-second deadline, up to 32 reads, 8 KiB of source and 16 KiB of JSON output. Worker limits also apply. The program cannot run commands, change files, invoke other programs or directly access files, credentials or the network. The Lua libraries include string, table, math and utf8. There is no `pcall`, `xpcall`, `load` or `require`. A refused or failed read stops the program. Other reads in a batch can already be in progress.
 
-The next model input contains the selected `result` and an ordered `reads` array of saved result sequences. Each read has its own action record. Use `session.tool_result` with a sequence to retrieve an original result. A program can select incorrect or incomplete information. Check the original observations when the distinction matters.
+The next model input contains the selected `result` and an ordered `reads` array of saved result sequences. Each read has its own action record. Use `session.tool_result` with a sequence to retrieve an original result. If a file page has an outstanding continuation, `pending_pages` records its sequence, revision and position separately. This tracks file reads only. It cannot prove the program processed each row or applied the correct filter.
+
+A warning can indicate a missing key that exists in a child object. This check examines up to 32 entries at one level and leaves the missing value unchanged. A failure includes a category and the source line when available. A failed child read can include its one-based index, saved sequence and cause. Raw Lua error messages and stack traces stay out of the model input.
+
+To disable Code Mode, set `extensions = { code_mode = false }` in the Rexy configuration and restart the server. A workspace cannot override a user setting of false. Direct tools remain available under the current permissions.
+
+#### MCP reads in a program
+
+In Work mode a program can call one configured read-only MCP tool repeatedly by its advertised dotted name. To let a program pass data between specific reads, add `program_tools` to that connection. Each name must already be in `tools`. For example, this connection permits project lookup followed by issue listing.
+
+```lua
+extensions = {
+    mcp = {
+        tracker = {
+            url = "https://tracker.example.com/mcp",
+            tools = {"get_project", "list_issues"},
+            program_tools = {"get_project", "list_issues"},
+        },
+    },
+}
+```
+
+Calls run in sequence on the same connection. Separate connections stay isolated even when they use the same URL. Programs cannot combine workspace and MCP reads. Rexy checks supported object schemas before dispatch, including required properties, extra properties, nested types, arrays, length limits, enums and constants. A tool with unsupported constraints such as references or patterns remains available for direct calls only. Grant access only to trusted servers. The server supplies the read-only annotation.
 
 ### Lua plugins
 

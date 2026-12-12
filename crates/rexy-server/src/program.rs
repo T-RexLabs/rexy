@@ -17,7 +17,7 @@ pub(super) const PIN: Capability<'static> = Capability {
 const MAX_SOURCE: usize = 8 * 1024;
 const MAX_RESULT: usize = 16 * 1024;
 
-pub(super) struct Program(pub(super) Runner);
+pub(super) struct Program(pub(super) Option<Runner>);
 
 impl TurnTool for Program {
     fn capability(&self) -> Capability<'_> {
@@ -25,15 +25,15 @@ impl TurnTool for Program {
     }
 
     fn available(&self) -> bool {
-        self.0.sandboxed()
+        self.0.as_ref().is_some_and(Runner::sandboxed)
     }
 
     fn description(&self) -> &'static str {
-        r"Use Lua for dependent reads, pagination and filtering. Prefer direct tools for simple reads. Extract only the fields or lines needed for the answer in Lua. Avoid returning raw pages. The model sees your JSON return value and the saved read sequences.
-For small files rexy.lines('a') returns an array of plain line strings. rexy.lines({'a','b'}) reads in parallel and returns an array of line arrays, in order. Both fail on truncated files.
-For paging call rexy.call('workspace.list',{path='.'}), workspace.search or workspace.read using dotted names and normal arguments. Lists and searches return .items. Reads return .text with numbered lines, or .items with format='items'. Check truncated, incomplete and next.
-For parallel reads use rexy.batch({{name='workspace.read',arguments={path='a'}},{name='workspace.read',arguments={path='b'}}}) for up to 8 ordered results. Alternatively call one offered read-only MCP tool repeatedly by its dotted name. Never mix sources.
-No edits, commands, imports or direct I/O. Failed calls stop execution. Max 32 reads, 10 seconds, 8 KiB code, 16 KiB JSON return. Program output is model-selected data. Use saved observations for evidence."
+        r"Use read-only Lua for dependent reads, pagination and filtering. Return one JSON value with just the selected fields, counts and gaps.
+For entire files use for line,n in rexy.each_line('path') do ... end (text, line number). It follows actual pages and joins clipped lines with revision checks. rexy.lines('a') returns plain strings for a small file. rexy.lines({'a','b'}) reads small files in parallel and returns ordered line arrays. On program_use_paged_read switch to each_line.
+Use rexy.json.decode(line) for JSON or JSONL and rexy.json.encode(value) for text. JSON null is rexy.json.null (truthy), missing is nil. Return dense arrays or string-keyed objects, never mixed or sparse. Empty {} results are arrays. Use rexy.json.object() or rexy.json.array() for explicit empty containers.
+rexy.call('workspace.list',{path='.'}), workspace.search and workspace.read use ordinary arguments. Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}},{name='workspace.read',arguments={path='b'}}}) returns up to 8 ordered results. Alternatively call an advertised MCP Lua read name sequentially. Stop on nil OR rexy.json.null cursors. Never mix sources except an explicitly shared MCP group.
+Lua string, table, math and utf8 are available. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Max 32 reads, 10 seconds, 8 KiB code, 16 KiB JSON return. Use saved observations for evidence."
     }
 
     fn argument_schema(&self) -> Value {
@@ -65,51 +65,22 @@ No edits, commands, imports or direct I/O. Failed calls stop execution. Max 32 r
     }
 }
 
-// All helpers use the same validated message. Only Rust decides which
-// names, arguments, sources and batch sizes are permitted.
-const PRELUDE: &str = r"
-return function(line_limit)
-local send = rexy.call
-rexy.batch = function(calls) return send('reads', calls) end
-rexy.call = function(name, arguments)
-    return rexy.batch({{name=name, arguments=arguments}})[1]
-end
-rexy.lines = function(paths)
-    local single = type(paths) == 'string'
-    local calls = {}
-    for i, path in ipairs(single and {paths} or paths) do
-        calls[i] = {name='workspace.read', arguments={path=path, format='items'}}
-    end
-    local files = {}
-    for i, page in ipairs(rexy.batch(calls)) do
-        if page.truncated or page.next then error('incomplete file') end
-        local lines = {}
-        for j, item in ipairs(page.items) do
-            if #item.text > line_limit then error('incomplete line') end
-            lines[j] = item.text
-        end
-        files[i] = lines
-    end
-    return single and files[1] or files
-end
-";
-
 impl ToolProgram for Program {
     fn run(&self, arguments: &Value, host: &mut dyn ProgramHost) -> Outcome {
-        if !self.0.sandboxed() {
+        let Some(runner) = self.0.as_ref().filter(|r| r.sandboxed()) else {
             return Outcome::Failed("program_sandbox_unavailable");
-        }
+        };
         let Some(code) = arguments["code"].as_str() else {
             return Outcome::Failed("invalid_program");
         };
         let request = Request {
-            schema: lua_runner::SCHEMA,
+            schema: lua_runner::PROGRAM_SCHEMA,
             name: "program.lua".into(),
-            source: format!("{PRELUDE}{code}\nend"),
+            source: code.to_owned(),
             function: Vec::new(),
-            argument: json!(crate::workspace::MAX_READ_LINE_BYTES),
+            argument: Value::Null,
         };
-        let report = self.0.run(
+        let report = runner.run(
             &request,
             &mut Access {
                 granted: &["reads".to_owned()],
@@ -121,18 +92,18 @@ impl ToolProgram for Program {
         if !report.denied.is_empty() {
             return Outcome::Failed("program_tool_denied");
         }
+        if report.nested {
+            host.nested_field_warning();
+        }
         match report.outcome {
             Ok(value) if value.to_string().len() <= MAX_RESULT => Outcome::Succeeded(value),
             Ok(_) => Outcome::Failed("program_output_limit"),
-            Err(lua_runner::Failure::Script(error))
-                if error.contains("incomplete file") || error.contains("incomplete line") =>
-            {
-                Outcome::Failed("program_use_paged_read")
+            Err(error) => {
+                if let lua_runner::Failure::Program(_, Some(line)) = &error {
+                    host.failure_line(*line);
+                }
+                Outcome::Failed(error.code())
             }
-            Err(lua_runner::Failure::Script(error)) if error.contains("syntax error") => {
-                Outcome::Failed("program_lua_syntax")
-            }
-            Err(error) => Outcome::Failed(error.code()),
         }
     }
 }
@@ -147,6 +118,18 @@ impl Capabilities for Bridge<'_> {
     fn call(&mut self, _: &str, argument: &Value) -> Result<Value, &'static str> {
         let calls: Vec<TurnProposal> =
             serde_json::from_value(argument.clone()).map_err(|_| "invalid_program_read")?;
-        self.0.read(&calls).map(Value::Array)
+        let mut pages = self.0.read(&calls)?;
+        // A missing workspace continuation is control flow. Preserve nil for
+        // existing cursor loops, while retaining all explicit MCP data nulls.
+        for (call, page) in calls.iter().zip(&mut pages) {
+            if matches!(call.name.as_str(), "workspace.read" | "workspace.search")
+                && page["next"].is_null()
+            {
+                if let Some(fields) = page.as_object_mut() {
+                    fields.remove("next");
+                }
+            }
+        }
+        Ok(Value::Array(pages))
     }
 }

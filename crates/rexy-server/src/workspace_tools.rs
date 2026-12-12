@@ -726,6 +726,8 @@ mod tests {
             offset += shown.len();
             assert!(marker.contains(&format!("first=1 offset={offset}")));
             assert!(long.is_char_boundary(offset));
+            assert_eq!(page["truncated"], true);
+            assert_eq!(page["next"], json!({"first":1,"offset":offset}));
         }
         assert_eq!(rebuilt, long);
         std::fs::write(&path, "replacement")?;

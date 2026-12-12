@@ -11,6 +11,18 @@ const MAX_SOURCE: usize = 256 * 1024;
 const INSTRUCTIONS_PER_HOOK: u32 = 1_000;
 const HOOK_BUDGET: u32 = 100;
 
+/// The VM stopped after it consumed its instruction allowance.
+#[derive(Debug)]
+pub struct InstructionLimit;
+
+impl std::fmt::Display for InstructionLimit {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Lua instruction limit exceeded")
+    }
+}
+
+impl std::error::Error for InstructionLimit {}
+
 /// A Lua interpreter with bounded memory and an explicit instruction budget.
 pub struct Engine {
     lua: Lua,
@@ -37,9 +49,10 @@ impl Engine {
         lua.set_hook(
             HookTriggers::new().every_nth_instruction(INSTRUCTIONS_PER_HOOK),
             move |_, _| {
-                let next = budget.get().checked_sub(1).ok_or_else(|| {
-                    mlua::Error::RuntimeError("Lua instruction limit exceeded".into())
-                })?;
+                let next = budget
+                    .get()
+                    .checked_sub(1)
+                    .ok_or_else(|| mlua::Error::external(InstructionLimit))?;
                 budget.set(next);
                 Ok(VmState::Continue)
             },

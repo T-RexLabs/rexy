@@ -41,7 +41,13 @@ fn run_session_with_programs(
     fs::write(workspace.join("entry"), "alpha")?;
     fs::write(workspace.join("alpha"), "selected\nnever-inline-this")?;
     fs::write(workspace.join("beta"), "second")?;
-    fs::write(workspace.join("long"), "x".repeat(2400))?;
+    fs::write(workspace.join("long"), format!("{}éTAIL", "x".repeat(1999)))?;
+    let mut many = String::new();
+    for i in 1..=1357 {
+        writeln!(many, "row-{i}")?;
+    }
+    fs::write(workspace.join("many"), many)?;
+    fs::write(workspace.join("huge"), "x".repeat(66000))?;
     fs::write(workspace.join("blocked"), "never-read-this")?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
@@ -155,7 +161,13 @@ fn programs_respect_hooks_and_refuse_mutation_recursion_and_excess_work() -> Res
         let (connection, _, body) = read_provider_request(listener)?;
         assert!(!body.to_string().contains("never-read-this"));
         let observed = results(&body)?;
-        assert_eq!(observed, cases.map(|(_, code)| json!({"code":code})));
+        assert_eq!(observed.len(), cases.len());
+        for (result, (_, code)) in observed.iter().zip(cases) {
+            assert_eq!(result["code"], code, "{result}");
+        }
+        assert_eq!(observed[0]["read_index"], 1);
+        assert!(observed[0]["sequence"].is_number());
+        assert_eq!(observed[7]["pending_pages"][0]["offset"], 1999);
         Ok(connection)
     })
 }
@@ -253,6 +265,152 @@ fn serve_pages(listener: &TcpListener, connections: usize) -> Result<(), Failure
     }
     assert_ne!(ids[0], ids[1]);
     Ok(())
+}
+
+#[test]
+fn json_round_trips_without_losing_rows_or_nulls() -> Result<(), Failure> {
+    run_session_with_programs("extensions={}", "read_only", |listener, connection, _| {
+        let cases = [
+            r#"local j=rexy.json
+            local t=j.decode('{"list":[1,null,3],"empty":[],"nested":{},"owner":null}')
+            assert(t.owner==j.null and t.missing==nil and #t.list==3)
+            return j.decode(j.encode({row=t, ids={}, obj=j.object(), arr=j.array()}))"#,
+            "return {1,complete=false}",
+            "return {[1]=1,[3]=3}",
+            "return {n=0/0}",
+            "return 1,2",
+            "local t={} t.self=t return t",
+            "return rexy.json.decode('{')",
+            "return rexy.json.decode('18446744073709551615')",
+        ];
+        send_programs(connection, &cases.map(program))?;
+        let (connection, _, body) = read_provider_request(listener)?;
+        let observed = results(&body)?;
+        assert_eq!(observed.len(), cases.len());
+        assert_eq!(
+            observed[0]["result"],
+            json!({"row":{"list":[1,null,3],"empty":[],"nested":{},"owner":null},"ids":[],"obj":{},"arr":[]})
+        );
+        for result in &observed[1..6] {
+            assert_eq!(result["code"], "program_invalid_value");
+        }
+        for result in &observed[6..] {
+            assert_eq!(result["code"], "program_invalid_json");
+        }
+        Ok(connection)
+    })
+}
+
+#[test]
+fn iterator_preserves_positions_and_reports_unread_pages() -> Result<(), Failure> {
+    run_session_with_programs("extensions={}", "read_only", |listener, connection, _| {
+        let cases = [
+            "local i=0 for line,n in rexy.each_line('many') do i=i+1 assert(i==n and line=='row-'..n) end return i",
+            "for line,n in rexy.each_line('long') do return {n,#line,line:sub(1999)} end",
+            "local p=rexy.call('workspace.read',{path='many',count=1}) return {complete=true}",
+            "for line in rexy.each_line('huge') do return #line end",
+        ];
+        send_programs(connection, &cases.map(program))?;
+        let (connection, _, body) = read_provider_request(listener)?;
+        let observed = results(&body)?;
+        assert_eq!(observed.len(), cases.len());
+        assert_eq!(observed[0]["result"], 1357);
+        assert!(observed[0]["reads"].as_array().is_some_and(|r| r.len() > 1));
+        assert!(observed[0].get("pending_pages").is_none());
+        assert_eq!(observed[1]["result"], json!([1, 2005, "xéTAIL"]));
+        assert!(observed[1].get("pending_pages").is_none());
+        assert_eq!(observed[2]["pending_pages"][0]["first"], 2);
+        assert_eq!(
+            observed[2]["pending_pages"][0]["sequence"],
+            observed[2]["reads"][0]
+        );
+        assert_eq!(observed[3]["code"], "lua_call_limit");
+        assert_eq!(observed[3]["pending_pages"][0]["offset"], 64000);
+        Ok(connection)
+    })
+}
+
+#[test]
+fn program_diagnostics_exclude_script_text_and_identify_failed_reads() -> Result<(), Failure> {
+    run_session_with_programs("extensions={}", "read_only", |listener, connection, _| {
+        let cases = [
+            "local a=1\nreturn pcall(function() end)",
+            "while true do end",
+            "error('incomplete file size')",
+            "return rexy.lines({'alpha','missing'})",
+            "return rexy.call('workspace.read',{path='alpha',revision='stale'})",
+            "return {bad",
+        ];
+        send_programs(connection, &cases.map(program))?;
+        let (connection, _, body) = read_provider_request(listener)?;
+        let observed = results(&body)?;
+        assert_eq!(observed.len(), cases.len());
+        assert_eq!(
+            observed[0],
+            json!({"code":"program_function_unavailable","line":2})
+        );
+        assert_eq!(observed[1]["code"], "program_instruction_limit");
+        assert_eq!(observed[2], json!({"code":"lua_script_failed","line":1}));
+        assert_eq!(observed[3]["cause"], "workspace_path_unavailable");
+        assert_eq!(observed[3]["read_index"], 2);
+        assert!(observed[3]["sequence"].is_number());
+        assert_eq!(observed[4]["cause"], "workspace_read_changed");
+        assert_eq!(observed[5]["code"], "program_lua_syntax");
+        Ok(connection)
+    })
+}
+
+#[test]
+fn disabling_programs_keeps_existing_sessions_usable() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    fs::create_dir(&workspace)?;
+    let config = root.path().join("user.lua");
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let mut source = settings("openai", "chat/completions", listener.local_addr()?.port());
+    fs::write(&config, &source)?;
+    {
+        let (_server, mut call) = connect(root.path(), &workspace, &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", json!({"session":"shared"}))?;
+    }
+    assert_eq!(source.pop(), Some('}'));
+    source.push_str(",extensions={code_mode=false}}");
+    fs::write(&config, source)?;
+    let (_server, mut call) = connect(root.path(), &workspace, &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"read project"}),
+    )?;
+    let (connection, _, body) = read_provider_request(&listener)?;
+    let input = model_projection(&body)?;
+    let tools = input["turn_tools"].as_array().ok_or("missing tools")?;
+    assert!(!tools.iter().any(|t| t["name"] == "tools.execute"));
+    assert!(tools.iter().any(|t| t["name"] == "workspace.read"));
+    write_openai_stream(connection, "openai-fixture", "complete")?;
+    wait_for_reply(&mut call, "complete")?;
+    Ok(())
+}
+
+#[test]
+fn nested_lookup_warning_preserves_missing_fields_without_disclosing_keys() -> Result<(), Failure> {
+    run_session_with_programs("extensions={}", "read_only", |listener, connection, _| {
+        let cases = [
+            r#"local r=rexy.json.decode('{"section":{"private_key":null}}') return r.private_key==nil"#,
+            r#"local r=rexy.json.decode('{"section":{"private_key":null}}') return r.section.private_key==rexy.json.null"#,
+        ];
+        send_programs(connection, &cases.map(program))?;
+        let (connection, _, body) = read_provider_request(listener)?;
+        let observed = results(&body)?;
+        assert_eq!(observed[0]["result"], true);
+        assert!(observed[0]["warning"].is_string());
+        assert!(!observed[0].to_string().contains("private_key"));
+        assert_eq!(observed[1], json!({"result":true,"reads":[]}));
+        Ok(connection)
+    })
 }
 
 #[test]

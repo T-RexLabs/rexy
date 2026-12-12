@@ -24,6 +24,8 @@ use std::{
 
 /// Version of the request and message format.
 pub const SCHEMA: u32 = 1;
+/// Restricted model program with typed JSON and read helpers.
+pub const PROGRAM_SCHEMA: u32 = 2;
 /// Highest Lua API version the runner offers in `rexy.api_version`.
 pub const API_VERSION: u32 = 1;
 /// File name of the runner executable installed next to the server.
@@ -40,7 +42,7 @@ const POLL: Duration = Duration::from_millis(20);
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// Format version, which must equal [`SCHEMA`].
+    /// Format version, either [`SCHEMA`] or [`PROGRAM_SCHEMA`].
     pub schema: u32,
     /// Chunk name shown in Lua error locations.
     pub name: String,
@@ -51,6 +53,33 @@ pub struct Request {
     /// Value passed as the function's only argument.
     pub argument: Value,
 }
+
+/// Only these error categories can leave a model program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramError {
+    /// Invalid Lua source.
+    Syntax,
+    /// Attempted to call an unavailable function.
+    UnavailableFunction,
+    /// VM instruction limit.
+    Instructions,
+    /// Invalid JSON text or unrepresentable JSON number.
+    InvalidJson,
+    /// A table is ambiguous, sparse or too large to serialize.
+    InvalidValue,
+    /// A short read helper cannot return a complete file.
+    Paging,
+    /// Another execution error.
+    Script,
+}
+
+impl std::fmt::Display for ProgramError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{self:?}")
+    }
+}
+
+impl std::error::Error for ProgramError {}
 
 /// A line the runner writes to its standard output.
 #[derive(Debug, Serialize, Deserialize)]
@@ -65,8 +94,18 @@ pub enum Message {
     },
     /// The function returned this value.
     Returned {
+        /// A program looked for a missing field present on a child object.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nested: bool,
         /// Result converted from Lua.
         value: Value,
+    },
+    /// A model program failed. No script text or raw trace is included.
+    ProgramFailed {
+        /// Closed set of failure reasons.
+        kind: ProgramError,
+        /// One-based line when the VM supplies one.
+        line: Option<u32>,
     },
     /// The source or function raised an error, or a limit stopped it.
     Failed {
@@ -128,6 +167,8 @@ pub enum Failure {
     Unavailable,
     /// Lua raised an error or reached a VM limit.
     Script(String),
+    /// A model program failed at an optional source line.
+    Program(ProgramError, Option<u32>),
     /// The deadline passed.
     Deadline,
     /// The caller cancelled the run.
@@ -148,6 +189,15 @@ impl Failure {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Unavailable => "lua_runner_unavailable",
+            Self::Program(kind, _) => match kind {
+                ProgramError::Syntax => "program_lua_syntax",
+                ProgramError::UnavailableFunction => "program_function_unavailable",
+                ProgramError::Instructions => "program_instruction_limit",
+                ProgramError::InvalidJson => "program_invalid_json",
+                ProgramError::InvalidValue => "program_invalid_value",
+                ProgramError::Paging => "program_use_paged_read",
+                ProgramError::Script => "lua_script_failed",
+            },
             Self::Script(_) => "lua_script_failed",
             Self::Deadline => "lua_deadline",
             Self::Cancelled => "lua_cancelled",
@@ -166,6 +216,8 @@ pub struct Report {
     pub outcome: Result<Value, Failure>,
     /// Capabilities the Lua code requested without a grant, in request order.
     pub denied: Vec<String>,
+    /// A program looked up a field at a possibly incorrect level.
+    pub nested: bool,
 }
 
 /// Starts runner processes from one executable.
@@ -251,8 +303,13 @@ impl Runner {
     #[must_use]
     pub fn run(&self, request: &Request, access: &mut Access<'_>) -> Report {
         let mut denied = Vec::new();
-        let outcome = self.exchange(request, access, &mut denied);
-        Report { outcome, denied }
+        let mut nested = false;
+        let outcome = self.exchange(request, access, &mut denied, &mut nested);
+        Report {
+            outcome,
+            denied,
+            nested,
+        }
     }
 
     fn exchange(
@@ -260,13 +317,21 @@ impl Runner {
         request: &Request,
         access: &mut Access<'_>,
         denied: &mut Vec<String>,
+        nested: &mut bool,
     ) -> Result<Value, Failure> {
         let mut process = Process::start(&self.launch, &self.program, request)
             .map_err(|_| Failure::Unavailable)?;
         let mut calls = 0;
         loop {
             match process.next(access)? {
-                Message::Returned { value } => return Ok(value),
+                Message::Returned {
+                    value,
+                    nested: warning,
+                } => {
+                    *nested = warning;
+                    return Ok(value);
+                }
+                Message::ProgramFailed { kind, line } => return Err(Failure::Program(kind, line)),
                 Message::Failed { error } => return Err(Failure::Script(error)),
                 Message::Call {
                     capability,

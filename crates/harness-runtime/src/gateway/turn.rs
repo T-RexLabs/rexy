@@ -148,6 +148,12 @@ pub trait ProgramHost {
     /// Refusals, failures and uncertain reads stop the program.
     fn read(&mut self, calls: &[crate::model::TurnProposal]) -> Result<Vec<Value>, &'static str>;
 
+    /// Records a numeric source location without exposing script error text.
+    fn failure_line(&mut self, line: u32);
+
+    /// Requests review of a missing key that was present in a child object.
+    fn nested_field_warning(&mut self);
+
     /// Reports a pause, shutdown or expired worker deadline.
     fn cancelled(&self) -> bool;
 }

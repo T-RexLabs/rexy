@@ -17,10 +17,13 @@ use std::{
     process::ExitCode,
 };
 
+#[path = "rexy-lua-runner/program.rs"]
+mod program;
+
 fn main() -> ExitCode {
     let message = match restrict() {
         Ok(()) => match run() {
-            Ok(value) => Message::Returned { value },
+            Ok(message) => message,
             Err(error) => Message::Failed {
                 error: crop(&error.to_string()),
             },
@@ -29,15 +32,21 @@ fn main() -> ExitCode {
             error: format!("cannot restrict the Lua runner: {error}"),
         },
     };
-    let failed = matches!(message, Message::Failed { .. });
+    let failed = matches!(
+        message,
+        Message::Failed { .. } | Message::ProgramFailed { .. }
+    );
     match write(&message) {
         Ok(()) if !failed => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }
 }
 
-fn run() -> Result<Value, Box<dyn std::error::Error>> {
+fn run() -> Result<Message, Box<dyn std::error::Error>> {
     let request: Request = read()?;
+    if request.schema == rexy_server::lua_runner::PROGRAM_SCHEMA {
+        return Ok(program::run(&request.source));
+    }
     if request.schema != SCHEMA {
         return Err("unsupported Lua runner request".into());
     }
@@ -62,7 +71,10 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
     let argument = lua.to_value_with(&request.argument, options())?;
     engine.reset_budget();
     let value: mlua::Value = function.call(argument)?;
-    Ok(json_value(lua, value)?)
+    Ok(Message::Returned {
+        nested: false,
+        value: json_value(lua, value)?,
+    })
 }
 
 /// Bound the expanded tree before allocating Rust values. A small Lua table

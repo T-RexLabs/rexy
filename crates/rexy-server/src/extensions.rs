@@ -33,6 +33,7 @@ type Failure = super::Failure;
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
+    pub(crate) code_mode: Option<bool>,
     skills: Vec<PathBuf>,
     plugins: Vec<PathBuf>,
     mcp: BTreeMap<String, mcp::Config>,
@@ -56,6 +57,7 @@ impl Settings {
 
 #[derive(Default)]
 pub(crate) struct Registry {
+    pub(crate) code_mode_disabled: bool,
     catalog: Vec<Extension>,
     skills: BTreeMap<String, Skill>,
     library: SkillLibrary,
@@ -115,7 +117,10 @@ impl Registry {
         {
             return Err("Workspace extension limit exceeded.".into());
         }
-        let mut registry = Self::default();
+        let mut registry = Self {
+            code_mode_disabled: settings.code_mode == Some(false),
+            ..Self::default()
+        };
         let root = Dir::open_ambient_dir(workspace, ambient_authority())?;
         for path in settings.skills {
             let directory = configured_dir(&root, &path)?;
