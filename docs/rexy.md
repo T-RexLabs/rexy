@@ -312,11 +312,22 @@ The model and provider appear on the right side of the composer. Set `composer.m
 
 ### Terminal themes
 
-Run `/theme` or press Ctrl+P and select **Change theme**. Use ↑, ↓, or Tab to preview a theme in the current session. Press Esc to cancel or Enter to save. **Default** keeps the original appearance. **Flight Deck** uses a graphite background, warm white text, orange controls, cyan work indicators, and a framed composer. Small terminals use a compact composer.
+Run `/theme` or press Ctrl+P and select **Change theme**. Use ↑, ↓, or Tab to preview a theme in the current session. Press Esc to cancel or Enter to save. Wide terminals show a color sample for each theme. On small terminals the list scrolls and the composer uses a compact layout.
+
+| Theme | Lua preset | Appearance |
+| --- | --- | --- |
+| Default | `"default"` | Original Rexy colors with the terminal background |
+| Flight Deck | `"flight-deck"` | Graphite panels, orange controls, cyan activity, and a framed composer |
+| Mission Control | `"mission-control"` | Light instrument panels, dark text, burnt orange controls, and a segmented work indicator |
+| Phosphor | `"phosphor"` | Green text on near black, minimal borders, and an ASCII spinner |
+| Blueprint | `"blueprint"` | Deep blue panels, cyan lines, a ruled header, and an amber work indicator |
+| Carbon | `"carbon"` | Neutral grays, minimal borders, and cool blue activity |
+| Nostromo | `"nostromo"` | Olive panels, amber accents, heavy frames, and a segmented work indicator |
+| Expedition | `"expedition"` | Forest green panels, brass accents, rounded menus, and an elapsed time display in minutes and seconds |
 
 Rexy stores the choice in `theme.json` in the client state directory. A saved preset takes precedence over the `theme` table in `ui.lua`. If the file defines a theme, select **From ui.lua** to use it again. The picker leaves the file intact. The selected theme also applies to the startup and provider setup screens.
 
-To customize a preset, set `theme.preset` to `"default"` or `"flight-deck"` in `ui.lua`. Omit the preset to start from Default. Each setting you omit keeps its value from the preset. This example changes the spinner and accent on Flight Deck.
+To customize a preset, set `theme.preset` in `ui.lua` to a Lua preset from the table. Omit the preset to start from Default. Each setting you omit keeps its value from the preset. This example changes the spinner and accent on Flight Deck.
 
 ```lua
 return {
@@ -332,12 +343,12 @@ return {
 
 | Setting under `theme.components` | Default | Flight Deck | Other values |
 | --- | --- | --- | --- |
-| `header` | `"plain"` | `"instrument"` | |
+| `header` | `"plain"` | `"instrument"` | `"ruler"` |
 | `footer` | `"plain"` | `"instrument"` | |
-| `menu.border` | `"rounded"` | `"square"` | `"minimal"` |
-| `composer.frame` | `"rail"` | `"instrument"` | |
+| `menu.border` | `"rounded"` | `"square"` | `"minimal"`, `"heavy"` |
+| `composer.frame` | `"rail"` | `"instrument"` | `"heavy"` |
 | `activity.timer` | `"plain"` | `"instrument"` | |
-| `activity.spinner` | `"braille"` | `"braille"` | `"line"`, `"none"` |
+| `activity.spinner` | `"braille"` | `"braille"` | `"line"`, `"segments"`, `"none"` |
 | `activity.interval_ms` | `80` | `80` | Integers from 40 to 1000 |
 
 Use `/reload-ui` to apply changes to existing replies and the reply in progress. For colors, use a hex value such as `"#9aa8bc"`, a terminal color name such as `"light cyan"`, a palette index as a string such as `"214"`, or `"reset"` for the terminal default.

@@ -37,14 +37,14 @@
 ---@alias rexy.PanelStyle "plain"|"instrument"
 
 ---@class rexy.ThemeComponents
----@field header rexy.PanelStyle?
+---@field header ("plain"|"instrument"|"ruler")?
 ---@field footer rexy.PanelStyle?
----@field menu { border: ("rounded"|"square"|"minimal")? }?
----@field composer { frame: ("rail"|"instrument")? }?
----@field activity { spinner: ("braille"|"line"|"none")?, interval_ms: integer?, timer: rexy.PanelStyle? }?
+---@field menu { border: ("rounded"|"square"|"minimal"|"heavy")? }?
+---@field composer { frame: ("rail"|"instrument"|"heavy")? }?
+---@field activity { spinner: ("braille"|"line"|"segments"|"none")?, interval_ms: integer?, timer: rexy.PanelStyle? }?
 
 ---@class rexy.Theme
----@field preset ("default"|"flight-deck")?
+---@field preset ("default"|"flight-deck"|"mission-control"|"phosphor"|"blueprint"|"carbon"|"nostromo"|"expedition")?
 ---@field components rexy.ThemeComponents?
 ---@field metadata rexy.Color?
 ---@field markdown table?
