@@ -18,13 +18,17 @@ const READ: Capability<'static> = Capability {
     version: "1",
 };
 
-struct ReadFixture;
-impl TurnTool for ReadFixture {
+#[path = "task_profiles/work_review.rs"]
+mod work_review;
+
+struct Fixture(Capability<'static>);
+const READ_FIXTURE: Fixture = Fixture(READ);
+impl TurnTool for Fixture {
     fn capability(&self) -> Capability<'_> {
-        READ
+        self.0
     }
     fn description(&self) -> &'static str {
-        "Read a fixture"
+        "Return a fixture result"
     }
     fn argument_schema(&self) -> Value {
         json!({"type":"object"})
@@ -118,7 +122,7 @@ fn selects_guidance_for_the_current_request_and_resets_on_followup() -> TestResu
     )?;
     let worker = Worker::new(Limits::default())?.with_continuous_context();
     let mut gateway = Gateway::new();
-    gateway.register_turn_tool(ReadFixture)?;
+    gateway.register_turn_tool(READ_FIXTURE)?;
     let mut source = 0;
     let mut calls = 0;
     let mut provider = Probe(|request: &Request| {
@@ -238,7 +242,7 @@ fn a_second_selection_cannot_replace_the_accepted_profile() -> TestResult {
     store.pin_session_tools(SESSION, "owner", &[READ])?;
     enqueue(&mut store, "first", b"Refactor this module", 1)?;
     let mut gateway = Gateway::new();
-    gateway.register_turn_tool(ReadFixture)?;
+    gateway.register_turn_tool(READ_FIXTURE)?;
     let mut calls = 0;
     let mut provider = Probe(|request: &Request| {
         calls += 1;
@@ -323,7 +327,7 @@ fn resumes_the_selected_profile_after_an_interrupted_model_call() -> TestResult 
     enqueue(&mut store, "first", b"Fix the incorrect total", 1)?;
     let worker = Worker::new(Limits::default())?.with_continuous_context();
     let mut gateway = Gateway::new();
-    gateway.register_turn_tool(ReadFixture)?;
+    gateway.register_turn_tool(READ_FIXTURE)?;
     let mut provider = Interrupted { selected: false };
     assert_eq!(
         worker.run_next_with(
@@ -376,7 +380,7 @@ fn plain_work_is_offered_no_profile_selection_turn() -> TestResult {
     store.pin_session_tools(SESSION, "owner", &[READ])?;
     enqueue(&mut store, "first", b"Implement the referenced protocol", 1)?;
     let mut gateway = Gateway::new();
-    gateway.register_turn_tool(ReadFixture)?;
+    gateway.register_turn_tool(READ_FIXTURE)?;
     let mut calls = 0;
     let mut provider = Probe(|request: &Request| {
         calls += 1;
