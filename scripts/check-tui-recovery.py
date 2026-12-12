@@ -14,6 +14,12 @@ import tempfile
 import time
 
 
+def supervisor_directory(prefix):
+    # TMPDIR includes the fixture root. Leave room for the supervisor socket on macOS.
+    parent = "/private/tmp" if sys.platform == "darwin" else None
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=parent)
+
+
 class Fixture:
     def __init__(self, root, client, server, attached):
         self.tmux = ["tmux", "-S", str(root / "tmux.sock"), "-f", "/dev/null"]
@@ -223,9 +229,7 @@ def main():
     parser.add_argument("server", type=Path)
     parser.add_argument("--attached", action="store_true")
     args = parser.parse_args()
-    # Keep the supervisor socket below the macOS Unix socket path limit.
-    parent = "/private/tmp" if sys.platform == "darwin" else None
-    with tempfile.TemporaryDirectory(prefix="rexy-recovery-", dir=parent) as directory:
+    with supervisor_directory("rexy-recovery-") as directory:
         fixture = Fixture(Path(directory).resolve(), args.client.resolve(), args.server.resolve(), args.attached)
         try:
             fixture.start()
