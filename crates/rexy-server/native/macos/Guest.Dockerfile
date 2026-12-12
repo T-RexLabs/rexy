@@ -3,7 +3,7 @@ FROM debian:bookworm-slim AS package
 ARG REXY_GUEST_PROFILE=standard
 RUN extras=''; \
     if [ "$REXY_GUEST_PROFILE" = development ]; then \
-        extras='ca-certificates clang-14 curl e2fsprogs make pkg-config xz-utils zstd'; \
+        extras='ca-certificates clang-14 curl e2fsprogs git make pkg-config xz-utils zstd'; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends $extras \
         bash busybox-static cpio gcc libc6-dev kmod python3 util-linux "linux-image-$(dpkg --print-architecture)" \
@@ -36,6 +36,8 @@ RUN --mount=type=bind,from=project,target=/source \
     modules='virtio_pci virtio_console'; \
     if [ "$REXY_GUEST_PROFILE" = development ]; then \
         modules="$modules virtio_blk ext4 overlay"; \
+        mkdir -p /rootfs/usr/share; \
+        cp -a /usr/share/git-core /rootfs/usr/share/; \
         bash /provision-rust; \
         bash /provision-go; \
         touch /rootfs/etc/rexy-development; \

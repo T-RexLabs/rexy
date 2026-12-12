@@ -249,7 +249,20 @@ fn independent_command_review_allows_refuses_and_escalates_without_overriding_ru
 }
 
 fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
-    let (connection, _, _) = read_provider_request(listener)?;
+    let (connection, _, body) = read_provider_request(listener)?;
+    let projection = model_projection(&body)?;
+    let guide = projection["turn_tools"]
+        .as_array()
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == "workspace.command")
+        })
+        .and_then(|tool| tool["description"].as_str())
+        .ok_or("Missing command guidance")?;
+    assert!(guide.contains("verification=true and preview=false"));
+    assert!(guide.contains("leave CARGO_HOME and CARGO_TARGET_DIR as provisioned"));
+    assert!(!guide.contains("put guest build output in /tmp"));
     let mut calls: Vec<_> = ["allowed.txt", "refused.txt", "uncertain.txt", "malformed.txt", "manual.txt", "forbidden.txt"]
         .into_iter().map(|file| json!({"name":"workspace.command","arguments":{"argv":["touch",file],"preview":false}})).collect();
     calls.push(
