@@ -44,14 +44,11 @@ impl Tool for Numbered {
     }
 }
 
-struct Probe<F>(F, u32, Option<u32>);
+struct Probe<F>(F, u32, Option<u32>, Selection);
 
 impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F> {
     fn selection(&self) -> Selection {
-        Selection {
-            provider: "scripted".to_owned(),
-            model: "fixture-model".to_owned(),
-        }
+        self.3.clone()
     }
 
     fn context_window(&self) -> Option<u32> {
@@ -108,6 +105,7 @@ struct Session {
     now_ms: i64,
     store: Store,
     goal: i64,
+    selection: Selection,
 }
 
 impl Session {
@@ -136,6 +134,10 @@ impl Session {
             now_ms: 2,
             store,
             goal: admitted.goal_id,
+            selection: Selection {
+                provider: "scripted".into(),
+                model: "fixture-model".into(),
+            },
         })
     }
 
@@ -190,7 +192,7 @@ impl Session {
             .with_context_token_limit(cap)
             .run_next(
                 &mut self.store,
-                &mut Probe(answer, overhead, reported),
+                &mut Probe(answer, overhead, reported, self.selection.clone()),
                 &mut gateway,
                 &|| self.now_ms,
             )?)
@@ -313,6 +315,63 @@ fn old_tool_results_become_stubs_and_the_prefix_stays_identical_between_requests
     for pair in steady {
         let first = stable_prefix(&pair[0]);
         assert_eq!(first, stable_prefix(&pair[1])[..first.len()]);
+    }
+    Ok(())
+}
+
+#[test]
+fn restarted_model_switch_preserves_clearing_only_within_the_provider() -> TestResult {
+    let mut session = Session::start()?;
+    let call = session.read_call();
+    let mut stub = None;
+    session.run(20_000, 0, &mut |request| {
+        stub = results(request)
+            .into_iter()
+            .find(|item| cleared(item))
+            .cloned();
+        if stub.is_some() {
+            Ok(reply("audit complete"))
+        } else {
+            Ok(call.clone())
+        }
+    })?;
+    let stub = stub.ok_or("no clearing checkpoint")?;
+    let path = session.dir.path().join("harness.db");
+    drop(session.store);
+    session.store = Store::open(path)?;
+    let saved = session
+        .store
+        .tool_result_page(SESSION, "session.tool_result", stub.sequence, 0, 4096)?
+        .ok_or("missing durable result")?;
+    assert!(String::from_utf8(saved.bytes)?.contains(&"x".repeat(RESULT_BYTES)));
+
+    session.selection.model = "followup-model".into();
+    for (provider, expect_stub) in [("scripted", true), ("other", false)] {
+        session.selection.provider = provider.into();
+        session.follow_up(provider)?;
+        let mut observed = None;
+        let outcome = session.run(272_000, 0, &mut |request| {
+            assert!(request
+                .messages
+                .iter()
+                .any(|item| item.text == "one more thing"));
+            assert_eq!(request.tools.len(), 1);
+            assert_eq!(request.tools[0].name, READ.name);
+            observed = request
+                .messages
+                .iter()
+                .find(|item| item.sequence == stub.sequence)
+                .cloned();
+            eprintln!(
+                "{provider} follow-up: {} serialized request bytes",
+                serde_json::to_vec(request)
+                    .map_err(|_| model::Error::new("fixture_encode"))?
+                    .len()
+            );
+            Ok(reply("done"))
+        })?;
+        assert_eq!(outcome, Outcome::Finished);
+        assert_eq!(cleared(&observed.ok_or("missing result")?), expect_stub);
     }
     Ok(())
 }
