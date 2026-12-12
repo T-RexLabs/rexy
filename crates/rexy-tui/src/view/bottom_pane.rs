@@ -16,7 +16,7 @@ use ratatui_core::{
     terminal::Frame,
     text::{Line, Span},
 };
-use ratatui_widgets::{block::Block, paragraph::Paragraph};
+use ratatui_widgets::{block::Block, borders::BorderType, paragraph::Paragraph};
 use rexy_protocol::CommandState;
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
@@ -332,11 +332,15 @@ impl Editor {
         } else {
             surface.menu_border
         };
-        let instrument = app.ui.theme.components.composer.frame == ComposerFrame::Instrument
-            && padding != 0
-            && area.width >= 24;
+        let shape = app.ui.theme.components.composer.frame;
+        let instrument = shape != ComposerFrame::Rail && padding != 0 && area.width >= 24;
         if instrument {
             let block = Block::bordered()
+                .border_type(if shape == ComposerFrame::Heavy {
+                    BorderType::Thick
+                } else {
+                    BorderType::Plain
+                })
                 .style(Style::new().bg(surface.composer_background))
                 .border_style(Style::new().fg(edge));
             frame.render_widget(block, area);
@@ -418,10 +422,10 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool, bor
     let mode = app
         .workspace_mode
         .map_or("", rexy_protocol::WorkspaceMode::label);
-    let mode = if app.ui.theme.components.composer.frame == ComposerFrame::Instrument {
-        Cow::Owned(mode.to_uppercase())
-    } else {
+    let mode = if app.ui.theme.components.composer.frame == ComposerFrame::Rail {
         Cow::Borrowed(mode)
+    } else {
+        Cow::Owned(mode.to_uppercase())
     };
     let reserved = action.width()
         + 2 * usize::from(!action.is_empty())

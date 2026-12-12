@@ -2,10 +2,13 @@ use ratatui_core::style::Color;
 use serde::{Deserialize, Serialize};
 
 mod components;
+mod palette;
 mod preference;
 mod preset;
 
-pub(crate) use components::{ActivityStyle, Border, ComposerFrame, PanelStyle, SpinnerStyle};
+pub(crate) use components::{
+    ActivityStyle, Border, ComposerFrame, HeaderStyle, PanelStyle, SpinnerStyle,
+};
 pub(crate) use preference::Preference;
 pub(crate) use preset::Preset;
 

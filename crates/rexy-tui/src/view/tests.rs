@@ -2022,3 +2022,73 @@ fn flight_deck_styles_startup_and_work_and_compacts_the_frame() -> io::Result<()
     );
     Ok(())
 }
+
+#[test]
+fn theme_picker_keeps_the_selection_and_draft_visible_while_scrolling() -> io::Result<()> {
+    use crate::{app::Input, connection::Connection, theme::Preset};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let key = |code| Input::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.input(Input::Paste("/theme".into()), &connection)?;
+    app.input(key(KeyCode::Enter), &connection)?;
+    app.composer = Composer::at_end("Unsent draft".into());
+    for &(name, preset) in Preset::ALL {
+        let compact = screen(&app, 32, 12)?;
+        assert!(
+            compact.contains(&format!("› {name}")) && compact.contains("Unsent draft"),
+            "{compact}"
+        );
+        assert_eq!(app.ui.theme.preset, preset);
+        let full = screen(&app, 88, 23)?;
+        assert!(
+            full.contains("Mission Control") && full.contains("Expedition"),
+            "{full}"
+        );
+        assert!(
+            full.contains("+ Added") && full.contains("Esc Cancel"),
+            "{full}"
+        );
+        app.input(key(KeyCode::Down), &connection)?;
+    }
+    assert_eq!(app.ui.theme.preset, Preset::Default);
+    app.input(key(KeyCode::Up), &connection)?;
+    app.input(key(KeyCode::Esc), &connection)?;
+    assert_eq!(app.ui.theme.preset, Preset::Default);
+    assert_eq!(app.composer.text, "Unsent draft");
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn preset_frames_and_activity_indicators_work_at_two_widths() -> io::Result<()> {
+    use crate::theme::Preset;
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    app.workspace_mode = Some(rexy_protocol::WorkspaceMode::Work);
+    app.activity.started_at_ms = Some(0);
+    for (preset, frame, indicator) in [
+        (Preset::MissionControl, "┌─ WORK", "█·· Working"),
+        (Preset::Phosphor, "▏ Work", "| Working"),
+        (Preset::Blueprint, "┼─────────┼", "| Working"),
+        (Preset::Carbon, "▏ Work", "⠋ Working"),
+        (Preset::Nostromo, "┏━ WORK", "█·· Working"),
+        (Preset::Expedition, "▏ Work", "⠋ Working"),
+    ] {
+        app.ui.apply_theme(Some(preset));
+        let wide = screen_at(&app, 88, 24, 0)?;
+        assert!(
+            wide.contains(frame) && wide.contains(indicator),
+            "{preset:?}\n{wide}"
+        );
+        let narrow = screen_at(&app, 32, 12, 0)?;
+        assert!(
+            narrow.contains("Ctrl+C") && !narrow.contains('┏'),
+            "{preset:?}\n{narrow}"
+        );
+    }
+    app.ui.apply_theme(Some(Preset::MissionControl));
+    assert!(screen_at(&app, 88, 24, 140)?.contains("·█· Working"));
+    Ok(())
+}

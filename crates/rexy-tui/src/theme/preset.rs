@@ -1,12 +1,9 @@
-//! Built-in terminal themes.
+//! Built-in terminal themes and their presentation settings.
 
 use super::{
-    components::{
-        ActivityStyle, Border, Components, ComposerFrame, ComposerStyle, MenuStyle, PanelStyle,
-    },
-    ActivityColors, DiffColors, MarkdownColors, SurfaceColors, Theme,
+    components::{Border, Components, ComposerFrame, HeaderStyle, PanelStyle, SpinnerStyle},
+    palette, Theme,
 };
-use ratatui_core::style::Color::Rgb;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -15,88 +12,86 @@ pub(crate) enum Preset {
     #[default]
     Default,
     FlightDeck,
+    MissionControl,
+    Phosphor,
+    Blueprint,
+    Carbon,
+    Nostromo,
+    Expedition,
 }
 
 impl Preset {
+    pub(crate) const ALL: &'static [(&'static str, Self)] = &[
+        ("Default", Self::Default),
+        ("Flight Deck", Self::FlightDeck),
+        ("Mission Control", Self::MissionControl),
+        ("Phosphor", Self::Phosphor),
+        ("Blueprint", Self::Blueprint),
+        ("Carbon", Self::Carbon),
+        ("Nostromo", Self::Nostromo),
+        ("Expedition", Self::Expedition),
+    ];
+
     pub(crate) fn theme(self) -> Theme {
+        let palette = match self {
+            Self::Default => return Theme::default(),
+            Self::FlightDeck => palette::flight_deck(),
+            Self::MissionControl => palette::mission_control(),
+            Self::Phosphor => palette::phosphor(),
+            Self::Blueprint => palette::blueprint(),
+            Self::Carbon => palette::carbon(),
+            Self::Nostromo => palette::nostromo(),
+            Self::Expedition => palette::expedition(),
+        };
+        palette.resolve(self, self.components())
+    }
+
+    fn components(self) -> Components {
+        let mut style = Components::default();
         match self {
-            Self::Default => Theme::default(),
-            Self::FlightDeck => flight_deck(),
+            Self::Default => {}
+            Self::FlightDeck => style = instrument_panel(),
+            Self::MissionControl => {
+                style = instrument_panel();
+                style.activity.spinner = SpinnerStyle::Segments;
+                style.activity.interval_ms = 140;
+            }
+            Self::Phosphor => {
+                style.menu.border = Border::Minimal;
+                style.activity.spinner = SpinnerStyle::Line;
+                style.activity.interval_ms = 120;
+                style.footer = PanelStyle::Instrument;
+            }
+            Self::Blueprint => {
+                style = instrument_panel();
+                style.header = HeaderStyle::Ruler;
+                style.activity.spinner = SpinnerStyle::Line;
+            }
+            Self::Carbon => style.menu.border = Border::Minimal,
+            Self::Nostromo => {
+                style = instrument_panel();
+                style.composer.frame = ComposerFrame::Heavy;
+                style.menu.border = Border::Heavy;
+                style.activity.spinner = SpinnerStyle::Segments;
+                style.activity.interval_ms = 180;
+            }
+            Self::Expedition => {
+                style.footer = PanelStyle::Instrument;
+                style.activity.timer = PanelStyle::Instrument;
+            }
         }
+        style
     }
 }
 
-fn flight_deck() -> Theme {
-    let enamel = Rgb(242, 237, 225);
-    let stencil = Rgb(180, 189, 190);
-    let graphite = Rgb(33, 41, 45);
-    let steel = Rgb(48, 59, 64);
-    let recess = Rgb(23, 29, 32);
-    let line = Rgb(117, 134, 139);
-    let orange = Rgb(255, 146, 83);
-    let cyan = Rgb(136, 221, 225);
-    let green = Rgb(154, 214, 174);
-    let red = Rgb(255, 134, 129);
-
-    Theme {
-        preset: Preset::FlightDeck,
-        metadata: stencil,
-        surface: SurfaceColors {
-            background: Rgb(15, 20, 23),
-            foreground: enamel,
-            accent: orange,
-            muted: stencil,
-            text: enamel,
-            text_muted: stencil,
-            menu_background: graphite,
-            menu_border: line,
-            field_background: recess,
-            selection_background: Rgb(65, 77, 81),
-            composer_background: steel,
-            message_background: graphite,
-            message_border: line,
-        },
-        activity: ActivityColors {
-            working: cyan,
-            success: green,
-            warning: Rgb(255, 210, 117),
-            error: red,
-            summary: stencil,
-            notice: stencil,
-        },
-        markdown: MarkdownColors {
-            heading: enamel,
-            strong: enamel,
-            emphasis: Rgb(229, 203, 179),
-            link: cyan,
-            inline_code: Rgb(186, 223, 225),
-            code: enamel,
-            code_background: recess,
-            code_language: stencil,
-            quote: stencil,
-            marker: line,
-            table_header: enamel,
-            muted: stencil,
-            diff: DiffColors {
-                added: green,
-                removed: red,
-                added_background: Rgb(23, 47, 41),
-                removed_background: Rgb(57, 35, 38),
-            },
-        },
-        components: Components {
-            menu: MenuStyle {
-                border: Border::Square,
-            },
-            composer: ComposerStyle {
-                frame: ComposerFrame::Instrument,
-            },
-            activity: ActivityStyle {
-                timer: PanelStyle::Instrument,
-                ..ActivityStyle::default()
-            },
-            header: PanelStyle::Instrument,
-            footer: PanelStyle::Instrument,
-        },
-    }
+fn instrument_panel() -> Components {
+    let mut style = Components {
+        header: HeaderStyle::Instrument,
+        footer: PanelStyle::Instrument,
+        ..Components::default()
+    };
+    style.composer.frame = ComposerFrame::Instrument;
+    style.menu.border = Border::Square;
+    style.activity.timer = PanelStyle::Instrument;
+    style
 }

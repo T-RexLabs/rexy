@@ -7,6 +7,7 @@ use crate::{
     activity::Tone,
     app::{clean, App, Phase},
     sessions,
+    theme::HeaderStyle,
 };
 use ratatui_core::{
     layout::Rect,
@@ -30,14 +31,26 @@ pub(super) fn header_view(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let mut row = Rect { height: 1, ..area };
-    if app.ui.theme.components.header == crate::theme::PanelStyle::Instrument && area.width >= 32 {
+    let header = app.ui.theme.components.header;
+    if header != HeaderStyle::Plain && area.width >= 32 {
         let id = Line::styled("REXY  /  ", accent(surface));
         let width = u16::try_from(id.width()).unwrap_or_default();
         frame.render_widget(id, row);
         row.x += width;
         row.width -= width;
         if area.height > 1 {
-            let rule = Line::styled("─".repeat(usize::from(area.width)), surface.menu_border);
+            let marks = (0..area.width)
+                .map(|column| {
+                    if header == HeaderStyle::Ruler
+                        && (column % 10 == 0 || column + 1 == area.width)
+                    {
+                        '┼'
+                    } else {
+                        '─'
+                    }
+                })
+                .collect::<String>();
+            let rule = Line::styled(marks, surface.menu_border);
             frame.render_widget(rule, Rect::new(area.x, area.y + 1, area.width, 1));
         }
     }

@@ -51,7 +51,7 @@ pub(super) fn render_activity(
     let marker = status
         .spinner
         .as_ref()
-        .map(|spinner| format!("{} ", spinner.glyph))
+        .map(|spinner| format!("{} ", spinner.frame))
         .unwrap_or_default();
     let details = status.details();
     let details = if marker.width() + details.width() + 10 <= left_width {

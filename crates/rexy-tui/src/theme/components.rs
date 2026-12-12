@@ -8,8 +8,17 @@ pub(crate) struct Components {
     pub(crate) menu: MenuStyle,
     pub(crate) composer: ComposerStyle,
     pub(crate) activity: ActivityStyle,
-    pub(crate) header: PanelStyle,
+    pub(crate) header: HeaderStyle,
     pub(crate) footer: PanelStyle,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HeaderStyle {
+    #[default]
+    Plain,
+    Instrument,
+    Ruler,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -32,6 +41,7 @@ pub(crate) enum Border {
     #[default]
     Rounded,
     Square,
+    Heavy,
     Minimal,
 }
 
@@ -47,6 +57,7 @@ pub(crate) enum ComposerFrame {
     #[default]
     Rail,
     Instrument,
+    Heavy,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -55,6 +66,7 @@ pub(crate) enum SpinnerStyle {
     #[default]
     Braille,
     Line,
+    Segments,
     None,
 }
 

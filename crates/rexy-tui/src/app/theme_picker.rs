@@ -13,10 +13,10 @@ pub(crate) struct ThemePicker {
 
 impl App {
     pub(super) fn show_themes(&mut self) {
-        let mut choices = vec![
-            ("Default", Some(Preset::Default)),
-            ("Flight Deck", Some(Preset::FlightDeck)),
-        ];
+        let mut choices: Vec<_> = Preset::ALL
+            .iter()
+            .map(|&(name, preset)| (name, Some(preset)))
+            .collect();
         if self.ui.configured_theme().is_some() {
             choices.push(("From ui.lua", None));
         }
@@ -164,9 +164,9 @@ mod tests {
         app.show_themes();
         app.theme_key(KeyCode::Up);
         app.theme_key(KeyCode::Enter);
-        assert_eq!(app.ui.theme.preset, Preset::FlightDeck);
+        assert_eq!(app.ui.theme.preset, Preset::Expedition);
         app.ui.reload().map_err(io::Error::other)?;
-        assert_eq!(app.ui.theme.preset, Preset::FlightDeck);
+        assert_eq!(app.ui.theme.preset, Preset::Expedition);
         app.show_themes();
         app.theme_key(KeyCode::Down);
         app.theme_key(KeyCode::Enter);

@@ -9,16 +9,16 @@ use rexy_protocol::CommandState;
 use std::{borrow::Cow, fmt::Write as _, time::Duration};
 
 pub(super) struct Spinner {
-    pub(super) glyph: char,
+    pub(super) frame: &'static str,
     pub(super) redraw_after: Duration,
 }
 
 impl Spinner {
     fn at(now_ms: i64, style: ActivityStyle) -> Option<Self> {
-        const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-        let frames: &[char] = match style.spinner {
-            SpinnerStyle::Braille => &FRAMES,
-            SpinnerStyle::Line => &['|', '/', '-', '\\'],
+        let frames: &[&str] = match style.spinner {
+            SpinnerStyle::Braille => &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
+            SpinnerStyle::Line => &["|", "/", "-", "\\"],
+            SpinnerStyle::Segments => &["█··", "·█·", "··█", "·█·"],
             SpinnerStyle::None => return None,
         };
 
@@ -26,7 +26,7 @@ impl Spinner {
         let ms = now_ms.unsigned_abs();
         let step = (ms / style.interval_ms) % frames.len() as u64;
         Some(Self {
-            glyph: frames[usize::try_from(step).unwrap_or_default()],
+            frame: frames[usize::try_from(step).unwrap_or_default()],
             redraw_after: Duration::from_millis(style.interval_ms - ms % style.interval_ms),
         })
     }

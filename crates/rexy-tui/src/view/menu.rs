@@ -199,6 +199,7 @@ impl Menu {
                 .borders(borders)
                 .border_type(match self.border {
                     Border::Rounded => BorderType::Rounded,
+                    Border::Heavy => BorderType::Thick,
                     Border::Square | Border::Minimal => BorderType::Plain,
                 })
                 .border_style(Style::new().fg(surface.menu_border))

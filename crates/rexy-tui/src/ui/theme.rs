@@ -65,6 +65,31 @@ mod tests {
     use super::*;
     use crate::theme::{Border, ComposerFrame};
     use ratatui_core::style::Color;
+    use std::io;
+
+    #[test]
+    fn picker_presets_round_trip_through_lua_and_saved_preferences() -> io::Result<()> {
+        let state = tempfile::tempdir()?;
+        let mut ui = Ui::default();
+        ui.load_preference(Some(state.path()));
+        for &(_, preset) in Preset::ALL {
+            let name = serde_json::to_string(&preset)?;
+            let config = format!("return {{theme={{preset={name}}}}}");
+            let configured =
+                Ui::from_source(&config).map_err(|error| io::Error::other(error.to_string()))?;
+            ui.preference.save(Some(preset))?;
+            let mut reopened = Ui::default();
+            reopened.load_preference(Some(state.path()));
+            assert!(reopened.error.is_none());
+            assert_eq!(reopened.theme.preset, preset);
+            assert_eq!(
+                serde_json::to_value(configured.theme)?,
+                serde_json::to_value(reopened.theme)?,
+                "{name}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn overrides_keep_the_rest_of_the_preset_and_leave_lua_tables_untouched() -> mlua::Result<()> {
