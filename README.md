@@ -12,7 +12,9 @@ Work in your own repository from the terminal. Ask Rexy to investigate a bug, in
 
 ![Rexy shows the file it read, suggests a pagination test and identifies the model selected by Auto](docs/screenshots/rexy-terminal.png)
 
-This example uses a sample Rust project and a scripted local provider. Press `Alt+T` to see which files Rexy read. [Choose a model](docs/rexy.md#choose-a-model) · [Search project notes](docs/rexy.md#named-markdown-knowledge-directories) · [Review a command](docs/rexy.md#command-approvals)
+To use the theme shown here, run `/theme` and select [Flight Deck](docs/rexy.md#terminal-themes). This example uses a sample Rust project and a scripted local provider. Press `Alt+T` to see which files Rexy read.
+
+[Choose a model](docs/rexy.md#choose-a-model) · [Search project notes](docs/rexy.md#named-markdown-knowledge-directories) · [Review a command](docs/rexy.md#command-approvals)
 
 ### Rexy Platform
 
