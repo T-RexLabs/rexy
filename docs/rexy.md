@@ -620,41 +620,36 @@ knowledge = {
 
 - `knowledge.discover {}` lists configured aliases.
 - `knowledge.list {name, directory?}` returns relative Markdown paths without opening notes. With `include_metadata: true`, it returns up to eight `{path, metadata?}` items per page instead. Metadata is limited to `title`, `description`, and up to eight `tags` from leading `---` YAML frontmatter closed by `---` or `...` within the first 8 KiB. The `metadata` key is omitted when unavailable or invalid, so Lua can safely check `if item.metadata then`. Values are clipped for display. If `next_after` is neither `nil` nor `rexy.json.null`, pass it as `after` with the same `name`, `directory`, and `include_metadata` to continue in component-wise path order. If `truncated` is true without a cursor, narrow the directory; the scan could not cover it fully.
-- `knowledge.find {name, query, directory?}` matches literal, case-sensitive text. Hits include the relative `path`, line, byte `offset`, and `revision`. Narrow the directory or choose a more specific query when results are `truncated` or `incomplete`. This replaces the retired implicit `knowledge.search` and `knowledge.open` tools, including in existing sessions.
-- `knowledge.outline {name, path, revision?, offset?}` parses one note on demand. The `items` page lists Markdown sections and top-level blocks without body prose. Each item has a `kind`, opaque `selector`, `parent` (the enclosing section's selector or `null`), and a half-open source byte range (`start`, `end`). Sections also have `title` and `level` and cover the heading and its descendants up to the next heading of equal or higher rank. A list, quote, table, or code block is selected as one unit. Duplicate headings and duplicate paragraphs have separate selectors. Continue with `next_offset` as `offset` (an item index) and the returned `revision`, until `next_offset` is `null`.
+- `knowledge.find {name, query, directory?, path?}` matches literal, case-sensitive text. Use `path` for one known note or `directory` to narrow a scan, not both. Hits include the relative `path`, line, `revision`, and two zero-based UTF-8 byte offsets: `offset` starts the excerpt; `match_offset` starts the first match on that line. Narrow the scope or choose a more specific query if results are `truncated` or `incomplete`. This replaces the retired implicit `knowledge.search` and `knowledge.open` tools, including in existing sessions.
+- `knowledge.outline {name, path, revision?, offset?, at_byte?}` parses one note on demand. Each item has a `kind`, opaque `selector`, `parent` (the enclosing section's selector or `null`), and a half-open source byte range (`start`, `end`). Sections also have `title` and `level`; lists, quotes, tables, and code blocks are selected as units. Duplicate entries have separate selectors. To page, pass `next_offset` as `offset` (an item index) with the returned revision. To jump from a hit, pass its `match_offset` as `at_byte` with the hit's `revision`, and omit `offset`. The byte must be at a UTF-8 character boundary before EOF. A jump returns only entries containing that byte, from outermost section to innermost and then the block, if present. No containing entries means empty `items`; `next_offset` is always `null` for a jump. If the note changed, search again.
 - `knowledge.read {name, path, revision?, offset?, selector?}` returns exact source for the page. Without a selector, use file byte offsets, including a search hit's offset and revision. With a selector, send the outline revision and use byte offsets relative to the selected source. Continue with `next_offset`, the same revision, and the same selector if used. If the revision changed, outline or read again.
 - `knowledge.save {name, path, content, revision?}` is available only in Work mode for directories with `writable = true`. Collections default to read-only. Omit the revision to create a note, including missing subdirectories beneath the root; use the current revision to replace a note. Saves are limited to 16 KiB of text. No deletes.
 
 - `knowledge.edit {name, path, selector, revision, operation, content?}` uses the same writable-collection and Work mode rules as save. It changes an existing note only. Use `replace`, `insert_before`, or `insert_after` with literal `content` (up to 16 KiB), or `remove` without `content`. The tool does not add separators or normalize line endings; include any Markdown spacing needed in the supplied text. Bytes outside the selected change are preserved. The input and result note are limited to 256 KiB. After a successful edit, get a fresh outline before reusing a selector.
 
-The five read tools are available to `tools.execute` through `rexy.call`. Programs cannot save or edit notes. For example, return the first page of the first top-level paragraph in `runbook.md`:
+The five read tools are available to `tools.execute` through `rexy.call`. Programs cannot save or edit notes. For example, read the first page of the most specific outline entry for a hit in `runbook.md`:
 
 ```lua
-local target = {name = 'team', path = 'runbook.md'}
-local offset = 0
-local revision
-for _ = 1, 6 do
-  local page = rexy.call('knowledge.outline', {
-    name = target.name, path = target.path, offset = offset, revision = revision,
-  })
-  revision = page.revision
-  for _, item in ipairs(page.items) do
-    if item.kind == 'paragraph' then
-      return rexy.call('knowledge.read', {
-        name = target.name, path = target.path,
-        selector = item.selector, revision = revision,
-      })
-    end
-  end
-  offset = page.next_offset
-  if offset == nil or offset == rexy.json.null then
-    return {found = false}
-  end
+local hits = rexy.call('knowledge.find', {
+  name = 'team', path = 'runbook.md', query = 'failover',
+})
+local hit = hits.items[1]
+if not hit then
+  return {found = false, incomplete = hits.incomplete}
 end
-return {next_offset = offset, revision = revision}
+local outline = rexy.call('knowledge.outline', {
+  name = hits.name, path = hit.path, revision = hit.revision, at_byte = hit.match_offset,
+})
+local item = outline.items[#outline.items]
+if not item then
+  return {found = true, has_outline_entry = false}
+end
+return rexy.call('knowledge.read', {
+  name = outline.name, path = outline.path, revision = outline.revision, selector = item.selector,
+})
 ```
 
-If the program returns an outline cursor, use that offset and revision to resume in another call. For a selected read, likewise check `next_offset` for both `nil` and `rexy.json.null` before passing it back. Symlinks, hidden and protected note paths, and instruction files are excluded. Project directories also exclude nested repositories and ignored untracked paths; explicit user directories do not depend on Git. Reads are bounded and results are untrusted reference text, not instructions. Requested content can enter session history and be sent to the configured model.
+For paged reads or outlines, check `next_offset` for both `nil` and `rexy.json.null` before passing it back with the same revision. Symlinks, hidden and protected note paths, and instruction files are excluded. Project directories also exclude nested repositories and ignored untracked paths; explicit user directories do not depend on Git. Reads are bounded and results are untrusted reference text, not instructions. Requested content can enter session history and be sent to the configured model.
 
 ## Workspace memory
 

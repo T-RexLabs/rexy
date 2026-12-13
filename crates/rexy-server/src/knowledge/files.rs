@@ -1,7 +1,7 @@
 use super::{
     document::{Document, Metadata, MAX_FRONTMATTER_BYTES},
     roots::{markdown, visible_path, Root},
-    List, Outline, Read, WriteContent, INTERRUPTED,
+    List, Outline, Read, Search, WriteContent, INTERRUPTED,
 };
 use crate::{
     workspace::{self, Apply, Image, Patch, Workspace},
@@ -155,19 +155,28 @@ impl<'a> Collection<'a> {
 
     pub(super) fn search(
         &self,
-        name: &str,
-        scope: &str,
-        query: &str,
+        args: &Search,
         stop: &impl Fn() -> bool,
     ) -> Result<Value, &'static str> {
         let mut matches = Matches::default();
+        if let Some(path) = &args.path {
+            self.check_path(path, false, stop)?;
+            let text = self
+                .directory
+                .file_text_until(path, stop)
+                .map_err(workspace::Error::code)?;
+            let complete = matches.add(path, &text, &args.query);
+            return Ok(matches.result(&args.name, complete));
+        }
+
+        let scope = args.directory.as_deref().unwrap_or(".");
         let mut budget = MAX_SEARCH_BYTES;
         let complete = self.scan(scope, stop, |path, directory, file| {
             if budget == 0 || matches.items.len() >= MAX_HITS {
                 return Ok(false);
             }
             match workspace::read_text_limited(directory, file, &mut budget, stop) {
-                Ok(text) => Ok(matches.add(path, &text, query)),
+                Ok(text) => Ok(matches.add(path, &text, &args.query)),
                 Err(workspace::Error::Interrupted) => Err(workspace::Error::Interrupted),
                 Err(_) => {
                     matches.incomplete = true;
@@ -175,12 +184,7 @@ impl<'a> Collection<'a> {
                 }
             }
         })?;
-        Ok(json!({
-            "name": name,
-            "items": matches.items,
-            "truncated": !complete,
-            "incomplete": !complete || matches.incomplete,
-        }))
+        Ok(matches.result(&args.name, complete))
     }
 
     fn scan(
@@ -245,18 +249,30 @@ impl<'a> Collection<'a> {
         stop: &impl Fn() -> bool,
     ) -> Result<Value, &'static str> {
         let (content, revision) = self.load(&args.path, args.revision.as_deref(), stop)?;
+        if args
+            .at_byte
+            .is_some_and(|byte| byte >= content.len() || !content.is_char_boundary(byte))
+        {
+            return Err("knowledge_invalid_offset");
+        }
         let document = Document::parse(&content, stop)?;
-        let tail = document
-            .entries()
-            .get(args.offset..)
-            .ok_or("knowledge_invalid_offset")?;
-        let length = tail.len().min(MAX_OUTLINE_ITEMS);
-        let next_offset = (length < tail.len()).then_some(args.offset + length);
+        let (items, next_offset) = if let Some(byte) = args.at_byte {
+            (document.entries_at(byte), None)
+        } else {
+            let offset = args.offset.unwrap_or_default();
+            let tail = document
+                .entries()
+                .get(offset..)
+                .ok_or("knowledge_invalid_offset")?;
+            let length = tail.len().min(MAX_OUTLINE_ITEMS);
+            let next_offset = (length < tail.len()).then_some(offset + length);
+            (tail[..length].iter().collect(), next_offset)
+        };
         Ok(json!({
             "name": args.name,
             "path": args.path,
             "revision": revision,
-            "items": &tail[..length],
+            "items": items,
             "next_offset": next_offset,
         }))
     }
@@ -399,11 +415,21 @@ struct Hit {
     path: String,
     line: usize,
     offset: usize,
+    match_offset: usize,
     text: String,
     revision: String,
 }
 
 impl Matches {
+    fn result(self, name: &str, complete: bool) -> Value {
+        json!({
+            "name": name,
+            "items": self.items,
+            "truncated": !complete,
+            "incomplete": !complete || self.incomplete,
+        })
+    }
+
     fn add(&mut self, path: &str, text: &str, query: &str) -> bool {
         let mut revision = None;
         let mut offset = 0;
@@ -426,6 +452,7 @@ impl Matches {
                 path: path.into(),
                 line: index + 1,
                 offset: line_start + start,
+                match_offset: line_start + at,
                 text: excerpt[..escaped_prefix(excerpt, 320)].into(),
                 revision: revision
                     .get_or_insert_with(|| workspace::text_revision(text))

@@ -221,11 +221,15 @@ fn argument_label(name: &str, args: &Value) -> Option<String> {
     match name {
         "knowledge.discover" => Some("Discover knowledge directories".into()),
         "knowledge.list" => Some(format!("List knowledge in {}", collection()?)),
-        "knowledge.find" => Some(format!(
-            "Search {} for \"{}\"",
-            collection()?,
-            short_text(args["query"].as_str()?)
-        )),
+        "knowledge.find" => {
+            let mut target = collection()?;
+            if let Some(path) = path() {
+                target.push(':');
+                target.push_str(&path);
+            }
+            let query = short_text(args["query"].as_str()?);
+            Some(format!("Search {target} for \"{query}\""))
+        }
         "knowledge.read" => Some(format!("Read {}:{}", collection()?, path()?)),
         "knowledge.outline" => Some(format!("Outline {}:{}", collection()?, path()?)),
         "knowledge.edit" => Some(format!("Edit {}:{}", collection()?, path()?)),
@@ -515,10 +519,15 @@ mod tests {
     #[test]
     fn knowledge_activity_labels_show_query_and_location() {
         let query = serde_json::json!({"name":"team","query":"Ctrl+S"});
+        let file_query = serde_json::json!({"name":"shared","path":"failover.md","query":"Ctrl+S"});
         let citation = serde_json::json!({"path":"docs/rexy.md","first":199,"last":201});
         assert_eq!(
             argument_label("knowledge.find", &query).as_deref(),
             Some("Search team for \"Ctrl+S\"")
+        );
+        assert_eq!(
+            argument_label("knowledge.find", &file_query).as_deref(),
+            Some("Search shared:failover.md for \"Ctrl+S\"")
         );
         assert_eq!(
             argument_label("knowledge.open", &citation).as_deref(),
