@@ -25,6 +25,14 @@ If you use mise to activate your development tools, run `mise exec -- make check
 
 Development and test builds keep debug assertions and omit debugger symbols. This prevents unpacked debug objects from accumulating in `target/debug/deps` on macOS. For a debugger session, use `CARGO_PROFILE_DEV_DEBUG=2 cargo build --locked -p rexy-server`. On macOS, also set `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=packed` to collect symbols in a dSYM bundle. These settings do not change the release profile.
 
+### Local build storage
+
+Development and test builds disable incremental compilation by default. Cargo still reuses unchanged crates. To speed up repeated edits to a large crate, run `CARGO_INCREMENTAL=1 make build`. This stores additional compiler data in `target/debug/incremental`.
+
+On macOS or Linux with Python 3, run `make storage` to inspect the checkout's `target` and `build` directories. Run `make clean-cache` between builds to remove the marked directories. The command keeps top-level binaries, sandbox images, cross-builds, release evidence and application state. The next build recompiles dependencies. Both commands require the default local target directory. Run `python3 -B scripts/test-build-storage.py` to check cleanup in a temporary checkout.
+
+### Integration checks
+
 For read-only tool programs, run `cargo test --locked -p rexy-server --test providers programs::` with OS confinement available. Set `REXY_TEST_LUA_CONFINEMENT=1` to require it. The loopback fixtures check dependent reads, output selection, saved result retrieval, hook refusal, resource limits and isolation of MCP calls.
 
 For an authorized live check, build Rexy and run one command per provider. Each invocation sends one investigation of synthetic files in a temporary workspace. The test uses account quota or API credits. It explicitly requests a program, checks the nested action order, and checks that a discarded source comment stays out of the follow-up input. To compare a previous binary, pass `--baseline --server PATH` with a server that does not offer programs.

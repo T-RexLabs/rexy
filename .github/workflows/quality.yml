@@ -73,6 +73,9 @@ jobs:
       - name: Check independent code-review controls
         run: python3 -B evals/code-quality/test_report.py
 
+      - name: Check local build cache cleanup
+        run: python3 -B scripts/test-build-storage.py
+
       - name: Check platform browser modules
         run: bash crates/rexy-platform/scripts/check-web.sh
 

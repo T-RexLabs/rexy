@@ -8,9 +8,13 @@ PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 export REXY_INSTALL_BIN_DIR = $(DESTDIR)$(BINDIR)
 
+.PHONY: storage clean-cache
+
 help:
 	@printf '%s\n' 'Harness commands' \
 		'  make build   Build Rexy and the harness CLI.' \
+		'  make storage  Show local build storage and cleanup scope.' \
+		'  make clean-cache  Clear local Cargo debug intermediates.' \
 		'  make install   Install Rexy, its server, and its helpers to ~/.local/bin.' \
 		'  make uninstall Remove Rexy, its server, and its helpers from the install directory.' \
 		'  make tui     Open Rexy or set up a provider.' \
@@ -34,6 +38,9 @@ help:
 
 build:
 	cargo build --locked -p harness-cli -p rexy-server -p rexy-tui
+
+storage clean-cache:
+	@python3 -B scripts/build-storage.py $@
 
 install: build
 	install -d -- "$$REXY_INSTALL_BIN_DIR"
