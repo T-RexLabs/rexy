@@ -74,6 +74,10 @@ With tmux, Neovim, and Python 3 on macOS or Linux, run `python3 -B scripts/check
 
 On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-training`. The target installs Rexy into a temporary directory, runs the installed client, server, and checker with a scripted provider, then verifies uninstall. It exercises a false completion, a passing candidate on both cases, portable export and import, and profile use in a fresh session. The client runs with an empty executable search path.
 
+The macOS development image contains Cargo's package archives and index. The builder deletes the extracted sources and repeats the fetch with `--frozen` to verify the offline cache. Each guest unpacks the sources it needs into a separate 256 MiB temporary filesystem. This keeps them out of the persistent build cache and leaves the command's 128 MiB scratch space available.
+
+The builder strips unneeded symbols from the compiler executables, Rust compiler libraries and mise. It keeps Rust target metadata, the Go standard library sources and the race runtime. It omits Go's own compiler regression suite. Rebuild the development guest after changing the provisioning scripts. The new image has a different identity.
+
 To test Rexy against its own checkout on Apple Silicon, build both macOS guests. Run the following check from the repository root. It issues the Cargo command through an offline Rexy session and checks that the provider integration test actually passed in the verification guest.
 
 ```sh

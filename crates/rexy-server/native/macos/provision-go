@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Official checksums from https://go.dev/dl/?mode=json&include=all.
 version=1.27.3
-case "$(dpkg --print-architecture)" in
+machine=$(dpkg --print-architecture)
+case "$machine" in
     arm64) digest=a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49 ;;
     amd64) digest=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40 ;;
     *) printf '%s\n' 'Unsupported Go development guest architecture' >&2; exit 1 ;;
@@ -13,11 +14,17 @@ esac
 scratch=$(mktemp -d /tmp/go-provision.XXXXXXXX)
 trap 'cd /; rm -rf -- "$scratch" || :' EXIT
 cd "$scratch"
-asset="go$version.linux-$(dpkg --print-architecture).tar.gz"
+asset="go$version.linux-$machine.tar.gz"
 curl --proto '=https' --fail --silent --show-error --location --retry 2 \
     "https://go.dev/dl/$asset" --output "$asset"
 printf '%s  %s\n' "$digest" "$asset" | sha256sum --check
 tar -xzf "$asset"
+
+# Omit the Go compiler regression suite. Keep the standard library source,
+# race runtime, assembler, vet and other tools used to build user projects.
+rm -rf -- go/test
+strip --strip-unneeded go/bin/go go/bin/gofmt "go/pkg/tool/linux_$machine/"*
+
 tools=/rootfs/opt/rexy/mise/installs/go
 mkdir -p "$tools"
 mv go "$tools/$version"
