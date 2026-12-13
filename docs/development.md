@@ -31,6 +31,8 @@ Development and test builds disable incremental compilation by default. Cargo st
 
 On macOS or Linux with Python 3, run `make storage` to inspect the checkout's `target` and `build` directories. Run `make clean-cache` between builds to remove the marked directories. The command keeps top-level binaries, sandbox images, cross-builds, release evidence and application state. The next build recompiles dependencies. Both commands require the default local target directory. Run `python3 -B scripts/test-build-storage.py` to check cleanup in a temporary checkout.
 
+The macOS server tests keep development guest disks in the test fixture. A development guest run must leave the parent cache unchanged, even when the caller sets `REXY_MACOS_DEV_CACHE_DIR`.
+
 ### Integration checks
 
 For read-only tool programs, run `cargo test --locked -p rexy-server --test providers programs::` with OS confinement available. Set `REXY_TEST_LUA_CONFINEMENT=1` to require it. The loopback fixtures check dependent reads, output selection, saved result retrieval, hook refusal, resource limits and isolation of MCP calls.
