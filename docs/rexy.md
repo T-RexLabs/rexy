@@ -1,6 +1,6 @@
 # Rexy terminal client
 
-[Install](#install-and-uninstall) · [Try offline](#try-rexy-locally) · [Choose a model](#choose-a-model) · [Keyboard shortcuts](#keyboard-shortcuts) · [Workspace modes](#workspace-modes) · [Where commands run](#where-commands-run) · [TUI architecture](tui-architecture.md)
+[Install](#install-and-uninstall) · [Try offline](#try-rexy-locally) · [Choose a model](#choose-a-model) · [Keyboard shortcuts](#keyboard-shortcuts) · [Code Mode](#code-mode) · [Workspace modes](#workspace-modes) · [Where commands run](#where-commands-run) · [TUI architecture](tui-architecture.md)
 
 The screenshots show a sample project and a scripted local provider. The available models depend on your connection.
 
@@ -666,6 +666,87 @@ Type `@` and the start of a relative path, then press Tab. If several paths matc
 
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
 
+## Code Mode
+
+Code Mode lets the model write a short, read-only Lua program that runs locally. The program can follow a reference from one file to another or filter several pages of data in one tool call. This can reduce the amount of text sent to the model. Rexy saves each read in the session for review.
+
+The model can choose Code Mode automatically. You can also ask for it in the terminal without changing your [workspace mode](#workspace-modes). You do not need to write Lua.
+
+> Use Code Mode to scan `records.jsonl`. Return the ID and line number of each record where `assignee` is explicitly null. Skip records that omit the field.
+
+With these three lines in `records.jsonl`, the only match is `A17` on line 2.
+
+```jsonl
+{"id":"A16","assignee":"Sam"}
+{"id":"A17","assignee":null}
+{"id":"A18"}
+```
+
+Press `Alt+T` to expand the latest tool group. Look for **Run Lua program** and the number of reads.
+
+Code Mode is enabled by default on macOS and Linux when the installed Lua runner passes the operating system's sandbox check. To disable it, set `extensions = { code_mode = false }` in the Rexy configuration and restart the server. A workspace cannot override a user setting of false. The model can still call individual [workspace tools](#workspace-tools) under the current permissions.
+
+### Read-only tool programs
+
+The model calls `tools.execute` (`tools_execute` on native providers) with a Lua function body in the `code` argument. For the request above, the program can use `rexy.each_line(path)` to read the whole file. It yields the text and line number, follows page positions, pins the file revision and joins UTF-8 fragments before returning a line.
+
+```lua
+local ids = rexy.json.array()
+for line, number in rexy.each_line("records.jsonl") do
+    local record = rexy.json.decode(line)
+    if record.assignee == rexy.json.null then
+        ids[#ids + 1] = {id=record.id, line=number}
+    end
+end
+return ids
+```
+
+For small files, use `rexy.lines`. This example reads a filename from the first line of `entry.txt`, then inspects two files in parallel.
+
+```lua
+local filename = rexy.lines("entry.txt")[1]
+local files = rexy.lines({filename, "test_" .. filename})
+local selected = {}
+for i, lines in ipairs(files) do
+    for number, line in ipairs(lines) do
+        if line:match("^%s*return ") or line:match("^%s*assert ") then
+            table.insert(selected, {file=i, line=number, text=line})
+        end
+    end
+end
+return selected
+```
+
+- `rexy.lines(path)` returns plain lines from a small file. A list of paths returns one array per file, in order. A truncated page or line stops this helper with `program_use_paged_read`.
+- `rexy.call(name, arguments)` uses the ordinary arguments for `workspace.list`, `workspace.read` or `workspace.search`. Check for incomplete coverage. Continue a file read with `next.first`, `next.offset` and `revision`. The final workspace page has no `next` in Lua.
+- `rexy.batch({{name="workspace.read", arguments={path="a"}}, {name="workspace.read", arguments={path="b"}}})` runs up to eight independent workspace reads and preserves their order.
+- `rexy.json.decode(text)` and `rexy.json.encode(value)` convert JSON data. A missing field is `nil`. JSON null is `rexy.json.null`, which is true in a Lua condition. Check for both when following an MCP cursor.
+- Return one value. Use consecutive array indices starting at 1 or string keys for an object. Sparse arrays, mixed keys, cycles and non-finite numbers cause an error. Empty tables default to arrays in results and objects in call arguments. Use `rexy.json.array()` or `rexy.json.object()` to specify the type. Decoded containers retain their type.
+
+Each program has a 10-second deadline, up to 32 reads, 8 KiB of source and 16 KiB of JSON output. Worker limits also apply. The program cannot run commands, change files, invoke other programs or directly access files, credentials or the network. The Lua libraries include string, table, math and utf8. There is no `pcall`, `xpcall`, `load` or `require`. A refused or failed read stops the program. Other reads in a batch can already be in progress.
+
+The next model input contains the selected `result` and an ordered `reads` array of saved result sequences. Each read has its own action record. Use `session.tool_result` with a sequence to retrieve an original result. If a file page has an outstanding continuation, `pending_pages` records its sequence, revision and position separately. This tracks file reads only. It cannot prove the program processed each row or applied the correct filter.
+
+A warning can indicate a missing key that exists in a child object. This check examines up to 32 entries at one level and leaves the missing value unchanged. A failure includes a category and the source line when available. A failed child read can include its one-based index, saved sequence and cause. Raw Lua error messages and stack traces stay out of the model input.
+
+### MCP reads in a program
+
+In Work mode a program can call one configured read-only MCP tool repeatedly by its advertised dotted name. To let a program pass data between specific reads, add `program_tools` to that connection. Each name must already be in `tools`. For example, this connection permits project lookup followed by issue listing.
+
+```lua
+extensions = {
+    mcp = {
+        tracker = {
+            url = "https://tracker.example.com/mcp",
+            tools = {"get_project", "list_issues"},
+            program_tools = {"get_project", "list_issues"},
+        },
+    },
+}
+```
+
+Calls run in sequence on the same connection. Separate connections stay isolated even when they use the same URL. Programs cannot combine workspace and MCP reads. Rexy checks supported object schemas before dispatch, including required properties, extra properties, nested types, arrays, length limits, enums and constants. A tool with unsupported constraints such as references or patterns remains available for direct calls only. Grant access only to trusted servers. The server supplies the read-only annotation.
+
 ## Named Markdown knowledge directories
 
 Knowledge is opt-in. Nothing is loaded or indexed automatically. `AGENTS.md` is guidance, not a way to grant or publish knowledge. Ordinary workspace tools still work as before.
@@ -711,7 +792,7 @@ knowledge = {
 
 - `knowledge.edit {name, path, selector, revision, operation, content?}` uses the same writable-collection and Work mode rules as save. It changes an existing note only. Use `replace`, `insert_before`, or `insert_after` with literal `content` (up to 16 KiB), or `remove` without `content`. The tool does not add separators or normalize line endings; include any Markdown spacing needed in the supplied text. Bytes outside the selected change are preserved. The input and result note are limited to 256 KiB. After a successful edit, get a fresh outline before reusing a selector.
 
-The five read tools are available to `tools.execute` through `rexy.call`. Programs cannot save or edit notes. For example, read the first page of the most specific outline entry for a hit in `runbook.md`:
+In [Code Mode](#code-mode), `tools.execute` can use the five read tools through `rexy.call`. Programs cannot save or edit notes. For example, read the first page of the most specific outline entry for a hit in `runbook.md`:
 
 ```lua
 local hits = rexy.call('knowledge.find', {
@@ -771,71 +852,6 @@ Use `/extensions` to see the workspace catalog. Complete `@skill:` or `@mcp:` wi
 For manual and General routing, extension tools stay out of the way of the built-in tools. With at most eight MCP and Lua plugin tools in a session, the model sees them like any other tool. With more, or with definitions over 16 KiB, the model sees only the built-in `tool_search` tool and `work_state.tool_discovery` with the number of deferred tools. `tool_search` takes `query` keywords and an optional `limit` (default 5), returns the best matches with their descriptions and argument schemas, and loads them for the rest of the session, which survives a restart. A loaded tool joins the tool list after the built-in tools, up to 24 per session. A call to a tool that was never loaded is refused with `tool_not_loaded` and nothing runs. Built-in tools are never dropped to make room.
 
 Rexy loads the shared skill and MCP components of Agent Plugins 1.0 and 1.1, legacy Codex packages, and Copilot packages. An imported MCP server requires an explicit allow list. Rexy supports Streamable HTTP and exposes only allowed tools advertised as read-only. Configure bearer credentials through a direct MCP entry. Stdio servers, hosted app registrations, hooks, and client-specific commands or agents are outside the current import support. [OpenAI plugin packaging](https://developers.openai.com/plugins/build/plugins) · [Copilot plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) · [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
-
-### Read-only tool programs
-
-Rexy can write a short Lua program when one read determines the next or when you need only part of a large result. For example, ask it to find a function named in an index and compare it with its tests. The model can still call individual tools directly.
-
-The terminal server offers `tools.execute` (`tools_execute` on native providers) when the installed Lua runner passes the OS sandbox check on macOS or Linux. Its `code` argument is a Lua function body. This example reads a filename from the first line of `entry.txt`, then inspects two files in parallel.
-
-```lua
-local filename = rexy.lines("entry.txt")[1]
-local files = rexy.lines({filename, "test_" .. filename})
-local selected = {}
-for i, lines in ipairs(files) do
-    for number, line in ipairs(lines) do
-        if line:match("^%s*return ") or line:match("^%s*assert ") then
-            table.insert(selected, {file=i, line=number, text=line})
-        end
-    end
-end
-return selected
-```
-
-For a whole file, use `rexy.each_line(path)`. It yields the text and the line number. It follows page positions, pins the file revision and joins UTF-8 fragments before returning a line. This example reads JSON Lines and selects records with an explicit null field.
-
-```lua
-local ids = rexy.json.array()
-for line, number in rexy.each_line("records.jsonl") do
-    local record = rexy.json.decode(line)
-    if record.assignee == rexy.json.null then
-        ids[#ids + 1] = {id=record.id, line=number}
-    end
-end
-return ids
-```
-
-- `rexy.lines(path)` returns plain lines from a small file. A list of paths returns one array per file, in order. A truncated page or line stops this helper with `program_use_paged_read`.
-- `rexy.call(name, arguments)` uses the ordinary arguments for `workspace.list`, `workspace.read` or `workspace.search`. Check for incomplete coverage. Continue a file read with `next.first`, `next.offset` and `revision`. The final workspace page has no `next` in Lua.
-- `rexy.batch({{name="workspace.read", arguments={path="a"}}, {name="workspace.read", arguments={path="b"}}})` runs up to eight independent workspace reads and preserves their order.
-- `rexy.json.decode(text)` and `rexy.json.encode(value)` convert JSON data. A missing field is `nil`. JSON null is `rexy.json.null`, which is true in a Lua condition. Check for both when following an MCP cursor.
-- Return one value. Use consecutive array indices starting at 1 or string keys for an object. Sparse arrays, mixed keys, cycles and non-finite numbers cause an error. Empty tables default to arrays in results and objects in call arguments. Use `rexy.json.array()` or `rexy.json.object()` to specify the type. Decoded containers retain their type.
-
-Each program has a 10-second deadline, up to 32 reads, 8 KiB of source and 16 KiB of JSON output. Worker limits also apply. The program cannot run commands, change files, invoke other programs or directly access files, credentials or the network. The Lua libraries include string, table, math and utf8. There is no `pcall`, `xpcall`, `load` or `require`. A refused or failed read stops the program. Other reads in a batch can already be in progress.
-
-The next model input contains the selected `result` and an ordered `reads` array of saved result sequences. Each read has its own action record. Use `session.tool_result` with a sequence to retrieve an original result. If a file page has an outstanding continuation, `pending_pages` records its sequence, revision and position separately. This tracks file reads only. It cannot prove the program processed each row or applied the correct filter.
-
-A warning can indicate a missing key that exists in a child object. This check examines up to 32 entries at one level and leaves the missing value unchanged. A failure includes a category and the source line when available. A failed child read can include its one-based index, saved sequence and cause. Raw Lua error messages and stack traces stay out of the model input.
-
-To disable Code Mode, set `extensions = { code_mode = false }` in the Rexy configuration and restart the server. A workspace cannot override a user setting of false. Direct tools remain available under the current permissions.
-
-#### MCP reads in a program
-
-In Work mode a program can call one configured read-only MCP tool repeatedly by its advertised dotted name. To let a program pass data between specific reads, add `program_tools` to that connection. Each name must already be in `tools`. For example, this connection permits project lookup followed by issue listing.
-
-```lua
-extensions = {
-    mcp = {
-        tracker = {
-            url = "https://tracker.example.com/mcp",
-            tools = {"get_project", "list_issues"},
-            program_tools = {"get_project", "list_issues"},
-        },
-    },
-}
-```
-
-Calls run in sequence on the same connection. Separate connections stay isolated even when they use the same URL. Programs cannot combine workspace and MCP reads. Rexy checks supported object schemas before dispatch, including required properties, extra properties, nested types, arrays, length limits, enums and constants. A tool with unsupported constraints such as references or patterns remains available for direct calls only. Grant access only to trusted servers. The server supplies the read-only annotation.
 
 ### Lua plugins
 
