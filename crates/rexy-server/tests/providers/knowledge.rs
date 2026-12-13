@@ -101,6 +101,25 @@ impl<'a> Exchange<'a> {
         Self::receive(self.listener)
     }
 
+    fn rejected(
+        self,
+        store: &Store,
+        name: &str,
+        arguments: Value,
+        code: &str,
+    ) -> Result<Self, Failure> {
+        let cursor = store.event_cursor("shared")?;
+        let exchange = self.call(name, arguments)?;
+        let events = store.events("shared", cursor)?;
+        let rejection = events
+            .iter()
+            .find(|event| event.kind == harness_store::EventKind::ToolRejected)
+            .ok_or("missing tool rejection")?;
+        let payload: Value = serde_json::from_slice(&store.payload(&rejection.payload_digest)?)?;
+        assert_eq!(payload["code"], code);
+        Ok(exchange)
+    }
+
     fn latest(&self) -> Result<&str, Failure> {
         self.input["messages"]
             .as_array()
@@ -293,16 +312,78 @@ fn project_search_excludes_protected_ignored_and_nested_paths() -> Result<(), Fa
     }
     let store = fixture.store()?;
     for path in ["AGENTS.md", "../outside.md"] {
-        let cursor = store.event_cursor("shared")?;
-        exchange = exchange.call("knowledge.read", json!({"name":"team","path":path}))?;
-        let events = store.events("shared", cursor)?;
-        let rejection = events
-            .iter()
-            .find(|event| event.kind == harness_store::EventKind::ToolRejected)
-            .ok_or("missing protected-path rejection")?;
-        let payload: Value = serde_json::from_slice(&store.payload(&rejection.payload_digest)?)?;
-        assert_eq!(payload["code"], "knowledge_path_protected");
+        exchange = exchange.rejected(
+            &store,
+            "knowledge.read",
+            json!({"name":"team","path":path}),
+            "knowledge_path_protected",
+        )?;
     }
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn find_path_reaches_note_beyond_directory_hit_limit() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = team_fixture(&fixture)?;
+    let notes = project.join("notes");
+    for index in 0..36 {
+        fs::write(notes.join(format!("{index:02}.md")), "# Shared heading\n")?;
+    }
+    let target_path = "35.md";
+    let (_server, mut call) = fixture.open(&project, true, "read_only")?;
+    let exchange = fixture.start(&mut call)?.call(
+        "knowledge.find",
+        json!({"name":"team","directory":".","query":"Shared heading"}),
+    )?;
+    let result = exchange.result()?;
+    let hits = result["items"].as_array().ok_or("missing hits")?;
+    assert_eq!(hits.len(), 32);
+    assert!(hits.iter().all(|hit| hit["path"] != target_path));
+    assert_eq!(result["truncated"], true);
+
+    let exchange = exchange.call(
+        "knowledge.find",
+        json!({"name":"team","path":target_path,"query":"Shared heading"}),
+    )?;
+    let result = exchange.result()?;
+    let hits = result["items"].as_array().ok_or("missing hits")?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["path"], target_path);
+    assert_eq!(hits[0]["match_offset"], 2);
+    assert_eq!(result["truncated"], false);
+    assert_eq!(result["incomplete"], false);
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn find_path_rejects_conflicting_and_denied_targets() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = team_fixture(&fixture)?;
+    let notes = project.join("notes");
+    fs::write(project.join(".gitignore"), "notes/ignored.md\n")?;
+    for path in ["AGENTS.md", "ignored.md", "visible.md"] {
+        fs::write(notes.join(path), NOTE)?;
+    }
+    let (_server, mut call) = fixture.open(&project, true, "read_only")?;
+    let store = fixture.store()?;
+    let exchange = fixture.start(&mut call)?.rejected(
+        &store,
+        "knowledge.find",
+        json!({"name":"team","directory":".","path":"visible.md","query":"violet"}),
+        "invalid_knowledge_arguments",
+    )?;
+    let exchange = exchange.rejected(
+        &store,
+        "knowledge.find",
+        json!({"name":"team","path":"AGENTS.md","query":"violet"}),
+        "knowledge_path_protected",
+    )?;
+    let exchange = exchange.call(
+        "knowledge.find",
+        json!({"name":"team","path":"ignored.md","query":"violet"}),
+    )?;
+    assert_eq!(exchange.result()?["code"], "knowledge_source_unavailable");
     exchange.finish(&mut call)
 }
 
@@ -430,6 +511,103 @@ fn metadata_pages_reach_the_ninth_note_without_changing_plain_list() -> Result<(
 }
 
 #[test]
+fn find_jumps_to_each_duplicate_in_nested_crlf_sections() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = team_fixture(&fixture)?;
+    let prefix = format!("{} ", "é".repeat(45));
+    let line = format!("{prefix}needle needle");
+    let first_section = "# Outer\r\n\r\n## Repeat\r\n\r\n";
+    let next_section = "\r\n\r\n## Repeat\r\n\r\n";
+    let body = format!("{first_section}{line}{next_section}{line}\r\n");
+    fs::write(project.join("notes/jump.md"), &body)?;
+    let (_server, mut call) = fixture.open(&project, true, "read_only")?;
+    let exchange = fixture
+        .start(&mut call)?
+        .call("knowledge.find", json!({"name":"team","query":"needle"}))?;
+    let result = exchange.result()?;
+    let hits = result["items"].as_array().ok_or("missing hits")?;
+    assert_eq!(hits.len(), 2);
+
+    let mut exchange = exchange.call(
+        "knowledge.outline",
+        json!({"name":"team","path":"jump.md","offset":0}),
+    )?;
+    let outline = exchange.result()?;
+    let second_start = first_section.len() + line.len() + next_section.len();
+    for (hit, start, line_number, section) in [
+        (&hits[0], first_section.len(), 5, 1),
+        (&hits[1], second_start, 9, 3),
+    ] {
+        assert_eq!(hit["line"], line_number);
+        assert_eq!(hit["match_offset"], start + prefix.len());
+        assert_eq!(hit["offset"], start + 10);
+        assert_eq!(hit["text"], &line[10..]);
+        let revision = &hit["revision"];
+        assert_eq!(*revision, outline["revision"]);
+        exchange = exchange.call(
+            "knowledge.outline",
+            json!({"name":"team","path":hit["path"],"at_byte":hit["match_offset"],"revision":revision}),
+        )?;
+        assert_eq!(
+            exchange.result()?,
+            json!({
+                "name":"team", "path":"jump.md", "revision":revision, "next_offset":null,
+                "items":[outline["items"][0], outline["items"][section], outline["items"][section + 1]],
+            })
+        );
+    }
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn outline_jump_checks_revision_and_byte_boundaries() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = team_fixture(&fixture)?;
+    let file = project.join("notes/jump.md");
+    let body = "\r\né\r\n\r\n# Next\r\n";
+    fs::write(&file, body)?;
+    let (_server, mut call) = fixture.open(&project, true, "read_only")?;
+    let store = fixture.store()?;
+    let exchange = fixture.start(&mut call)?.rejected(
+        &store,
+        "knowledge.outline",
+        json!({"name":"team","path":"jump.md","at_byte":0}),
+        "knowledge_at_byte_requires_revision",
+    )?;
+    let exchange = exchange.call("knowledge.outline", json!({"name":"team","path":"jump.md"}))?;
+    let outline = exchange.result()?;
+    let revision = &outline["revision"];
+    let mut exchange = exchange.rejected(
+        &store,
+        "knowledge.outline",
+        json!({"name":"team","path":"jump.md","at_byte":0,"offset":0,"revision":revision}),
+        "invalid_knowledge_arguments",
+    )?;
+    for at_byte in [3, body.len(), body.len() + 1] {
+        exchange = exchange.call(
+            "knowledge.outline",
+            json!({"name":"team","path":"jump.md","at_byte":at_byte,"revision":revision}),
+        )?;
+        assert_eq!(exchange.result()?["code"], "knowledge_invalid_offset");
+    }
+    let exchange = exchange.call(
+        "knowledge.outline",
+        json!({"name":"team","path":"jump.md","at_byte":0,"revision":revision}),
+    )?;
+    let gap = exchange.result()?;
+    assert_eq!(gap["items"], json!([]));
+    assert!(gap["next_offset"].is_null());
+
+    fs::write(&file, "# Changed\n")?;
+    let exchange = exchange.call(
+        "knowledge.outline",
+        json!({"name":"team","path":"jump.md","at_byte":0,"revision":revision}),
+    )?;
+    assert_eq!(exchange.result()?["code"], "knowledge_revision_changed");
+    exchange.finish(&mut call)
+}
+
+#[test]
 fn outlines_page_duplicate_sections_and_targeted_reads_keep_source() -> Result<(), Failure> {
     let fixture = Fixture::new()?;
     let project = team_fixture(&fixture)?;
@@ -544,6 +722,45 @@ fn tiny_edit_in_large_note_changes_only_the_selected_duplicate() -> Result<(), F
         fs::read(&file)?,
         format!("{prefix}same é\r\n\r\nnew Ω").into_bytes()
     );
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn code_mode_jumps_past_the_outline_read_budget() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = team_fixture(&fixture)?;
+    // Two entries per section put the target beyond 32 pages of 24 entries.
+    let prefix = "# Repeat\n\nfiller\n\n".repeat(400);
+    let body = format!("{prefix}# Target\n\nCheck the violet checksum.\n");
+    fs::write(project.join("notes/jump.md"), body)?;
+    let (_server, mut call) = fixture.open(&project, true, "read_only")?;
+    let exchange = fixture.start(&mut call)?;
+    if !exchange.offered("tools.execute") {
+        assert!(
+            !cfg!(target_os = "macos") && std::env::var_os("REXY_TEST_LUA_CONFINEMENT").is_none()
+        );
+        return exchange.finish(&mut call);
+    }
+    let code = r"
+        local found = rexy.call('knowledge.find', {
+            name='team', path='jump.md', query='violet',
+        })
+        local hit = assert(found.items[1], 'missing hit')
+        local outline = rexy.call('knowledge.outline', {
+            name='team', path=hit.path, revision=hit.revision, at_byte=hit.match_offset,
+        })
+        assert(#outline.items == 2 and outline.next_offset == rexy.json.null)
+        assert(outline.items[1].title == 'Target')
+        local block = outline.items[2]
+        assert(block.kind == 'paragraph' and block.parent == outline.items[1].selector)
+        local read = rexy.call('knowledge.read', {
+            name='team', path=hit.path, revision=outline.revision, selector=block.selector,
+        })
+        assert(read.content == 'Check the violet checksum.\n')
+        return 'jump completed'
+    ";
+    let exchange = exchange.call("tools.execute", json!({"code":code}))?;
+    assert!(exchange.latest()?.contains("jump completed"));
     exchange.finish(&mut call)
 }
 

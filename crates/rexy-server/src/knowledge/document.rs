@@ -102,6 +102,14 @@ impl Document {
         &self.entries
     }
 
+    pub(super) fn entries_at(&self, byte: usize) -> Vec<&Entry> {
+        // Entries are already in source order, with each section before its descendants.
+        self.entries
+            .iter()
+            .filter(|entry| (entry.start..entry.end).contains(&byte))
+            .collect()
+    }
+
     pub(super) fn range(&self, selector: &str) -> Result<Range<usize>, &'static str> {
         self.entries
             .iter()
