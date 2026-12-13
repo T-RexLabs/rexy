@@ -199,7 +199,8 @@ const fn limits_of(context_window: u32, max_output_tokens: u32) -> ModelLimits {
 
 /// Published limits by model-id prefix; the longest matching prefix wins, so a
 /// variant such as `gpt-5.4-mini` overrides its family.
-const KNOWN_LIMITS: [(&str, ModelLimits); 33] = [
+const KNOWN_LIMITS: [(&str, ModelLimits); 34] = [
+    ("gpt-6.3-astra", limits_of(1_050_000, 128_000)),
     ("gpt-6.2-astra", limits_of(1_050_000, 128_000)),
     ("gpt-6.2-sol", limits_of(1_050_000, 128_000)),
     ("gpt-6.1-terra", limits_of(1_050_000, 128_000)),
@@ -405,6 +406,7 @@ mod tests {
     #[test]
     fn current_gpt_models_use_published_api_limits() {
         for id in [
+            "gpt-6.3-astra",
             "gpt-6.2-astra",
             "gpt-6.2-sol",
             "gpt-6.1-terra",

@@ -107,6 +107,7 @@ pub(crate) struct WorkspaceContext {
 enum ReplyWork {
     Value(Value),
     Catalog(models::Catalog),
+    CatalogSnapshot(models::Catalog, Option<bool>),
 }
 
 impl ReplyWork {
@@ -114,6 +115,7 @@ impl ReplyWork {
         match self {
             Self::Value(value) => Ok(value),
             Self::Catalog(catalog) => encode(catalog.resolve()),
+            Self::CatalogSnapshot(catalog, refresh) => encode(catalog.snapshot(refresh)),
         }
     }
 }
@@ -266,6 +268,18 @@ impl Server {
                 .models
                 .catalog(&self.store, &session)
                 .map(ReplyWork::Catalog)
+                .map_err(|error| store_error(&error));
+        }
+        if let Call::ModelCatalogSnapshot {
+            session, refresh, ..
+        } = call
+        {
+            self.require_owner(&session)?;
+            return self
+                .workspace
+                .models
+                .catalog(&self.store, &session)
+                .map(|catalog| ReplyWork::CatalogSnapshot(catalog, refresh))
                 .map_err(|error| store_error(&error));
         }
         self.dispatch(call).map(ReplyWork::Value)
@@ -425,9 +439,10 @@ impl Server {
             | Call::KnowledgeInit { .. }
             | Call::SessionVerification { .. }
             | Call::ModelSelect { .. }) => self.session_policy(call),
-            Call::Initialize { .. } | Call::ModelCatalog { .. } | Call::Subscribe { .. } => {
-                Err(rpc_error(-32600, "Invalid session method"))
-            }
+            Call::Initialize { .. }
+            | Call::ModelCatalog { .. }
+            | Call::ModelCatalogSnapshot { .. }
+            | Call::Subscribe { .. } => Err(rpc_error(-32600, "Invalid session method")),
         }
     }
 

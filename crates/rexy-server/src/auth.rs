@@ -5,7 +5,10 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::Subcommand;
 use harness_runtime::model::{self, ChatGpt, Provider};
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 type Failure = super::Failure;
 
@@ -167,16 +170,30 @@ pub(crate) fn signed_in_accounts() -> Result<Vec<String>, Failure> {
 }
 
 pub(crate) fn setup_models() -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
-    account_models(DEFAULT_ACCOUNT, oauth::HTTP_TIMEOUT * 2)
-}
-
-pub(crate) fn account_models(
-    account: &str,
-    timeout: Duration,
-) -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
-    let Some(models) = load_account_models(account, timeout)? else {
+    let Some(registration) = account_registration(DEFAULT_ACCOUNT)? else {
         return Ok(None);
     };
+    account_catalog(DEFAULT_ACCOUNT, &registration, oauth::HTTP_TIMEOUT * 2)
+        .map(|catalog| Some(catalog.models))
+}
+
+pub(crate) struct AccountCatalog {
+    pub(crate) models: Vec<rexy_protocol::ChatGptModel>,
+    pub(crate) windows: BTreeMap<String, u32>,
+}
+
+pub(crate) fn account_registration(account: &str) -> Result<Option<String>, Failure> {
+    let vault = vault::Vault::local()?;
+    Ok(signed_in_identity(&vault, account, deadline())?.map(|identity| identity.registration()))
+}
+
+pub(crate) fn account_catalog(
+    account: &str,
+    registration: &str,
+    timeout: Duration,
+) -> Result<AccountCatalog, Failure> {
+    let models = load_account_models(account, registration, timeout)?;
+    let mut windows = BTreeMap::new();
     let models = models
         .into_iter()
         .filter(|model| {
@@ -188,6 +205,9 @@ pub(crate) fn account_models(
                     .any(|ch| ch.is_control() || ch.is_whitespace())
         })
         .map(|model| {
+            if let Some(window) = model.context_window.filter(|window| *window > 0) {
+                windows.insert(model.slug.clone(), window);
+            }
             let label = display(&model.display_name);
             let label = if label.is_empty() {
                 model.slug.clone()
@@ -200,35 +220,19 @@ pub(crate) fn account_models(
             }
         })
         .collect();
-    Ok(Some(models))
-}
-
-/// Reads the account's current model windows. A missing window stays unknown.
-pub(crate) fn account_context_windows(
-    account: &str,
-    timeout: Duration,
-) -> Result<std::collections::BTreeMap<String, u32>, Failure> {
-    Ok(load_account_models(account, timeout)?
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|model| {
-            Some((
-                model.slug,
-                model.context_window.filter(|tokens| *tokens > 0)?,
-            ))
-        })
-        .collect())
+    Ok(AccountCatalog { models, windows })
 }
 
 fn load_account_models(
     account: &str,
+    registration: &str,
     timeout: Duration,
-) -> Result<Option<Vec<oauth::Model>>, Failure> {
+) -> Result<Vec<oauth::Model>, Failure> {
     let until = Instant::now() + timeout;
     let vault = vault::Vault::local()?;
-    let Some(identity) = signed_in_identity(&vault, account, until)? else {
-        return Ok(None);
-    };
+    let identity = signed_in_identity(&vault, account, until)?
+        .filter(|identity| identity.registration() == registration)
+        .ok_or("The ChatGPT registration is no longer available.")?;
     let agent = agent();
     let token = active_token(
         &vault,
@@ -239,9 +243,9 @@ fn load_account_models(
     )?;
     let remaining = until.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Err("The ChatGPT model list timed out.".into());
+        return Err(model::Error::new("provider_deadline").into());
     }
-    Ok(Some(oauth::models(&agent, &token, remaining)?))
+    oauth::models(&agent, &token, remaining)
 }
 
 pub(crate) fn provider(

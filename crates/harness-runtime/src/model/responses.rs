@@ -480,7 +480,7 @@ impl Provider for Responses {
 
     fn response_cache(&self) -> Option<ResponseCache> {
         let model = self.selection.model.as_str();
-        let modern = ["gpt-6.2-", "gpt-6.1-", "gpt-6-", "gpt-5.6-"]
+        let modern = ["gpt-6.3-", "gpt-6.2-", "gpt-6.1-", "gpt-6-", "gpt-5.6-"]
             .iter()
             .any(|prefix| model.starts_with(prefix));
         if self.kind != ConnectionKind::Plan {

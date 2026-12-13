@@ -7,7 +7,7 @@ use harness_runtime::{
     worker,
 };
 use harness_store::{Error, Lease, Store};
-use rexy_protocol::{ConnectionModel, ModelChoices, RemoteError, AUTO_MODEL};
+use rexy_protocol::{ConnectionModel, ModelCatalogSnapshot, ModelChoices, RemoteError, AUTO_MODEL};
 use std::{path::Path, time::Duration};
 
 #[derive(Clone)]
@@ -32,7 +32,7 @@ impl Connection {
         // Keep both wire identities addressable so a saved request can replay
         // with its original adapter after the default changes.
         if let Some((primary, variant, protocol)) = profile.gateway_profiles() {
-            if let Ok(provider) = variant.connect_conversation(None) {
+            if let Ok(provider) = variant.connect_for_catalog() {
                 alternate = Some(GatewayConnection {
                     identity: provider.selection().provider,
                     profile: variant,
@@ -86,7 +86,7 @@ impl State {
         let mut unavailable = Vec::new();
         if let Some(profile) = profile {
             for alternative in profile.alternatives(workspace) {
-                if let Ok(provider) = alternative.connect_conversation(None) {
+                if let Ok(provider) = alternative.connect_for_catalog() {
                     let identity = provider.selection().provider;
                     if identity == default.provider
                         || connections
@@ -315,7 +315,7 @@ impl State {
         let connection = connection
             .ok_or_else(|| app::rpc_error(-32002, "The selected connection is unavailable."))?;
         if model == AUTO_MODEL {
-            if connection.profile.routing().is_none() {
+            if !connection.profile.offers_auto() {
                 return Err(app::rpc_error(
                     -32602,
                     "Automatic routing is not configured for this connection.",
@@ -367,73 +367,139 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(crate) fn resolve(mut self) -> ModelChoices {
-        for connection in self.connections {
-            let listed = match connection.profile.connect_conversation(None) {
-                Ok(provider) if provider.selection().provider == connection.identity => {
-                    connection.profile.catalog(Duration::from_secs(4))
+    pub(crate) fn resolve(self) -> ModelChoices {
+        self.render(CatalogMode::Legacy).choices
+    }
+
+    pub(crate) fn snapshot(self, refresh: Option<bool>) -> ModelCatalogSnapshot {
+        self.render(CatalogMode::Snapshot(refresh))
+    }
+
+    fn render(self, mode: CatalogMode) -> ModelCatalogSnapshot {
+        let Self {
+            mut choices,
+            connections,
+        } = self;
+        let mut pending = false;
+        let mut notices: Vec<_> = choices.notice.take().into_iter().collect();
+        // Bound discovery rows in the aggregate RPC frame, not just on disk.
+        let row_budget = 1536 / connections.len().max(1);
+        let timeout = Duration::from_secs(4);
+        let connections = connections
+            .into_iter()
+            .filter_map(|connection| {
+                if !connection
+                    .profile
+                    .connect_for_catalog()
+                    .is_ok_and(|provider| provider.selection().provider == connection.identity)
+                {
+                    notices.push(format!("{} connection unavailable.", connection.label));
+                    return None;
                 }
-                _ => Ok(None),
-            };
-            let unavailable = !matches!(&listed, Ok(Some(models)) if !models.is_empty());
-            let mut models = listed.ok().flatten().unwrap_or_default();
-            models.retain(|model| model.id != AUTO_MODEL);
-            if let Some(policy) = connection.profile.routing() {
-                for model in [
-                    connection.profile.default_model(),
-                    &policy.fast,
-                    &policy.balanced,
-                    &policy.deep,
-                ] {
-                    if !models.iter().any(|entry| entry.id == model) {
-                        models.push(rexy_protocol::ChatGptModel {
-                            id: model.to_owned(),
-                            label: model.to_owned(),
-                        });
+                let view = match mode {
+                    CatalogMode::Legacy => connection.profile.start_catalog(false, timeout),
+                    CatalogMode::Snapshot(Some(force)) => {
+                        connection.profile.start_catalog(force, timeout)
                     }
-                }
-                self.choices.models.push(ConnectionModel {
-                    id: AUTO_MODEL.into(),
-                    label: "Auto · semantic routing".into(),
-                    connection: connection.identity.clone(),
-                    provider: connection.label.clone(),
-                });
+                    CatalogMode::Snapshot(None) => connection.profile.catalog_view(None),
+                };
+                Some((connection, view))
+            })
+            .collect::<Vec<_>>();
+        let wait_until = std::time::Instant::now() + timeout;
+        for (connection, view) in connections {
+            let view = if matches!(mode, CatalogMode::Legacy) && view.pending() {
+                let remaining = wait_until.saturating_duration_since(std::time::Instant::now());
+                connection.profile.wait_catalog(remaining)
+            } else {
+                view
+            };
+            pending |= view.pending();
+            if view.stale() {
+                notices.push(format!(
+                    "{}: showing stale models{}.",
+                    connection.label,
+                    if view.failed() {
+                        " (refresh failed)"
+                    } else {
+                        ""
+                    }
+                ));
+            } else if view.failed() {
+                notices.push(format!("{}: model catalog unavailable.", connection.label));
             }
-            if self.choices.current != AUTO_MODEL
-                && connection
-                    .profile(&self.choices.current_connection)
-                    .is_some()
-                && !models.iter().any(|model| model.id == self.choices.current)
-            {
-                models.insert(
-                    0,
-                    rexy_protocol::ChatGptModel {
-                        id: self.choices.current.clone(),
-                        label: self.choices.current.clone(),
-                    },
-                );
-            }
-            self.choices
-                .models
-                .extend(models.into_iter().map(|model| ConnectionModel {
-                    connection: connection.preferred_identity(&model.id).to_owned(),
-                    id: model.id,
-                    label: model.label,
-                    provider: connection.label.clone(),
-                }));
-            self.choices.models.push(ConnectionModel {
-                id: String::new(),
-                label: if unavailable {
-                    "Enter model ID (no catalog)"
-                } else {
-                    "Enter model ID…"
-                }
-                .into(),
-                connection: connection.identity,
-                provider: connection.label,
-            });
+            connection.append_models(&mut choices, view.models(), row_budget);
         }
-        self.choices
+        if !notices.is_empty() {
+            choices.notice = Some(notices.join(" "));
+        }
+        ModelCatalogSnapshot { choices, pending }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CatalogMode {
+    Legacy,
+    Snapshot(Option<bool>),
+}
+
+impl Connection {
+    fn append_models(
+        &self,
+        choices: &mut ModelChoices,
+        listed: &[rexy_protocol::ChatGptModel],
+        budget: usize,
+    ) {
+        let row = |id: &str, label: &str, identity: &str| ConnectionModel {
+            id: id.into(),
+            label: label.into(),
+            connection: identity.into(),
+            provider: self.label.clone(),
+        };
+        let current = self.profile(&choices.current_connection).is_some();
+        if self.profile.offers_auto() || (current && choices.current == AUTO_MODEL) {
+            let identity = if current && choices.current == AUTO_MODEL {
+                &choices.current_connection
+            } else {
+                &self.identity
+            };
+            choices
+                .models
+                .push(row(AUTO_MODEL, "Auto · semantic routing", identity));
+        }
+        let mut ids = std::collections::HashSet::new();
+        if current && choices.current != AUTO_MODEL {
+            ids.insert(choices.current.as_str());
+            choices.models.push(row(
+                &choices.current,
+                &choices.current,
+                &choices.current_connection,
+            ));
+        }
+        for model in listed.iter().take(budget) {
+            if ids.insert(model.id.as_str()) {
+                choices.models.push(row(
+                    &model.id,
+                    &model.label,
+                    self.preferred_identity(&model.id),
+                ));
+            }
+        }
+        let local = std::iter::once(self.profile.default_model())
+            .chain(self.profile.exact_routing_models());
+        for id in local.filter(|id| *id != "default") {
+            if ids.insert(id) {
+                choices
+                    .models
+                    .push(row(id, id, self.preferred_identity(id)));
+            }
+        }
+        let label = if listed.is_empty() {
+            "Enter model ID (no catalog)"
+        } else {
+            "Enter model ID…"
+        };
+        choices.models.push(row("", label, &self.identity));
     }
 }
 
@@ -533,9 +599,6 @@ impl Pool {
             .connection(identity)
             .ok_or(worker::Error::ProviderUnavailable)?;
         let profile = &connection.profile;
-        if profile.routing().is_none() {
-            return Err(worker::Error::RoutingUnavailable);
-        }
         store.import_inbox(lease, crate::now_ms())?;
         let settled = store.settled_model_source(lease.session())?;
         let active = store.active_model_route(lease.session())?;
@@ -667,7 +730,6 @@ fn classify_route(
     let profile = connection
         .profile(identity)
         .ok_or(worker::Error::ProviderUnavailable)?;
-    let policy = profile.routing().ok_or(worker::Error::RoutingUnavailable)?;
     let saved = active
         .map(|record| {
             let bytes = store.payload(&record.request_digest)?;
@@ -679,6 +741,21 @@ fn classify_route(
         .map_or(routing::ClassifierVersion::ModelAndTools, |input| {
             input.version
         });
+    let policy = if let Some(input) = &saved {
+        if input.connection != identity {
+            return Err(worker::Error::RoutingUnavailable);
+        }
+        input.policy.clone()
+    } else {
+        let remaining = deadline.saturating_sub(crate::now_ms()).clamp(0, 4_000);
+        let millis = u64::try_from(remaining).map_err(|_| worker::Error::RoutingUnavailable)?;
+        if millis == 0 || store.worker_pause_requested(lease.session())? {
+            return Err(worker::Error::RoutingUnavailable);
+        }
+        profile
+            .resolve_routing(Duration::from_millis(millis))
+            .ok_or(worker::Error::RoutingUnavailable)?
+    };
     let classifier_identity = connection.preferred_identity(&policy.classifier);
     let classifier_profile = connection
         .profile(classifier_identity)
@@ -696,9 +773,6 @@ fn classify_route(
             .map_err(|_| worker::Error::RoutingUnavailable)?;
     }
     let input = if let Some(input) = saved {
-        if input.connection != identity || &input.policy != policy {
-            return Err(worker::Error::RoutingUnavailable);
-        }
         input
     } else {
         let bytes = store.event_payload(lease.session(), source)?;
@@ -707,7 +781,7 @@ fn classify_route(
             classifier: classifier.selection(),
             version,
             connection: identity.to_owned(),
-            policy: policy.clone(),
+            policy,
             max_output_tokens: routing::CLASSIFIER_OUTPUT_LIMIT,
             message: Message {
                 sequence: source,

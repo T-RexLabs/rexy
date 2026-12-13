@@ -5,6 +5,9 @@ use rexy_protocol::{ConnectionModel, ModelChoices};
 #[derive(Default)]
 pub(crate) struct Picker {
     pub(crate) choices: Option<ModelChoices>,
+    pub(crate) generation: u64,
+    pub(crate) pending: bool,
+    pub(crate) polling: bool,
     pub(crate) query: String,
     pub(crate) position: usize,
     pub(crate) manual: Option<String>,
@@ -15,13 +18,24 @@ pub(crate) struct Picker {
 
 impl Picker {
     pub(crate) fn load(&mut self, choices: ModelChoices) {
-        self.choices = Some(choices);
-        self.position = self
+        let selected = self
             .matches()
-            .iter()
-            .position(|entry| {
-                self.choices.as_ref().is_some_and(|choices| {
-                    entry.id == choices.current && entry.connection == choices.current_connection
+            .get(self.position)
+            .map(|entry| (entry.connection.clone(), entry.id.clone()));
+        self.choices = Some(choices);
+        let matches = self.matches();
+        let position = selected.as_ref().and_then(|(connection, id)| {
+            matches
+                .iter()
+                .position(|entry| entry.connection == *connection && entry.id == *id)
+        });
+        self.position = position
+            .or_else(|| {
+                matches.iter().position(|entry| {
+                    self.choices.as_ref().is_some_and(|choices| {
+                        entry.id == choices.current
+                            && entry.connection == choices.current_connection
+                    })
                 })
             })
             .unwrap_or_default();
@@ -123,6 +137,34 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progressive_results_keep_filter_and_selected_connection() {
+        let row = |id: &str, connection: &str| ConnectionModel {
+            id: id.into(),
+            label: id.into(),
+            connection: connection.into(),
+            provider: connection.into(),
+        };
+        let choices = |models| ModelChoices {
+            current: "model".into(),
+            current_connection: "first".into(),
+            models,
+            selectable: true,
+            notice: None,
+        };
+        let mut picker = Picker::default();
+        picker.insert("model");
+        picker.load(choices(vec![row("model", "first"), row("model", "second")]));
+        picker.key(KeyCode::Down);
+        picker.load(choices(vec![
+            row("model-extra", "third"),
+            row("model", "second"),
+            row("model", "first"),
+        ]));
+        assert_eq!(picker.query, "model");
+        assert_eq!(picker.selection(), Some(("model".into(), "second".into())));
+    }
 
     #[test]
     fn equal_model_ids_and_manual_entry_keep_the_connection() {
