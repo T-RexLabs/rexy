@@ -92,6 +92,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) history: crate::workspace_history::History,
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
+    pub(crate) knowledge: Arc<crate::knowledge::Knowledge>,
     pub(crate) readiness: Arc<crate::sandbox::Readiness>,
     pub(crate) access: Arc<crate::access::Access>,
     pub(crate) extensions: Arc<Registry>,
@@ -421,6 +422,7 @@ impl Server {
             } => self.memory_share(&key, &workspace, enabled),
             call @ (Call::AccessDecide { .. }
             | Call::SessionMode { .. }
+            | Call::KnowledgeInit { .. }
             | Call::SessionVerification { .. }
             | Call::ModelSelect { .. }) => self.session_policy(call),
             Call::Initialize { .. } | Call::ModelCatalog { .. } | Call::Subscribe { .. } => {
@@ -448,6 +450,13 @@ impl Server {
                 crate::mode::set_verification(&mut self.store, &session, enabled)
                     .map_err(|error| store_error(&error))?;
                 Ok(json!({"enabled": enabled}))
+            }
+            Call::KnowledgeInit { session } => {
+                self.require_owner(&session)?;
+                self.workspace
+                    .knowledge
+                    .init(&self.store, &session)
+                    .map_err(|code| rpc_error(-32006, crate::knowledge::init_error_message(code)))
             }
             Call::SessionMode { session, mode } => {
                 self.require_owner(&session)?;

@@ -168,6 +168,15 @@ fn serve_workspace(
     let mut triage = config.triage;
     let workspace = Arc::new(config.workspace);
     let workspace_files = workspace.clone();
+    let knowledge_state = config
+        .database
+        .with_file_name(format!("knowledge-{memory_scope}.json"));
+    let knowledge = Arc::new(knowledge::Knowledge::open(
+        workspace.clone(),
+        config.knowledge_roots,
+        &knowledge_state,
+    ));
+    let worker_knowledge = knowledge.clone();
     let goals = goals::open(&config.workspace_path, &config.database, &workspace_files);
     let readiness = config.readiness.clone();
     let commands = commands::Commands::open(
@@ -228,7 +237,7 @@ fn serve_workspace(
                 config.commands,
             )
             .map_err(|error| error.to_string())?;
-            knowledge::register(&mut gateway, &workspace, config.knowledge_roots)
+            knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
             gateway.set_session_host_status_source(move |store, session| {
                 let mut status = worker_readiness.host_status(host_commands);
@@ -320,6 +329,7 @@ fn serve_workspace(
             history,
             identity: memory_scope,
             files: workspace_files,
+            knowledge,
             readiness,
             access,
             extensions,

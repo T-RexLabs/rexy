@@ -22,6 +22,7 @@ pub(crate) struct Roots(pub(super) BTreeMap<String, Root>);
 pub(super) struct Root {
     pub(super) path: PathBuf,
     pub(super) writable: bool,
+    pub(super) identity: Option<(u64, u64)>,
 }
 
 impl Roots {
@@ -77,6 +78,7 @@ impl Declaration {
         Root {
             path: self.path.clone(),
             writable: self.writable,
+            identity: None,
         }
     }
 }
@@ -87,9 +89,15 @@ impl Root {
         if self.path.is_absolute() {
             Workspace::open_knowledge_directory(&self.path).map_err(|_| UNAVAILABLE)
         } else {
-            workspace
+            let directory = workspace
                 .knowledge_subdirectory(self.path.to_str().ok_or(UNAVAILABLE)?)
-                .map_err(|_| UNAVAILABLE)
+                .map_err(|_| UNAVAILABLE)?;
+            if let Some(identity) = self.identity {
+                if directory.knowledge_directory_id().ok() != Some(identity) {
+                    return Err(UNAVAILABLE);
+                }
+            }
+            Ok(directory)
         }
     }
 }

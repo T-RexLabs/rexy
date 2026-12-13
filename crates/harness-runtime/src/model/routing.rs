@@ -117,6 +117,7 @@ impl ToolProfile {
                         "workspace.apply_patch"
                             | "workspace.edit"
                             | "workspace.replace"
+                            | "knowledge.init"
                             | "knowledge.save"
                             | "knowledge.edit"
                             | "workspace.command"

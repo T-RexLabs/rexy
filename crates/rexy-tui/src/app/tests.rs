@@ -356,6 +356,41 @@ fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Re
 }
 
 #[test]
+fn knowledge_init_is_discoverable_and_sends_only_a_local_rpc() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    let entries = app.ui.entries();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.name == "knowledge")
+        .ok_or_else(|| io::Error::other("Missing knowledge command"))?;
+    assert!(!app.activate_entry(entry, &connection)?);
+    assert_eq!(app.composer.text, "/knowledge init");
+    assert!(calls.try_recv().is_err());
+
+    let enter = |app: &mut App, text: &str| {
+        app.composer = Composer::at_end(text.into());
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )
+    };
+    enter(&mut app, "/knowledge init other")?;
+    assert_eq!(app.error.as_deref(), Some("Usage: /knowledge init"));
+    assert!(calls.try_recv().is_err());
+
+    enter(&mut app, "/knowledge init")?;
+    assert!(matches!(
+        calls.try_recv().map_err(io::Error::other)?,
+        Call::KnowledgeInit { session } if session == "main"
+    ));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn lua_key_maps_override_built_in_keys_and_update_the_palette() -> io::Result<()> {
     let ui = Ui::from_source(
         "return { keymaps = { ['Ctrl+l'] = false, ['Ctrl+k'] = 'history', ['Ctrl+x f'] = 'history' } }",

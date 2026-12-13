@@ -309,6 +309,12 @@ pub enum Call {
         /// Requested server access mode.
         mode: WorkspaceMode,
     },
+    /// Explicitly initialize the workspace knowledge directory in Work mode.
+    #[serde(rename = "knowledge.init")]
+    KnowledgeInit {
+        /// Session owned in this workspace.
+        session: String,
+    },
     /// Turn independent task verification on or off for later runs of a session.
     #[serde(rename = "session.verification")]
     SessionVerification {

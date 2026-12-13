@@ -185,6 +185,7 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
             | "workspace.read"
             | "workspace.search"
             | "knowledge.discover"
+            | "knowledge.init"
             | "knowledge.list"
             | "knowledge.find"
             | "knowledge.search"
@@ -220,6 +221,7 @@ fn argument_label(name: &str, args: &Value) -> Option<String> {
     let collection = || args["name"].as_str().map(short_text);
     match name {
         "knowledge.discover" => Some("Discover knowledge directories".into()),
+        "knowledge.init" => Some("Workspace knowledge setup".into()),
         "knowledge.list" => Some(format!("List knowledge in {}", collection()?)),
         "knowledge.find" => {
             let mut target = collection()?;
