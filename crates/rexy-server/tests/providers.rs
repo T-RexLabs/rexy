@@ -735,7 +735,9 @@ fn connect_configured(
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
     let mut command = Command::new(executable);
     #[cfg(target_os = "macos")]
-    command.env("TMPDIR", root);
+    command
+        .env("TMPDIR", root)
+        .env_remove("REXY_MACOS_DEV_CACHE_DIR");
     command
         .arg("--workspace")
         .arg(workspace)

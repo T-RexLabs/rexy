@@ -3,15 +3,24 @@
 export CARGO_TARGET_DIR ?= $(or $(CARGO_BUILD_TARGET_DIR),target)
 target_subdir = $(if $(CARGO_BUILD_TARGET),/$(patsubst %.json,%,$(notdir $(CARGO_BUILD_TARGET))))
 export REXY_BUILD_BIN_DIR = $(CARGO_TARGET_DIR)$(target_subdir)/debug
+export REXY_COMPACT_BIN_DIR = $(CARGO_TARGET_DIR)$(target_subdir)/compact
+export MACOS_SANDBOX ?= none
 exe_suffix = $(if $(filter Windows_NT,$(OS)),.exe)
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 export REXY_INSTALL_BIN_DIR = $(DESTDIR)$(BINDIR)
 
+.PHONY: storage clean-cache package-tui
+
 help:
 	@printf '%s\n' 'Harness commands' \
 		'  make build   Build Rexy and the harness CLI.' \
-		'  make install   Install Rexy, its server, and its helpers to ~/.local/bin.' \
+		'  make storage  Show local build storage and cleanup scope.' \
+		'  make clean-cache  Clear local Cargo debug and compact intermediates.' \
+		'  make install   Install compact Rexy binaries to ~/.local/bin.' \
+		'  make package-tui  Build and test a standalone TUI archive.' \
+		'  make install MACOS_SANDBOX=standard  Include the built standard guest.' \
+		'  make install MACOS_SANDBOX=development  Include both built guests.' \
 		'  make uninstall Remove Rexy, its server, and its helpers from the install directory.' \
 		'  make tui     Open Rexy or set up a provider.' \
 		'  make tui-smoke  Try Rexy in a temporary offline workspace.' \
@@ -35,15 +44,24 @@ help:
 build:
 	cargo build --locked -p harness-cli -p rexy-server -p rexy-tui
 
-install: build
+storage clean-cache:
+	@python3 -B scripts/build-storage.py $@
+
+package-tui:
+	python3 -B scripts/package-tui.py
+
+install:
+	cargo build --locked --profile compact -p rexy-tui --bin rexy \
+		-p rexy-server --bin rexy-server --bin rexy-task-checker --bin rexy-lua-runner
 	install -d -- "$$REXY_INSTALL_BIN_DIR"
-	install -m 755 -- "$$REXY_BUILD_BIN_DIR/rexy$(exe_suffix)" \
-		"$$REXY_BUILD_BIN_DIR/rexy-server$(exe_suffix)" \
-		"$$REXY_BUILD_BIN_DIR/rexy-task-checker$(exe_suffix)" \
-		"$$REXY_BUILD_BIN_DIR/rexy-lua-runner$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR"
-	@if [ "$$(uname -s)" = Darwin ]; then \
-		sh scripts/install-macos-sandboxes.sh "$$REXY_BUILD_BIN_DIR" "$$REXY_INSTALL_BIN_DIR"; \
+	@if [ "$$MACOS_SANDBOX" != none ]; then \
+		test "$$(uname -s)" = Darwin || { echo 'macOS guests require macOS.' >&2; exit 1; }; \
+		sh scripts/install-macos-sandboxes.sh "$$REXY_BUILD_BIN_DIR" "$$REXY_INSTALL_BIN_DIR" "$$MACOS_SANDBOX"; \
 	fi
+	install -m 755 -- "$$REXY_COMPACT_BIN_DIR/rexy$(exe_suffix)" \
+		"$$REXY_COMPACT_BIN_DIR/rexy-server$(exe_suffix)" \
+		"$$REXY_COMPACT_BIN_DIR/rexy-task-checker$(exe_suffix)" \
+		"$$REXY_COMPACT_BIN_DIR/rexy-lua-runner$(exe_suffix)" "$$REXY_INSTALL_BIN_DIR"
 
 uninstall:
 	@test -n "$$REXY_INSTALL_BIN_DIR" || { printf '%s\n' 'Set BINDIR to the install directory.' >&2; exit 1; }
@@ -117,6 +135,8 @@ tui-training:
 	fixture=$$(mktemp -d "$${TMPDIR:-/tmp}/rexy-install.XXXXXXXX"); \
 	trap 'rm -rf -- "$$fixture"' EXIT; \
 	$(MAKE) install DESTDIR="$$fixture" BINDIR=/bin; \
+	test ! -e "$$fixture/bin/rexy-macos-sandbox"; \
+	test ! -e "$$fixture/bin/rexy-macos-dev-sandbox"; \
 	"$$fixture/bin/rexy$(exe_suffix)" --version; \
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-tui-training.py "$$fixture/bin"; \
 	$(MAKE) uninstall DESTDIR="$$fixture" BINDIR=/bin; \

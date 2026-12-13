@@ -20,14 +20,20 @@ Ask Rexy to find documents, preview a meeting, or investigate service signals in
 
 ## Try Rexy locally
 
+### Terminal
+
+To use the TUI without a checkout or Rust toolchain, choose a macOS or Linux archive from [GitHub Releases](https://github.com/T-RexLabs/rexy/releases). [Verify and install the download](docs/rexy.md#install-and-uninstall). Until the first release is published, use the source build below.
+
+Start `rexy` in your project. Choose a model provider on first launch, then describe what you want to do. For example, “Why is the last page missing for 21 results?” Press `Ctrl+S` to reopen a session or `Ctrl+Q` to exit. [Provider setup](docs/rexy.md#first-launch) · [Offline smoke test](docs/rexy.md#try-rexy-locally)
+
+### Build from source
+
 Install Git, Rustup, and Make. On macOS, install the Xcode Command Line Tools. On Linux, install Clang 14 or later and run `export CC=clang` before building. Rustup selects the Rust version in the repository.
 
 ```sh
 git clone https://github.com/T-RexLabs/rexy.git
 cd rexy
 ```
-
-### Terminal
 
 Run `make install` in the Rexy checkout, then start Rexy from the project you want to work in.
 
@@ -38,9 +44,11 @@ cd /path/to/your/project
 rexy
 ```
 
-Choose a model provider on first launch, then describe what you want to do. For example, “Why is the last page missing for 21 results?” Press `Ctrl+S` to reopen a session or `Ctrl+Q` to exit. [Provider setup](docs/rexy.md#first-launch) · [Offline smoke test](docs/rexy.md#try-rexy-locally)
+The default install includes the terminal client, server, task checker and Lua runner. On macOS, install the [optional sandbox guests](docs/rexy.md#native-sandbox) to run isolated commands.
 
 ### Browser
+
+Run this command in the [source checkout](#build-from-source).
 
 ```sh
 make platform-demo

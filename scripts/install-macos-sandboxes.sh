@@ -9,12 +9,6 @@ install_bundle() (
     inputs="$source/$name"
     output="$destination/$name"
     shift
-    if [ ! -d "$inputs" ]; then
-        if [ ! -d "$output" ]; then
-            printf '%s\n' "No built $name bundle found."
-        fi
-        exit 0
-    fi
     staging=$(mktemp -d "$destination/.rexy-sandbox.XXXXXXXX")
     trap 'if [ -e "$staging/previous" ] || [ -L "$staging/previous" ]; then
               if [ ! -e "$output" ] && [ ! -L "$output" ]; then
@@ -45,5 +39,24 @@ if [ "$source" = --uninstall ]; then
     exit 0
 fi
 
+require_bundle() {
+    name=$1
+    shift
+    for file do
+        if [ ! -f "$source/$name/$file" ]; then
+            echo "Missing $name/$file. Run make ${name#rexy-} first." >&2
+            exit 1
+        fi
+    done
+}
+
+case "$3" in
+    standard) ;;
+    development) require_bundle rexy-macos-dev-sandbox launcher kernel initramfs development ;;
+    *) echo 'MACOS_SANDBOX must be none, standard or development.' >&2; exit 1 ;;
+esac
+require_bundle rexy-macos-sandbox launcher kernel initramfs
 install_bundle rexy-macos-sandbox kernel initramfs
-install_bundle rexy-macos-dev-sandbox kernel initramfs development
+if [ "$3" = development ]; then
+    install_bundle rexy-macos-dev-sandbox kernel initramfs development
+fi

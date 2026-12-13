@@ -68,9 +68,13 @@ impl Server {
         let binary = std::env::var_os("REXY_TEST_SERVER")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_rexy-server").into());
         let mut command = Command::new(binary);
-        // The fixture owns VM files even when a restart test kills the server.
+        // The guest cache uses the default state directory even with --state-dir.
+        // Keep both the cache and interrupted VM runs inside the fixture.
         #[cfg(target_os = "macos")]
-        command.env("TMPDIR", root);
+        command
+            .env("TMPDIR", root)
+            .env("XDG_STATE_HOME", root)
+            .env_remove("REXY_MACOS_DEV_CACHE_DIR");
         command
             .args(["--offline", "--offline-delay-ms", &delay.to_string()])
             .args(options)
@@ -2643,9 +2647,7 @@ fn development_guest_runs_rexys_own_verification_test() -> Result<()> {
         checkout.to_str().ok_or("Non-UTF-8 checkout")?,
         0,
         &["--config", config.to_str().ok_or("Non-UTF-8 config path")?],
-        |cmd| {
-            cmd.env("XDG_STATE_HOME", root.path());
-        },
+        |_| {},
     )?;
     let info = server.sandbox_info()?;
     let development = &info["sandbox"]["development"];
@@ -2878,6 +2880,13 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
     let page = server.history("automatic", 0)?;
     assert_eq!(page.commands.len(), 1);
     assert_eq!(page.commands[0].policy, policy);
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("REXY_MACOS_DEV_SANDBOX_DIR").is_some() {
+        let cache = root.path().join("rexy/cache/macos-dev");
+        assert!(std::fs::read_dir(cache)?.any(|entry| {
+            entry.is_ok_and(|file| file.path().extension().is_some_and(|ext| ext == "parked"))
+        }));
+    }
     let output = server.call(&Call::CommandOutput {
         session: "automatic".into(),
         id: page.commands[0].id,
@@ -2919,6 +2928,11 @@ fn native_automatic_command_runs_without_review_and_keeps_the_live_workspace_rea
     })?;
     assert_eq!(output["stdout"], "approved input");
 
+    check_failed_command_display(&mut server, &policy)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn check_failed_command_display(server: &mut Server, policy: &str) -> Result<()> {
     // The command ledger can settle before the preceding tool result is recorded.
     // Observe the exit-code display in its own session.
     let session = "exit-code";

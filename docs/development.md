@@ -25,6 +25,18 @@ If you use mise to activate your development tools, run `mise exec -- make check
 
 Development and test builds keep debug assertions and omit debugger symbols. This prevents unpacked debug objects from accumulating in `target/debug/deps` on macOS. For a debugger session, use `CARGO_PROFILE_DEV_DEBUG=2 cargo build --locked -p rexy-server`. On macOS, also set `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=packed` to collect symbols in a dSYM bundle. These settings do not change the release profile.
 
+### Local build storage
+
+Development and test builds disable incremental compilation by default. Cargo still reuses unchanged crates. To speed up repeated edits to a large crate, run `CARGO_INCREMENTAL=1 make build`. This stores additional compiler data in `target/debug/incremental`.
+
+`make install` uses the size-optimized `compact` profile. The first install builds its own dependencies under `target/compact`. `make build` and `make tui` continue to use `target/debug`.
+
+On macOS or Linux with Python 3, run `make storage` to inspect the checkout's `target` and `build` directories. Run `make clean-cache` between builds to remove the marked directories in both profiles. The command keeps top-level binaries, sandbox images, cross-builds, release evidence and application state. The next build recompiles dependencies. Both commands require the default local target directory. Run `python3 -B scripts/test-build-storage.py` to check cleanup in a temporary checkout.
+
+The macOS server tests keep development guest disks in the test fixture. A development guest run must leave the parent cache unchanged, even when the caller sets `REXY_MACOS_DEV_CACHE_DIR`.
+
+### Integration checks
+
 For read-only tool programs, run `cargo test --locked -p rexy-server --test providers programs::` with OS confinement available. Set `REXY_TEST_LUA_CONFINEMENT=1` to require it. The loopback fixtures check dependent reads, output selection, saved result retrieval, hook refusal, resource limits and isolation of MCP calls.
 
 For an authorized live check, build Rexy and run one command per provider. Each invocation sends one investigation of synthetic files in a temporary workspace. The test uses account quota or API credits. It explicitly requests a program, checks the nested action order, and checks that a discarded source comment stays out of the follow-up input. To compare a previous binary, pass `--baseline --server PATH` with a server that does not offer programs.
@@ -61,6 +73,10 @@ This target installs the candidate into a temporary directory, qualifies the nat
 With tmux, Neovim, and Python 3 on macOS or Linux, run `python3 -B scripts/check-tui-editor.py target/debug/rexy target/debug/rexy-server` after `make build`. The offline fixture checks an embedded editor with the tmux environment removed, a native tmux split, and a narrow terminal. It checks focus, resize, file and directory links, a modified Neovim buffer across file switches, editor selection and cancellation, and draft preservation. With Vim installed, it also checks that a second link waits for the current edit to finish.
 
 On macOS or Linux with Python 3 and tmux, run `mise exec -- make tui-training`. The target installs Rexy into a temporary directory, runs the installed client, server, and checker with a scripted provider, then verifies uninstall. It exercises a false completion, a passing candidate on both cases, portable export and import, and profile use in a fresh session. The client runs with an empty executable search path.
+
+The macOS development image contains Cargo's package archives and index. The builder deletes the extracted sources and repeats the fetch with `--frozen` to verify the offline cache. Each guest unpacks the sources it needs into a separate 256 MiB temporary filesystem. This keeps them out of the persistent build cache and leaves the command's 128 MiB scratch space available.
+
+The builder strips unneeded symbols from the compiler executables, Rust compiler libraries and mise. It keeps Rust target metadata, the Go standard library sources and the race runtime. It omits Go's own compiler regression suite. Rebuild the development guest after changing the provisioning scripts. The new image has a different identity.
 
 To test Rexy against its own checkout on Apple Silicon, build both macOS guests. Run the following check from the repository root. It issues the Cargo command through an offline Rexy session and checks that the provider integration test actually passed in the verification guest.
 

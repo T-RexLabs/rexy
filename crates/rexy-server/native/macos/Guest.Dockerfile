@@ -3,10 +3,10 @@ FROM debian:bookworm-slim AS package
 ARG REXY_GUEST_PROFILE=standard
 RUN extras=''; \
     if [ "$REXY_GUEST_PROFILE" = development ]; then \
-        extras='ca-certificates clang-14 curl e2fsprogs git make pkg-config xz-utils zstd'; \
+        extras='ca-certificates clang-14 curl e2fsprogs git make pkg-config xz-utils'; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends $extras \
-        bash busybox-static cpio gcc libc6-dev kmod python3 util-linux "linux-image-$(dpkg --print-architecture)" \
+        bash busybox-static cpio gcc libc6-dev kmod python3 util-linux zstd "linux-image-$(dpkg --print-architecture)" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY guest-init /guest-init
@@ -56,9 +56,10 @@ RUN --mount=type=bind,from=project,target=/source \
     chmod 0755 /rootfs/init; \
     cd /rootfs; \
     compressor=(gzip -n); \
-    if [ "$REXY_GUEST_PROFILE" = development ]; then \
-        grep -qx CONFIG_RD_ZSTD=y "/boot/config-$version"; \
-        compressor=(zstd -q -3 -T2 -c); \
+    if grep -qx CONFIG_RD_ZSTD=y "/boot/config-$version"; then \
+        compressor=(zstd -q -15 -T2 -c); \
+    elif [ "$REXY_GUEST_PROFILE" = development ]; then \
+        echo 'The development kernel must support Zstd.' >&2; exit 1; \
     fi; \
     find . -print0 | cpio --null -o --format=newc --quiet | "${compressor[@]}" > /image/initramfs
 

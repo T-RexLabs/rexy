@@ -40,7 +40,27 @@ export PATH="$CARGO_HOME/bin:$PATH"
 chmod 755 rustup-init
 ./rustup-init -y --no-modify-path --default-toolchain "$toolchain" --profile minimal
 rustup component add --toolchain "$toolchain" rustfmt clippy
+
+# Strip compiler executables and their private libraries only. Rust needs
+# the metadata in the target libraries under lib/rustlib to compile crates.
+compiler="$RUSTUP_HOME/toolchains/$toolchain-$target"
+strip --strip-unneeded /rootfs/usr/bin/mise "$CARGO_HOME/bin/rustup" \
+    "$compiler"/bin/{cargo,cargo-clippy,cargo-fmt,clippy-driver,rustc,rustdoc,rustfmt} \
+    "$compiler"/lib/librustc_driver-*.so "$compiler"/lib/libLLVM.so.*
+cargo +"$toolchain" fmt --version
+cargo +"$toolchain" clippy --version
+
+# Keep the checksummed packages and index. Prove a cold, offline unpack
+# works before discarding the second copy of every dependency.
 cargo +"$toolchain" fetch --locked --target "$target" --manifest-path /source/Cargo.toml
+rm -rf -- "$CARGO_HOME/registry/src"
 cargo +"$toolchain" fetch --frozen --target "$target" --manifest-path /source/Cargo.toml
+source_kib=$(du -sk "$CARGO_HOME/registry/src" | cut -f1)
+if (( source_kib >= 256 * 1024 )); then
+    echo "Cargo sources exceed the guest's 256 MiB temporary filesystem." >&2
+    exit 1
+fi
+rm -rf -- "$CARGO_HOME/registry/src"
+mkdir "$CARGO_HOME/registry/src"
 rm -rf -- "$RUSTUP_HOME/downloads" "$RUSTUP_HOME/tmp"
 chown -R 65534:65534 "$CARGO_HOME"

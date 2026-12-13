@@ -35,6 +35,10 @@ if [[ -f /etc/rexy-development ]]; then
     chown 65534:65534 /cache/target /cache/go /cache/go-mod /cache/go-tmp /tmp/cargo-upper
     mount -t overlay -o lowerdir=/opt/rexy/cargo,upperdir=/tmp/cargo-upper,workdir=/tmp/cargo-work,nosuid,nodev \
         overlay /tmp/home/cargo
+    # Unpack only the crates used by this command. Keep sources off the
+    # persistent build disk and out of the command's 128 MiB scratch space.
+    mount -t tmpfs -o size=256m,uid=65534,gid=65534,mode=0700,nosuid,nodev \
+        tmpfs /tmp/home/cargo/registry/src
     # The development VM has no host-facing network device. Only its own
     # loopback interface is enabled, before dropping all capabilities.
     /bin/busybox ip link set lo up
