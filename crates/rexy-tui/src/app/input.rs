@@ -166,17 +166,7 @@ impl App {
         } else if self.result.is_some() {
             self.result_key(key, connection)?;
         } else if self.models.is_some() {
-            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-                self.control_key(key.code, connection)?;
-                if let Some(picker) = &mut self.models {
-                    picker.failure = None;
-                }
-            } else if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            {
-                self.model_key(key.code, connection)?;
-            }
+            self.model_picker_key(key, connection)?;
         } else if self.palette.is_some() {
             if !key
                 .modifiers
@@ -208,6 +198,26 @@ impl App {
             self.palette = self.return_palette.take();
         }
         Ok(false)
+    }
+
+    fn model_picker_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('c') => {
+                    self.control_key(key.code, connection)?;
+                    if let Some(picker) = &mut self.models {
+                        picker.failure = None;
+                    }
+                }
+                KeyCode::Char('r') => {
+                    self.refresh_model_catalog(connection)?;
+                }
+                _ => {}
+            }
+        } else if !key.modifiers.contains(KeyModifiers::ALT) {
+            self.model_key(key.code, connection)?;
+        }
+        Ok(())
     }
 
     /// Runs a `ui.lua` key map for the open screen. Reports whether one ran.

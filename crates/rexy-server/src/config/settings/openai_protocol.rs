@@ -6,6 +6,7 @@ use url::Url;
 
 const OFFICIAL_BASE: &str = "https://api.openai.com/v1";
 pub(super) const OFFICIAL_RESPONSES: &str = "https://api.openai.com/v1/responses";
+pub(super) const OFFICIAL_CHAT: &str = "https://api.openai.com/v1/chat/completions";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

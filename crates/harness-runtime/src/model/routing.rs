@@ -162,8 +162,19 @@ fn classify_labels(text: &str, version: ClassifierVersion) -> (Tier, ToolProfile
     (tier, tools)
 }
 
-/// Maximum output tokens for a new classifier request.
-pub const CLASSIFIER_OUTPUT_LIMIT: u32 = 64;
+/// Maximum output tokens for a new classifier request, including reasoning.
+pub const CLASSIFIER_OUTPUT_LIMIT: u32 = 512;
+
+/// Reasoning effort pinned when a classifier request is first admitted.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassifierEffort {
+    /// Omit the effort setting, as in older saved requests.
+    #[default]
+    ProviderDefault,
+    /// Request no reasoning on a classifier that supports this setting.
+    NoReasoning,
+}
 
 /// Saved classifier input and approved route policy.
 #[derive(Debug, Deserialize, Serialize)]
@@ -174,6 +185,9 @@ pub struct Input {
     /// Exact revision of the classifier instructions.
     #[serde(default)]
     pub version: ClassifierVersion,
+    /// Exact classifier effort; absent in earlier saved requests.
+    #[serde(default)]
+    pub effort: ClassifierEffort,
     /// Approved conversation connection.
     pub connection: String,
     /// Exact policy at classification time.
@@ -227,7 +241,7 @@ impl Input {
 
     /// Classifies the saved input and resolves it using only the saved policy.
     /// # Errors
-    /// Rejects a changed classifier or an unavailable transport.
+    /// Rejects a changed classifier, a provider failure, or an exhausted output limit.
     pub fn classify(
         &self,
         provider: &mut dyn Provider,
@@ -236,8 +250,9 @@ impl Input {
         if provider.selection() != self.classifier {
             return Err(Error::new("router_selection_changed"));
         }
-        let response = provider.complete(&self.request(), timeout)?;
+        let response = provider.complete_classifier(&self.request(), self.effort, timeout)?;
         let (tier, tools) = match response.content {
+            Content::Limit => return Err(Error::new("provider_max_output_tokens")),
             Content::Reply { text } if !self.message.truncated => {
                 classify_labels(&text, self.version)
             }
@@ -258,6 +273,61 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Response, Scripted};
+
+    fn classify_fixture(content: Content) -> Result<Decision, Error> {
+        let response = Response {
+            schema: SCHEMA,
+            request_id: "classification".into(),
+            model: "router-fixture".into(),
+            content,
+            native_output: None,
+            prompt_revision: None,
+            cache_trace: None,
+            usage: Usage::default(),
+        };
+        let mut provider = Scripted::new("router-fixture", [response]);
+        let input = Input {
+            classifier: provider.selection(),
+            version: ClassifierVersion::ModelAndTools,
+            effort: ClassifierEffort::ProviderDefault,
+            connection: "fixture".into(),
+            policy: Policy {
+                classifier: "router-fixture".into(),
+                fast: "fast-fixture".into(),
+                balanced: "balanced-fixture".into(),
+                deep: "deep-fixture".into(),
+            },
+            message: Message {
+                sequence: 1,
+                kind: "message".into(),
+                goal_id: None,
+                text: "Compare two alternatives".into(),
+                truncated: false,
+                action_id: None,
+                action_state: None,
+            },
+            max_output_tokens: CLASSIFIER_OUTPUT_LIMIT,
+        };
+        input.classify(&mut provider, Duration::from_secs(1))
+    }
+
+    #[test]
+    fn classifier_output_limit_does_not_produce_a_route() {
+        assert!(classify_fixture(Content::Limit)
+            .is_err_and(|error| error.code == "provider_max_output_tokens"));
+    }
+
+    #[test]
+    fn completed_uncertain_classification_still_routes_to_balanced() -> Result<(), Error> {
+        let decision = classify_fixture(Content::Reply {
+            text: "uncertain general".into(),
+        })?;
+        assert_eq!(decision.tier, Tier::Uncertain);
+        assert_eq!(decision.tools, ToolProfile::General);
+        assert_eq!(decision.selection.model, "balanced-fixture");
+        Ok(())
+    }
 
     #[test]
     fn joint_classification_is_bounded_to_known_labels() {

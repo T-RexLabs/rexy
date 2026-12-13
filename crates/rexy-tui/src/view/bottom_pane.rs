@@ -55,6 +55,9 @@ pub(super) fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
             "provider_connection_unavailable" => {
                 "Connection unavailable. Press Ctrl+L to select a connection, then Ctrl+R."
             }
+            "model_routing_unavailable" if app.suspension_detail.is_some() => {
+                "Ctrl+L Select model · Ctrl+R Retry"
+            }
             "model_routing_unavailable" => {
                 "Automatic routing unavailable. Press Ctrl+L for a manual model, then Ctrl+R."
             }

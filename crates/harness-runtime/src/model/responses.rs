@@ -1,6 +1,7 @@
 use super::{
     catalog,
     native::{self, Catalog, NativeCall, NativeMessage, NativeReply, NativeTool},
+    routing::ClassifierEffort,
     wire, Content, Error, NativeOutput, Provider, Request, Response, ResponseCache, Selection,
     Usage, SCHEMA,
 };
@@ -193,12 +194,25 @@ impl Responses {
         Ok(self)
     }
 
+    fn request_effort(&self, classifier: Option<ClassifierEffort>) -> Result<Option<&str>, Error> {
+        match classifier {
+            None => Ok(self.reasoning_effort.as_deref()),
+            Some(ClassifierEffort::ProviderDefault) => Ok(None),
+            Some(ClassifierEffort::NoReasoning)
+                if self.classifier_effort() == ClassifierEffort::NoReasoning =>
+            {
+                Ok(Some("none"))
+            }
+            Some(ClassifierEffort::NoReasoning) => Err(Error::new("router_selection_changed")),
+        }
+    }
+
     /// Builds the Responses body: the stable instructions, sorted function tools and
     /// the conversation items with per-turn state last.
     ///
     /// `store` stays false: the `ChatGPT` plan endpoint requires it, and the host keeps
     /// the history itself.
-    fn body(&self, request: &Request, catalog: &Catalog) -> Value {
+    fn body(&self, request: &Request, catalog: &Catalog, reasoning_effort: Option<&str>) -> Value {
         let conversation = native::conversation(request, catalog);
         let instructions = native::prompt::system(&self.prompt, request);
         let mut input: Vec<Value> = conversation.stable.iter().flat_map(items).collect();
@@ -243,7 +257,7 @@ impl Responses {
             body["tool_choice"] = json!("auto");
             body["parallel_tool_calls"] = json!(true);
         }
-        if let Some(effort) = &self.reasoning_effort {
+        if let Some(effort) = reasoning_effort {
             body["reasoning"] = json!({"effort": effort});
         }
         if self.kind != ConnectionKind::Plan {
@@ -255,6 +269,7 @@ impl Responses {
     fn stream(
         &mut self,
         request: &Request,
+        classifier: Option<ClassifierEffort>,
         timeout: Duration,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Response, Error> {
@@ -271,7 +286,8 @@ impl Responses {
             return Err(Error::new("provider_deadline"));
         }
         let catalog = Catalog::of(request);
-        let body = self.body(request, &catalog);
+        let effort = self.request_effort(classifier)?;
+        let body = self.body(request, &catalog, effort);
         let deadline = started + timeout;
         let (mut reply, trace) = if let Some(result) =
             self.try_websocket(&body, &catalog, &token, deadline, on_draft)?
@@ -480,7 +496,7 @@ impl Provider for Responses {
 
     fn response_cache(&self) -> Option<ResponseCache> {
         let model = self.selection.model.as_str();
-        let modern = ["gpt-6.2-", "gpt-6.1-", "gpt-6-", "gpt-5.6-"]
+        let modern = ["gpt-6.3-", "gpt-6.2-", "gpt-6.1-", "gpt-6-", "gpt-5.6-"]
             .iter()
             .any(|prefix| model.starts_with(prefix));
         if self.kind != ConnectionKind::Plan {
@@ -516,7 +532,24 @@ impl Provider for Responses {
     }
 
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
-        self.stream(request, timeout, &mut |_| {})
+        self.complete_with_progress(request, timeout, &mut |_| {})
+    }
+
+    fn classifier_effort(&self) -> ClassifierEffort {
+        if self.kind == ConnectionKind::OfficialApi && self.selection.model == "gpt-6-luna" {
+            ClassifierEffort::NoReasoning
+        } else {
+            ClassifierEffort::ProviderDefault
+        }
+    }
+
+    fn complete_classifier(
+        &mut self,
+        request: &Request,
+        effort: ClassifierEffort,
+        timeout: Duration,
+    ) -> Result<Response, Error> {
+        self.stream(request, Some(effort), timeout, &mut |_| {})
     }
 
     fn complete_with_progress(
@@ -525,7 +558,15 @@ impl Provider for Responses {
         timeout: Duration,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Response, Error> {
-        self.stream(request, timeout, on_draft)
+        self.stream(request, None, timeout, on_draft)
+            .map_err(|error| {
+                // Keep the existing transient failure behavior for conversation turns.
+                if error.code == "provider_max_output_tokens" {
+                    Error::new("provider_response_failed")
+                } else {
+                    error
+                }
+            })
     }
 }
 
@@ -748,6 +789,16 @@ fn consume_events(
             } => stream.push_arguments(output_index, &delta)?,
             Event::ItemDone { output_index, item } => stream.close_call(output_index, item),
             Event::Completed { response } => return response.finish(stream, catalog),
+            Event::Incomplete {
+                response: Some(ref details),
+            } if details
+                .incomplete_details
+                .as_ref()
+                .and_then(|details| details.reason.as_deref())
+                == Some("max_output_tokens") =>
+            {
+                return Err(Error::new("provider_max_output_tokens"));
+            }
             Event::Failed { response } | Event::Incomplete { response } => {
                 let details =
                     response.and_then(|details| details.error.or(details.incomplete_details));

@@ -14,6 +14,7 @@ impl App {
     /// The timer tick. While the server pushes progress, the event poll is
     /// only a fallback and runs less often.
     pub(crate) fn tick(&mut self, connection: &Connection) -> io::Result<()> {
+        self.poll_model_catalog(connection)?;
         let poll = self.following.poll_due(Instant::now());
         self.refresh_with(connection, poll)
     }

@@ -146,6 +146,8 @@ impl Args {
         let worker = settings.worker();
         let commands = settings.commands()?;
         let hooks = settings.hooks();
+        let state_dir = self.state_dir.map_or_else(default_state_dir, Ok)?;
+        create_state_dir(&state_dir)?;
         let (provider, triage, model_profile): (Box<dyn Provider + Send>, _, _) = if self.offline {
             (
                 Box::new(Offline(Duration::from_millis(
@@ -164,7 +166,8 @@ impl Args {
                 .map_err(|error| Issue::repair(error.as_ref()))?;
             let profile = settings
                 .model_profile(self.model)
-                .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
+                .map_err(|error| Issue::provider(error.as_ref(), can_configure))?
+                .with_catalog_directory(state_dir.join("model-catalog-v1"));
             let provider = profile
                 .connect_conversation(None)
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
@@ -178,8 +181,6 @@ impl Args {
             use std::fmt::Write as _;
             write!(model, " (ChatGPT: {account})")?;
         }
-        let state_dir = self.state_dir.map_or_else(default_state_dir, Ok)?;
-        create_state_dir(&state_dir)?;
         let memory_scope = workspace_identity(&workspace);
         let mode = if self.offline { "offline" } else { "workspace" };
         let database = state_dir.join(format!("{mode}-{memory_scope}.sqlite3"));

@@ -1009,6 +1009,37 @@ fn a_stop_or_scheduled_retry_shows_the_providers_explanation() -> io::Result<()>
 }
 
 #[test]
+fn auto_classifier_output_limit_shows_manual_model_and_retry_hints() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Stopped("model_routing_unavailable".into());
+    app.suspension_detail = Some("Auto classifier reached its output limit.".into());
+
+    let display = screen(&app, 100, 24)?;
+    assert!(
+        display.contains("Auto classifier reached its output limit."),
+        "{display}"
+    );
+    assert!(
+        display.contains("Ctrl+L Select model · Ctrl+R Retry"),
+        "{display}"
+    );
+    Ok(())
+}
+
+#[test]
+fn auto_routing_without_detail_shows_the_general_fallback() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Stopped("model_routing_unavailable".into());
+
+    let display = screen(&app, 100, 24)?;
+    assert!(
+        display.contains("Automatic routing unavailable."),
+        "{display}"
+    );
+    Ok(())
+}
+
+#[test]
 fn tool_calls_stay_visible_until_the_reply_and_replay_with_one_count() -> io::Result<()> {
     use crate::connection::{Connection, Notice};
     use rexy_protocol::Call;

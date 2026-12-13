@@ -1,7 +1,11 @@
+mod catalog_cache;
 mod credential;
 mod openai_protocol;
+mod routing;
+use catalog_cache::{Data, FetchError, View};
 use credential::{Credential, Source as CredentialSource};
 pub(crate) use openai_protocol::Protocol as OpenAiProtocol;
+use routing::Routing;
 
 use crate::Failure;
 use harness_runtime::model::{
@@ -10,13 +14,11 @@ use harness_runtime::model::{
 use rexy_lua::mlua::LuaSerdeExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
     env,
     fs::File,
     io::{self, Read},
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -31,7 +33,7 @@ pub(super) struct Settings {
     instructions: Option<String>,
     personal_instructions: Option<String>,
     triage: Option<TriageSettings>,
-    routing: Option<Policy>,
+    routing: Option<Routing>,
     memory: Option<MemoryPolicy>,
     extensions: Option<crate::extensions::Settings>,
     worker: Option<WorkerSettings>,
@@ -160,7 +162,7 @@ pub(super) struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     openai_protocol: Option<OpenAiProtocol>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    routing: Option<Policy>,
+    routing: Option<Routing>,
     #[serde(default, skip_serializing)]
     env_file: Option<PathBuf>,
 }
@@ -240,8 +242,8 @@ impl Settings {
                         .into(),
                 );
             }
-            if project.conversation.is_some() {
-                settings.conversation = project.conversation;
+            if let Some(conversation) = project.conversation {
+                settings.apply_project_conversation(conversation);
             }
             if project.instructions.is_some() {
                 settings.instructions = project.instructions;
@@ -279,8 +281,8 @@ impl Settings {
         settings.manual_conversation = settings.conversation.is_some();
         if user.is_none() && settings.conversation.is_none() {
             if let Some(path) = user_path {
-                settings.conversation =
-                    super::setup::read_choice(&path.with_file_name("provider.json"))?;
+                let choice = super::setup::read_choice(&path.with_file_name("provider.json"))?;
+                settings.apply_setup_choice(choice);
             }
         }
         if use_workspace {
@@ -296,6 +298,40 @@ impl Settings {
             crate::commands::validate_project_checks(checks)?;
         }
         Ok(settings)
+    }
+
+    fn apply_project_conversation(&mut self, conversation: ModelSettings) {
+        let same_connection = self.conversation.as_ref().map_or_else(
+            || conversation.official_openai_family(),
+            |user| user.same_routing_connection(&conversation),
+        );
+        self.routing = if same_connection {
+            Routing::overlay(
+                self.conversation
+                    .as_ref()
+                    .and_then(|user| user.routing.as_ref()),
+                self.routing.as_ref(),
+            )
+        } else {
+            None
+        };
+        self.conversation = Some(conversation);
+    }
+
+    fn apply_setup_choice(&mut self, choice: Option<ModelSettings>) {
+        if let Some(settings) = &choice {
+            // Legacy root policies have no provider marker. Keep opaque exact
+            // IDs but drop identifiable foreign policies after a setup switch.
+            if settings.official_routing_provider()
+                && self
+                    .routing
+                    .as_ref()
+                    .is_some_and(|routing| routing.foreign_to(settings.provider))
+            {
+                self.routing = None;
+            }
+        }
+        self.conversation = choice;
     }
 
     pub(super) fn worker(&self) -> WorkerSettings {
@@ -375,21 +411,19 @@ impl Settings {
                 env_file: None,
             },
         };
-        let routing = settings.routing.clone().or(self.routing);
-        for policy in routing.iter().chain(
-            self.connections
-                .iter()
-                .filter_map(|settings| settings.routing.as_ref()),
-        ) {
-            validate_routing(policy)?;
+        let routing = Routing::overlay(settings.routing.as_ref(), self.routing.as_ref());
+        validate_routing(&settings, routing.as_ref())?;
+        for connection in &self.connections {
+            validate_routing(connection, connection.routing.as_ref())?;
         }
+        let routing = settings.complete_routing(routing);
         Ok(ModelProfile {
             settings,
             routing,
             instructions,
             personal_instructions: self.personal_instructions.unwrap_or_default(),
             connections: self.connections,
-            account_windows: Arc::default(),
+            catalog_directory: None,
         })
     }
 
@@ -398,35 +432,50 @@ impl Settings {
     }
 }
 
-fn validate_routing(policy: &Policy) -> Result<(), Failure> {
-    for model in [
-        &policy.fast,
-        &policy.balanced,
-        &policy.deep,
-        &policy.classifier,
-    ] {
-        if model.is_empty()
-            || model.len() > 256
-            || model == rexy_protocol::AUTO_MODEL
-            || model
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err("Routing requires four valid provider model IDs.".into());
+fn validate_routing(settings: &ModelSettings, policy: Option<&Routing>) -> Result<(), Failure> {
+    if let Some(policy) = policy {
+        if !policy.valid(settings.provider) {
+            return Err("Routing targets must be exact model IDs or valid families and versions for this provider.".into());
+        }
+        if settings.complete_routing(Some(policy.clone())).is_none() {
+            return Err("Custom gateway routing requires all four targets.".into());
         }
     }
     Ok(())
 }
 
+pub(crate) struct CatalogView(View);
+
+impl CatalogView {
+    pub(crate) fn models(&self) -> &[rexy_protocol::ChatGptModel] {
+        self.0.data().map_or(&[], |data| data.models.as_slice())
+    }
+
+    pub(crate) fn stale(&self) -> bool {
+        self.0.stale
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.0.pending
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.0.failed
+    }
+
+    fn window(&self, model: &str) -> Option<u32> {
+        self.0.data()?.windows.get(model).copied()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ModelProfile {
     settings: ModelSettings,
-    routing: Option<Policy>,
+    routing: Option<Routing>,
     instructions: String,
     personal_instructions: String,
     connections: Vec<ModelSettings>,
-    // Shared across work, routing and reviewer providers for this connection.
-    account_windows: Arc<OnceLock<BTreeMap<String, u32>>>,
+    catalog_directory: Option<PathBuf>,
 }
 
 impl ModelProfile {
@@ -439,8 +488,27 @@ impl ModelProfile {
         Ok(crate::improvements::digest(&bytes))
     }
 
-    pub(crate) fn routing(&self) -> Option<&Policy> {
-        self.routing.as_ref()
+    pub(crate) fn with_catalog_directory(mut self, directory: PathBuf) -> Self {
+        self.catalog_directory = Some(directory);
+        self
+    }
+
+    pub(crate) fn offers_auto(&self) -> bool {
+        self.routing.is_some()
+    }
+
+    pub(crate) fn exact_routing_models(&self) -> impl Iterator<Item = &str> {
+        self.routing.iter().flat_map(Routing::exact_work_models)
+    }
+
+    pub(crate) fn resolve_routing(&self, timeout: Duration) -> Option<Policy> {
+        let policy = self.routing.as_ref()?;
+        let view = if policy.needs_catalog() {
+            self.catalog_view(Some((false, timeout)))
+        } else {
+            CatalogView(View::default())
+        };
+        policy.resolve(self.settings.provider, view.models())
     }
 
     pub(crate) fn instructions(&self) -> &str {
@@ -454,7 +522,7 @@ impl ModelProfile {
             instructions,
             personal_instructions: self.personal_instructions.clone(),
             connections: self.connections.clone(),
-            account_windows: self.account_windows.clone(),
+            catalog_directory: self.catalog_directory.clone(),
         }
     }
 
@@ -492,6 +560,13 @@ impl ModelProfile {
         self.connect_with(model, &instructions)
     }
 
+    /// Validate local credentials and resolve the adapter identity without listing models.
+    pub(crate) fn connect_for_catalog(&self) -> Result<Box<dyn Provider + Send>, Failure> {
+        self.settings
+            .clone()
+            .connect_with_context(&self.conversation_instructions(), None)
+    }
+
     fn conversation_instructions(&self) -> std::borrow::Cow<'_, str> {
         if self.personal_instructions.is_empty() {
             return std::borrow::Cow::Borrowed(&self.instructions);
@@ -516,13 +591,10 @@ impl ModelProfile {
     }
 
     fn load_context_window(&self, model: &str) -> Option<u32> {
-        if let Some(account) = self.chatgpt_account().filter(|_| model != "default") {
-            // One bounded lookup per connection profile, not per model request.
-            // On failure the worker uses its configured unknown-model policy.
-            self.account_windows.get_or_init(|| {
-                crate::auth::account_context_windows(account, Duration::from_secs(5))
-                    .unwrap_or_default()
-            });
+        if self.chatgpt_account().is_some() && model != "default" {
+            return self
+                .catalog_view(Some((false, Duration::from_secs(5))))
+                .window(model);
         }
         self.reported_context_window(model)
     }
@@ -531,7 +603,7 @@ impl ModelProfile {
     /// Does not make a remote request while projecting session events.
     pub(crate) fn reported_context_window(&self, model: &str) -> Option<u32> {
         if self.chatgpt_account().is_some() {
-            return self.account_windows.get()?.get(model).copied();
+            return self.catalog_view(None).window(model);
         }
         catalog::limits(model).map(|limits| limits.context_window)
     }
@@ -591,17 +663,18 @@ impl ModelProfile {
     }
 
     fn alternative_profile(&self, mut settings: ModelSettings) -> Self {
-        let routing = settings.routing.clone().or_else(|| {
-            // Root policies use model IDs chosen for their connection. The
-            // official OpenAI Responses and ChatGPT connections share a model
-            // family; custom gateways and other providers require their own policy.
-            (self.settings.official_openai_family() && settings.official_openai_family())
-                .then(|| self.routing.clone())
-                .flatten()
-        });
+        // Only the two official OpenAI adapters share root routing targets.
+        let inherited =
+            if self.settings.official_openai_family() && settings.official_openai_family() {
+                self.routing.as_ref()
+            } else {
+                None
+            };
+        let routing =
+            settings.complete_routing(Routing::overlay(settings.routing.as_ref(), inherited));
         if settings.model == "default" {
-            if let Some(policy) = &routing {
-                settings.model.clone_from(&policy.balanced);
+            if let Some(model) = routing.as_ref().and_then(Routing::exact_balanced) {
+                model.clone_into(&mut settings.model);
             }
         }
         Self {
@@ -610,7 +683,7 @@ impl ModelProfile {
             instructions: self.instructions.clone(),
             personal_instructions: self.personal_instructions.clone(),
             connections: Vec::new(),
-            account_windows: Arc::default(),
+            catalog_directory: self.catalog_directory.clone(),
         }
     }
 
@@ -640,14 +713,46 @@ impl ModelProfile {
         Some((primary, alternate, protocol.other()))
     }
 
-    pub(crate) fn catalog(
-        &self,
-        timeout: Duration,
-    ) -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, Failure> {
-        if let Some(account) = self.chatgpt_account() {
-            crate::auth::account_models(account, timeout)
-        } else {
-            self.settings.models(timeout)
+    pub(crate) fn catalog_view(&self, refresh: Option<(bool, Duration)>) -> CatalogView {
+        let view = self.cached_catalog(refresh);
+        CatalogView(view)
+    }
+
+    pub(crate) fn start_catalog(&self, force: bool, timeout: Duration) -> CatalogView {
+        let Some((source, path)) = self.catalog_location() else {
+            return CatalogView(View::default());
+        };
+        let view = catalog_cache::slot(&path).map_or_else(View::default, |slot| {
+            slot.start(path, force, move || source.fetch(timeout))
+        });
+        CatalogView(view)
+    }
+
+    pub(crate) fn wait_catalog(&self, timeout: Duration) -> CatalogView {
+        let view = self
+            .catalog_location()
+            .and_then(|(_, path)| catalog_cache::slot(&path))
+            .map_or_else(View::default, |slot| slot.wait(timeout));
+        CatalogView(view)
+    }
+
+    fn catalog_location(&self) -> Option<(CatalogSource, PathBuf)> {
+        let directory = self.catalog_directory.as_ref()?;
+        let source = self.settings.catalog_source()?;
+        let path = directory.join(format!("{}.json", source.digest()));
+        Some((source, path))
+    }
+
+    fn cached_catalog(&self, refresh: Option<(bool, Duration)>) -> View {
+        let Some((source, path)) = self.catalog_location() else {
+            return View::default();
+        };
+        let Some(slot) = catalog_cache::slot(&path) else {
+            return View::default();
+        };
+        match refresh {
+            Some((force, timeout)) => slot.refresh(&path, force, timeout, || source.fetch(timeout)),
+            None => slot.snapshot(),
         }
     }
 
@@ -724,6 +829,48 @@ impl TriageSettings {
 }
 
 impl ModelSettings {
+    fn complete_routing(&self, routing: Option<Routing>) -> Option<Routing> {
+        routing
+            .unwrap_or_default()
+            .completed(self.provider, self.official_routing_provider())
+    }
+
+    fn official_routing_provider(&self) -> bool {
+        if self.provider == Backend::Anthropic {
+            return self.access().is_ok_and(|access| {
+                access
+                    .endpoint
+                    .as_deref()
+                    .is_none_or(|url| url == "https://api.anthropic.com/v1/messages")
+            });
+        }
+        self.official_openai_family()
+    }
+
+    fn same_routing_connection(&self, other: &Self) -> bool {
+        (self.official_openai_family() && other.official_openai_family())
+            || self
+                .catalog_source()
+                .zip(other.catalog_source())
+                .is_some_and(|(first, second)| first.digest() == second.digest())
+    }
+
+    fn catalog_source(&self) -> Option<CatalogSource> {
+        if self.provider == Backend::Chatgpt {
+            let account = self.account.as_deref().unwrap_or("default");
+            let registration = crate::auth::account_registration(account).ok()??;
+            return Some(CatalogSource::Chatgpt {
+                account: account.into(),
+                registration,
+            });
+        }
+        let access = self.access().ok()?;
+        Some(CatalogSource::Api {
+            backend: self.provider,
+            access,
+        })
+    }
+
     pub(super) fn for_setup(provider: Backend, model: String, env_file: Option<PathBuf>) -> Self {
         Self {
             provider,
@@ -743,11 +890,12 @@ impl ModelSettings {
         match self.provider {
             Backend::Chatgpt => true,
             Backend::Openai => self.access().is_ok_and(|access| {
-                access.protocol == Some(OpenAiProtocol::Responses)
-                    && access
-                        .endpoint
-                        .as_deref()
-                        .is_none_or(|endpoint| endpoint == openai_protocol::OFFICIAL_RESPONSES)
+                access.endpoint.as_deref().is_none_or(|endpoint| {
+                    matches!(
+                        endpoint,
+                        openai_protocol::OFFICIAL_RESPONSES | openai_protocol::OFFICIAL_CHAT
+                    )
+                })
             }),
             Backend::Anthropic => false,
         }
@@ -841,23 +989,11 @@ impl ModelSettings {
             endpoint,
             ..
         } = self.access()?;
-        let listed = match self.provider {
-            Backend::Openai => catalog::openai_models(&credential, endpoint.as_deref(), timeout),
-            Backend::Anthropic => {
-                catalog::anthropic_models(&credential, endpoint.as_deref(), timeout)
-            }
-            Backend::Chatgpt => return Err("ChatGPT uses browser sign-in.".into()),
+        if self.provider == Backend::Chatgpt {
+            return Err("ChatGPT uses browser sign-in.".into());
         }
-        .map_err(|error| self.listing_failure(error.code))?;
-        Ok(listed.map(|models| {
-            models
-                .into_iter()
-                .map(|model| rexy_protocol::ChatGptModel {
-                    id: model.id,
-                    label: model.label,
-                })
-                .collect()
-        }))
+        list_api_models(self.provider, &credential, endpoint.as_deref(), timeout)
+            .map_err(|error| self.listing_failure(error.code))
     }
 
     fn listing_failure(&self, code: &str) -> Failure {
@@ -1002,6 +1138,119 @@ impl ModelSettings {
             Backend::Anthropic => Credential::env("ANTHROPIC_API_KEY"),
         }
     }
+}
+
+enum CatalogSource {
+    Api {
+        backend: Backend,
+        access: Access,
+    },
+    Chatgpt {
+        account: String,
+        registration: String,
+    },
+}
+
+impl CatalogSource {
+    fn digest(&self) -> String {
+        let scope = match self {
+            Self::Api { backend, access } => {
+                let (name, default, suffix) = match backend {
+                    Backend::Openai => match access.protocol {
+                        Some(OpenAiProtocol::Responses) => {
+                            ("openai", openai_protocol::OFFICIAL_RESPONSES, "/responses")
+                        }
+                        _ => (
+                            "openai",
+                            openai_protocol::OFFICIAL_CHAT,
+                            "/chat/completions",
+                        ),
+                    },
+                    Backend::Anthropic => (
+                        "anthropic",
+                        "https://api.anthropic.com/v1/messages",
+                        "/messages",
+                    ),
+                    Backend::Chatgpt => ("chatgpt", "https://api.openai.com/v1/models", "/models"),
+                };
+                let endpoint = access.endpoint.as_deref().unwrap_or(default);
+                let base = endpoint.strip_suffix(suffix).unwrap_or(endpoint);
+                let fingerprint = crate::improvements::digest(access.credential.as_bytes());
+                format!("{name}\0{base}\0{}\0{fingerprint}", access.source.scope())
+            }
+            Self::Chatgpt {
+                account,
+                registration,
+            } => format!("chatgpt\0https://api.openai.com/v1/models\0{account}\0{registration}"),
+        };
+        crate::improvements::digest(scope.as_bytes())
+    }
+
+    fn fetch(self, timeout: Duration) -> Result<Data, FetchError> {
+        match self {
+            Self::Api { backend, access } => {
+                let models = list_api_models(
+                    backend,
+                    &access.credential,
+                    access.endpoint.as_deref(),
+                    timeout,
+                )
+                .map_err(|error| catalog_failure(Some(&error)))?
+                .unwrap_or_default();
+                Ok(Data {
+                    models,
+                    ..Data::default()
+                })
+            }
+            Self::Chatgpt {
+                account,
+                registration,
+            } => {
+                let listing = crate::auth::account_catalog(&account, &registration, timeout)
+                    .map_err(|error| catalog_failure(error.downcast_ref()))?;
+                Ok(Data {
+                    models: listing.models,
+                    windows: listing.windows,
+                })
+            }
+        }
+    }
+}
+
+fn catalog_failure(error: Option<&harness_runtime::model::Error>) -> FetchError {
+    match error.map(|error| error.code) {
+        Some(
+            "provider_deadline"
+            | "provider_transport"
+            | "provider_rate_limit"
+            | "provider_unavailable",
+        ) => FetchError::Transient,
+        _ => FetchError::Unavailable,
+    }
+}
+
+fn list_api_models(
+    backend: Backend,
+    credential: &str,
+    endpoint: Option<&str>,
+    timeout: Duration,
+) -> Result<Option<Vec<rexy_protocol::ChatGptModel>>, harness_runtime::model::Error> {
+    let listed = match backend {
+        Backend::Openai => catalog::openai_models(credential, endpoint, timeout),
+        Backend::Anthropic => catalog::anthropic_models(credential, endpoint, timeout),
+        Backend::Chatgpt => {
+            return Err(harness_runtime::model::Error::new("provider_configuration"))
+        }
+    }?;
+    Ok(listed.map(|models| {
+        models
+            .into_iter()
+            .map(|model| rexy_protocol::ChatGptModel {
+                id: model.id,
+                label: model.label,
+            })
+            .collect()
+    }))
 }
 
 struct Access {
@@ -1226,7 +1475,79 @@ mod tests {
     }
 
     #[test]
-    fn conversation_profiles_share_account_windows_but_not_api_limits() -> Result<(), Failure> {
+    fn official_chat_completions_offers_auto_but_custom_gateway_does_not() -> Result<(), Failure> {
+        let (_directory, mut settings) = file_settings("OPENAI_API_KEY=fixture\n")?;
+        settings.openai_protocol = Some(OpenAiProtocol::ChatCompletions);
+        assert!(settings.access().is_ok());
+        assert!(settings.complete_routing(None).is_some());
+
+        for (base_url, offers_auto) in [
+            ("https://api.openai.com/v1", true),
+            ("https://gateway.example/v1", false),
+        ] {
+            let dotenv = format!("OPENAI_API_KEY=fixture\nOPENAI_BASE_URL={base_url}\n");
+            let (_directory, mut settings) = file_settings(&dotenv)?;
+            settings.openai_protocol = Some(OpenAiProtocol::ChatCompletions);
+            assert!(settings.access().is_ok());
+            assert_eq!(settings.complete_routing(None).is_some(), offers_auto);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn api_key_rotation_changes_catalog_scope_not_conversation_identity() -> Result<(), Failure> {
+        let (directory, settings) = file_settings("OPENAI_API_KEY=fixture-one\n")?;
+        let identity = settings.clone().connect("")?.selection().provider;
+        let first = settings
+            .catalog_source()
+            .ok_or("missing fixture credential")?
+            .digest();
+        std::fs::write(
+            directory.path().join(".env"),
+            "OPENAI_API_KEY=fixture-two\n",
+        )?;
+        let second = settings
+            .catalog_source()
+            .ok_or("missing rotated fixture credential")?
+            .digest();
+        assert_ne!(first, second);
+        assert_eq!(settings.connect("")?.selection().provider, identity);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_setup_switch_discards_foreign_legacy_root_routing() -> Result<(), Failure> {
+        for (backend, foreign_id) in [
+            (Backend::Anthropic, "gpt-6.3-astra"),
+            (Backend::Openai, "claude-opus-5-5"),
+        ] {
+            let mut settings = Settings {
+                routing: Some(serde_json::from_value(
+                    serde_json::json!({"deep": foreign_id}),
+                )?),
+                ..Settings::default()
+            };
+            let directory = tempfile::tempdir()?;
+            let env_file = directory.path().join(".env");
+            std::fs::write(
+                &env_file,
+                "OPENAI_API_KEY=fixture\nANTHROPIC_API_KEY=fixture\n",
+            )?;
+            settings.apply_setup_choice(Some(ModelSettings::for_setup(
+                backend,
+                "model".into(),
+                Some(env_file),
+            )));
+            assert!(settings.routing.is_none());
+            assert!(settings
+                .conversation
+                .is_some_and(|selection| selection.provider == backend));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chatgpt_does_not_fall_back_to_public_api_limits() -> Result<(), Failure> {
         let settings = Settings {
             conversation: Some(ModelSettings::for_setup(
                 Backend::Chatgpt,
@@ -1237,16 +1558,8 @@ mod tests {
         };
         let profile = settings.model_profile(None)?;
         assert_eq!(profile.reported_context_window("gpt-6.2-astra"), None);
-        profile.account_windows.get_or_init(|| {
-            BTreeMap::from([
-                ("gpt-6.2-astra".into(), 272_000),
-                ("gpt-6.2-sol".into(), 500_000),
-            ])
-        });
         let managed = profile.with_instructions("new instructions".into());
-        assert_eq!(managed.load_context_window("gpt-6.2-sol"), Some(500_000));
-        assert_eq!(profile.load_context_window("gpt-6.2-astra"), Some(272_000));
-        assert_eq!(profile.reported_context_window("gpt-6-luna"), None);
+        assert_eq!(managed.load_context_window("gpt-6.2-astra"), None);
         Ok(())
     }
 
@@ -1369,29 +1682,33 @@ mod tests {
                 "plan-model".into(),
                 None,
             )),
-            routing: Some(policy.clone()),
+            routing: Some(serde_json::from_value(serde_json::to_value(&policy)?)?),
             ..Settings::default()
         }
         .model_profile(None)?;
         let (_official_dir, mut official) = file_settings("OPENAI_API_KEY=fixture-key\n")?;
         official.model = "default".into();
         let alternative = profile.alternative_profile(official);
-        assert_eq!(alternative.routing(), Some(&policy));
+        assert_eq!(
+            alternative.resolve_routing(Duration::ZERO),
+            Some(policy.clone())
+        );
         assert_eq!(alternative.default_model(), "balanced");
 
         let (_gateway_dir, mut gateway) = file_settings("OPENAI_API_KEY=fixture-key\nOPENAI_BASE_URL=https://gateway.example/v1\nOPENAI_API_PROTOCOL=responses\n")?;
-        assert!(profile
-            .alternative_profile(gateway.clone())
-            .routing()
-            .is_none());
+        assert!(!profile.alternative_profile(gateway.clone()).offers_auto());
         let gateway_policy = Policy {
             classifier: "gateway-router".into(),
             ..policy
         };
-        gateway.routing = Some(gateway_policy.clone());
+        gateway.routing = Some(serde_json::from_value(serde_json::to_value(
+            &gateway_policy,
+        )?)?);
         assert_eq!(
-            profile.alternative_profile(gateway).routing(),
-            Some(&gateway_policy)
+            profile
+                .alternative_profile(gateway)
+                .resolve_routing(Duration::ZERO),
+            Some(gateway_policy)
         );
         Ok(())
     }

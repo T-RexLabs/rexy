@@ -57,6 +57,14 @@ impl App {
                     recent: false,
                 })
             }
+            Notice::Rejected(
+                Call::ModelCatalogSnapshot {
+                    session,
+                    generation,
+                    ..
+                },
+                error,
+            ) => self.model_snapshot_rejected(session, generation, error, connection),
             Notice::Rejected(Call::SessionCatalog, error) if error.code == -32601 => {
                 connection.send(Call::List)
             }
@@ -203,6 +211,13 @@ impl App {
                 self.context_reply(&session, result)?;
             }
             Call::SessionRename { session, .. } => self.rename_reply(&session, &result),
+            Call::ModelCatalogSnapshot {
+                session,
+                generation,
+                ..
+            } => {
+                self.model_snapshot_reply(&session, generation, serde_json::from_value(result)?);
+            }
             Call::ModelCatalog { session } => {
                 self.unanswered.remove(&Unanswered::ModelCatalog);
                 let choices: ModelChoices = serde_json::from_value(result)?;

@@ -16,7 +16,7 @@ fn native_tool_names(request: &Value) -> Result<Vec<&str>, Failure> {
 fn classifier_reply(mut connection: TcpStream, body: &Value, text: &str) -> Result<(), Failure> {
     assert_eq!(body["model"], "router-fixture");
     assert!(body.get("tools").is_none());
-    assert_eq!(body["max_completion_tokens"], 64);
+    assert_eq!(body["max_completion_tokens"], 512);
     let response = json!({
         "id": "classification",
         "model": "router-fixture",
@@ -179,13 +179,24 @@ fn classifier_failure_holds_the_request_and_retry_reuses_its_saved_input() -> Re
     )?;
     let (mut socket, _, request) = read_provider_request(&listener)?;
     assert_eq!(request["model"], "router-fixture");
+    let response = json!({"error": {"message": "private provider diagnostic fixture"}}).to_string();
     write!(
         socket,
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        response.len()
     )?;
     drop(socket);
     let stopped = wait_for_reply(&mut call, "model_routing_unavailable")?;
     assert_eq!(stopped["paused"], true);
+    assert!(stopped["events"]
+        .as_array()
+        .is_some_and(|events| events.iter().any(|event| {
+            event["kind"] == "suspended"
+                && event["detail"] == "Auto classifier provider had a server error."
+        })));
+    assert!(!stopped
+        .to_string()
+        .contains("private provider diagnostic fixture"));
     assert_eq!(
         call("session.usage", json!({"session":"shared"}))?["responses"],
         0

@@ -35,6 +35,9 @@ pub(super) fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, men
     } else if matches.is_empty() && picker.manual.is_none() {
         detail.push(Line::styled("No matching models", muted(surface)));
     }
+    if picker.choices.is_some() && (picker.pending || picker.polling) && !picker.saving {
+        detail.push(Line::styled("Refreshing provider models…", muted(surface)));
+    }
     if let Some(input) = &picker.manual {
         search_menu(
             frame,
@@ -97,9 +100,9 @@ pub(super) fn model_hint(app: &App, picker: &ModelPicker, total: usize, rows: us
         picker.position,
         rows,
         if total == 0 {
-            "F4 Enter ID"
+            "F4 Enter ID  Ctrl+R Refresh"
         } else {
-            "Enter Switch  F4 Enter ID"
+            "Enter Switch  F4 Enter ID  Ctrl+R Refresh"
         },
     )
 }

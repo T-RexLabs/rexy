@@ -301,10 +301,15 @@ pub(super) fn models(
         .timeout(timeout.min(HTTP_TIMEOUT))
         .call()
         .map_err(|error| match error {
-            ureq::Error::Status(status, _) => {
-                format!("OpenAI rejected the ChatGPT model list request (HTTP {status}).")
+            ureq::Error::Status(429 | 500..=599, _) => {
+                harness_runtime::model::Error::new("provider_unavailable").into()
             }
-            ureq::Error::Transport(_) => "Could not reach the ChatGPT model list.".into(),
+            ureq::Error::Status(status, _) => {
+                format!("OpenAI rejected the ChatGPT model list request (HTTP {status}).").into()
+            }
+            ureq::Error::Transport(_) => {
+                Failure::from(harness_runtime::model::Error::new("provider_transport"))
+            }
         })?;
     if response.status() != 200 {
         return Err(format!(

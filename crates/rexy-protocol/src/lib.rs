@@ -85,6 +85,15 @@ pub struct ModelChoices {
     pub notice: Option<String>,
 }
 
+/// Local choices and the connections eligible for asynchronous discovery.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ModelCatalogSnapshot {
+    /// Choices available without remote I/O.
+    pub choices: ModelChoices,
+    /// At least one eligible connection has a background lookup running.
+    pub pending: bool,
+}
+
 /// Workspace access for a Rexy session.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -289,6 +298,17 @@ pub enum Call {
     ModelCatalog {
         /// Session owned in this workspace.
         session: String,
+    },
+    /// Read local choices without waiting for any model provider.
+    #[serde(rename = "model.catalog.snapshot")]
+    ModelCatalogSnapshot {
+        /// Session owned in this workspace.
+        session: String,
+        /// Picker generation, used by the client to ignore superseded replies.
+        generation: u64,
+        /// Start a normal (`false`) or forced (`true`) refresh, or omit to poll.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refresh: Option<bool>,
     },
     /// Select the model for the next call in a session without an active worker.
     #[serde(rename = "model.select")]
