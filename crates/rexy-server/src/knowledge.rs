@@ -1,5 +1,6 @@
 //! On-demand navigation and explicit writes in opted-in Markdown directories.
 
+mod cache;
 mod change;
 mod document;
 mod files;
@@ -8,6 +9,7 @@ mod roots;
 pub(crate) use roots::{Declarations, Roots};
 
 use crate::workspace::{self, Workspace};
+use cache::Documents;
 use change::{Edit, WriteContent};
 use files::Collection;
 use harness_runtime::gateway::{
@@ -58,6 +60,7 @@ pub(crate) fn register(
         gateway.register_turn_tool(Retired(name))?;
     }
     let roots = Arc::new(roots);
+    let documents = Arc::new(Documents::default());
     for operation in [
         Operation::Discover,
         Operation::List,
@@ -70,6 +73,7 @@ pub(crate) fn register(
         gateway.register_turn_tool(Tool {
             workspace: workspace.clone(),
             roots: roots.clone(),
+            documents: documents.clone(),
             operation,
         })?;
     }
@@ -121,6 +125,7 @@ enum Operation {
 struct Tool {
     workspace: Arc<Workspace>,
     roots: Arc<Roots>,
+    documents: Arc<Documents>,
     operation: Operation,
 }
 
@@ -247,7 +252,7 @@ impl Tool {
         stop: &impl Fn() -> bool,
     ) -> Result<Collection<'_>, &'static str> {
         let root = self.roots.0.get(name).ok_or("knowledge_unknown_name")?;
-        Collection::open(root, &self.workspace, stop)
+        Collection::open(root, &self.workspace, &self.documents, stop)
     }
 
     fn discover(&self) -> Value {
@@ -309,7 +314,7 @@ impl Tool {
             return Outcome::Failed("knowledge_read_only");
         }
         let stop = || crate::now_ms() >= context.deadline_ms || context.pause_requested();
-        match Collection::open(root, &self.workspace, &stop) {
+        match Collection::open(root, &self.workspace, &self.documents, &stop) {
             Ok(collection) => collection.write(
                 &args.name,
                 args.path,

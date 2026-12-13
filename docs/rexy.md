@@ -595,6 +595,8 @@ The offline provider also accepts `:list`, `:read src/main.rs`, and `:search som
 
 Knowledge is opt-in. Nothing is loaded or indexed automatically. `AGENTS.md` is guidance, not a way to grant or publish knowledge. Ordinary workspace tools still work as before.
 
+Rexy can reuse derived outlines, including heading labels and byte ranges, in memory. Each workspace gateway keeps up to 16 recent revisions within a 16 MiB cache budget. Every lookup or selector edit still checks access to the requested file and reads and hashes its current contents before reusing an outline. The cache keeps no full note contents and creates no persistent index.
+
 Add this field to the table returned by a **trusted project** `.rexy/config.lua` to expose repo-local notes:
 
 ```lua
