@@ -37,7 +37,7 @@ The macOS server tests keep development guest disks in the test fixture. A devel
 
 ### Integration checks
 
-For read-only tool programs, run `cargo test --locked -p rexy-server --test providers programs::` with OS confinement available. Set `REXY_TEST_LUA_CONFINEMENT=1` to require it. The loopback fixtures check dependent reads, output selection, saved result retrieval, hook refusal, resource limits and isolation of MCP calls.
+For [Code Mode](rexy.md#code-mode), run `cargo test --locked -p rexy-server --test providers programs::` with OS confinement available. Set `REXY_TEST_LUA_CONFINEMENT=1` to require it. The loopback fixtures check dependent reads, output selection, saved result retrieval, hook refusal, resource limits and isolation of MCP calls.
 
 For an authorized live check, build Rexy and run one command per provider. Each invocation sends one investigation of synthetic files in a temporary workspace. The test uses account quota or API credits. It explicitly requests a program, checks the nested action order, and checks that a discarded source comment stays out of the follow-up input. To compare a previous binary, pass `--baseline --server PATH` with a server that does not offer programs.
 
