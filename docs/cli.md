@@ -1,5 +1,7 @@
 # Local CLI
 
+The `harness-cli` executable is a separate host for the framework. The [TUI archive](rexy.md#install-a-release) contains `rexy` and its helpers. To work with `harness-cli`, start in a [source checkout](../README.md#build-from-source).
+
 Use `cargo run --locked -p harness-cli -- --help` for command syntax. The CLI operates on a local SQLite database. Access to the process and the database is controlled by the host account. The actor argument identifies the session owner within that local trust boundary.
 
 ## Run a provider-backed session
@@ -28,6 +30,7 @@ The default database is `build/harness.sqlite`. Give all client and worker proce
 | `open-session`, `send` | Session identity and whether the operation created a record. Use stable message IDs to retry an admission. |
 | `events`, `activations` | Ordered history and scheduler activations. Add `--payload` to `events` to include saved content. |
 | `status --goal ID` | Goal status, attempts, verification, parent, and pinned tools. |
+| `verification-executions --goal ID` | Read the verifier runs recorded for a goal. [Inspect attempts and certificates](contracts.md#from-request-to-observed-result) |
 | `cancel`, `resume`, `retry` | Acknowledgment of the authorized lifecycle request. |
 | `notifications`, `ack-notification` | Durable outcomes and acknowledgment by the owner. |
 | `schedule-timer` | The saved timer ID and admission result. |
