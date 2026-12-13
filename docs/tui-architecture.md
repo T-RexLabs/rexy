@@ -51,12 +51,34 @@ The TUI crate keeps the session state machine apart from drawing. `App` in `app.
 
 `view/snapshots.rs` renders key screens into a test backend and compares the whole buffer text, so a change that moves a row or a word fails a test. Other modules, such as `pacing.rs`, `redraw.rs`, `composer.rs`, `markdown.rs`, `diff.rs`, `edits.rs`, `queue.rs`, and `ui/`, own their domain and are not part of the split. Finished transcript items stay in the alternate screen. Moving them into terminal scrollback would change mouse scrolling, Ctrl+End following, and the stream-scroll check, so it needs its own design.
 
+## Model selection and tool access
+
+The client shows the [model picker](rexy.md#choose-a-model). The server [loads catalogs and resolves the selection](../crates/rexy-server/src/models.rs) for each connection. A saved catalog can populate the picker while a refresh runs. A manual selection fixes the model for the session until the user changes it.
+
+```mermaid
+flowchart TD
+    Request["New request"] --> Choice{"Session selection"}
+    Choice -->|Fixed| Fixed["Selected model"]
+    Choice -->|Auto| Classify["Classify the message without tools"]
+    Classify --> Route["Resolve tier and initial tool profile"]
+    Route --> Save["Save the selection for this request"]
+    Fixed --> Worker["Worker"]
+    Save --> Worker
+    Worker --> Gateway["Check tool access and arguments"]
+    Gateway -->|Knowledge| Notes["Check collection, path and revision"]
+    Gateway -->|Command| Commands["Check mode and execution policy"]
+```
+
+[Routing](../crates/harness-runtime/src/model/routing.rs) selects a tier and an initial set of tools. Tool follow-ups reuse the saved selection. The server still enforces the workspace mode and grants. An uncertain classification uses the balanced tier. An unavailable classifier stops the request so the user can repair the connection or select a model.
+
+[Knowledge tools](../crates/rexy-server/src/knowledge.rs) use explicitly registered Markdown directories. Search results identify a note and its revision. An outline lets the caller select a block. Reads check the current file before using a cached outline. Edits require Work mode, a writable collection and a matching revision. [Collection setup](rexy.md#named-markdown-knowledge-directories)
+
 ## Workspace work and verification
 
 | Work | Where to follow it |
 |---|---|
 | Read files, search, or inspect Git history | The server exposes scoped tools for the current workspace. [Workspace tools](../crates/rexy-server/src/workspace_tools.rs) · [Git tooling](../crates/rexy-server/src/workspace_git.rs) |
-| Review edits or run commands | The server records reviews and requests. Command execution uses the native sandbox when it is available. The TUI displays the review and result. [Server edit handling](../crates/rexy-server/src/edits.rs) · [Sandbox implementations](../crates/rexy-server/src/sandbox.rs) |
+| Review edits or run commands | The [command handler](../crates/rexy-server/src/commands/tools.rs) selects the live host or a staged copy. The TUI shows the policy, pending reviews and results. [Execution paths](rexy.md#where-commands-run) [Server edit handling](../crates/rexy-server/src/edits.rs) · [Sandbox implementations](../crates/rexy-server/src/sandbox.rs) |
 | Complete a checkable task | Default Work finishes when the model replies. After `/verify-task on` (or an explicit gate or registry), the server qualifies proposed conditions, collects fresh observations, and invokes the checker pinned by the approved contract. `/task-result` opens the recorded attempts and checks. [Verification walkthrough](verification-model.md#example-verify-a-tui-file-task) |
 | Compare and export task guidance | TUI training runs matched cases and can export a passing profile for use on another machine. [Training guide](rexy.md#train-a-portable-profile) |
 

@@ -12,23 +12,45 @@ The `main` ruleset requires a pull request and the `PR title`, `acceptance`, and
 
 ## Version selection
 
-Run the release dry run on the reviewed release revision. Use the previous stable tag and its version as the baseline. For the first release, use the reviewed baseline commit and the version that commit declares.
+Run the [release policy](../scripts/release-policy.py) in a checkout with the full first-parent history and release tags. Check out the candidate revision first. The dry run calculates the next version without changing the manifests, creating a tag or publishing a release.
+
+### First release
+
+Use a reviewed baseline commit that contains the TUI manifest. This example uses the commit that introduced the TUI and its declared version. It demonstrates the calculation only. For the first draft, use the baseline selected during review.
 
 ```sh
-python3 scripts/release-policy.py dry-run --base v0.1.0 --version 0.1.0 --head HEAD
+base=026f35fb1040b59c1210c036d53f76355525d52d
+git show "${base}:crates/rexy-tui/Cargo.toml"
+python3 scripts/release-policy.py dry-run --base "$base" --version 0.1.0 --head HEAD
 ```
+
+### Later releases
+
+Use the highest stable tag reachable from the candidate. Confirm that it is on the first-parent history. With no stable tag, use the first-release procedure.
+
+```sh
+git tag --merged HEAD --list 'v*' --sort=-version:refname
+```
+
+Set `tag` to the reviewed stable tag, including the leading `v`. Then run the calculation.
+
+```sh
+python3 scripts/release-policy.py dry-run --base "${tag:?Set tag first}" --version "${tag#v}" --head HEAD
+```
+
+### Interpret the result
 
 The script checks first-parent commits after the baseline. A breaking change gives a major release, a feature gives a minor release, and a fix gives a patch release. Other commit types need no release unless they declare a breaking change. The highest applicable change determines the result. [Semantic Versioning](https://semver.org/)
 
-Before tagging, confirm that the release revision is reviewed and that its declared versions, packaged artifacts, and SHA-256 checksums match the release. Publish the artifacts and checksums from that exact revision. Record the CI run that built them. The dry run exits without changing Git history or creating a release.
+Before tagging, confirm that the release revision is reviewed and that its declared versions, packaged artifacts, and SHA-256 checksums match the release. Publish the artifacts and checksums from that exact revision. Record the CI run that built them. If the calculation returns `no release`, stop before creating a draft.
 
 ## TUI releases
 
 Run `make package-tui` with the [source build prerequisites](../README.md#build-from-source), Python 3.12 or later and tmux. This stages the compact install in a temporary directory, checks the archive contents, extracts it and runs the scripted training flow outside the checkout. The archive and its `.sha256` file go to `build/tui-release/`. Local changes add `-dirty` to the revision in `BUILD.txt`. Run `python3 -B scripts/test-tui-release.py` to test the release checks with temporary Git history and sample archives.
 
-1. In GitHub Actions, run **TUI release** with **draft** off for a preview. Each native runner builds and tests one [supported archive](rexy.md#install-a-release). The `rexy-tui-<attempt>` artifact contains all four archives and `SHA256SUMS`. If a job fails, rerun all jobs to keep the packages from one attempt.
+1. In GitHub Actions, run [**TUI release**](../.github/workflows/tui-release.yml) with **draft** off for a preview. Each native runner builds and tests one [supported archive](rexy.md#install-a-release). The `rexy-tui-<attempt>` artifact contains all four archives and `SHA256SUMS`. If a job fails, rerun all jobs to keep the packages from one attempt.
 2. Before a draft, use the [version policy](#version-selection). Update the versions of `rexy-tui` and `rexy-server` together with their entries in `Cargo.lock` through the usual review process. Check the reviewed revision with `python3 scripts/release-policy.py tui-version --draft`. For the first release, append `--initial-base` and the full reviewed baseline commit SHA. Later runs use the highest stable `vX.Y.Z` tag reachable from the revision.
-3. Wait for successful **Harness quality** and **Native TUI acceptance** push runs on that exact `main` commit. Run **TUI release** on `main` with **draft** on. For the first draft only, enter the same SHA in **initial_base**. A version mismatch, existing tag or failed check stops the draft.
+3. Wait for successful **Harness quality** and **Native TUI acceptance** push runs on that exact `main` commit. Run **TUI release** on `main` with **draft** on. For the first draft only, enter the same SHA in **initial_base**. A version mismatch, existing tag or failed check stops the draft. A push to `main` runs the checks only. It does not create a release.
 4. Review the unpublished GitHub release. Compare the target commit with `BUILD.txt` in each archive, run `sha256sum --check SHA256SUMS` with all four downloads and retain the linked workflow run and training logs. Confirm the [installation instructions](rexy.md#install-a-release) and platform limitations. The workflow does not sign or notarize macOS downloads. Publish manually after review.
 
 Each package contains the client, server, checker, Lua runner and third-party notices. The optional macOS images and compiler toolchains stay separate. Only the draft job has write access. It checks the combined digests again and attaches the tested files without rebuilding them.

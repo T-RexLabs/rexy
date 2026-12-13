@@ -1,6 +1,8 @@
 # Rexy terminal client
 
-See [TUI architecture](tui-architecture.md) for the client and server boundary, workspace tools, and verification path.
+[Install](#install-and-uninstall) · [Try offline](#try-rexy-locally) · [Choose a model](#choose-a-model) · [Keyboard shortcuts](#keyboard-shortcuts) · [Workspace modes](#workspace-modes) · [Where commands run](#where-commands-run) · [TUI architecture](tui-architecture.md)
+
+The screenshots show a sample project and a scripted local provider. The available models depend on your connection.
 
 ## First launch
 
@@ -16,7 +18,7 @@ Rexy saves the provider choice in `provider.json` next to the user `init.lua`. A
 
 ### Install a release
 
-Open [GitHub Releases](https://github.com/T-RexLabs/rexy/releases). Download `SHA256SUMS` and **one** archive from the same release into an empty directory. Use `uname -sm` to identify your machine.
+Open [GitHub Releases](https://github.com/T-RexLabs/rexy/releases). If there is no package for your system, [build from source](#build-from-source). Otherwise, download `SHA256SUMS` and **one** archive from the same release into an empty directory. Use `uname -sm` to identify your machine.
 
 | System | Archive suffix |
 | --- | --- |
@@ -45,11 +47,11 @@ In the download directory, run the following in Bash or Zsh. This checks the sel
   mkdir -p "$root"
   mkdir "$root/${archive%.tar.gz}"
   tar -xzf "$archive" -C "$root"
-  echo "Add $root/${archive%.tar.gz}/bin to PATH"
+  printf 'export PATH="%s/bin:$PATH"\n' "$root/${archive%.tar.gz}"
 )
 ```
 
-Add the printed directory to your shell's `PATH`. Run `rexy --version`, then run `rexy --offline` in your project to try it without an account. Press Ctrl+Q to quit. Run `rexy` for [provider setup](#first-launch).
+Run the printed `export` command in your terminal. To keep the setting, add that line to your shell startup file. Run `rexy --version`, then run `rexy --offline` in your project to try it without an account. Press Ctrl+Q to quit. Run `rexy` for [provider setup](#first-launch).
 
 Keep the four executables together. The server, task checker and Lua runner ship with the client. For isolated commands, Linux needs Bubblewrap and `prlimit`. The [macOS sandbox guests](#native-sandbox) require a separate build.
 
@@ -57,44 +59,57 @@ To upgrade, install the new version alongside the old one and change your `PATH`
 
 ### Build from source
 
-Run these commands from the repository root.
+Follow the [source setup instructions](../README.md#build-from-source) to install the build tools and clone Rexy. Run these commands from the repository root.
 
 ```sh
 make install
-rexy --offline
-make uninstall
+export PATH="$HOME/.local/bin:$PATH"
+rexy --version
 ```
 
 The default install directory is `~/.local/bin`. Include it in your `PATH` to run `rexy` by name. The client locates `rexy-server` beside its own executable.
 
 Set `PREFIX` to change the installation prefix, or set `BINDIR` to choose the executable directory directly. Use the same values for install and uninstall. For a staged installation, set `DESTDIR` to the staging root.
 
-`make install` builds four compact executables for the client, server, task checker and Lua runner. On macOS, the default install leaves any existing guest bundles in place. To install or update a guest, follow the [native sandbox setup](#native-sandbox). `make uninstall` removes the executables and the installed macOS guest bundles. It preserves saved sessions.
+`make install` builds four compact executables for the client, server, task checker and Lua runner. On macOS, the default install leaves any existing guest bundles in place. To install or update a guest, follow the [native sandbox setup](#native-sandbox). To uninstall a source build, run `make uninstall` from the checkout. It removes the executables and the installed macOS guest bundles. It preserves saved sessions.
 
 On Windows, set the sandbox directory variable to the absolute path of the built runner. See the [file verification setup](#verify-workspace-files) for explicit file checks.
 
 ## Try Rexy locally
 
-Run `make tui-smoke` from the repository root on macOS or Linux. It builds Rexy and opens a fresh offline session with `sample.txt` in a temporary workspace. Press Ctrl+Q to quit and remove the test files and session history.
+With Rexy installed on macOS or Linux, run this example in Bash or Zsh. It creates a temporary project and a separate state directory. The private server stops when you quit.
+
+```sh
+(
+  set -eu
+  demo=$(mktemp -d)
+  trap 'rm -rf -- "$demo"' EXIT
+  mkdir "$demo/project"
+  printf 'before\n' > "$demo/project/sample.txt"
+  rexy --standalone --offline --workspace "$demo/project" --state-dir "$demo/state"
+)
+```
+
+From a source checkout, `make tui-smoke` also creates a disposable example. Try the prompts below in the TUI. Press Ctrl+Q to quit and remove the temporary files.
 
 | Try this | Expected result |
 |---|---|
 | `hello` | The reply streams in and finishes as `Received: hello`. |
 | `:read sample.txt` | Rexy shows the original text `before`. |
-| `:edit {"path":"sample.txt","content":"after"}` | Press F3 and Enter to see the diff. Press A to apply it. Read the file again to see `after`. |
-| `:run ["/usr/bin/printf","%s","two words"]` | With a ready sandbox, press F2 and Enter to review the command. Press A to approve it. Open the result to see `two words`. |
+| `:edit {"path":"sample.txt","content":"after"}` | Press F3 and Enter to see the diff. Press A to apply it. When you see **Applied**, press F3 to return. Enter `:read sample.txt` again to see `after`. |
+| `:run ["/usr/bin/printf","%s","two words"]` | With a command backend available, press F2 and Enter to review the command. Check the arguments and policy. Press A to approve once. Wait for `two words` in the output, then press F2 to return. |
 
 Press F1 to check sandbox status. See the [native sandbox setup](#native-sandbox) if command execution is unavailable.
 
 ## Start a session
 
-Build both local executables with `make build`. Start Rexy in the directory you want to open.
+Run the installed client in the directory you want to open. Use `rexy` for a configured provider or start an offline session.
 
 ```sh
-./target/debug/rexy --offline
+rexy --offline
 ```
 
-Offline mode uses a deterministic provider and separate session storage. To use OpenAI, export `OPENAI_API_KEY` and pass your model with `--model MODEL`. When `REXY_OPENAI_MODEL` is set, `make tui` starts Rexy with that model. Rexy reads its credentials from the server environment.
+Offline mode uses a deterministic provider and separate session storage. To use OpenAI, export `OPENAI_API_KEY` and pass your model with `--model MODEL`. To work from the checkout, `make tui` builds the client and server and starts the client. Rexy reads its credentials from the server environment.
 
 ### Model settings
 
@@ -139,6 +154,12 @@ During multi-step work, Rexy carries forward the model's objective, findings wit
 Rexy checks the current contents of recently read files against the hashes saved in that session. It tells the model which files changed or became unavailable, so it can reread the files that matter to the current request. This works with unstaged edits and in workspaces without Git. Use a fresh search to discover new files or changes beyond recent reads.
 
 Add `triage = { provider = "openai", model = "your-decision-model", mode = "decisions" }` as a separate field to classify user messages with the Decisions API. Use `mode = "structured"` to select a conversation model on either provider for that role. Rexy saves the classifier selection and result and uses the classification as advice for the conversation model.
+
+### Choose a model
+
+Press Ctrl+L to see the available connections and models. Choose a model and press Enter to use it for this session. In the picker, Ctrl+R refreshes the catalog. Select **Auto · semantic routing** to let Rexy choose a model for each new request.
+
+![Switch model with Auto selected above the fixed models on a local example connection](screenshots/rexy-models.png)
 
 Official OpenAI API, ChatGPT, and Anthropic connections offer **Auto · semantic routing**. Choose Auto to enable it for a session. OpenAI and ChatGPT use the latest stable luna for the classifier and fast tier. They use sol for balanced and astra for deep. Anthropic uses the latest stable haiku for the classifier and fast tier. It uses sonnet for balanced and opus for deep.
 
@@ -187,11 +208,11 @@ The reviewer assesses coverage by behavior family rather than by probe count. Th
 
 ### Use your ChatGPT plan
 
-After `make build`, sign in and list the models available to your account. The first command opens the system browser. [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
+From a terminal, sign in and list the models available to your account. The first command opens the system browser. [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
 
 ```sh
-./target/debug/rexy login --account personal
-./target/debug/rexy models --account personal
+rexy login --account personal
+rexy models --account personal
 ```
 
 Select a model slug from that list in `init.lua`.
@@ -206,7 +227,7 @@ return {
 }
 ```
 
-Run `make tui`. F1 shows the selected model and account label. Use `rexy accounts` to list accounts and `rexy logout --account personal` to revoke one session. Rexy uses a protected local credential store and refreshes access when needed. Review plan limits and usage in [ChatGPT Settings](https://chatgpt.com/#settings/Usage). [Accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+Run `rexy` in your project. F1 shows the selected model and account label. Use `rexy accounts` to list accounts and `rexy logout --account personal` to revoke one session. Rexy uses a protected local credential store and refreshes access when needed. Review plan limits and usage in [ChatGPT Settings](https://chatgpt.com/#settings/Usage). [Accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
 Rexy renders Markdown in replies as they arrive. Headings, emphasis, links, lists, quotes, code blocks, and tables have terminal styles. Wide tables stack by field in narrow windows. The session history records the final reply after the model call completes.
 
@@ -221,6 +242,8 @@ Rexy uses your saved terminal editor, then `VISUAL`, then `EDITOR`. If the edito
 Prompt and reply timestamps use local 24-hour time. A prompt shows its send time even if it waited in the queue. Older messages include the date as `YYYY-MM-DD HH:MM`. When the provider reports an output count, Rexy labels it as `output tokens` and shows the average speed in `tok/s`. The rate covers the successful provider call, including its initial wait. Rexy shows `Speed unavailable` if the count is known but there is no usable timing.
 
 Use `--workspace PATH` to choose a different directory and `--session NAME` to open a specific session. Without a session name, Rexy opens the most recently created session or creates `main`. You can write and send a prompt as soon as the session opens, while older messages are still loading. On Linux and macOS, every terminal on a workspace shares one [workspace server](#shared-workspace-servers). The TUI uses the adjacent `rexy-server` executable. You can select a different binary with `--server PATH`.
+
+## Keyboard shortcuts
 
 | Key | Action |
 |---|---|
@@ -609,16 +632,16 @@ To run a server yourself, for example at a fixed endpoint, start it in a separat
 
 ```sh
 mkdir -p -m 700 "$HOME/.rexy-run"
-./target/debug/rexy-server --offline --listen "$HOME/.rexy-run/rexy.sock"
+rexy-server --offline --listen "$HOME/.rexy-run/rexy.sock"
 ```
 
 Attach from another terminal. You can attach more than one client to the same session.
 
 ```sh
-./target/debug/rexy --attach "$HOME/.rexy-run/rexy.sock" --session main
+rexy --attach "$HOME/.rexy-run/rexy.sock" --session main
 ```
 
-On Windows, build the native launcher as described below. Use a local named pipe. Run the server and client commands in separate terminals under the same Windows account.
+On Windows, use a source checkout. Run `make build` and build the [native launcher](#native-sandbox). Use a local named pipe. Run the server and client commands in separate terminals under the same Windows account.
 
 ```powershell
 .\target\debug\rexy-server.exe --offline --listen '\\.\pipe\rexy-workspace'
@@ -648,6 +671,10 @@ The offline provider also accepts `:list`, `:read src/main.rs`, and `:search som
 Knowledge is opt-in. Nothing is loaded or indexed automatically. `AGENTS.md` is guidance, not a way to grant or publish knowledge. Ordinary workspace tools still work as before.
 
 In Work mode, run `/knowledge init` from the composer (also listed in Ctrl+P), or explicitly ask Rexy to initialize workspace knowledge. The slash command does not call the model. Rexy creates a new `knowledge/` directory and makes it available immediately as the writable `project` collection. The registration is private to this workspace and survives a server restart. Repeating initialization reports that it is already enabled. Rexy refuses to adopt an existing `knowledge/` path or override a conflicting alias or root. It does not edit Lua, grant project trust, or import notes. Unrelated collections, including personal collections, remain available.
+
+For an existing collection, ask a question such as “Search the team notes for the default page size and the upper limit.” Press Alt+T to expand the tool calls. In this example, `knowledge.find` located a match and `knowledge.read` opened the matching note.
+
+![Expanded activity shows one search hit in the team collection and a read of catalog.md](screenshots/rexy-knowledge.png)
 
 Rexy can reuse derived outlines, including heading labels and byte ranges, in memory. Each workspace gateway keeps up to 16 recent revisions within a 16 MiB cache budget. Every lookup or selector edit still checks access to the requested file and reads and hashes its current contents before reusing an outline. The cache keeps no full note contents and creates no persistent index.
 
@@ -860,25 +887,43 @@ Online Rexy sessions provide built-in `web.search` and `web.fetch` without proje
 
 A fetch that reaches its requested character limit is marked truncated, including when the upstream service clipped the text before Rexy received it. A link fragment may return the same document prefix, so use distinct focused sources where completeness matters.
 
+## Where commands run
+
+In Work mode, type `!git status` at the start of the composer to request a command directly. Rexy splits the text into arguments and applies the same command policy as for a tool call. Quotes group arguments. Shell operators such as pipes have no special meaning here. Check the result in the conversation or press F2. You can ask a follow-up about the output.
+
+| Execution path | Files and tools | Network access |
+| --- | --- | --- |
+| [Host](#host-commands-and-permissions) | Ordinary Work commands use your tools and can modify the live workspace when Seatbelt on macOS or Bubblewrap on Linux is available and host commands are enabled. | The host setting defaults to on. Commands approved by the independent model reviewer run with network access off. Check the displayed policy before manual approval. |
+| [Isolated copy](#native-sandbox) | Requests that test a pending edit, use an external input, publish outputs or request verification need a staged copy. This path also serves commands when the host path is disabled or unavailable. | Off by default. On Linux, an approved HTTPS relay can allow a specific destination. The development guest can use its own loopback interface. |
+
+Use `/permissions` to see the host settings and rules. Press F1 to check the sandbox. Without a suitable backend, Rexy cannot run that command. Read-only and Plan modes disable commands.
+
 ## Native sandbox
 
-Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`. When Rexy can read the workspace's Git metadata, it also skips ignored untracked paths. Tracked files and unignored new files still pass through the normal staging limits.
+For isolated execution, Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`. When Rexy can read the workspace's Git metadata, it also skips ignored untracked paths. Tracked files and unignored new files still pass through the normal staging limits.
 
 On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through the system package manager. The launcher gives the process a private network and process view, clears its environment, mounts system tools read-only, and bounds scratch space, process time, memory, and output. The Workspace panel shows the host's launch result. When the host rejects namespace setup, it shows Bubblewrap's diagnostic.
 
-On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder available. This creates a signed launcher and a Debian boot image under `target/debug/rexy-macos-sandbox`. Set `REXY_MACOS_SANDBOX_DIR` to use a different build location. Command execution uses Apple Virtualization. Each command runs with a Debian toolchain in a fresh guest with a read-only project copy and private scratch space. The VM has no shared folders, permanent disks, or network devices. The builder uses Docker during image assembly. This backend was verified on Apple Silicon.
+On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder available. This creates a signed launcher and a Debian boot image under `target/debug/rexy-macos-sandbox`. Set `REXY_MACOS_SANDBOX_DIR` to use a different build location. Isolated execution uses Apple Virtualization. Each isolated command runs with a Debian toolchain in a fresh guest with a read-only project copy and private scratch space. The VM has no shared folders, permanent disks, or network devices. The builder uses Docker during image assembly. This backend was verified on Apple Silicon.
 
-Run `make install MACOS_SANDBOX=standard` to install the built standard guest alongside the executables. To use the guest directly from the checkout, set `REXY_MACOS_SANDBOX_DIR` to its absolute path.
+For a source installation, run `make install MACOS_SANDBOX=standard` to install the built guest beside the server. For a downloaded client, keep the archive's executables together. From the checkout where you built the matching guest, set its path before starting the installed client.
+
+```sh
+export REXY_MACOS_SANDBOX_DIR="$PWD/target/debug/rexy-macos-sandbox"
+rexy-server --sandbox-check
+```
+
+Keep that variable set when you open your project. Restart any [existing workspace server](#shared-workspace-servers) to apply the new setting. A guest installed in `~/.local/bin` is outside the versioned download directory. The server [looks beside its own executable](../crates/rexy-server/src/sandbox/macos.rs) unless you specify a path.
 
 The standard guest supplies Bash, GCC, Python 3, and system utilities. Python projects can use a `cli_status` rule such as `python3 -m unittest` without the host interpreter. It has its own `PATH` and cannot use mise, Rustup, or Cargo from the host. A ready sandbox confirms that the guest can start commands. Check required tools inside the guest before relying on a build. On a host configured with mise, run the Rexy quality gate with `mise exec -- make check build doctor`.
 
-On macOS, the workspace opens while Rexy checks its guests. You can read history, write prompts, and use workspace reads during that check. A command waits for its guest to become ready. Press F1 to see the standard and Rust guest status.
+On macOS, the workspace opens while Rexy checks its guests. You can read history, write prompts, and use workspace reads during that check. A command that needs a guest waits for it to become ready. Press F1 to see the standard and Rust guest status.
 
 Rexy keeps each staged workspace and its temporary VM files in a private directory under `$TMPDIR/rexy-stage-v1-<uid>`. The server removes the files when the work ends. If a server stops abruptly, the next sandbox allocation in the same temporary directory removes abandoned files. Each active run holds a directory lock so another server can safely skip it. Recovery leaves installed guest images, the development build cache and older standalone temporary directories alone.
 
 ### Development guest on macOS
 
-Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust, mise and Go releases (Go 1.27.3, pinned with official Linux archive checksums) and the dependencies in `Cargo.lock`. The guest uses Clang 14 to build Rexy’s bundled Bend checker. The builder checks that Cargo can resolve the lockfile offline. Rebuild and install the development guest after a toolchain or lockfile change. If an offline test reports a missing crate, check that the installed guest was built from the current lockfile.
+Build the optional development guest from the Rexy checkout. The local Docker builder fetches the pinned Rust, mise and Go releases (Go 1.27.3, pinned with official Linux archive checksums) and the dependencies in `Cargo.lock`. The guest uses Clang 14 to build Rexy’s bundled Bend checker. The builder checks the lockfile offline and keeps the compressed Cargo packages. Each guest unpacks the sources it needs into a temporary filesystem limited to 256 MiB. Rebuild and install the development guest after a toolchain or lockfile change. If an offline test reports a missing crate, check that the installed guest was built from the current lockfile.
 
 ```sh
 mise exec -- make macos-sandbox macos-dev-sandbox
@@ -886,27 +931,28 @@ mise exec -- make install MACOS_SANDBOX=development
 rexy
 ```
 
-The development option installs both built guests next to the server. Rexy selects the installed development guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the development guest check fails, the standard guest can still run new commands with its own tools. Use the environment variables below to select guest builds and a cache explicitly.
+The development option installs both built guests next to the source-built server. Rexy selects the installed development guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the development guest check fails, the standard guest can still run new commands with its own tools. For a downloaded client, set both guest directory variables to point to matching builds. The following example runs from the source checkout using the installed executables.
 
 ```sh
-mise exec -- make build macos-dev-sandbox
+mise exec -- make macos-sandbox macos-dev-sandbox
 install -d -m 700 "$HOME/.cache/rexy/macos-dev"
+export REXY_MACOS_SANDBOX_DIR="$PWD/target/debug/rexy-macos-sandbox"
 export REXY_MACOS_DEV_SANDBOX_DIR="$PWD/target/debug/rexy-macos-dev-sandbox"
 export REXY_MACOS_DEV_CACHE_DIR="$HOME/.cache/rexy/macos-dev"
-./target/debug/rexy-server --sandbox-check
-./target/debug/rexy --workspace "$PWD" --state-dir "$HOME/.local/state/rexy-dev"
+rexy-server --sandbox-check
+rexy --workspace "$PWD" --state-dir "$HOME/.local/state/rexy-dev"
 ```
 
-Keep the standard sandbox installed. Use a fresh or restarted broker for the new environment settings. Automatic commands can run `mise exec -- cargo test --locked -p rexy-tui` in the development guest. The guest has no network device that connects to the host or the internet. New development images enable only private VM loopback and support local TCP tests, including `mise run test` and Go race tests, using the provisioned Go version. The guest receives a read-only workspace snapshot. Each invocation starts a separate VM, so a local test must start its listener and client in the same command. Its private build disk has a 4 GiB limit and reuses Cargo and Go build outputs for the same workspace, source snapshot, and guest identity. A changed snapshot or interrupted run starts with a clean build disk. A command with an approved external input uses a disposable disk. Commands requested for explicit review use the standard guest. Bundled task probes use a fresh disk for each probe. Use `verification=true` and `preview=false` to run a local TCP test on that same isolated image without granting networking to the host command. Older pinned Rust-only images remain supported, but lack Go and private loopback. Rexy describes the bundled guest toolchain profile immediately and reports the development tools detected by its existing readiness check. The bundled images do not provision .NET or Node.js. A host SDK is not proof of its availability in the guest. New guest builds get a different image digest; an old task is never silently evaluated using the new image.
+Keep both guest directories available. Use a fresh or restarted server for the new environment settings. For example, the development guest can run `mise exec -- cargo test --locked -p rexy-tui`. The guest has no network device that connects to the host or the internet. New development images enable only private VM loopback and support local TCP tests, including `mise run test` and Go race tests, using the provisioned Go version. The guest receives a read-only workspace snapshot. Each invocation starts a separate VM, so a local test must start its listener and client in the same command. Its private build disk has a 4 GiB limit and reuses Cargo and Go build outputs for the same workspace, source snapshot, and guest identity. A changed snapshot or interrupted run starts with a clean build disk. A command with an approved external input uses a disposable disk. Isolated commands requested for explicit review use the standard guest. Bundled task probes use a fresh disk for each probe. Use `verification=true` and `preview=false` to run a local TCP test on that same isolated image without granting networking to the host command. Older pinned Rust-only images remain supported, but lack Go and private loopback. Rexy describes the bundled guest toolchain profile immediately and reports the development tools detected by its existing readiness check. The bundled images do not provision .NET or Node.js. A host SDK is not proof of its availability in the guest. New guest builds get a different image digest; an old task is never silently evaluated using the new image.
 
 On Windows, run `powershell -NoProfile -File ./scripts/build-windows-sandbox.ps1` from a Visual Studio developer shell with the Windows SDK. The script places `launcher.exe` under `target/debug/rexy-windows-sandbox`. Set `REXY_WINDOWS_SANDBOX_DIR` to use a different build location. Rexy checks the AppContainer with a temporary project and a host loopback listener before it offers command execution. The launcher grants read and execute access to the staged project and write access to private scratch. It creates a profile with zero network capabilities and uses a Job Object to control the process tree.
 
 On Windows, use a bare executable name for a program in the Windows system directory. To run a staged executable, use a path such as `./tools/check.exe` relative to the command directory. Put any required development tools and dependencies in the staging scope before requesting approval. A script can run through a permitted interpreter.
 
-Run the sandbox checks without an API key.
+Run the sandbox checks without an API key. On Windows, use `.\target\debug\rexy-server.exe --sandbox-check` from the checkout. On macOS and Linux, use the installed server.
 
 ```sh
-./target/debug/rexy-server --sandbox-check
+rexy-server --sandbox-check
 ```
 
 The check uses a temporary project and a local test listener. It checks access to the staged copy, denial of host file and network access, cleanup of detached children, and execution time and output bounds. The Linux and macOS checks also exercise a C build when a compiler is available. The Windows check also cancels a running command after its detached child starts. The command returns a failing exit status when qualification fails.
@@ -933,7 +979,7 @@ Long diffs show a partial preview. Click **Open full diff** in the transcript to
 
 Ask for a preview to stage a diff. Press F3 to review staged edits. An edit that was pending before an upgrade still needs approval.
 
-When Rexy requests access outside the workspace, press F7 to see the operation and exact target. Press A to allow it once or D to deny it. Supported commands can receive a read-only copy of an approved input at `/workspace/.rexy-input`. Commands start with network access off. On Linux, a qualified HTTPS relay can grant one command GET access to an approved host and port. The command uses `curl --unix-socket /tmp/rexy-https.sock http://localhost/PATH`. Linux commands can also declare text files to publish on success. Mac and Windows commands have a read-only project snapshot and private scratch.
+When Rexy requests access outside the workspace, press F7 to see the operation and exact target. Press A to allow it once or D to deny it. Supported commands can receive a read-only copy of an approved input at `/workspace/.rexy-input`. Commands on a staged copy start with network access off. [Host commands](#host-commands-and-permissions) use a separate policy. On Linux, a qualified HTTPS relay can grant one command GET access to an approved host and port. The command uses `curl --unix-socket /tmp/rexy-https.sock http://localhost/PATH`. Linux commands can also declare text files to publish on success. Mac and Windows commands have a read-only project snapshot and private scratch.
 
 ## Project checks
 
@@ -955,7 +1001,7 @@ A reviewed command can set `preview = true` and `resume = true`. After the comma
 
 ## Host commands and permissions
 
-On macOS with Seatbelt and on Linux with Bubblewrap, `workspace.command` runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, and `~/.kube` are hidden, and environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD` are removed. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
+On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, and `~/.kube` are hidden, and environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD` are removed. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
 
 ### Background commands
 
@@ -965,7 +1011,9 @@ A host command can set `background = true` with `preview = false` to start a lon
 
 Background commands keep the 10 minute host limit; the configuration has no longer limit. They are available only for host commands. They cannot be combined with `preview = true`, `edit_id`, `verification`, `outputs`, `external_input`, `https_origin`, or `resume = false`, and the isolated sandbox and macOS guest do not run them. When the server shuts down, Rexy stops each running background command and records it as `interrupted`. If the server was killed instead, the next server start records any command that was still running as `interrupted`, never as `succeeded`, and then wakes the session. A command that outlived a killed server may still be running on your machine.
 
-Before a host command runs, Rexy checks it against your rules:
+### Permission rules
+
+Rexy applies these checks before it runs a host command.
 
 1. A deny rule that matches any part of the command refuses it.
 2. An ask rule that matches any part makes it wait for approval.
@@ -1007,7 +1055,11 @@ When the worker is idle and command reviews are pending, the activity status and
 
 ## Command approvals
 
-When the native sandbox is ready, or a host command needs approval, Rexy can request a command. Press F2, select the request, and press Enter. The review shows the exact arguments in order, the working directory, the sandbox policy, and the snapshot digest. Press A to approve or R to reject. Press X to cancel an approved or running command.
+Press F2, select a pending command and press Enter. Read the directory, arguments and execution policy. A host review shows whether the command can write to your workspace and use the network. A review of a staged copy includes the snapshot digest.
+
+![Review of cargo test counts_partial_pages with workspace writes allowed and network access off](screenshots/rexy-command.png)
+
+Press A to approve once or R to reject. Press X to cancel an approved or running command. When W is available, check the suggested rule first. In this example, `cargo test *` covers more commands than the single test shown.
 
 Approval permits one execution. A sandboxed command runs against the reviewed snapshot; if workspace contents change before launch, the request reports **Workspace changed**. A request that was pending when the server stopped is available on restart. An interrupted execution needs a new request.
 
@@ -1059,11 +1111,12 @@ To try the flow with the offline provider, enter a proposal and then request a t
 
 ## Verify workspace files
 
-On macOS or Linux, an operator can install the workspace file contract with Bend 2.0.40 and Python 3. Choose a new registry directory that the workspace cannot modify. Supply your approval reference for the contract revision.
+The optional workspace file contract requires a [source checkout](../README.md#build-from-source), Bend 2.0.40 and Python 3 on macOS or Linux. Run the setup script from the checkout. Start the installed client in the project you want to check. Choose a new registry directory that the workspace cannot modify. Supply your approval reference for the contract revision.
 
 ```sh
 bash scripts/setup-file-verification.sh /absolute/path/to/registry approval-reference
-REXY_GOAL_REGISTRY=/absolute/path/to/registry make tui
+cd /path/to/your/project
+REXY_GOAL_REGISTRY=/absolute/path/to/registry rexy
 ```
 
 Press Ctrl+P and select **Verify workspace file**. Complete the command with a workspace-relative path and expected UTF-8 text as JSON. Include any expected trailing newline.
@@ -1086,11 +1139,12 @@ For a development task, a successful command with no test files is not a passing
 
 On macOS, if a development image is next to the standard image, new CLI tasks record its identity for verification. That guest uses fresh build storage and verifies its image bytes before each probe. A substitute image cannot verify an existing task.
 
-To supply your own approved evaluator and registry, use:
+To supply your own approved evaluator and registry, run the setup script from a [source checkout](../README.md#build-from-source) with Python 3. Use a new directory outside the project. Start the installed client in the project you want to check.
 
 ```sh
 bash scripts/setup-task-verification.sh /absolute/path/to/task-registry approval-reference /absolute/path/to/evaluator
-REXY_TASK_REGISTRY=/absolute/path/to/task-registry make tui
+cd /path/to/your/project
+REXY_TASK_REGISTRY=/absolute/path/to/task-registry rexy
 ```
 
 Set `REXY_TASK_VERIFICATION=off` to disable the bundled verifier for a broker. An explicit task registry still selects its own approved contracts.

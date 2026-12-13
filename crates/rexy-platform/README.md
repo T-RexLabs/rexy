@@ -14,7 +14,7 @@ Run this from the repository root.
 make platform-demo
 ```
 
-Open the URL printed in the terminal and try **Find documents**. The demo picks an available loopback port and uses only fixtures and local models. It ignores `PLATFORM_STATE`, `PLATFORM_PORT`, provider credentials, and remote-draft settings. Use `SEED=101` to try a different fixture. Press Ctrl+C to stop and remove the temporary state. An abrupt kill may leave the directory printed at startup behind.
+Open the URL printed in the terminal and select **Find a document**. This inserts the prompt “Find documents”. The demo picks an available loopback port and uses only fixtures and local models. It ignores `PLATFORM_STATE`, `PLATFORM_PORT`, provider credentials, and remote-draft settings. Use `SEED=101` to try a different fixture. Press Ctrl+C to stop and remove the temporary state. An abrupt kill may leave the directory printed at startup behind.
 
 To keep your work between launches, run:
 
@@ -33,7 +33,7 @@ Rexy opens in **Personal**. Select the current workspace at the top of the sideb
 | Type “Find documents” or “Find the latest launch brief shared by Maya” | Filter documents, presentations, and spreadsheets. Open a match to see its preview and source. |
 | Type “Prepare me for my first meeting tomorrow” | Select an event to save a meeting brief with the agenda, attendees, related files, and recent decisions. Reopen it from Recent discussions. |
 
-Document search and meeting briefs use the seeded calendar, file, and message sources in the local preview. To try the larger simulated workplace, run `make platform-dev PLATFORM_OFFLINE=1 SEED=101 PLATFORM_STATE=/path/to/new/state`. Open **Find documents** or ask for a brief for a weekday meeting. The same seed gives the same project owners, files, meeting notes, and service signals. Use seeds such as 101 and 202 to try different starting conditions. The default preview uses the existing reference records. The shared workspace uses the next seed, shown on its comparison page.
+Document search and meeting briefs use the seeded calendar, file, and message sources in the local preview. To try the larger simulated workplace, run `make platform-dev PLATFORM_OFFLINE=1 SEED=101 PLATFORM_STATE=/path/to/new/state`. Select **Find a document** or ask for a brief for a weekday meeting. The same seed gives the same project owners, files, meeting notes, and service signals. Use seeds such as 101 and 202 to try different starting conditions. The default preview uses the existing reference records. The shared workspace uses the next seed, shown on its comparison page.
 
 The calendar shows one week at a time. Select more than one date to book an event over several days. Choose a time for each date or turn on **All day**. Rexy checks all selected dates before it books the event.
 

@@ -23,6 +23,21 @@ flowchart TD
 
 `POST /draft` can read available data and return a card without starting a harness run. `POST /chat` makes a new routing decision on Send. If it finds no eligible card, it queues the original text for the harness. A scoped investigation can start on Send when the user has enabled automatic investigations and current sources are available. Follow-ups go to the existing session. Chat replies appear in the conversation. Reports and other named results appear as saved outputs. A discussion appears in recent history once the worker claims it. [HTTP routes](../crates/rexy-platform/src/http.rs) · [Worker and projection](../crates/rexy-platform/src/worker.rs) · [Work view](../crates/rexy-platform/src/work.rs)
 
+## From an investigation to its sources
+
+In the [offline demo](../crates/rexy-platform/README.md#start-locally), type “What’s causing all the errors in production?” and select **Start investigation**. The conversation and the selected output share the page. Select **Sources** to inspect the records behind the report. An inline citation opens the corresponding record directly.
+
+```mermaid
+flowchart LR
+    Conversation["Conversation"] --> Output["Selected report revision"]
+    Output -->|Sources| List["Source list"]
+    Output -->|Citation| Record["Selected source record"]
+    List --> Record
+    Record -->|Escape| Output
+```
+
+The [output view](../crates/rexy-platform/web/app.js) associates citations with the selected report. The [source explorer](../crates/rexy-platform/web/source-explorer.js) filters the available records. Closing it returns focus to the control that opened it. The demo uses simulated telemetry.
+
 ## Workspace and connection boundaries
 
 | Boundary | What it owns |

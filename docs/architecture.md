@@ -17,8 +17,10 @@ Each host opens its own store. The diagram shows shared crates, not a shared ser
 
 | If you want to understand | Start here |
 |---|---|
-| How a terminal message reaches the worker and how local changes are controlled | [TUI architecture](tui-architecture.md) |
+| How a terminal message reaches the worker, how Auto chooses a model and how tools access files | [TUI architecture](tui-architecture.md) |
 | How a browser draft, connected event, or workflow reaches execution | [Platform architecture](platform-architecture.md) |
+| How a report links to its evidence | [Investigation sources](platform-architecture.md#from-an-investigation-to-its-sources) |
+| How to check whether a command can change the live workspace | [Command execution](rexy.md#where-commands-run) |
 | How to embed the worker and store in a Rust application | [Framework integration](integration.md) |
 | How a run resumes and uncertain effects are handled | [Durable execution](runtime-design.md) |
 | How observations, Bend proofs, and completion certificates fit together | [Verification model](verification-model.md) |
