@@ -1,4 +1,4 @@
-"""Check the storage commands in a disposable checkout."""
+"""Check build storage and guest installation in disposable directories."""
 
 import fcntl
 from pathlib import Path
@@ -55,6 +55,22 @@ class BuildStorage(unittest.TestCase):
         self.assertTrue(evidence.exists())
         self.assertTrue(self.lock.exists())
 
+    def test_busy_install_prevents_partial_cleanup(self):
+        compact = self.root / "target/compact"
+        deps = compact / "deps"
+        deps.mkdir(parents=True)
+        binary = compact / "rexy"
+        binary.write_bytes(b"keep")
+        with (compact / ".cargo-lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.make("clean-cache", succeeds=False)
+        self.assertTrue(self.cache.exists())
+        self.assertTrue(deps.exists())
+        self.assertIn("target/compact/deps  [clean-cache]", self.make("storage"))
+        self.make("clean-cache")
+        self.assertFalse(deps.exists())
+        self.assertEqual(binary.read_bytes(), b"keep")
+
     def test_refuses_busy_or_redirected_builds_before_removal(self):
         with self.lock.open("r+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -76,6 +92,37 @@ class BuildStorage(unittest.TestCase):
         (target / "CACHEDIR.TAG").write_text("unrelated directory")
         self.make("clean-cache", succeeds=False)
         self.assertTrue(self.cache.exists())
+
+
+class GuestInstall(unittest.TestCase):
+    def test_guest_selection_and_incomplete_update(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "debug"
+            destination = root / "bin"
+            destination.mkdir()
+            standard = "rexy-macos-sandbox"
+            development = "rexy-macos-dev-sandbox"
+            for name in (standard, development):
+                (source / name).mkdir(parents=True)
+                for file in ("launcher", "kernel", "initramfs"):
+                    (source / name / file).write_text("original")
+            identity = source / development / "development"
+            identity.write_text("identity")
+            install = ["sh", ROOT / "scripts/install-macos-sandboxes.sh", source, destination]
+
+            subprocess.run([*install, "standard"], check=True, capture_output=True)
+            self.assertEqual(list(destination.iterdir()), [destination / standard])
+            subprocess.run([*install, "development"], check=True, capture_output=True)
+            self.assertEqual((destination / development / "development").read_text(), "identity")
+
+            (source / standard / "kernel").write_text("replacement")
+            identity.unlink()
+            result = subprocess.run([*install, "development"], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("make macos-dev-sandbox", result.stderr)
+            self.assertEqual((destination / standard / "kernel").read_text(), "original")
+            self.assertEqual((destination / development / "development").read_text(), "identity")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 case "$(uname -s)" in
-    Darwin) backend='Apple Virtualization (Rust development)' ;;
+    Darwin)
+        backend='Apple Virtualization (Rust development)'
+        export MACOS_SANDBOX=development
+        ;;
     Linux) backend='Bubblewrap' ;;
     *) printf '%s\n' 'Native TUI acceptance requires macOS or Linux.' >&2; exit 1 ;;
 esac

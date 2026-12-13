@@ -13,6 +13,14 @@ incremental = false
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Keep installed executables small without changing the debug build or tests.
+[profile.compact]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 [workspace.package]
 edition = "2021"
 rust-version = "1.89"

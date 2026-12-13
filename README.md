@@ -38,6 +38,8 @@ cd /path/to/your/project
 rexy
 ```
 
+The default install includes the terminal client, server, task checker and Lua runner. On macOS, install the [optional sandbox guests](docs/rexy.md#native-sandbox) to run isolated commands.
+
 Choose a model provider on first launch, then describe what you want to do. For example, “Why is the last page missing for 21 results?” Press `Ctrl+S` to reopen a session or `Ctrl+Q` to exit. [Provider setup](docs/rexy.md#first-launch) · [Offline smoke test](docs/rexy.md#try-rexy-locally)
 
 ### Browser

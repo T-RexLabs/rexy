@@ -29,7 +29,9 @@ Development and test builds keep debug assertions and omit debugger symbols. Thi
 
 Development and test builds disable incremental compilation by default. Cargo still reuses unchanged crates. To speed up repeated edits to a large crate, run `CARGO_INCREMENTAL=1 make build`. This stores additional compiler data in `target/debug/incremental`.
 
-On macOS or Linux with Python 3, run `make storage` to inspect the checkout's `target` and `build` directories. Run `make clean-cache` between builds to remove the marked directories. The command keeps top-level binaries, sandbox images, cross-builds, release evidence and application state. The next build recompiles dependencies. Both commands require the default local target directory. Run `python3 -B scripts/test-build-storage.py` to check cleanup in a temporary checkout.
+`make install` uses the size-optimized `compact` profile. The first install builds its own dependencies under `target/compact`. `make build` and `make tui` continue to use `target/debug`.
+
+On macOS or Linux with Python 3, run `make storage` to inspect the checkout's `target` and `build` directories. Run `make clean-cache` between builds to remove the marked directories in both profiles. The command keeps top-level binaries, sandbox images, cross-builds, release evidence and application state. The next build recompiles dependencies. Both commands require the default local target directory. Run `python3 -B scripts/test-build-storage.py` to check cleanup in a temporary checkout.
 
 The macOS server tests keep development guest disks in the test fixture. A development guest run must leave the parent cache unchanged, even when the caller sets `REXY_MACOS_DEV_CACHE_DIR`.
 

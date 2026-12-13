@@ -26,7 +26,9 @@ The default install directory is `~/.local/bin`. Include it in your `PATH` to ru
 
 Set `PREFIX` to change the installation prefix, or set `BINDIR` to choose the executable directory directly. Use the same values for install and uninstall. For a staged installation, set `DESTDIR` to the staging root.
 
-The install and uninstall targets manage the client, server, task checker, and Lua runner. Follow the [native sandbox setup](#native-sandbox) for command probes and the [file verification setup](#verify-workspace-files) for explicit file checks. For an installed server on macOS or Windows, set the platform's sandbox directory variable to the absolute path of the built runner.
+`make install` builds four compact executables for the client, server, task checker and Lua runner. On macOS, the default install leaves any existing guest bundles in place. To install or update a guest, follow the [native sandbox setup](#native-sandbox). `make uninstall` removes the executables and the installed macOS guest bundles. It preserves saved sessions.
+
+On Windows, set the sandbox directory variable to the absolute path of the built runner. See the [file verification setup](#verify-workspace-files) for explicit file checks.
 
 ## Try Rexy locally
 
@@ -823,6 +825,8 @@ On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through 
 
 On macOS 13 or later, run `make macos-sandbox` with Xcode and a Docker builder available. This creates a signed launcher and a Debian boot image under `target/debug/rexy-macos-sandbox`. Set `REXY_MACOS_SANDBOX_DIR` to use a different build location. Command execution uses Apple Virtualization. Each command runs with a Debian toolchain in a fresh guest with a read-only project copy and private scratch space. The VM has no shared folders, permanent disks, or network devices. The builder uses Docker during image assembly. This backend was verified on Apple Silicon.
 
+Run `make install MACOS_SANDBOX=standard` to install the built standard guest alongside the executables. To use the guest directly from the checkout, set `REXY_MACOS_SANDBOX_DIR` to its absolute path.
+
 The standard guest supplies Bash, GCC, Python 3, and system utilities. Python projects can use a `cli_status` rule such as `python3 -m unittest` without the host interpreter. It has its own `PATH` and cannot use mise, Rustup, or Cargo from the host. A ready sandbox confirms that the guest can start commands. Check required tools inside the guest before relying on a build. On a host configured with mise, run the Rexy quality gate with `mise exec -- make check build doctor`.
 
 On macOS, the workspace opens while Rexy checks its guests. You can read history, write prompts, and use workspace reads during that check. A command waits for its guest to become ready. Press F1 to see the standard and Rust guest status.
@@ -835,11 +839,11 @@ Build the optional development guest from the Rexy checkout. The local Docker bu
 
 ```sh
 mise exec -- make macos-sandbox macos-dev-sandbox
-mise exec -- make install
+mise exec -- make install MACOS_SANDBOX=development
 rexy
 ```
 
-`make install` copies the built guests next to the server. Rexy selects the installed development guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the development guest check fails, the standard guest can still run new commands with its own tools. Use the environment variables below to select guest builds and a cache explicitly.
+The development option installs both built guests next to the server. Rexy selects the installed development guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the development guest check fails, the standard guest can still run new commands with its own tools. Use the environment variables below to select guest builds and a cache explicitly.
 
 ```sh
 mise exec -- make build macos-dev-sandbox

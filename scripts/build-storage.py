@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Inspect local build output and clear only regenerable debug intermediates."""
+"""Inspect local build output and clear regenerable Cargo intermediates."""
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import subprocess
 
 
 TARGET = Path("target")
-DEBUG = TARGET / "debug"
+PROFILES = (TARGET / "debug", TARGET / "compact")
 INTERMEDIATES = (".fingerprint", "build", "deps", "incremental")
 
 
@@ -25,9 +26,9 @@ def report():
     for line in usage.splitlines():
         blocks, name = line.split("\t", 1)
         path = Path(name)
-        if path.parent not in (Path("."), TARGET, DEBUG):
+        if path.parent not in (Path("."), TARGET, *PROFILES):
             continue
-        clean = path.parent == DEBUG and path.name in INTERMEDIATES
+        clean = path.parent in PROFILES and path.name in INTERMEDIATES
         if clean or int(blocks) >= 1024 or path in roots:
             rows.append((path, int(blocks), clean))
 
@@ -37,10 +38,22 @@ def report():
         print(f"{blocks / 1024:9.1f} MiB  {path}{label}")
 
 
+def lock_profile(profile, stack):
+    lock_path = profile / ".cargo-lock"
+    if lock_path.is_symlink() or not lock_path.is_file():
+        raise SystemExit(f"Missing Cargo lock file in {profile}.")
+    lock = stack.enter_context(lock_path.open("r+"))
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(f"Cargo is using {profile}.") from None
+
+
 def clean():
-    if TARGET.is_symlink() or DEBUG.is_symlink():
+    if TARGET.is_symlink() or any(profile.is_symlink() for profile in PROFILES):
         raise SystemExit("Refusing to clean a linked build directory.")
-    if not DEBUG.exists():
+    profiles = [profile for profile in PROFILES if profile.exists()]
+    if not profiles:
         return
     tag = TARGET / "CACHEDIR.TAG"
     if tag.is_symlink() or not tag.is_file():
@@ -49,17 +62,11 @@ def clean():
         if marker.readline(64).strip() != b"Signature: 8a477f597d28d172789f06886806bc55":
             raise SystemExit("Unexpected cache tag.")
 
-    # Share Cargo's lock for the entire check and removal. Never unlink it.
-    lock_path = DEBUG / ".cargo-lock"
-    if lock_path.is_symlink() or not lock_path.is_file():
-        raise SystemExit("Missing Cargo lock file.")
-    with lock_path.open("r+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("Cargo is using target/debug.") from None
-
-        paths = [DEBUG / name for name in INTERMEDIATES]
+    # Hold every profile lock before removing anything.
+    with ExitStack() as stack:
+        for profile in profiles:
+            lock_profile(profile, stack)
+        paths = [profile / name for profile in profiles for name in INTERMEDIATES]
         for path in paths:
             if path.is_symlink() or (path.exists() and not path.is_dir()):
                 raise SystemExit(f"Unexpected cache path: {path}")
