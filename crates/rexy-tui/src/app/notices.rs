@@ -214,6 +214,7 @@ impl App {
             }
             call @ (Call::AccessDecide { .. }
             | Call::SessionMode { .. }
+            | Call::KnowledgeInit { .. }
             | Call::SessionVerification { .. }
             | Call::ModelSelect { .. }) => {
                 self.session_policy_reply(call, result, connection)?;

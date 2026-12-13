@@ -2,6 +2,7 @@ use super::{
     open_directory, open_regular, require_visible_name, walk_entries, Error, Workspace,
     MAX_SCAN_ENTRIES,
 };
+use cap_fs_ext::MetadataExt;
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
     io::{ErrorKind, Read},
@@ -48,6 +49,15 @@ impl Workspace {
             root: self.directory(path, &|| false)?,
             path: self.path.join(path),
         })
+    }
+
+    pub(crate) fn create_knowledge_directory(&self, name: &str) -> std::io::Result<()> {
+        self.root.create_dir(name)
+    }
+
+    pub(crate) fn knowledge_directory_id(&self) -> std::io::Result<(u64, u64)> {
+        let metadata = self.root.dir_metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
     }
 
     /// Walks the visible entries of an opted-in directory without consulting Git.

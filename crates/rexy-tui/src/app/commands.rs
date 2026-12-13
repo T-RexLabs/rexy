@@ -158,7 +158,11 @@ impl App {
 
     pub(super) fn complete_command(&mut self, name: &str) {
         self.composer = Composer::default();
-        self.insert(&format!("/{name} "));
+        if name == "knowledge" {
+            self.insert("/knowledge init");
+        } else {
+            self.insert(&format!("/{name} "));
+        }
     }
 
     pub(super) fn activate_entry(
@@ -274,6 +278,20 @@ impl App {
         Ok(())
     }
 
+    fn knowledge_command(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
+        if arguments != "init" {
+            self.error = Some("Usage: /knowledge init".into());
+            return Ok(false);
+        }
+        if let Some(session) = self.session.clone() {
+            connection.send(Call::KnowledgeInit { session })?;
+            Ok(true)
+        } else {
+            self.error = Some("Open a session before initializing workspace knowledge.".into());
+            Ok(false)
+        }
+    }
+
     pub(super) fn run_builtin(
         &mut self,
         name: &str,
@@ -292,6 +310,7 @@ impl App {
             Action::Models => self.show_models(connection)?,
             Action::Theme => self.show_themes(),
             Action::Mode => self.switch_mode(connection)?,
+            Action::Knowledge => return self.knowledge_command(arguments, connection),
             Action::History => self.show_search(),
             Action::WorkspaceHistory | Action::OpenFinding | Action::SendFinding => {
                 return self.workspace_history_call(command.action, arguments, connection);

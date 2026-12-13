@@ -220,7 +220,7 @@ fn team_fixture(fixture: &Fixture) -> Result<std::path::PathBuf, Failure> {
 }
 
 #[test]
-fn no_trusted_config_means_no_knowledge_tools() -> Result<(), Failure> {
+fn untrusted_config_does_not_expose_notes_but_discovery_guides_opt_in() -> Result<(), Failure> {
     let fixture = Fixture::new()?;
     let project = team_fixture(&fixture)?;
     fs::write(
@@ -230,9 +230,225 @@ fn no_trusted_config_means_no_knowledge_tools() -> Result<(), Failure> {
     let (_server, mut call) = fixture.open(&project, false, "work")?;
     let exchange = fixture.start(&mut call)?;
     assert!(exchange.offered("workspace.read"));
-    assert!(!exchange.offered("knowledge.discover"));
-    assert!(!exchange.offered("knowledge.find"));
+    assert!(exchange.offered("knowledge.discover"));
+    assert!(exchange.offered("knowledge.init"));
+    for name in ["list", "find", "read", "outline", "save", "edit"] {
+        assert!(!exchange.offered(&format!("knowledge.{name}")));
+    }
+    let exchange = exchange.call("knowledge.discover", json!({}))?;
+    let result = exchange.result()?;
+    assert_eq!(result["items"], json!([]));
+    assert!(result["guidance"]
+        .as_str()
+        .is_some_and(|text| text.contains("/knowledge init")));
     exchange.finish(&mut call)
+}
+
+#[test]
+fn conversation_initializes_and_writes_in_the_same_turn() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = fixture.root.path().join("checkout");
+    fs::create_dir(&project)?;
+    let (_server, mut call) = fixture.open(&project, false, "work")?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"init","text":"Initialize workspace knowledge."}),
+    )?;
+    let exchange = Exchange::receive(&fixture.listener)?;
+    assert!(exchange.offered("knowledge.init"));
+    assert!(!exchange.offered("knowledge.save"));
+    let exchange = exchange.call("knowledge.init", json!({}))?;
+    assert_eq!(exchange.result()?["created"], true);
+    assert!(exchange.offered("knowledge.save"));
+    let exchange = exchange.call(
+        "knowledge.save",
+        json!({"name":"project","path":"snapshot.md","content":NOTE}),
+    )?;
+    assert_eq!(exchange.result()?["created"], true);
+    assert_eq!(
+        fs::read_to_string(project.join("knowledge/snapshot.md"))?,
+        NOTE
+    );
+    assert!(!project.join(".rexy/config.lua").exists());
+    let repeated = call("knowledge.init", json!({"session":"shared"}))?;
+    assert_eq!(repeated["created"], false);
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn direct_init_preserves_personal_collection_and_survives_restart() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let root = fixture.root.path().canonicalize()?;
+    let personal = root.join("personal");
+    let project = root.join("checkout");
+    fs::create_dir(&personal)?;
+    fs::create_dir(&project)?;
+    fixture.configure(&format!(
+        ", knowledge = {{ personal = {{ path = {:?}, workspaces = {{ {:?} }} }} }}",
+        personal.to_str().ok_or("invalid fixture path")?,
+        project.to_str().ok_or("invalid fixture path")?
+    ))?;
+    {
+        let (_server, mut call) = fixture.open(&project, false, "work")?;
+        let created = call("knowledge.init", json!({"session":"shared"}))?;
+        assert_eq!(
+            created,
+            json!({"name":"project","path":"knowledge","writable":true,"created":true})
+        );
+        assert!(fs::read_dir(project.join("knowledge"))?.next().is_none());
+        assert!(matches!(
+            fixture.listener.accept(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+        ));
+        fs::write(project.join("knowledge/snapshot.md"), NOTE)?;
+    }
+    let (_server, mut call) = fixture.open(&project, false, "work")?;
+    let repeated = call("knowledge.init", json!({"session":"shared"}))?;
+    assert_eq!(repeated["created"], false);
+    let exchange = fixture
+        .start(&mut call)?
+        .call("knowledge.discover", json!({}))?;
+    assert_eq!(
+        exchange.result()?["items"],
+        json!([
+            {"name":"personal","writable":false},
+            {"name":"project","writable":true}
+        ])
+    );
+    let exchange = exchange.call(
+        "knowledge.read",
+        json!({"name":"project","path":"snapshot.md"}),
+    )?;
+    assert_eq!(exchange.result()?["content"], NOTE);
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn direct_init_refuses_read_only_and_plan() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = fixture.root.path().join("checkout");
+    fs::create_dir(&project)?;
+    for mode in ["read_only", "plan"] {
+        let (_server, mut call) = fixture.open(&project, false, mode)?;
+        let error = call("knowledge.init", json!({"session":"shared"}))
+            .err()
+            .ok_or("expected mode restriction")?;
+        assert!(error.to_string().contains("requires Work mode"));
+        assert!(!project.join("knowledge").exists());
+        if mode == "read_only" {
+            let exchange = fixture.start(&mut call)?;
+            assert!(exchange.offered("knowledge.discover"));
+            assert!(!exchange.offered("knowledge.init"));
+            exchange.finish(&mut call)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_init_does_not_adopt_an_existing_directory() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = fixture.root.path().join("checkout");
+    fs::create_dir_all(project.join("knowledge"))?;
+    fs::write(project.join("knowledge/snapshot.md"), NOTE)?;
+    let (_server, mut call) = fixture.open(&project, false, "work")?;
+    let error = call("knowledge.init", json!({"session":"shared"}))
+        .err()
+        .ok_or("expected existing directory refusal")?;
+    assert!(error.to_string().contains("already exists"));
+    let exchange = fixture
+        .start(&mut call)?
+        .call("knowledge.discover", json!({}))?;
+    assert_eq!(exchange.result()?["items"], json!([]));
+    assert_eq!(
+        fs::read_to_string(project.join("knowledge/snapshot.md"))?,
+        NOTE
+    );
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn direct_init_does_not_override_an_alias_or_overlapping_root() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = fixture.root.path().join("checkout");
+    fs::create_dir(&project)?;
+    for config in [
+        "knowledge = { project = { path = 'notes' } }",
+        "knowledge = { team = { path = 'knowledge/nested' } }",
+    ] {
+        project_config(&project, config)?;
+        let (_server, mut call) = fixture.open(&project, true, "work")?;
+        let error = call("knowledge.init", json!({"session":"shared"}))
+            .err()
+            .ok_or("expected configured conflict")?;
+        assert!(error.to_string().contains("conflicts"));
+        assert!(!project.join("knowledge").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn replacing_initialized_directory_does_not_transfer_authority() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = fixture.root.path().join("checkout");
+    fs::create_dir(&project)?;
+    let (_server, mut call) = fixture.open(&project, false, "work")?;
+    call("knowledge.init", json!({"session":"shared"}))?;
+    fs::rename(project.join("knowledge"), project.join("original"))?;
+    fs::create_dir(project.join("knowledge"))?;
+    fs::write(project.join("knowledge/existing.md"), NOTE)?;
+
+    let error = call("knowledge.init", json!({"session":"shared"}))
+        .err()
+        .ok_or("expected replacement directory refusal")?;
+    assert!(error.to_string().contains("original knowledge/ directory"));
+    let exchange = fixture
+        .start(&mut call)?
+        .call("knowledge.discover", json!({}))?;
+    assert_eq!(exchange.result()?["items"], json!([]));
+    let exchange = exchange.call(
+        "knowledge.read",
+        json!({"name":"project","path":"existing.md"}),
+    )?;
+    assert!(exchange
+        .latest()?
+        .contains("knowledge_directory_unavailable"));
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn model_init_respects_operator_tool_hook() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = fixture.root.path().join("checkout");
+    fs::create_dir(&project)?;
+    fixture.configure(
+        ", hooks = { tool_call = function(call) if call.tool == 'knowledge.init' then return 'deny' end end }",
+    )?;
+    let (_server, mut call) = fixture.open(&project, false, "work")?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"init","text":"Initialize workspace knowledge."}),
+    )?;
+    let exchange = Exchange::receive(&fixture.listener)?.call("knowledge.init", json!({}))?;
+    assert_eq!(exchange.result()?["code"], "operator_policy_denied");
+    assert!(!project.join("knowledge").exists());
+    exchange.finish(&mut call)
+}
+
+#[test]
+fn direct_init_refuses_ignored_destination() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = fixture.root.path().join("checkout");
+    fs::create_dir(&project)?;
+    git_init(&project)?;
+    fs::write(project.join(".gitignore"), "/knowledge/\n")?;
+    let (_server, mut call) = fixture.open(&project, false, "work")?;
+    let error = call("knowledge.init", json!({"session":"shared"}))
+        .err()
+        .ok_or("expected ignored root refusal")?;
+    assert!(error.to_string().contains("ignored by Git"));
+    assert!(!project.join("knowledge").exists());
+    Ok(())
 }
 
 #[test]
@@ -836,6 +1052,15 @@ fn code_mode_navigates_aliases_but_cannot_write_in_work() -> Result<(), Failure>
     ";
     let exchange = exchange.call("tools.execute", json!({"code": code}))?;
     assert!(exchange.latest()?.contains("violet checksum"));
+    let exchange = exchange.call(
+        "tools.execute",
+        json!({"code": "return rexy.call('knowledge.init', {})"}),
+    )?;
+    assert!(
+        exchange.latest()?.contains("program_tool_denied")
+            || exchange.latest()?.contains("program_tool_not_offered")
+    );
+    assert!(!project.join("knowledge").exists());
     let exchange = exchange.call("tools.execute", json!({"code": "return rexy.call('knowledge.save', {name='team', path='denied.md', content='no'})"}))?;
     assert!(!project.join("notes/denied.md").exists());
     assert!(

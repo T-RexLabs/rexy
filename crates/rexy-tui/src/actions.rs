@@ -6,6 +6,7 @@ pub(crate) enum Action {
     Models,
     Theme,
     Mode,
+    Knowledge,
     Sessions,
     NewSession,
     RenameSession,
@@ -116,6 +117,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         name: "mode",
         description: "Cycle Work, Read-only and Plan",
         arguments: None,
+    },
+    Builtin {
+        action: Action::Knowledge,
+        name: "knowledge",
+        description: "Set up notes with /knowledge init",
+        arguments: Some("init"),
     },
     Builtin {
         action: Action::Models,
@@ -431,6 +438,7 @@ impl From<&Builtin> for Entry {
             Action::LuaMessages => ("Lua messages", "Lua", None),
             Action::ReloadUi => ("Reload ui.lua", "Lua", None),
             Workspace => ("Workspace details", "Workspace", Some("F1")),
+            Action::Knowledge => ("Initialize workspace knowledge", "Workspace", None),
             SwitchWorkspace => ("Switch workspace", "Workspace", None),
             Attach => ("Attach to server", "Workspace", None),
             Action::Extensions => ("Browse extensions", "Workspace", None),

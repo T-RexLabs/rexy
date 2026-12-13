@@ -123,6 +123,15 @@ impl App {
                     self.workspace_mode = Some(serde_json::from_value(result)?);
                 }
             }
+            Call::KnowledgeInit { .. } => {
+                let created: bool = serde_json::from_value(result["created"].clone())?;
+                let notice = if created {
+                    "Knowledge enabled. Save notes in knowledge/."
+                } else {
+                    "Knowledge is already enabled in knowledge/."
+                };
+                self.local_notice(notice.into());
+            }
             Call::SessionVerification { enabled, .. } => {
                 let setting = if enabled { "on" } else { "off" };
                 self.local_notice(format!("Task verification {setting} for this session."));
