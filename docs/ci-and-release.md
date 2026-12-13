@@ -22,6 +22,17 @@ The script checks first-parent commits after the baseline. A breaking change giv
 
 Before tagging, confirm that the release revision is reviewed and that its declared versions, packaged artifacts, and SHA-256 checksums match the release. Publish the artifacts and checksums from that exact revision. Record the CI run that built them. The dry run exits without changing Git history or creating a release.
 
+## TUI releases
+
+Run `make package-tui` with the [source build prerequisites](../README.md#build-from-source), Python 3.12 or later and tmux. This stages the compact install in a temporary directory, checks the archive contents, extracts it and runs the scripted training flow outside the checkout. The archive and its `.sha256` file go to `build/tui-release/`. Local changes add `-dirty` to the revision in `BUILD.txt`. Run `python3 -B scripts/test-tui-release.py` to test the release checks with temporary Git history and sample archives.
+
+1. In GitHub Actions, run **TUI release** with **draft** off for a preview. Each native runner builds and tests one [supported archive](rexy.md#install-a-release). The `rexy-tui-<attempt>` artifact contains all four archives and `SHA256SUMS`. If a job fails, rerun all jobs to keep the packages from one attempt.
+2. Before a draft, use the [version policy](#version-selection). Update the versions of `rexy-tui` and `rexy-server` together with their entries in `Cargo.lock` through the usual review process. Check the reviewed revision with `python3 scripts/release-policy.py tui-version --draft`. For the first release, append `--initial-base` and the full reviewed baseline commit SHA. Later runs use the highest stable `vX.Y.Z` tag reachable from the revision.
+3. Wait for successful **Harness quality** and **Native TUI acceptance** push runs on that exact `main` commit. Run **TUI release** on `main` with **draft** on. For the first draft only, enter the same SHA in **initial_base**. A version mismatch, existing tag or failed check stops the draft.
+4. Review the unpublished GitHub release. Compare the target commit with `BUILD.txt` in each archive, run `sha256sum --check SHA256SUMS` with all four downloads and retain the linked workflow run and training logs. Confirm the [installation instructions](rexy.md#install-a-release) and platform limitations. The workflow does not sign or notarize macOS downloads. Publish manually after review.
+
+Each package contains the client, server, checker, Lua runner and third-party notices. The optional macOS images and compiler toolchains stay separate. Only the draft job has write access. It checks the combined digests again and attaches the tested files without rebuilding them.
+
 ## Build checks
 
 ```sh

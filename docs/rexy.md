@@ -14,6 +14,49 @@ Rexy saves the provider choice in `provider.json` next to the user `init.lua`. A
 
 ## Install and uninstall
 
+### Install a release
+
+Open [GitHub Releases](https://github.com/T-RexLabs/rexy/releases). Download `SHA256SUMS` and **one** archive from the same release into an empty directory. Use `uname -sm` to identify your machine.
+
+| System | Archive suffix |
+| --- | --- |
+| macOS on Apple Silicon | `macos-arm64.tar.gz` |
+| macOS on Intel | `macos-x64.tar.gz` |
+| Linux on ARM64 | `linux-arm64.tar.gz` |
+| Linux on x86-64 | `linux-x64.tar.gz` |
+
+Linux packages use glibc and are built on Ubuntu 24.04. The macOS builds have no Developer ID signature or notarization. If macOS blocks launch, use the source build below.
+
+In the download directory, run the following in Bash or Zsh. This checks the selected archive before extracting it into a new version directory.
+
+```sh
+(
+  set -eu
+  set -- rexy-*.tar.gz
+  test "$#" -eq 1 && test -f "$1" || exit 1
+  archive=$1
+  if command -v sha256sum >/dev/null; then
+    digest=$(sha256sum "$archive")
+  else
+    digest=$(shasum -a 256 "$archive")
+  fi
+  grep -Fx "$digest" SHA256SUMS || { echo "Checksum mismatch" >&2; exit 1; }
+  root="$HOME/.local/opt"
+  mkdir -p "$root"
+  mkdir "$root/${archive%.tar.gz}"
+  tar -xzf "$archive" -C "$root"
+  echo "Add $root/${archive%.tar.gz}/bin to PATH"
+)
+```
+
+Add the printed directory to your shell's `PATH`. Run `rexy --version`, then run `rexy --offline` in your project to try it without an account. Press Ctrl+Q to quit. Run `rexy` for [provider setup](#first-launch).
+
+Keep the four executables together. The server, task checker and Lua runner ship with the client. For isolated commands, Linux needs Bubblewrap and `prlimit`. The [macOS sandbox guests](#native-sandbox) require a separate build.
+
+To upgrade, install the new version alongside the old one and change your `PATH`. To uninstall, close Rexy, remove its `PATH` entry and delete that version's directory. Saved sessions stay in your user data directory.
+
+### Build from source
+
 Run these commands from the repository root.
 
 ```sh

@@ -76,6 +76,9 @@ jobs:
       - name: Check local build cache cleanup
         run: python3 -B scripts/test-build-storage.py
 
+      - name: Check TUI packaging and release policy
+        run: python3 -B scripts/test-tui-release.py
+
       - name: Check platform browser modules
         run: bash crates/rexy-platform/scripts/check-web.sh
 

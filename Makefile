@@ -10,7 +10,7 @@ PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 export REXY_INSTALL_BIN_DIR = $(DESTDIR)$(BINDIR)
 
-.PHONY: storage clean-cache
+.PHONY: storage clean-cache package-tui
 
 help:
 	@printf '%s\n' 'Harness commands' \
@@ -18,6 +18,7 @@ help:
 		'  make storage  Show local build storage and cleanup scope.' \
 		'  make clean-cache  Clear local Cargo debug and compact intermediates.' \
 		'  make install   Install compact Rexy binaries to ~/.local/bin.' \
+		'  make package-tui  Build and test a standalone TUI archive.' \
 		'  make install MACOS_SANDBOX=standard  Include the built standard guest.' \
 		'  make install MACOS_SANDBOX=development  Include both built guests.' \
 		'  make uninstall Remove Rexy, its server, and its helpers from the install directory.' \
@@ -45,6 +46,9 @@ build:
 
 storage clean-cache:
 	@python3 -B scripts/build-storage.py $@
+
+package-tui:
+	python3 -B scripts/package-tui.py
 
 install:
 	cargo build --locked --profile compact -p rexy-tui --bin rexy \
