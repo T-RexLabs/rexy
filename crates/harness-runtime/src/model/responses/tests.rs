@@ -70,7 +70,74 @@ fn api_provider() -> Result<Responses, Error> {
 }
 
 fn body_of(provider: &Responses, request: &Request) -> Value {
-    provider.body(request, &Catalog::of(request))
+    provider.body(
+        request,
+        &Catalog::of(request),
+        provider.reasoning_effort.as_deref(),
+    )
+}
+
+#[test]
+fn official_luna_admits_no_reasoning_without_changing_saved_effort_or_work() -> TestResult {
+    use crate::model::routing::Input;
+
+    let provider = Responses::with_api_key_at("gpt-6-luna", "synthetic-access", ENDPOINT, "")?
+        .with_reasoning_effort(Some("high"))?;
+    let previous = json!({
+        "classifier": provider.selection(),
+        "version": "model_and_tools",
+        "connection": "fixture",
+        "policy": {"classifier": "gpt-6-luna", "fast": "fast", "balanced": "balanced", "deep": "deep"},
+        "message": message(1, "message", "Compare the two approaches"),
+        "max_output_tokens": 64
+    });
+    let mut input: Input = serde_json::from_value(previous)?;
+    assert_eq!(input.effort, ClassifierEffort::ProviderDefault);
+    let old_request = input.request();
+    let old_effort = provider.request_effort(Some(input.effort))?;
+    let old_body = provider.body(&old_request, &Catalog::of(&old_request), old_effort);
+    assert_eq!(old_body["max_output_tokens"], 64);
+    assert!(old_body.get("reasoning").is_none());
+
+    input.effort = provider.classifier_effort();
+    input.max_output_tokens = crate::model::routing::CLASSIFIER_OUTPUT_LIMIT;
+    let saved: Input = serde_json::from_slice(&serde_json::to_vec(&input)?)?;
+    assert_eq!(saved.effort, ClassifierEffort::NoReasoning);
+    let new_request = saved.request();
+    let new_effort = provider.request_effort(Some(saved.effort))?;
+    let new_body = provider.body(&new_request, &Catalog::of(&new_request), new_effort);
+    assert_eq!(new_body["reasoning"]["effort"], "none");
+    assert_eq!(new_body["max_output_tokens"], 512);
+    assert!(new_body.get("tools").is_none());
+    assert_eq!(provider.request_effort(None)?, Some("high"));
+    Ok(())
+}
+
+#[test]
+fn other_models_gateways_and_plan_omit_classifier_effort() -> TestResult {
+    let other = Responses::with_api_key_at("gpt-6-sol", "synthetic-access", ENDPOINT, "")?;
+    let gateway = Responses::with_api_key_at(
+        "gpt-6-luna",
+        "synthetic-access",
+        "http://127.0.0.1:9/v1/responses",
+        "",
+    )?;
+    let plan = Responses::configured("gpt-6-luna".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    for provider in [other, gateway, plan] {
+        let provider = provider.with_reasoning_effort(Some("high"))?;
+        assert_eq!(
+            provider.classifier_effort(),
+            ClassifierEffort::ProviderDefault
+        );
+        assert_eq!(
+            provider.request_effort(Some(provider.classifier_effort()))?,
+            None
+        );
+        assert_eq!(provider.request_effort(None)?, Some("high"));
+    }
+    Ok(())
 }
 
 fn catalog() -> Result<Catalog, Error> {

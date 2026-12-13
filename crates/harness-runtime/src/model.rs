@@ -478,6 +478,27 @@ pub trait Provider {
     /// Returns a credential-free diagnostic on transport or protocol failure.
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error>;
 
+    /// Returns the effort setting to pin for a newly admitted classifier request.
+    fn classifier_effort(&self) -> routing::ClassifierEffort {
+        routing::ClassifierEffort::ProviderDefault
+    }
+
+    /// Completes an isolated routing request, with classifier-specific diagnostics if available.
+    ///
+    /// # Errors
+    /// Returns a diagnostic on transport or protocol failure.
+    fn complete_classifier(
+        &mut self,
+        request: &Request,
+        effort: routing::ClassifierEffort,
+        timeout: Duration,
+    ) -> Result<Response, Error> {
+        if effort != routing::ClassifierEffort::ProviderDefault {
+            return Err(Error::new("router_selection_changed"));
+        }
+        self.complete(request, timeout)
+    }
+
     /// Returns a finalized response and reports available draft reply text.
     ///
     /// Each update replaces the previous draft. Providers can complete without

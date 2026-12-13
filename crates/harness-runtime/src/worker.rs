@@ -139,6 +139,9 @@ pub enum Error {
     /// A configured semantic route cannot be resolved.
     #[error("automatic model routing unavailable")]
     RoutingUnavailable,
+    /// The Auto classifier failed with a provider diagnostic code, without provider text.
+    #[error("automatic model classifier failed")]
+    RoutingClassifierFailed(&'static str),
     /// The approved verification could not be recorded.
     #[error(transparent)]
     Verification(#[from] harness_store::verification::Error),
@@ -155,6 +158,36 @@ impl Error {
                 | Self::Gateway(gateway::Error::Store(StaleLease))
                 | Self::Verification(verification::Error::Store(StaleLease))
         )
+    }
+}
+
+// Only fixed messages cross the persistence boundary; provider error bodies may
+// echo credentials or prompts even if obvious key formats have been redacted.
+fn classifier_failure_detail(code: &str) -> &'static str {
+    match code {
+        "provider_max_output_tokens" => "Auto classifier reached its output limit.",
+        "provider_unauthorized" | "chatgpt_account_needs_attention" => {
+            "Auto classifier authorization failed. Check provider credentials."
+        }
+        "provider_rate_limit" => "Auto classifier usage limit reached. Wait before retrying.",
+        "provider_deadline" => "Auto classifier timed out.",
+        "provider_model_unavailable" => "Auto classifier model unavailable. Choose a manual model.",
+        "provider_endpoint_not_found" => {
+            "Auto classifier endpoint not found. Check the provider URL."
+        }
+        "provider_unavailable" => "Auto classifier provider had a server error.",
+        "provider_transport" => "Auto classifier connection failed. Check the network and retry.",
+        "provider_context_overflow" => {
+            "Auto classifier input exceeded the context limit. Choose a manual model."
+        }
+        "provider_http_status" => "Provider rejected the Auto classifier request.",
+        "provider_output_shape" | "provider_response_format" | "provider_response_size" => {
+            "Auto classifier returned an invalid response."
+        }
+        "router_selection_changed" => {
+            "Saved Auto classifier connection changed. Check settings or choose a manual model."
+        }
+        _ => "Auto classifier request failed.",
     }
 }
 
@@ -764,9 +797,15 @@ impl Worker {
         }
         let route = match provider_for(store, &lease, deadline) {
             Ok(provider) => provider,
-            Err(Error::RoutingUnavailable) => {
+            Err(error @ (Error::RoutingUnavailable | Error::RoutingClassifierFailed(_))) => {
                 let reason = "model_routing_unavailable";
-                store.hold_worker(&lease, &Suspension::new(reason), clock())?;
+                let suspension = match error {
+                    Error::RoutingClassifierFailed(code) => {
+                        Suspension::with_detail(reason, classifier_failure_detail(code))
+                    }
+                    _ => Suspension::new(reason),
+                };
+                store.hold_worker(&lease, &suspension, clock())?;
                 return Ok(Outcome::Suspended(reason));
             }
             Err(Error::ProviderUnavailable) => {

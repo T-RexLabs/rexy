@@ -245,7 +245,7 @@ fn serve_alternate_route(listener: &TcpListener) -> Result<(), Failure> {
     assert!(headers.contains("authorization: bearer second-key"));
     assert_eq!(body["model"], "router-fixture");
     assert!(body.get("tools").is_none());
-    assert_eq!(body["max_output_tokens"], 64);
+    assert_eq!(body["max_output_tokens"], 512);
     send_response(
         connection,
         "router-fixture",
@@ -263,4 +263,96 @@ fn serve_alternate_route(listener: &TcpListener) -> Result<(), Failure> {
         "balanced-fixture",
         &json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"alternate routed reply"}]}]),
     )
+}
+
+#[test]
+fn responses_classifier_token_exhaustion_holds_until_explicit_retry() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("routing.lua");
+    let mut source = settings("openai", "responses", listener.local_addr()?.port()).replace(
+        "credential_env =",
+        "reasoning_effort = \"high\", credential_env =",
+    );
+    assert_eq!(source.pop(), Some('}'));
+    source.push_str(
+        r#", routing = { classifier = "gpt-6-luna", fast = "fast-fixture",
+        balanced = "balanced-fixture", deep = "gpt-6-astra" }}"#,
+    );
+    fs::write(&config, source)?;
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "model.select",
+        json!({"session":"shared","model":rexy_protocol::AUTO_MODEL}),
+    )?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"Compare the consistency and recovery tradeoffs of replication strategies."}),
+    )?;
+
+    let (connection, headers, request) = read_provider_request(&listener)?;
+    assert!(headers.starts_with("post /v1/responses "));
+    assert_eq!(request["model"], "gpt-6-luna");
+    assert_eq!(request["max_output_tokens"], 512);
+    assert!(request.get("tools").is_none());
+    assert!(request.get("reasoning").is_none());
+    send_token_exhaustion(connection)?;
+
+    let stopped = wait_for_reply(&mut call, "model_routing_unavailable")?;
+    assert_eq!(stopped["paused"], true);
+    assert!(stopped["events"]
+        .as_array()
+        .is_some_and(|events| events.iter().any(|event| {
+            event["kind"] == "suspended"
+                && event["detail"] == "Auto classifier reached its output limit."
+        })));
+    assert!(!stopped.to_string().contains("private reasoning fixture"));
+    assert_eq!(
+        call("session.usage", json!({"session":"shared"}))?["responses"],
+        0
+    );
+    assert!(read_provider_request_within(&listener, Duration::from_millis(200)).is_err());
+
+    call("session.resume", json!({"session":"shared"}))?;
+    let (connection, retry_headers, retry) = read_provider_request(&listener)?;
+    assert_eq!(retry, request);
+    assert!(retry_headers.starts_with("post /v1/responses "));
+    send_response(
+        connection,
+        "gpt-6-luna",
+        &json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"deep answer"}]}]),
+    )?;
+
+    let (connection, _, work) = read_provider_request(&listener)?;
+    assert_eq!(work["model"], "gpt-6-astra");
+    assert_eq!(work["reasoning"]["effort"], "high");
+    send_response(
+        connection,
+        "gpt-6-astra",
+        &json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Recovered after classifier exhaustion"}]}]),
+    )?;
+    wait_for_reply(&mut call, "Recovered after classifier exhaustion")?;
+    Ok(())
+}
+
+fn send_token_exhaustion(mut connection: TcpStream) -> Result<(), Failure> {
+    let event = json!({
+        "type": "response.incomplete",
+        "response": {
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [{"type": "reasoning", "summary": [{"text": "private reasoning fixture"}]}],
+            "usage": {"output_tokens": 512, "output_tokens_details": {"reasoning_tokens": 512}}
+        }
+    });
+    let events = format!("data: {event}\n\n");
+    write!(
+        connection,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",
+        events.len()
+    )?;
+    Ok(())
 }

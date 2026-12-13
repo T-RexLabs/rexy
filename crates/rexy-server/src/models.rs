@@ -780,6 +780,7 @@ fn classify_route(
         let input = routing::Input {
             classifier: classifier.selection(),
             version,
+            effort: classifier.classifier_effort(),
             connection: identity.to_owned(),
             policy,
             max_output_tokens: routing::CLASSIFIER_OUTPUT_LIMIT,
@@ -803,7 +804,7 @@ fn classify_route(
     }
     let decision = input
         .classify(classifier.as_mut(), Duration::from_millis(millis))
-        .map_err(|_| worker::Error::RoutingUnavailable)?;
+        .map_err(|error| worker::Error::RoutingClassifierFailed(error.code))?;
     store.finish_model_route(
         lease,
         source,
