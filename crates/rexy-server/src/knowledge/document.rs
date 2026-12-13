@@ -1,28 +1,77 @@
 use harness_runtime::gateway::escaped_prefix;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use serde::{Deserialize, Serialize};
+use std::mem::size_of;
+use std::num::NonZeroU32;
 use std::ops::Range;
 
 const MAX_HEADING_LABEL: usize = 128;
 const STOP_POLL_INTERVAL: usize = 256;
+const ENTRIES_PER_CHUNK: usize = 1024;
+const UNAVAILABLE: &str = "knowledge_source_unavailable";
 pub(super) const MAX_FRONTMATTER_BYTES: usize = 8 * 1024;
 
+#[derive(Default)]
 pub(super) struct Document {
-    entries: Vec<Entry>,
+    chunks: Vec<Vec<Entry>>,
+    len: usize,
+    titles: String,
+}
+
+struct Entry {
+    start: u32,
+    end: u32,
+    parent: Option<NonZeroU32>,
+    title_start: u32,
+    title_len: u8,
+    level: u8,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[repr(u8)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Frontmatter,
+    Section,
+    Paragraph,
+    List,
+    Table,
+    Code,
+    Quote,
+    Html,
+    Footnote,
+    Rule,
+    Block,
+}
+
+impl Kind {
+    fn selector(self, index: usize) -> String {
+        if matches!(self, Self::Section) {
+            format!("section:{index}")
+        } else {
+            format!("block:{index}")
+        }
+    }
 }
 
 #[derive(Serialize)]
-pub(super) struct Entry {
+pub(super) struct Item<'a> {
     selector: String,
     parent: Option<String>,
-    kind: &'static str,
+    kind: Kind,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    heading: Option<Heading>,
-    start: usize,
-    end: usize,
+    heading: Option<HeadingLabel<'a>>,
+    start: u32,
+    end: u32,
 }
 
 #[derive(Serialize)]
+struct HeadingLabel<'a> {
+    level: u8,
+    title: &'a str,
+}
+
 struct Heading {
     level: u8,
     title: String,
@@ -35,12 +84,9 @@ impl Document {
         }
         let frontmatter = frontmatter(text);
         let start = frontmatter.as_ref().map_or(0, |(_, end)| *end);
-        let mut outline = Outline {
-            entries: Vec::new(),
-            sections: Vec::new(),
-        };
+        let mut outline = Outline::default();
         if start != 0 {
-            outline.push("frontmatter", None, 0..start);
+            outline.push(Kind::Frontmatter, None, 0..start)?;
         }
 
         let options = Options::ENABLE_TABLES
@@ -68,13 +114,13 @@ impl Document {
                     if depth == 0 {
                         if let Some(block) = block.take() {
                             let end = block.range.end.max(range.end);
-                            outline.push(block.kind, block.heading, block.range.start..end);
+                            outline.push(block.kind, block.heading, block.range.start..end)?;
                         }
                     }
                 }
                 Event::Rule if depth == 0 => {
                     let begin = block_start(text, range.start);
-                    outline.push("rule", None, begin..range.end);
+                    outline.push(Kind::Rule, None, begin..range.end)?;
                 }
                 Event::Text(value) | Event::Code(value) => {
                     if let Some(heading) = block.as_mut().and_then(|block| block.heading.as_mut()) {
@@ -92,80 +138,171 @@ impl Document {
         if stop() {
             return Err(super::INTERRUPTED);
         }
-        outline.close_sections(0, text.len());
-        Ok(Self {
-            entries: outline.entries,
-        })
+        outline.close_sections(0, compact_offset(text.len())?);
+        Ok(outline.document)
     }
 
-    pub(super) fn entries(&self) -> &[Entry] {
-        &self.entries
-    }
-
-    pub(super) fn entries_at(&self, byte: usize) -> Vec<&Entry> {
-        // Entries are already in source order, with each section before its descendants.
-        self.entries
+    pub(super) fn page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<Item<'_>>, Option<usize>), &'static str> {
+        if offset > self.len {
+            return Err("knowledge_invalid_offset");
+        }
+        let end = offset + (self.len - offset).min(limit);
+        let (chunk, slot) = entry_slot(offset);
+        let items = self.chunks[chunk..]
             .iter()
-            .filter(|entry| (entry.start..entry.end).contains(&byte))
+            .flatten()
+            .skip(slot)
+            .take(end - offset)
+            .enumerate()
+            .map(|(index, entry)| self.item(offset + index, entry))
+            .collect();
+        Ok((items, (end < self.len).then_some(end)))
+    }
+
+    pub(super) fn entries_at(&self, byte: usize) -> Vec<Item<'_>> {
+        // Entries are already in source order, with each section before its descendants.
+        self.chunks
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, entry)| entry.range().contains(&byte))
+            .map(|(index, entry)| self.item(index, entry))
             .collect()
     }
 
     pub(super) fn range(&self, selector: &str) -> Result<Range<usize>, &'static str> {
-        self.entries
-            .iter()
-            .find(|entry| entry.selector == selector)
-            .map(|entry| entry.start..entry.end)
-            .ok_or("knowledge_invalid_selector")
+        let invalid = "knowledge_invalid_selector";
+        let (_, number) = selector.split_once(':').ok_or(invalid)?;
+        let index = number.parse::<usize>().map_err(|_| invalid)?;
+        let (chunk, slot) = entry_slot(index);
+        let entry = self
+            .chunks
+            .get(chunk)
+            .and_then(|entries| entries.get(slot))
+            .ok_or(invalid)?;
+        if entry.kind.selector(index) != selector {
+            return Err(invalid);
+        }
+        Ok(entry.range())
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        let entry_capacity: usize = self.chunks.iter().map(Vec::capacity).sum();
+        size_of::<Self>()
+            + self.chunks.capacity() * size_of::<Vec<Entry>>()
+            + entry_capacity * size_of::<Entry>()
+            + self.titles.capacity()
+    }
+
+    fn item(&self, index: usize, entry: &Entry) -> Item<'_> {
+        let heading = (entry.level != 0).then(|| {
+            let start = entry.title_start as usize;
+            let end = start + usize::from(entry.title_len);
+            HeadingLabel {
+                level: entry.level,
+                title: &self.titles[start..end],
+            }
+        });
+        Item {
+            selector: entry.kind.selector(index),
+            parent: entry
+                .parent
+                .map(|parent| Kind::Section.selector(parent.get() as usize - 1)),
+            kind: entry.kind,
+            heading,
+            start: entry.start,
+            end: entry.end,
+        }
+    }
+
+    fn push(&mut self, entry: Entry) {
+        // Fixed-size chunks avoid reallocating and copying the full outline of a dense note.
+        let (chunk, slot) = entry_slot(self.len);
+        if slot == 0 {
+            self.chunks.push(Vec::with_capacity(ENTRIES_PER_CHUNK));
+        }
+        self.chunks[chunk].push(entry);
+        self.len += 1;
     }
 }
 
+impl Entry {
+    fn range(&self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
+
+fn compact_offset(value: usize) -> Result<u32, &'static str> {
+    u32::try_from(value).map_err(|_| UNAVAILABLE)
+}
+
+fn entry_slot(index: usize) -> (usize, usize) {
+    (index / ENTRIES_PER_CHUNK, index % ENTRIES_PER_CHUNK)
+}
+
+#[derive(Default)]
 struct Outline {
-    entries: Vec<Entry>,
+    document: Document,
     sections: Vec<(u8, usize)>,
 }
 
 impl Outline {
-    fn push(&mut self, kind: &'static str, mut heading: Option<Heading>, range: Range<usize>) {
-        let index = self.entries.len();
-        if let Some(heading) = &mut heading {
-            heading
-                .title
-                .truncate(escaped_prefix(&heading.title, MAX_HEADING_LABEL));
-            self.close_sections(heading.level, range.start);
+    fn push(
+        &mut self,
+        kind: Kind,
+        heading: Option<Heading>,
+        range: Range<usize>,
+    ) -> Result<(), &'static str> {
+        let start = compact_offset(range.start)?;
+        let end = compact_offset(range.end)?;
+        if let Some(heading) = &heading {
+            self.close_sections(heading.level, start);
         }
         let parent = self
             .sections
             .last()
-            .map(|&(_, index)| self.entries[index].selector.clone());
-        let selector = if let Some(heading) = &heading {
-            self.sections.push((heading.level, index));
-            format!("section:{index}")
-        } else {
-            format!("block:{index}")
-        };
-        self.entries.push(Entry {
-            selector,
+            .map(|&(_, index)| compact_offset(index + 1))
+            .transpose()?
+            .and_then(NonZeroU32::new);
+        let mut entry = Entry {
+            start,
+            end,
             parent,
             kind,
-            heading,
-            start: range.start,
-            end: range.end,
-        });
+            level: 0,
+            title_start: 0,
+            title_len: 0,
+        };
+        if let Some(heading) = heading {
+            let length = escaped_prefix(&heading.title, MAX_HEADING_LABEL);
+            entry.title_len = u8::try_from(length).map_err(|_| UNAVAILABLE)?;
+            entry.title_start = compact_offset(self.document.titles.len())?;
+            entry.level = heading.level;
+            self.document.titles.push_str(&heading.title[..length]);
+            self.sections.push((heading.level, self.document.len));
+        }
+        self.document.push(entry);
+        Ok(())
     }
 
-    fn close_sections(&mut self, minimum_level: u8, end: usize) {
+    fn close_sections(&mut self, minimum_level: u8, end: u32) {
         while let Some(&(level, index)) = self.sections.last() {
             if level < minimum_level {
                 break;
             }
             self.sections.pop();
-            self.entries[index].end = end;
+            let (chunk, slot) = entry_slot(index);
+            self.document.chunks[chunk][slot].end = end;
         }
     }
 }
 
 struct Block {
-    kind: &'static str,
+    kind: Kind,
     heading: Option<Heading>,
     range: Range<usize>,
 }
@@ -174,20 +311,20 @@ impl Block {
     fn new(tag: &Tag<'_>, source: &str, mut range: Range<usize>) -> Self {
         let (kind, heading) = match tag {
             Tag::Heading { level, .. } => (
-                "section",
+                Kind::Section,
                 Some(Heading {
                     level: *level as u8,
                     title: String::new(),
                 }),
             ),
-            Tag::Paragraph => ("paragraph", None),
-            Tag::List(_) => ("list", None),
-            Tag::Table(_) => ("table", None),
-            Tag::CodeBlock(_) => ("code", None),
-            Tag::BlockQuote(_) => ("quote", None),
-            Tag::HtmlBlock => ("html", None),
-            Tag::FootnoteDefinition(_) => ("footnote", None),
-            _ => ("block", None),
+            Tag::Paragraph => (Kind::Paragraph, None),
+            Tag::List(_) => (Kind::List, None),
+            Tag::Table(_) => (Kind::Table, None),
+            Tag::CodeBlock(_) => (Kind::Code, None),
+            Tag::BlockQuote(_) => (Kind::Quote, None),
+            Tag::HtmlBlock => (Kind::Html, None),
+            Tag::FootnoteDefinition(_) => (Kind::Footnote, None),
+            _ => (Kind::Block, None),
         };
         range.start = block_start(source, range.start);
         Self {
@@ -287,9 +424,28 @@ impl Metadata {
 
 #[cfg(test)]
 mod tests {
-    use super::Document;
+    use super::{Document, ENTRIES_PER_CHUNK};
     use crate::knowledge::INTERRUPTED;
     use std::cell::Cell;
+
+    #[test]
+    fn outline_pages_preserve_selectors_across_chunks() -> Result<(), &'static str> {
+        let headings = 2 * ENTRIES_PER_CHUNK;
+        let text = "#\n".repeat(headings);
+        let document = Document::parse(&text, &|| false)?;
+
+        let (items, next) = document.page(ENTRIES_PER_CHUNK - 1, 2)?;
+        let selectors: Vec<_> = items.iter().map(|item| item.selector.as_str()).collect();
+        let first = format!("section:{}", ENTRIES_PER_CHUNK - 1);
+        let second = format!("section:{ENTRIES_PER_CHUNK}");
+        assert_eq!(selectors, [first.as_str(), second.as_str()]);
+        assert_eq!(next, Some(ENTRIES_PER_CHUNK + 1));
+
+        let (items, next) = document.page(headings, 2)?;
+        assert!(items.is_empty());
+        assert_eq!(next, None);
+        Ok(())
+    }
 
     #[test]
     fn dense_inline_events_use_bounded_cancellation_polling() -> Result<(), &'static str> {
@@ -301,7 +457,7 @@ mod tests {
             false
         })?;
 
-        assert_eq!(document.entries().len(), 1);
+        assert_eq!(document.len, 1);
         assert!(event_count >= 1024);
         assert_eq!(polls.get(), 2 + event_count / 256);
         Ok(())

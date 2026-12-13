@@ -608,6 +608,46 @@ fn outline_jump_checks_revision_and_byte_boundaries() -> Result<(), Failure> {
 }
 
 #[test]
+fn warm_outline_and_selector_read_still_check_the_current_file() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let project = team_fixture(&fixture)?;
+    let file = project.join("notes/current.md");
+    fs::write(&file, "# Old\n\nalpha\n")?;
+    let (_server, mut call) = fixture.open(&project, true, "read_only")?;
+    let target = json!({"name":"team", "path":"current.md"});
+    let exchange = fixture
+        .start(&mut call)?
+        .call("knowledge.outline", target.clone())?;
+    let original = exchange.result()?;
+
+    fs::write(&file, "# New\n\nbravo\n")?;
+    let exchange = exchange.call(
+        "knowledge.read",
+        json!({"name":"team", "path":"current.md", "revision":original["revision"], "selector":"block:1"}),
+    )?;
+    assert_eq!(exchange.result()?["code"], "knowledge_revision_changed");
+
+    let exchange = exchange.call("knowledge.outline", target)?;
+    let current = exchange.result()?;
+    assert_ne!(current["revision"], original["revision"]);
+    assert_eq!(current["items"][0]["title"], "New");
+
+    let exchange = exchange.call(
+        "knowledge.read",
+        json!({"name":"team", "path":"current.md", "revision":current["revision"], "selector":"block:01"}),
+    )?;
+    assert_eq!(exchange.result()?["code"], "knowledge_invalid_selector");
+
+    fs::remove_file(&file)?;
+    let exchange = exchange.call(
+        "knowledge.read",
+        json!({"name":"team", "path":"current.md", "revision":current["revision"], "selector":"block:1"}),
+    )?;
+    assert_eq!(exchange.result()?["code"], "workspace_path_unavailable");
+    exchange.finish(&mut call)
+}
+
+#[test]
 fn outlines_page_duplicate_sections_and_targeted_reads_keep_source() -> Result<(), Failure> {
     let fixture = Fixture::new()?;
     let project = team_fixture(&fixture)?;

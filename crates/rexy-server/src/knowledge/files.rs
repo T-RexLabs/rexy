@@ -1,5 +1,6 @@
 use super::{
-    document::{Document, Metadata, MAX_FRONTMATTER_BYTES},
+    cache::Documents,
+    document::{Metadata, MAX_FRONTMATTER_BYTES},
     roots::{markdown, visible_path, Root},
     List, Outline, Read, Search, WriteContent, INTERRUPTED,
 };
@@ -24,6 +25,7 @@ const MAX_SEARCH_BYTES: usize = 8 * 1024 * 1024;
 pub(super) struct Collection<'a> {
     directory: Workspace,
     project: Option<Project<'a>>,
+    documents: &'a Documents,
 }
 
 struct Project<'a> {
@@ -36,6 +38,7 @@ impl<'a> Collection<'a> {
     pub(super) fn open(
         root: &'a Root,
         workspace: &'a Workspace,
+        documents: &'a Documents,
         stop: &impl Fn() -> bool,
     ) -> Result<Self, &'static str> {
         let project = if root.path.is_relative() {
@@ -57,6 +60,7 @@ impl<'a> Collection<'a> {
         Ok(Self {
             directory: root.open(workspace)?,
             project,
+            documents,
         })
     }
 
@@ -255,18 +259,12 @@ impl<'a> Collection<'a> {
         {
             return Err("knowledge_invalid_offset");
         }
-        let document = Document::parse(&content, stop)?;
+        let document = self.documents.get(&revision, &content, stop)?;
         let (items, next_offset) = if let Some(byte) = args.at_byte {
             (document.entries_at(byte), None)
         } else {
             let offset = args.offset.unwrap_or_default();
-            let tail = document
-                .entries()
-                .get(offset..)
-                .ok_or("knowledge_invalid_offset")?;
-            let length = tail.len().min(MAX_OUTLINE_ITEMS);
-            let next_offset = (length < tail.len()).then_some(offset + length);
-            (tail[..length].iter().collect(), next_offset)
+            document.page(offset, MAX_OUTLINE_ITEMS)?
         };
         Ok(json!({
             "name": args.name,
@@ -286,7 +284,10 @@ impl<'a> Collection<'a> {
         let mut budget = 24 * 1024;
         let selected = if let Some(selector) = &args.selector {
             budget = MAX_TARGETED_READ_BYTES;
-            let range = Document::parse(&content, stop)?.range(selector)?;
+            let range = self
+                .documents
+                .get(&revision, &content, stop)?
+                .range(selector)?;
             &content[range]
         } else {
             &content
@@ -363,7 +364,11 @@ impl<'a> Collection<'a> {
                 content,
             } => {
                 let before = before.as_ref().ok_or(CHANGED)?;
-                let range = Document::parse(&before.text, stop)?.range(&selector)?;
+                let revision = revision.as_deref().ok_or(CHANGED)?;
+                let range = self
+                    .documents
+                    .get(revision, &before.text, stop)?
+                    .range(&selector)?;
                 operation.splice(&before.text, range, content.as_deref().unwrap_or_default())?
             }
         };
