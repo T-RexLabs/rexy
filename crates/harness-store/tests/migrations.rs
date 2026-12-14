@@ -89,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 37);
+    assert_eq!(version, 38);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -108,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 37);
+    assert_eq!(upgraded.schema_version()?, 38);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -393,7 +393,7 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     )?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 37);
+    assert_eq!(store.schema_version()?, 38);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -465,5 +465,43 @@ fn schema_36_preserves_existing_command_actions_without_a_program_parent(
         |row| row.get(0),
     )?;
     assert_eq!(parent, None);
+    Ok(())
+}
+
+#[test]
+fn schema_37_inline_snapshots_remain_readable_and_reusable(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("previous.db");
+    let previous = previous_schema(&path, 37)?;
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "messages":[{"sequence":1,"text":"a".repeat(20_000)}],"tools":[]
+    }))?;
+    let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+    previous.execute(
+        "INSERT INTO payloads VALUES (?1,?2)",
+        rusqlite::params![digest, bytes],
+    )?;
+    drop(previous);
+    let mut store = Store::open(&path)?;
+    assert_eq!(store.payload(&digest)?, bytes);
+    store.enqueue_owned(
+        &harness_store::Message {
+            session: "session",
+            actor: "owner",
+            id: "start",
+            payload: b"resume",
+        },
+        1,
+    )?;
+    store.activate("session", 1)?;
+    let lease = store.claim_next(2, 1_000)?.ok_or("claim")?;
+    store.import_inbox(&lease, 3)?;
+    let seq = store.begin_model_turn(&lease, 2, &bytes, 4)?;
+    assert_eq!(store.event_payload("session", seq)?, bytes);
+    let db = Connection::open(path)?;
+    let chunks: i64 = db.query_row("SELECT count(*) FROM snapshot_chunks", [], |row| row.get(0))?;
+    assert_eq!(chunks, 0);
     Ok(())
 }

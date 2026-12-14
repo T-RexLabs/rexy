@@ -1553,7 +1553,7 @@ impl Run<'_, '_> {
         if self.continuous {
             self.append_saved_context(&mut request)?;
         }
-        let Some(payload) = encode(&request)? else {
+        let Some(payload) = self.encode_request(&mut request)? else {
             return Ok(Step::Stop("projection_size_limit"));
         };
         let sequence =
@@ -1713,7 +1713,7 @@ impl Run<'_, '_> {
             return self.retry_with_selected_model(turn.input_sequence, request, selection);
         }
         if self.refresh_saved_request(turn.input_sequence, &mut request)? {
-            let Some(payload) = encode(&request)? else {
+            let Some(payload) = self.encode_request(&mut request)? else {
                 return Ok(Step::Stop("projection_size_limit"));
             };
             let sequence = self.store.refresh_model_request(
@@ -1758,7 +1758,7 @@ impl Run<'_, '_> {
                 return Ok(Step::Stop(reason));
             }
         }
-        let Some(payload) = encode(&request)? else {
+        let Some(payload) = self.encode_request(&mut request)? else {
             return Ok(Step::Stop("projection_size_limit"));
         };
         let Some(sequence) = self.store.replace_model_request(

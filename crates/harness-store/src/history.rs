@@ -537,7 +537,7 @@ impl Store {
     ) -> Result<i64, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
-        let digest = save_payload(&transaction, payload)?;
+        let digest = save_worker_payload(&transaction, kind.as_str(), payload)?;
         let sequence = append_run_event(
             &transaction,
             lease,
@@ -649,10 +649,43 @@ pub(crate) fn append_session_event(
 }
 
 pub(crate) fn save_payload(transaction: &Transaction<'_>, payload: &[u8]) -> Result<String, Error> {
+    persist_payload(transaction, payload, None)
+}
+
+pub(crate) fn save_worker_payload(
+    transaction: &Transaction<'_>,
+    kind: &str,
+    payload: &[u8],
+) -> Result<String, Error> {
+    let parts = match kind {
+        "model_input" | "context_compacted" => crate::snapshots::parts(payload),
+        _ => None,
+    };
+    persist_payload(transaction, payload, parts)
+}
+
+fn persist_payload(
+    transaction: &Transaction<'_>,
+    payload: &[u8],
+    parts: Option<Vec<&[u8]>>,
+) -> Result<String, Error> {
     let digest = payload_digest(payload);
+    // The same bytes may already exist inline, including before the upgrade.
+    if payload.len() >= crate::snapshots::MIN_SNAPSHOT
+        && transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM payloads WHERE digest = ?1 AND bytes = ?2)",
+            params![digest, payload],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok(digest);
+    }
+    let manifest = parts
+        .map(|parts| crate::snapshots::manifest(transaction, &parts))
+        .transpose()?;
     transaction.execute(
-        "INSERT INTO payloads (digest, bytes) VALUES (?1, ?2) ON CONFLICT (digest) DO NOTHING",
-        params![digest, payload],
+        "INSERT INTO payload_records (digest, bytes, chunked) VALUES (?1, ?2, ?3) ON CONFLICT (digest) DO NOTHING",
+        params![digest, manifest.as_deref().unwrap_or(payload), manifest.is_some()],
     )?;
     Ok(digest)
 }
