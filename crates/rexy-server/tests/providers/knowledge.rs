@@ -340,6 +340,8 @@ fn direct_init_refuses_read_only_and_plan() -> Result<(), Failure> {
             assert!(exchange.offered("knowledge.discover"));
             assert!(!exchange.offered("knowledge.init"));
             exchange.finish(&mut call)?;
+            // Keep the server alive until the shared session is free for Plan.
+            wait_for_first_run_end(&mut call)?;
         }
     }
     Ok(())
