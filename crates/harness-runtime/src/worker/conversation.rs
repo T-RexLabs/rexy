@@ -751,6 +751,7 @@ mod tests {
             selection: Selection {
                 provider: "fixture".to_owned(),
                 model: "model".to_owned(),
+                reasoning_effort: None,
             },
             messages,
             tools: Vec::new(),

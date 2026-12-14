@@ -593,6 +593,78 @@ fn connection_switch(retry: bool) -> Result<(), Failure> {
 }
 
 #[test]
+fn reasoning_effort_is_validated_for_the_selected_connection() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        r#"return {
+        conversation = { provider = "openai", model = "gpt-5.4",
+            endpoint = "https://api.openai.com/v1/responses",
+            credential_env = "REXY_TEST_PROVIDER_KEY" },
+        connections = { { provider = "openai", model = "gpt-5.4",
+            endpoint = "http://127.0.0.1:1/v1/responses",
+            credential_env = "REXY_TEST_PROVIDER_KEY" } },
+        permissions = { host = false }
+    }"#,
+    )?;
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session": "shared"}))?;
+    let snapshot = json!({"session": "shared", "generation": 1});
+    let catalog = call("model.catalog.snapshot", snapshot.clone())?;
+    let choices = &catalog["choices"];
+    let official = &choices["current_connection"];
+    assert!(official.is_string());
+    let rows = choices["models"]
+        .as_array()
+        .ok_or("Missing model choices")?;
+    let row = rows
+        .iter()
+        .find(|row| row["id"] == "gpt-5.4" && row["connection"] == *official)
+        .ok_or("Missing official model")?;
+    assert_eq!(
+        row["reasoning_efforts"],
+        json!(["none", "low", "medium", "high", "xhigh"])
+    );
+    let custom = rows
+        .iter()
+        .find(|row| row["id"] == "gpt-5.4" && row["connection"] != *official)
+        .ok_or("Missing gateway model")?;
+    assert!(custom.get("reasoning_efforts").is_none());
+
+    for (model, connection, effort) in [
+        ("gpt-5.4", official, "max"),
+        ("gpt-5.4", &custom["connection"], "high"),
+        (rexy_protocol::AUTO_MODEL, official, "high"),
+    ] {
+        let rejected = call(
+            "model.select",
+            json!({
+                "session": "shared", "model": model, "connection": connection, "reasoning_effort": effort
+            }),
+        )?;
+        assert_eq!(rejected["code"], -32602);
+    }
+    let mut params = json!({"session": "shared", "model": "gpt-5.4", "connection": official});
+    params["reasoning_effort"] = json!("high");
+    assert_eq!(call("model.select", params.clone())?["changed"], true);
+    assert_eq!(call("model.select", params.clone())?["changed"], false);
+    if let Some(fields) = params.as_object_mut() {
+        fields.remove("reasoning_effort");
+    }
+    assert_eq!(call("model.select", params.clone())?["changed"], false);
+    assert_eq!(
+        call("model.catalog.snapshot", snapshot.clone())?["choices"]["current_effort"],
+        "high"
+    );
+    params["reasoning_effort"] = json!("default");
+    assert_eq!(call("model.select", params)?["changed"], true);
+    assert!(call("model.catalog.snapshot", snapshot)?["choices"]["current_effort"].is_null());
+    Ok(())
+}
+
+#[test]
 fn a_stopped_request_can_switch_models_and_retry_after_restart() -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;

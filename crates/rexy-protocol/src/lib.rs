@@ -55,6 +55,9 @@ pub struct ChatGptModel {
     pub id: String,
     /// Name shown in the model picker.
     pub label: String,
+    /// Explicit effort levels advertised by the model catalog.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
 }
 
 /// A model or manual entry associated with a configured connection.
@@ -68,6 +71,9 @@ pub struct ConnectionModel {
     pub connection: String,
     /// Human-readable connection label.
     pub provider: String,
+    /// Supported explicit effort levels on this connection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
 }
 
 /// Models available to a local session across configured connections.
@@ -79,6 +85,9 @@ pub struct ModelChoices {
     pub models: Vec<ConnectionModel>,
     /// The active connection identity.
     pub current_connection: String,
+    /// Current explicit effort override, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_effort: Option<String>,
     /// Whether the session permits a model change.
     pub selectable: bool,
     /// Additional information about availability.
@@ -320,6 +329,9 @@ pub enum Call {
         /// Connection to use; omitted to retain the current connection.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         connection: Option<String>,
+        /// Explicit effort, or `default` to clear the session override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<String>,
     },
     /// Select the access mode for a session between active turns.
     #[serde(rename = "session.mode")]

@@ -883,6 +883,7 @@ impl Provider for Offline {
         Selection {
             provider: "rexy-platform".to_owned(),
             model: "offline-v1".to_owned(),
+            reasoning_effort: None,
         }
     }
 

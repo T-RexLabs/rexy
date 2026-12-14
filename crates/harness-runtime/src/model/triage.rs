@@ -101,6 +101,7 @@ impl Classifier {
             selection: Selection {
                 provider: wire::revision("openai-decisions-v1", &endpoint, POLICY),
                 model,
+                reasoning_effort: None,
             },
             transport: Transport::Decisions {
                 agent: ureq::AgentBuilder::new().redirects(0).build(),
@@ -118,6 +119,7 @@ impl Classifier {
             selection: Selection {
                 provider: format!("triage-structured-v1:{}", source.provider),
                 model: source.model,
+                reasoning_effort: source.reasoning_effort,
             },
             transport: Transport::Structured(provider),
         }

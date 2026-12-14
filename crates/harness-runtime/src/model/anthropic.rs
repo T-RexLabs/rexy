@@ -45,6 +45,7 @@ impl Anthropic {
         let selection = Selection {
             provider: wire::native_revision(PROVIDER, &endpoint, &prompt),
             model,
+            reasoning_effort: None,
         };
         let agent = ureq::AgentBuilder::new().redirects(0).build();
         Ok(Self {

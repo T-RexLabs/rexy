@@ -217,10 +217,32 @@ pub(crate) fn account_catalog(
             rexy_protocol::ChatGptModel {
                 id: model.slug,
                 label,
+                reasoning_efforts: catalog_efforts(model.supported_reasoning_levels),
             }
         })
         .collect();
     Ok(AccountCatalog { models, windows })
+}
+
+fn catalog_efforts(levels: Vec<oauth::ReasoningLevel>) -> Vec<String> {
+    let mut efforts = Vec::new();
+    for level in levels {
+        let effort = level.effort;
+        if !effort.is_empty()
+            && effort.len() <= 16
+            && effort != "default"
+            && effort
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !efforts.contains(&effort)
+        {
+            efforts.push(effort);
+            if efforts.len() == 16 {
+                break;
+            }
+        }
+    }
+    efforts
 }
 
 fn load_account_models(

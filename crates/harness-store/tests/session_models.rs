@@ -3,6 +3,35 @@
 use harness_store::{Error, Store};
 
 #[test]
+fn effort_only_update_survives_reopen_and_can_be_cleared() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sessions.db");
+    let mut store = Store::open(&path)?;
+    store.open_session_with_model_and_effort(
+        "session",
+        "owner",
+        Some(("api", "model", Some("low"))),
+    )?;
+    store.select_session_model_with_effort("session", "owner", "api", "model", Some("high"))?;
+    drop(store);
+
+    let mut store = Store::open(&path)?;
+    assert_eq!(
+        store
+            .session_reasoning_effort("session", "api", "model")?
+            .as_deref(),
+        Some("high")
+    );
+    store.select_session_model("session", "owner", "api", "model")?;
+    assert_eq!(
+        store.session_reasoning_effort("session", "api", "model")?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
 fn session_creation_pins_only_the_new_sessions_selection() -> Result<(), Box<dyn std::error::Error>>
 {
     let dir = tempfile::tempdir()?;

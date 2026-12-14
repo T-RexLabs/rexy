@@ -242,6 +242,7 @@ mod tests {
             selection: Selection {
                 provider: "p".to_owned(),
                 model: "m".to_owned(),
+                reasoning_effort: None,
             },
             messages,
             tools: Vec::new(),

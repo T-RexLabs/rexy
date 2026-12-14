@@ -61,6 +61,7 @@ impl<F: FnMut(&Request) -> Response> Provider for Probe<F> {
         Selection {
             provider: "scripted".into(),
             model: "fixture".into(),
+            reasoning_effort: None,
         }
     }
     fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
@@ -298,6 +299,7 @@ impl Provider for Interrupted {
         Selection {
             provider: "scripted".into(),
             model: "fixture".into(),
+            reasoning_effort: None,
         }
     }
 

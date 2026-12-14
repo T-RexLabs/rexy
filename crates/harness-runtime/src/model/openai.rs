@@ -21,6 +21,7 @@ pub struct OpenAi {
     system_prompt: String,
     endpoint: String,
     reasoning_effort: Option<String>,
+    session_effort: Option<String>,
     agent: ureq::Agent,
 }
 
@@ -72,6 +73,7 @@ impl OpenAi {
             system_prompt,
             endpoint: ENDPOINT.to_owned(),
             reasoning_effort: None,
+            session_effort: None,
             agent,
         })
     }
@@ -170,7 +172,11 @@ impl OpenAi {
             body["tool_choice"] = json!("auto");
             body["parallel_tool_calls"] = json!(true);
         }
-        if let Some(effort) = &self.reasoning_effort {
+        if let Some(effort) = self
+            .session_effort
+            .as_ref()
+            .or(self.reasoning_effort.as_ref())
+        {
             body["reasoning_effort"] = json!(effort);
         }
         if streaming {
@@ -253,10 +259,19 @@ fn chat_call(call: &NativeCall) -> Value {
 }
 
 impl Provider for OpenAi {
+    fn set_session_effort(&mut self, effort: &str) -> Result<(), Error> {
+        if !wire::valid_effort(effort) {
+            return Err(wire::invalid_configuration());
+        }
+        self.session_effort = Some(effort.to_owned());
+        Ok(())
+    }
+
     fn selection(&self) -> Selection {
         Selection {
             provider: self.provider_revision.clone(),
             model: self.model.clone(),
+            reasoning_effort: self.session_effort.clone(),
         }
     }
 
@@ -750,6 +765,7 @@ mod tests {
             selection: Selection {
                 provider: "p".to_owned(),
                 model: "m".to_owned(),
+                reasoning_effort: None,
             },
             messages: Vec::new(),
             tools: Vec::new(),

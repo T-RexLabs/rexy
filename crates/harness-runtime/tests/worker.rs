@@ -88,6 +88,7 @@ impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F>
         Selection {
             provider: "scripted".to_owned(),
             model: "fixture-model".to_owned(),
+            reasoning_effort: None,
         }
     }
 
@@ -264,6 +265,100 @@ fn upgrading_an_unanswered_interactive_request_keeps_the_original_record() -> Te
             .count(),
         1
     );
+    Ok(())
+}
+
+#[test]
+fn retry_after_reopen_requires_authorization_for_the_exact_effort() -> TestResult {
+    struct EffortProbe<'a> {
+        effort: &'static str,
+        seen: &'a mut Vec<Request>,
+    }
+
+    impl Provider for EffortProbe<'_> {
+        fn selection(&self) -> Selection {
+            Selection {
+                provider: "scripted".into(),
+                model: "fixture-model".into(),
+                reasoning_effort: Some(self.effort.into()),
+            }
+        }
+
+        fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
+            self.seen.push(request.clone());
+            Ok(reply("Completed with the selected effort"))
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(), 1)?;
+    let worker = Worker::new(Limits::default())?;
+    let mut interrupted =
+        Probe(|_: &Request| Err(model::Error::new("provider_endpoint_not_found")));
+    let mut gateway = Gateway::new();
+    assert_eq!(
+        worker.run_next(&mut store, &mut interrupted, &mut gateway, &|| 2)?,
+        Outcome::Suspended("provider_endpoint_not_found")
+    );
+    let original = store
+        .latest_model_turn(SESSION)?
+        .ok_or("missing original request")?;
+    let bytes = store.event_payload(SESSION, original.input_sequence)?;
+    assert_eq!(
+        store.select_session_model_with_effort(
+            SESSION,
+            "owner",
+            "scripted",
+            "fixture-model",
+            Some("high")
+        )?,
+        Some(original.input_sequence)
+    );
+    drop(store);
+
+    let mut store = Store::open(&path)?;
+    let mut seen = Vec::new();
+    let mut probe = EffortProbe {
+        effort: "high",
+        seen: &mut seen,
+    };
+    assert_eq!(
+        worker.run_next(&mut store, &mut probe, &mut gateway, &|| 3)?,
+        Outcome::Idle
+    );
+    assert_eq!(store.latest_model_turn(SESSION)?.as_ref(), Some(&original));
+
+    assert!(store.resume_worker(SESSION, 4)?);
+    probe.effort = "medium";
+    assert_eq!(
+        worker.run_next(&mut store, &mut probe, &mut gateway, &|| 4)?,
+        Outcome::Suspended("provider_selection_changed")
+    );
+    assert_eq!(store.latest_model_turn(SESSION)?.as_ref(), Some(&original));
+    assert!(probe.seen.is_empty());
+
+    assert!(store.resume_worker(SESSION, 5)?);
+    probe.effort = "high";
+    assert_eq!(
+        worker.run_next(&mut store, &mut probe, &mut gateway, &|| 5)?,
+        Outcome::Finished
+    );
+    let latest = store
+        .latest_model_turn(SESSION)?
+        .ok_or("missing replacement request")?;
+    assert!(latest.input_sequence > original.input_sequence && latest.handled);
+    assert_eq!(
+        store.event_payload(SESSION, original.input_sequence)?,
+        bytes
+    );
+    let replacement: Request =
+        serde_json::from_slice(&store.event_payload(SESSION, latest.input_sequence)?)?;
+    assert_eq!(seen.as_slice(), std::slice::from_ref(&replacement));
+    let mut expected: Request = serde_json::from_slice(&bytes)?;
+    expected.selection.reasoning_effort = Some("high".into());
+    assert_eq!(replacement, expected);
     Ok(())
 }
 
@@ -831,6 +926,7 @@ fn an_oversized_request_does_not_consume_a_model_call() -> TestResult {
             Selection {
                 provider: "fixture".to_owned(),
                 model: "fixture-model".to_owned(),
+                reasoning_effort: None,
             }
         }
 
@@ -1319,6 +1415,7 @@ fn a_model_with_published_limits_gets_a_large_reply_cap_and_a_larger_retry() -> 
             Selection {
                 provider: "scripted".to_owned(),
                 model: "large-model".to_owned(),
+                reasoning_effort: None,
             }
         }
         fn context_window(&self) -> Option<u32> {

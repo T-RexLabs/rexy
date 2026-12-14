@@ -78,6 +78,19 @@ fn body_of(provider: &Responses, request: &Request) -> Value {
 }
 
 #[test]
+fn explicit_session_effort_overrides_connection_effort_and_is_saved() -> TestResult {
+    let mut provider = api_provider()?.with_reasoning_effort(Some("low"))?;
+    provider.set_session_effort("high")?;
+    let request = request(&provider, Vec::new());
+    let saved: Request = serde_json::from_slice(&serde_json::to_vec(&request)?)?;
+    assert_eq!(saved.selection.reasoning_effort.as_deref(), Some("high"));
+    let effort = provider.request_effort(None)?;
+    let body = provider.body(&saved, &Catalog::of(&saved), effort);
+    assert_eq!(body["reasoning"]["effort"], "high");
+    Ok(())
+}
+
+#[test]
 fn official_luna_admits_no_reasoning_without_changing_saved_effort_or_work() -> TestResult {
     use crate::model::routing::Input;
 

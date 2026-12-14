@@ -189,6 +189,7 @@ impl<F: FnMut(&Request) -> Response> Provider for Scripted<F> {
         Selection {
             provider: "scripted".into(),
             model: "fixture".into(),
+            reasoning_effort: None,
         }
     }
     fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {

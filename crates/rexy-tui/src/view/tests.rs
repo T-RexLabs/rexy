@@ -1632,15 +1632,18 @@ fn model_picker_separates_keyboard_focus_from_the_active_model() -> io::Result<(
     picker.load(rexy_protocol::ModelChoices {
         current: "first-id".into(),
         current_connection: "first-connection".into(),
+        current_effort: None,
         models: vec![
             rexy_protocol::ConnectionModel {
                 id: "first-id".into(),
+                reasoning_efforts: Vec::new(),
                 connection: "first-connection".into(),
                 provider: "ChatGPT".into(),
                 label: "First model".into(),
             },
             rexy_protocol::ConnectionModel {
                 id: "second-id".into(),
+                reasoning_efforts: Vec::new(),
                 connection: "second-connection".into(),
                 provider: "OpenAI API".into(),
                 label: "Second model".into(),

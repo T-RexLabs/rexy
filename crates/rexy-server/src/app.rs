@@ -503,6 +503,7 @@ impl Server {
                 session,
                 model,
                 connection,
+                reasoning_effort,
             } => {
                 self.require_owner(&session)?;
                 let (changed, retry) = self.workspace.models.select(
@@ -510,6 +511,7 @@ impl Server {
                     &session,
                     &model,
                     connection.as_deref(),
+                    reasoning_effort.as_deref(),
                 )?;
                 Ok(json!({ "model": model, "changed": changed, "retry": retry }))
             }
@@ -768,12 +770,16 @@ impl Server {
         } else {
             None
         };
-        let selection = inherited
-            .as_ref()
-            .map(|choice| (choice.provider.as_str(), choice.model.as_str()));
+        let selection = inherited.as_ref().map(|choice| {
+            (
+                choice.provider.as_str(),
+                choice.model.as_str(),
+                choice.reasoning_effort.as_deref(),
+            )
+        });
         let created = self
             .store
-            .open_session_with_model(session, ACTOR, selection)
+            .open_session_with_model_and_effort(session, ACTOR, selection)
             .map_err(|error| store_error(&error))?;
         self.pin_session(session)?;
 

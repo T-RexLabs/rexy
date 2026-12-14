@@ -441,6 +441,23 @@ impl Store {
         actor: &str,
         selection: Option<(&str, &str)>,
     ) -> Result<bool, Error> {
+        self.open_session_with_model_and_effort(
+            id,
+            actor,
+            selection.map(|(provider, model)| (provider, model, None)),
+        )
+    }
+
+    /// Opens a conversation, inheriting a selection and its effort only when new.
+    ///
+    /// # Errors
+    /// Returns an error if ownership differs or storage rejects the operation.
+    pub fn open_session_with_model_and_effort(
+        &mut self,
+        id: &str,
+        actor: &str,
+        selection: Option<(&str, &str, Option<&str>)>,
+    ) -> Result<bool, Error> {
         require_value(id, "session ID")?;
         require_value(actor, "actor ID")?;
         let transaction = self.write()?;
@@ -452,7 +469,7 @@ impl Store {
             return Err(Error::GoalUnavailable);
         }
         if created {
-            if let Some((provider, model)) = selection {
+            if let Some((provider, model, effort)) = selection {
                 require_value(provider, "provider")?;
                 require_value(model, "model")?;
                 transaction.execute(
@@ -460,8 +477,8 @@ impl Store {
                     params![id, provider],
                 )?;
                 transaction.execute(
-                    "INSERT INTO session_models (session_id, provider, model) VALUES (?1, ?2, ?3)",
-                    params![id, provider, model],
+                    "INSERT INTO session_models (session_id, provider, model, reasoning_effort) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, provider, model, effort],
                 )?;
             }
         }

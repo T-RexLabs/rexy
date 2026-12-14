@@ -5,11 +5,15 @@ use super::menu::{list_hint, menu_entries, search_menu, Menu};
 use super::style::muted;
 use crate::{
     app::{clean, App, Phase},
-    models::Picker as ModelPicker,
+    models::{EffortStep, Picker as ModelPicker},
 };
 use ratatui_core::{style::Style, terminal::Frame, text::Line};
 
 pub(super) fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, menu: Menu) {
+    if let Some(step) = &picker.effort {
+        effort_view(frame, app, picker, step, menu);
+        return;
+    }
     let surface = &app.ui.theme.surface;
     let matches = picker.matches();
     let scope = picker
@@ -84,6 +88,41 @@ pub(super) fn model_view(frame: &mut Frame, app: &App, picker: &ModelPicker, men
     );
 }
 
+fn effort_view(frame: &mut Frame, app: &App, picker: &ModelPicker, step: &EffortStep, menu: Menu) {
+    let surface = &app.ui.theme.surface;
+    let target = format!("{} · {}", clean(&step.model), clean(&step.provider));
+    let mut lines = vec![
+        Line::raw("Step 2 of 2 · Reasoning effort"),
+        Line::styled(target, muted(surface)),
+    ];
+    if picker.saving {
+        lines.push(Line::styled("Saving selection…", muted(surface)));
+    } else if let Some(error) = &picker.failure {
+        lines.push(Line::styled(
+            clean(error),
+            Style::new().fg(app.ui.theme.activity.error),
+        ));
+    }
+    let entries = std::iter::once("Use connection default")
+        .chain(step.levels.iter().map(String::as_str))
+        .map(|label| (clean(label), String::new()));
+    let rows = menu.rows().saturating_sub(lines.len());
+    lines.extend(menu_entries(
+        entries,
+        step.position,
+        rows,
+        menu.width(),
+        surface,
+    ));
+    let hint = list_hint(
+        step.levels.len() + 1,
+        step.position,
+        rows,
+        "Enter Save  Esc Back",
+    );
+    menu.paint(frame, lines, &hint, surface);
+}
+
 pub(super) fn model_hint(app: &App, picker: &ModelPicker, total: usize, rows: usize) -> String {
     if !picker
         .choices
@@ -101,6 +140,12 @@ pub(super) fn model_hint(app: &App, picker: &ModelPicker, total: usize, rows: us
         rows,
         if total == 0 {
             "F4 Enter ID  Ctrl+R Refresh"
+        } else if picker
+            .matches()
+            .get(picker.position)
+            .is_some_and(|entry| !entry.reasoning_efforts.is_empty())
+        {
+            "Enter Next  F4 Enter ID  Ctrl+R Refresh"
         } else {
             "Enter Switch  F4 Enter ID  Ctrl+R Refresh"
         },

@@ -31,6 +31,9 @@ pub struct Selection {
     pub provider: String,
     /// Requested model revision or name.
     pub model: String,
+    /// Explicit session override; absent for connection defaults and older requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// One referenced item in the model context.
@@ -442,6 +445,14 @@ pub trait Provider {
     /// Returns the provider and model selection for this instance.
     fn selection(&self) -> Selection;
 
+    /// Sets an explicit session reasoning effort on a newly constructed provider.
+    ///
+    /// # Errors
+    /// Returns an error if the provider cannot apply the effort.
+    fn set_session_effort(&mut self, _effort: &str) -> Result<(), Error> {
+        Err(Error::new("provider_configuration"))
+    }
+
     /// Estimates input tokens for this request, including provider instructions.
     ///
     /// Providers without an estimator may return `None`. Actual usage is still
@@ -529,6 +540,7 @@ impl Scripted {
             selection: Selection {
                 provider: "scripted".to_owned(),
                 model: model.into(),
+                reasoning_effort: None,
             },
             replies: replies.into_iter().collect(),
         }

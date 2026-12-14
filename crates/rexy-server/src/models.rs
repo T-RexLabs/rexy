@@ -65,6 +65,26 @@ impl Connection {
             .filter(|alternate| alternate.protocol == OpenAiProtocol::gateway_default(model))
             .map_or(&self.identity, |alternate| &alternate.identity)
     }
+
+    fn effort_levels(
+        model: &str,
+        listed: &[rexy_protocol::ChatGptModel],
+        official: bool,
+    ) -> Vec<String> {
+        if model.is_empty() || model == AUTO_MODEL {
+            return Vec::new();
+        }
+        if official {
+            return ModelProfile::official_api_efforts(model)
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+        }
+        listed
+            .iter()
+            .find(|entry| entry.id == model)
+            .map_or_else(Vec::new, |entry| entry.reasoning_efforts.clone())
+    }
 }
 
 #[derive(Clone)]
@@ -161,9 +181,13 @@ impl State {
         if self.connections.is_empty() {
             return Ok(None);
         }
+        let provider = self.identity(store, session)?;
+        let model = self.current(store, session)?;
+        let reasoning_effort = store.session_reasoning_effort(session, &provider, &model)?;
         Ok(Some(Selection {
-            provider: self.identity(store, session)?,
-            model: self.current(store, session)?,
+            provider,
+            model,
+            reasoning_effort,
         }))
     }
 
@@ -266,6 +290,8 @@ impl State {
     pub(crate) fn catalog(&self, store: &Store, session: &str) -> Result<Catalog, Error> {
         let selectable = !self.connections.is_empty();
         let identity = self.identity(store, session)?;
+        let current = self.current(store, session)?;
+        let current_effort = store.session_reasoning_effort(session, &identity, &current)?;
         let notice = if !selectable {
             Some("Offline sessions use the built-in model.".into())
         } else if self.connection(&identity).is_none() {
@@ -277,7 +303,8 @@ impl State {
         };
         Ok(Catalog {
             choices: ModelChoices {
-                current: self.current(store, session)?,
+                current,
+                current_effort,
                 current_connection: identity,
                 models: Vec::new(),
                 selectable,
@@ -293,6 +320,7 @@ impl State {
         session: &str,
         model: &str,
         connection: Option<&str>,
+        effort: Option<&str>,
     ) -> Result<(bool, bool), RemoteError> {
         let current = self
             .identity(store, session)
@@ -300,20 +328,43 @@ impl State {
         let identity = connection.unwrap_or(&current);
         let connection = self.connection(identity);
         let identity = match connection {
-            Some(connection) if model != AUTO_MODEL => connection.preferred_identity(model),
+            Some(connection) if model != AUTO_MODEL && effort.is_none() => {
+                connection.preferred_identity(model)
+            }
             _ => identity,
         };
         let switching = current != identity;
-        if !switching
+        let same_target = !switching
             && self
                 .current(store, session)
                 .map_err(|error| app::store_error(&error))?
-                == model
-        {
+                == model;
+        let old_effort = store
+            .session_reasoning_effort(session, identity, model)
+            .map_err(|error| app::store_error(&error))?;
+        let override_effort = effort.filter(|value| *value != "default");
+        if same_target && override_effort.is_none() && (effort.is_none() || old_effort.is_none()) {
             return Ok((false, false));
         }
         let connection = connection
             .ok_or_else(|| app::rpc_error(-32002, "The selected connection is unavailable."))?;
+        if let Some(value) = override_effort {
+            let profile = connection
+                .profile(identity)
+                .ok_or_else(|| app::rpc_error(-32002, "The selected connection is unavailable."))?;
+            let catalog = profile.catalog_view(None);
+            let official = profile.is_official_openai_api();
+            let levels = Connection::effort_levels(model, catalog.models(), official);
+            if !levels.iter().any(|level| level == value) {
+                return Err(app::rpc_error(
+                    -32602,
+                    "This model and connection do not offer the selected reasoning effort.",
+                ));
+            }
+        }
+        if same_target && override_effort == old_effort.as_deref() {
+            return Ok((false, false));
+        }
         if model == AUTO_MODEL {
             if !connection.profile.offers_auto() {
                 return Err(app::rpc_error(
@@ -349,7 +400,7 @@ impl State {
             ));
         }
         store
-            .select_session_model(session, app::ACTOR, identity, model)
+            .select_session_model_with_effort(session, app::ACTOR, identity, model, override_effort)
             .map(|retry| (true, retry.is_some()))
             .map_err(|error| match error {
                 Error::RetryBusy => app::rpc_error(
@@ -450,11 +501,13 @@ impl Connection {
         listed: &[rexy_protocol::ChatGptModel],
         budget: usize,
     ) {
+        let official = self.profile.is_official_openai_api();
         let row = |id: &str, label: &str, identity: &str| ConnectionModel {
             id: id.into(),
             label: label.into(),
             connection: identity.into(),
             provider: self.label.clone(),
+            reasoning_efforts: Self::effort_levels(id, listed, official),
         };
         let current = self.profile(&choices.current_connection).is_some();
         if self.profile.offers_auto() || (current && choices.current == AUTO_MODEL) {
@@ -556,7 +609,8 @@ impl Pool {
                 false,
             )
         };
-        let provider = self.connect_selected(&identity, &model, guidance)?;
+        let effort = store.session_reasoning_effort(session, &identity, &model)?;
+        let provider = self.connect_selected(&identity, &model, effort.as_deref(), guidance)?;
         Ok(worker::ProviderRoute {
             provider,
             source,
@@ -664,10 +718,12 @@ impl Pool {
         &mut self,
         identity: &str,
         model: &str,
+        effort: Option<&str>,
         guidance: Option<(String, String)>,
     ) -> Result<&mut dyn Provider, worker::Error> {
         if identity == self.state.default.provider
             && model == self.state.default.model
+            && effort.is_none()
             && guidance.is_none()
         {
             return Ok(self.default.as_mut());
@@ -675,10 +731,10 @@ impl Pool {
         let revision = guidance.as_ref().map(|(revision, _)| revision.as_str());
         if self.connection.as_deref() != Some(identity)
             || self.revision.as_deref() != revision
-            || self
-                .selected
-                .as_ref()
-                .is_none_or(|provider| provider.selection().model != model)
+            || self.selected.as_ref().is_none_or(|provider| {
+                let selection = provider.selection();
+                selection.model != model || selection.reasoning_effort.as_deref() != effort
+            })
         {
             let profile = self
                 .state
@@ -699,9 +755,14 @@ impl Pool {
             } else {
                 profile
             };
-            let provider = profile
+            let mut provider = profile
                 .connect_conversation(Some(model))
                 .map_err(|_| worker::Error::ProviderUnavailable)?;
+            if let Some(effort) = effort {
+                provider
+                    .set_session_effort(effort)
+                    .map_err(|_| worker::Error::ProviderUnavailable)?;
+            }
             if guidance.is_none() && provider.selection().provider != identity {
                 return Err(worker::Error::ProviderUnavailable);
             }
