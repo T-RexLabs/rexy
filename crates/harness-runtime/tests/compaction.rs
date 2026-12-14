@@ -797,3 +797,159 @@ fn tool_followups_keep_the_reduced_context_and_deadline_budget() -> TestResult {
         .is_some_and(|wake| wake.status == ActivationStatus::Pending));
     Ok(())
 }
+
+/// Opaque output stays in the saved request even when old tool results are cleared.
+#[test]
+fn byte_limit_compacts_native_history_before_the_token_window_fills() -> TestResult {
+    let mut session = Session::start()?;
+    let mut call = session.read_call();
+    let mut reads = 0;
+    let mut summaries = 0;
+    let mut answer = |request: &Request| {
+        if asks_for_summary(request) {
+            summaries += 1;
+            return Ok(reply(SUMMARY_TEXT));
+        }
+        if reads == 36 {
+            return Ok(reply("done"));
+        }
+        reads += 1;
+        call.native_output = Some(model::NativeOutput {
+            selection: Some(request.selection.clone()),
+            items: vec![
+                json!({"type":"reasoning","encrypted_content":format!("{reads}{}", "x".repeat(30_000))}),
+            ],
+        });
+        Ok(call.clone())
+    };
+    assert_eq!(session.run(500_000, 0, &mut answer)?, Outcome::Finished);
+    assert_eq!(summaries, 1);
+    let inputs: Vec<_> = session
+        .store
+        .events(SESSION, 0)?
+        .into_iter()
+        .filter(|event| event.kind == EventKind::ModelInput)
+        .collect();
+    assert_eq!(inputs.len(), 37);
+    let reopened = Store::open(session.dir.path().join("harness.db"))?;
+    for event in &inputs {
+        let bytes = reopened.payload(&event.payload_digest)?;
+        assert!(bytes.len() <= 1_048_576);
+        let request: Request = serde_json::from_slice(&bytes)?;
+        assert!(request
+            .messages
+            .iter()
+            .any(|m| m.text == "audit the repository"));
+    }
+    let last = inputs.last().ok_or("missing final request")?;
+    let saved: Request = serde_json::from_slice(&reopened.event_payload(SESSION, last.sequence)?)?;
+    assert!(saved.messages.iter().any(|m| m.text.contains(SUMMARY_TEXT)));
+    assert!(results(&saved)
+        .last()
+        .is_some_and(|m| m.text.contains("RESULT-36-")));
+    Ok(())
+}
+
+#[test]
+fn a_large_clearing_checkpoint_recovers_even_if_the_summary_fails() -> TestResult {
+    let mut session = Session::start()?;
+    let lease = session.store.claim_next(2, 1_000)?.ok_or("claim")?;
+    session.store.import_inbox(&lease, 3)?;
+    let mut messages = Vec::new();
+    for index in 0..32 {
+        let text = format!("saved output {index} {}", "x".repeat(32_400));
+        let sequence = session.store.append_model_event(
+            &lease,
+            harness_store::ModelEventKind::Output,
+            text.as_bytes(),
+            4,
+        )?;
+        messages
+            .push(json!({"sequence":sequence,"kind":"model_output","text":text,"truncated":false}));
+    }
+    let through = messages.last().ok_or("history")?["sequence"].clone();
+    let checkpoint = serde_json::to_vec(&json!({
+        "selection":session.selection,"through":through,"messages":messages,"kind":"clearing"
+    }))?;
+    assert!((1_030_000..1_048_576).contains(&checkpoint.len()));
+    session
+        .store
+        .save_context_checkpoint(&lease, &checkpoint, 5)?;
+    session
+        .store
+        .suspend_worker(&lease, "projection_size_limit", 6)?;
+    session.store = Store::open(session.dir.path().join("harness.db"))?;
+    session.now_ms = 7;
+    assert!(session.store.resume_worker(SESSION, 7)?);
+    let mut attempts = 0;
+    let mut answer = |request: &Request| {
+        if asks_for_summary(request) {
+            attempts += 1;
+            return Err(model::Error::new("provider_http_status"));
+        }
+        assert!(request.messages.iter().any(|m| m.kind == "context_summary"));
+        assert!(request
+            .messages
+            .iter()
+            .any(|m| m.text == "audit the repository"));
+        assert!(request
+            .messages
+            .iter()
+            .any(|m| m.text.starts_with("saved output 31 ")));
+        Ok(reply("done"))
+    };
+    assert_eq!(session.run(500_000, 0, &mut answer)?, Outcome::Finished);
+    assert_eq!(attempts, 1);
+    let saved = session
+        .store
+        .context_checkpoint(SESSION)?
+        .ok_or("checkpoint")?;
+    let excerpt: Value = serde_json::from_slice(&saved)?;
+    assert_eq!(excerpt["kind"], "excerpt");
+    assert_eq!(excerpt["fallback"], "provider_http_status");
+    Ok(())
+}
+
+/// An unanswered input can predate the work-state message. Adding it during
+/// resume must not strand the turn or change the original saved request.
+#[test]
+fn refresh_at_the_byte_limit_reduces_only_removable_history() -> TestResult {
+    for removable in [true, false] {
+        let mut session = Session::start()?;
+        let lease = session.store.claim_next(2, 1_000)?.ok_or("claim")?;
+        session.store.import_inbox(&lease, 3)?;
+        let mut request: Request = serde_json::from_value(json!({
+            "schema": model::SCHEMA, "session": SESSION, "selection": session.selection,
+            "messages": [
+                {"sequence":1, "kind":if removable {"model_output"} else {"message"}, "text":"", "truncated":false},
+                {"sequence":2, "kind":"request", "text":"audit the repository", "truncated":false}
+            ],
+            "tools":[], "max_output_tokens":16_384
+        }))?;
+        request.messages[0].text = "x".repeat(1_048_576 - serde_json::to_vec(&request)?.len());
+        let original = serde_json::to_vec(&request)?;
+        let input = session.store.begin_model_turn(&lease, 2, &original, 4)?;
+        session
+            .store
+            .suspend_worker(&lease, "projection_size_limit", 5)?;
+        assert!(session.store.resume_worker(SESSION, 6)?);
+        session.now_ms = 6;
+        let mut calls = 0;
+        let outcome = session.run(500_000, 0, &mut |current| {
+            calls += 1;
+            assert!(current.messages.iter().any(|m| m.kind == "work_state"));
+            assert!(current.messages.iter().any(|m| m.kind == "context_summary"));
+            assert_eq!(current.messages.last(), request.messages.last());
+            Ok(reply("done"))
+        })?;
+        if removable {
+            assert_eq!(outcome, Outcome::Finished);
+            assert_eq!(calls, 1);
+        } else {
+            assert_eq!(outcome, Outcome::Suspended("projection_size_limit"));
+            assert_eq!(calls, 0);
+        }
+        assert!(session.store.event_payload(SESSION, input)? == original);
+    }
+    Ok(())
+}

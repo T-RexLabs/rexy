@@ -86,6 +86,41 @@ impl Retry {
 }
 
 impl Run<'_, '_> {
+    /// Memory, retry instructions or a different model can grow a request after
+    /// compaction. Retry locally before saving a turn or calling the provider.
+    pub(super) fn encode_request(&self, request: &mut Request) -> Result<Option<Vec<u8>>, Error> {
+        let payload = super::encode(request)?;
+        if payload.is_some() {
+            return Ok(payload);
+        }
+        while request.memory.pop().is_some() {
+            if let Some(bytes) = super::encode(request)? {
+                return Ok(Some(bytes));
+            }
+        }
+        let mut protected: Vec<_> = request
+            .messages
+            .iter()
+            .filter(|item| {
+                transient(item)
+                    || super::projection::delivery(&item.kind)
+                    || item.kind == "related_finding"
+            })
+            .map(|item| item.sequence)
+            .collect();
+        if let Some(latest) = request.messages.iter().rev().find(|item| !transient(item)) {
+            protected.push(latest.sequence);
+        }
+        let window = self.context_window();
+        if !matches!(
+            compact(self.provider, request, window, &protected, Mode::Guard),
+            Ok(true)
+        ) {
+            return Ok(None);
+        }
+        super::encode(request)
+    }
+
     pub(super) fn continuous_request(
         &mut self,
         through: i64,
@@ -468,6 +503,23 @@ pub(super) fn estimate(provider: &dyn Provider, request: &Request) -> u32 {
     })
 }
 
+/// Express both limits on the same scale for compaction only. At the record
+/// limit the byte share consumes the entire usable window, even for a provider
+/// that bills few tokens for opaque response items.
+pub(super) fn compaction_load(provider: &dyn Provider, request: &Request, window: u32) -> u32 {
+    let Ok(len) = serde_json::to_vec(request).map(|bytes| bytes.len()) else {
+        return u32::MAX;
+    };
+    let usable = window.saturating_sub(request.max_output_tokens);
+    let byte_share = (len as u64)
+        .saturating_mul(u64::from(usable))
+        .div_ceil(super::MAX_RECORD_BYTES as u64);
+    let tokens = provider
+        .estimate_input_tokens(request)
+        .unwrap_or_else(|| crate::model::estimate_tokens(len));
+    tokens.max(u32::try_from(byte_share).unwrap_or(u32::MAX))
+}
+
 pub(super) fn fits_window(provider: &dyn Provider, request: &Request, window: u32) -> bool {
     estimate(provider, request).saturating_add(request.max_output_tokens) <= window
 }
@@ -540,7 +592,7 @@ pub(super) fn compact(
     mode: Mode,
 ) -> Result<bool, &'static str> {
     let force = mode == Mode::Force;
-    let initial = estimate(provider, request);
+    let initial = compaction_load(provider, request, window);
     let usable = window.saturating_sub(request.max_output_tokens);
     let threshold = usable - usable / 8;
     let trigger = if mode == Mode::Guard {
@@ -556,6 +608,13 @@ pub(super) fn compact(
     } else {
         threshold - threshold / 4
     };
+    // A protected result also protects its intent, and vice versa.
+    let protected_actions: HashSet<_> = request
+        .messages
+        .iter()
+        .filter(|message| protected.contains(&message.sequence))
+        .filter_map(|message| message.action_id.clone())
+        .collect();
     let mut recent = request.messages.clone();
     let mut older = Vec::new();
     let summary_bytes = (target as usize / 2).min(2_400);
@@ -564,11 +623,16 @@ pub(super) fn compact(
             message.kind == SUMMARY
                 || (message.kind != super::work::WORK_STATE
                     && message.kind != CONVERSATION_SUMMARY
-                    && !protected.contains(&message.sequence))
+                    && !protected.contains(&message.sequence)
+                    && !message
+                        .action_id
+                        .as_ref()
+                        .is_some_and(|id| protected_actions.contains(id)))
         }) else {
-            return if !fits_window(provider, request, window)
-                || (force && estimate(provider, request) >= initial)
-            {
+            let remaining = compaction_load(provider, request, window);
+            return if remaining > usable && fits_window(provider, request, window) {
+                Err("projection_size_limit")
+            } else if remaining > usable || (force && remaining >= initial) {
                 Err("model_context_limit")
             } else {
                 Ok(!older.is_empty())
@@ -591,7 +655,7 @@ pub(super) fn compact(
         if !summary.text.is_empty() {
             request.messages.insert(0, summary);
         }
-        if estimate(provider, request) <= target {
+        if compaction_load(provider, request, window) <= target {
             return Ok(true);
         }
     }

@@ -1,11 +1,11 @@
-//! Shrinks a long conversation in two stages before the provider's window fills.
+//! Shrinks a long conversation before its token window or serialized record fills.
 //!
 //! Clearing replaces the text of old tool results with a stub and keeps the request
 //! shape. Summarizing asks the model to write the earlier conversation down and
 //! replaces the summarized records with that text. The durable event log keeps every
 //! record; only the request the model receives shrinks.
 
-use super::conversation::{compact, estimate, fits_window, note, Mode};
+use super::conversation::{compact, compaction_load, fits_window, note, Mode};
 use super::work::WORK_STATE;
 use super::{Error, Run};
 use crate::model::{Content, Message, Request, Response};
@@ -369,7 +369,7 @@ impl Run<'_, '_> {
         force: bool,
     ) -> Result<Result<Option<Compaction>, &'static str>, Error> {
         let usable = usable(window, request);
-        let initial = estimate(self.provider, request);
+        let initial = compaction_load(self.provider, request, window);
         let mut done = None;
         if force || initial > percent(usable, CLEAR_START_PERCENT) {
             let target = percent(usable, CLEAR_TARGET_PERCENT);
@@ -380,27 +380,29 @@ impl Run<'_, '_> {
             }
         }
         let current = if done.is_some() {
-            estimate(self.provider, request)
+            compaction_load(self.provider, request, window)
         } else {
             initial
         };
+        // Below the summary trigger we are also below the excerpt trigger.
+        // Avoid encoding and estimating the same request again on every call.
+        if !force && current <= percent(usable, SUMMARY_PERCENT) {
+            return Ok(Ok(done));
+        }
         let mut summarized = false;
         let mut fallback = None;
-        if force || current > percent(usable, SUMMARY_PERCENT) {
-            match self.summarize_conversation(request, window, protected, force)? {
-                Summarized::Written(response) => {
-                    summarized = true;
-                    Compaction::record(&mut done, CheckpointKind::Summary).summary = Some(response);
-                }
-                Summarized::Failed { code, response } => {
-                    fallback = Some(code);
-                    if let Some(response) = response {
-                        Compaction::record(&mut done, CheckpointKind::Excerpt).summary =
-                            Some(response);
-                    }
-                }
-                Summarized::Nothing => {}
+        match self.summarize_conversation(request, window, protected, force)? {
+            Summarized::Written(response) => {
+                summarized = true;
+                Compaction::record(&mut done, CheckpointKind::Summary).summary = Some(response);
             }
+            Summarized::Failed { code, response } => {
+                fallback = Some(code);
+                if let Some(response) = response {
+                    Compaction::record(&mut done, CheckpointKind::Excerpt).summary = Some(response);
+                }
+            }
+            Summarized::Nothing => {}
         }
         let mode = if fallback.is_some() || (force && !summarized) {
             Mode::Force
@@ -489,7 +491,9 @@ impl Run<'_, '_> {
         let summary = summary_message(&older, text);
         let mut reduced = request.clone();
         reduced.messages = std::iter::once(summary).chain(recent).collect();
-        if tokens_of(text.len()) > output_budget || estimate(self.provider, &reduced) > target {
+        if tokens_of(text.len()) > output_budget
+            || compaction_load(self.provider, &reduced, window) > target
+        {
             return Ok(Summarized::discarded(
                 "summary_insufficient_reduction",
                 response,
@@ -511,12 +515,12 @@ fn summary_budget(
     force: bool,
 ) -> (u32, u32) {
     let usable = usable(window, request);
-    let initial = estimate(provider, request);
+    let initial = compaction_load(provider, request, window);
     let mut reduced = request.clone();
     reduced.messages = std::iter::once(summary_message(older, ""))
         .chain(recent.iter().cloned())
         .collect();
-    let retained = estimate(provider, &reduced);
+    let retained = compaction_load(provider, &reduced, window);
     let savings = if force {
         // Only the removable history is available to shrink; fixed
         // instructions and tools cannot contribute to the requested savings.
