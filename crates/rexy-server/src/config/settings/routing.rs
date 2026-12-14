@@ -206,6 +206,7 @@ mod tests {
         ids.iter()
             .map(|id| ChatGptModel {
                 id: (*id).into(),
+                reasoning_efforts: Vec::new(),
                 label: (*id).into(),
             })
             .collect()

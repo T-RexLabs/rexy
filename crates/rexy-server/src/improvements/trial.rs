@@ -500,6 +500,7 @@ mod tests {
             model::Selection {
                 provider: "scripted".into(),
                 model: "fixture".into(),
+                reasoning_effort: None,
             }
         }
 

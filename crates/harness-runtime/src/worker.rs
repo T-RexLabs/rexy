@@ -1765,7 +1765,10 @@ impl Run<'_, '_> {
             &self.lease,
             input,
             &request.selection.provider,
-            &request.selection.model,
+            (
+                &request.selection.model,
+                request.selection.reasoning_effort.as_deref(),
+            ),
             &payload,
             (self.clock)(),
         )?

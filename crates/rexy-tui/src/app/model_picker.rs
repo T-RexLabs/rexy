@@ -15,9 +15,15 @@ impl App {
         }
         if let Some(picker) = &self.models {
             self.current_provider = picker
-                .manual_connection
+                .effort
                 .as_ref()
-                .map(|(_, provider)| provider.clone())
+                .map(|step| step.provider.clone())
+                .or_else(|| {
+                    picker
+                        .manual_connection
+                        .as_ref()
+                        .map(|(_, provider)| provider.clone())
+                })
                 .or_else(|| {
                     picker
                         .matches()
@@ -149,6 +155,23 @@ impl App {
             return Ok(());
         }
         match key {
+            KeyCode::Esc if picker.effort.is_some() => {
+                picker.effort = None;
+                picker.failure = None;
+            }
+            KeyCode::Enter if picker.effort.is_some() => {
+                if let Some(step) = &picker.effort {
+                    connection.send(Call::ModelSelect {
+                        session: session.clone(),
+                        model: step.model.clone(),
+                        connection: Some(step.connection.clone()),
+                        reasoning_effort: Some(step.value().to_owned()),
+                    })?;
+                    self.unanswered.insert(Unanswered::ModelSelect);
+                    picker.saving = true;
+                }
+            }
+            _ if picker.effort.is_some() => picker.key(key),
             KeyCode::Esc if picker.manual.is_some() => {
                 picker.manual = None;
                 picker.manual_connection = None;
@@ -166,10 +189,14 @@ impl App {
             KeyCode::Enter if picker.manual_entry_selected() => picker.begin_manual(),
             KeyCode::Enter => {
                 if let Some((model, selected_connection)) = picker.selection() {
+                    if picker.begin_effort(&model, &selected_connection) {
+                        return Ok(());
+                    }
                     connection.send(Call::ModelSelect {
                         session: session.clone(),
                         model,
                         connection: Some(selected_connection),
+                        reasoning_effort: None,
                     })?;
                     self.unanswered.insert(Unanswered::ModelSelect);
                     picker.saving = true;
@@ -177,6 +204,76 @@ impl App {
             }
             _ => picker.key(key),
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::Phase, ui::Ui};
+    use rexy_protocol::{ConnectionModel, ModelChoices};
+
+    #[test]
+    fn effort_wizard_sends_only_on_confirmation_and_keeps_the_draft_target() -> io::Result<()> {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("session".into());
+        app.show_models(&connection)?;
+        let Call::ModelCatalogSnapshot { generation, .. } =
+            calls.try_recv().map_err(io::Error::other)?
+        else {
+            return Err(io::Error::other("expected catalog request"));
+        };
+        let row = |connection: &str| ConnectionModel {
+            id: "model".into(),
+            label: "Model".into(),
+            connection: connection.into(),
+            provider: connection.into(),
+            reasoning_efforts: vec!["low".into(), "high".into()],
+        };
+        let choices = |models| ModelChoices {
+            current: "model".into(),
+            current_connection: "first".into(),
+            current_effort: Some("high".into()),
+            selectable: true,
+            notice: None,
+            models,
+        };
+        app.model_snapshot_reply(
+            "session",
+            generation,
+            ModelCatalogSnapshot {
+                choices: choices(vec![row("first"), row("second")]),
+                pending: true,
+            },
+        );
+        app.model_key(KeyCode::Enter, &connection)?;
+        assert!(calls.try_recv().is_err());
+        app.model_key(KeyCode::Esc, &connection)?;
+        assert!(app
+            .models
+            .as_ref()
+            .is_some_and(|picker| picker.effort.is_none()));
+        assert!(calls.try_recv().is_err());
+
+        app.model_key(KeyCode::Enter, &connection)?;
+        app.model_key(KeyCode::Up, &connection)?;
+        app.model_snapshot_reply(
+            "session",
+            generation,
+            ModelCatalogSnapshot {
+                choices: choices(vec![row("second")]),
+                pending: false,
+            },
+        );
+        app.model_key(KeyCode::Enter, &connection)?;
+        app.model_key(KeyCode::Enter, &connection)?;
+        assert!(matches!(calls.try_recv(), Ok(Call::ModelSelect {
+            session, model, connection: Some(target), reasoning_effort: Some(effort),
+        }) if session == "session" && model == "model" && target == "first" && effort == "low"));
+        assert!(calls.try_recv().is_err());
         Ok(())
     }
 }

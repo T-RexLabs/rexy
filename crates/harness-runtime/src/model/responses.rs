@@ -76,7 +76,11 @@ impl Responses {
             &format!("{registration}\0{prompt}"),
         );
         Ok(Self {
-            selection: Selection { provider, model },
+            selection: Selection {
+                provider,
+                model,
+                reasoning_effort: None,
+            },
             endpoint: ENDPOINT.to_owned(),
             prompt,
             access_token: Box::new(access_token),
@@ -145,7 +149,11 @@ impl Responses {
         let prompt = wire::native_prompt(instructions);
         let provider = wire::native_revision(API_PROVIDER, &endpoint, &prompt);
         Ok(Self {
-            selection: Selection { provider, model },
+            selection: Selection {
+                provider,
+                model,
+                reasoning_effort: None,
+            },
             kind: if endpoint == ENDPOINT {
                 ConnectionKind::OfficialApi
             } else {
@@ -196,7 +204,11 @@ impl Responses {
 
     fn request_effort(&self, classifier: Option<ClassifierEffort>) -> Result<Option<&str>, Error> {
         match classifier {
-            None => Ok(self.reasoning_effort.as_deref()),
+            None => Ok(self
+                .selection
+                .reasoning_effort
+                .as_deref()
+                .or(self.reasoning_effort.as_deref())),
             Some(ClassifierEffort::ProviderDefault) => Ok(None),
             Some(ClassifierEffort::NoReasoning)
                 if self.classifier_effort() == ClassifierEffort::NoReasoning =>
@@ -486,6 +498,14 @@ fn function_call(call: &NativeCall) -> Value {
 }
 
 impl Provider for Responses {
+    fn set_session_effort(&mut self, effort: &str) -> Result<(), Error> {
+        if !wire::valid_effort(effort) {
+            return Err(wire::invalid_configuration());
+        }
+        self.selection.reasoning_effort = Some(effort.to_owned());
+        Ok(())
+    }
+
     fn selection(&self) -> Selection {
         self.selection.clone()
     }

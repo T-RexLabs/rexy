@@ -17,6 +17,28 @@ impl Store {
             .optional()?)
     }
 
+    /// Reads the explicit effort for a session model.
+    ///
+    /// # Errors
+    /// Returns a database error if the selection cannot be read.
+    pub fn session_reasoning_effort(
+        &self,
+        session: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<Option<String>, Error> {
+        let effort = self
+            .connection
+            .query_row(
+                "SELECT reasoning_effort FROM session_models
+             WHERE session_id = ?1 AND provider = ?2 AND model = ?3",
+                params![session, provider, model],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(effort.flatten())
+    }
+
     /// Reads the explicitly selected connection identity, if any.
     ///
     /// # Errors
@@ -44,6 +66,21 @@ impl Store {
         actor: &str,
         provider: &str,
         model: &str,
+    ) -> Result<Option<i64>, Error> {
+        self.select_session_model_with_effort(session, actor, provider, model, None)
+    }
+
+    /// Atomically selects a connection, model and optional reasoning effort.
+    ///
+    /// # Errors
+    /// Returns an error when the session is unowned, leased, or storage fails.
+    pub fn select_session_model_with_effort(
+        &mut self,
+        session: &str,
+        actor: &str,
+        provider: &str,
+        model: &str,
+        effort: Option<&str>,
     ) -> Result<Option<i64>, Error> {
         let transaction = self.write()?;
         let leased = transaction
@@ -77,11 +114,12 @@ impl Store {
             [session],
         )?;
         transaction.execute(
-            "INSERT INTO session_models (session_id, provider, model, retry_input_sequence)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO session_models (session_id, provider, model, retry_input_sequence, reasoning_effort)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (session_id, provider) DO UPDATE SET
-                model = excluded.model, retry_input_sequence = excluded.retry_input_sequence",
-            params![session, provider, model, retry_input],
+                model = excluded.model, retry_input_sequence = excluded.retry_input_sequence,
+                 reasoning_effort = excluded.reasoning_effort",
+            params![session, provider, model, retry_input, effort],
         )?;
         transaction.commit()?;
         Ok(retry_input)
@@ -99,18 +137,20 @@ impl Store {
         lease: &Lease,
         input: i64,
         provider: &str,
-        model: &str,
+        model_and_effort: (&str, Option<&str>),
         payload: &[u8],
         now_ms: i64,
     ) -> Result<Option<i64>, Error> {
+        let (model, effort) = model_and_effort;
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
         let authorized = transaction.execute(
             "UPDATE session_models SET retry_input_sequence = NULL
              WHERE session_id = ?1 AND provider = ?2 AND model = ?3 AND retry_input_sequence = ?4
-               AND NOT EXISTS (SELECT 1 FROM session_connections
+               AND reasoning_effort IS ?5
+                AND NOT EXISTS (SELECT 1 FROM session_connections
                    WHERE session_id = ?1 AND provider != ?2)",
-            params![lease.session(), provider, model, input],
+            params![lease.session(), provider, model, input, effort],
         )?;
         if authorized == 0 {
             return Ok(None);

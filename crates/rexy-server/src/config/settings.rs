@@ -497,6 +497,14 @@ impl ModelProfile {
         self.routing.is_some()
     }
 
+    pub(crate) fn is_official_openai_api(&self) -> bool {
+        matches!(self.settings.provider, Backend::Openai) && self.settings.official_openai_family()
+    }
+
+    pub(crate) fn official_api_efforts(model: &str) -> &'static [&'static str] {
+        official_model_efforts(model)
+    }
+
     pub(crate) fn exact_routing_models(&self) -> impl Iterator<Item = &str> {
         self.routing.iter().flat_map(Routing::exact_work_models)
     }
@@ -1248,9 +1256,23 @@ fn list_api_models(
             .map(|model| rexy_protocol::ChatGptModel {
                 id: model.id,
                 label: model.label,
+                reasoning_efforts: Vec::new(),
             })
             .collect()
     }))
+}
+
+fn official_model_efforts(model: &str) -> &'static [&'static str] {
+    // Exact IDs only; a nearby alias may accept a different set of values.
+    match model {
+        "gpt-5.4" | "gpt-5.4-2026-03-05" => &["none", "low", "medium", "high", "xhigh"],
+        "gpt-5.3-codex" => &["low", "medium", "high", "xhigh"],
+        "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol" => {
+            &["low", "medium", "high", "xhigh", "max"]
+        }
+        "gpt-6.1-terra" | "gpt-6-luna" => &["none", "low", "medium", "high", "xhigh", "max"],
+        _ => &[],
+    }
 }
 
 struct Access {

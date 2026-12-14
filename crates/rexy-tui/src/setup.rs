@@ -881,6 +881,7 @@ mod tests {
             false,
             vec![ChatGptModel {
                 id: "fixture-id".into(),
+                reasoning_efforts: Vec::new(),
                 label: "Fixture Model".into(),
             }],
         );
@@ -918,6 +919,7 @@ mod tests {
         ["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex"]
             .map(|id| ChatGptModel {
                 id: id.into(),
+                reasoning_efforts: Vec::new(),
                 label: id.into(),
             })
             .into()

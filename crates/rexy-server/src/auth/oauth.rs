@@ -355,6 +355,13 @@ pub(super) struct Model {
     // Use the current account window, not the optional maximum expansion.
     #[serde(default)]
     pub(super) context_window: Option<u32>,
+    #[serde(default)]
+    pub(super) supported_reasoning_levels: Vec<ReasoningLevel>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReasoningLevel {
+    pub(super) effort: String,
 }
 
 fn post_json<T: DeserializeOwned>(

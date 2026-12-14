@@ -336,6 +336,7 @@ mod tests {
             models: vec![ChatGptModel {
                 id: "model".into(),
                 label: "Model".into(),
+                reasoning_efforts: Vec::new(),
             }],
             windows: BTreeMap::from([("model".into(), 272_000)]),
         }
@@ -374,6 +375,7 @@ mod tests {
             data.models.push(ChatGptModel {
                 id: id.into(),
                 label: "Bad".into(),
+                reasoning_efforts: Vec::new(),
             });
             write_entry(
                 &path,
@@ -390,6 +392,7 @@ mod tests {
             data.models.push(ChatGptModel {
                 id: rexy_protocol::AUTO_MODEL.into(),
                 label: "Bad".into(),
+                reasoning_efforts: Vec::new(),
             });
             Ok(data)
         });

@@ -285,6 +285,7 @@ impl Provider for Offline {
         model::Selection {
             provider: "offline".into(),
             model: "Offline".into(),
+            reasoning_effort: None,
         }
     }
 

@@ -137,6 +137,7 @@ impl Session {
             selection: Selection {
                 provider: "scripted".into(),
                 model: "fixture-model".into(),
+                reasoning_effort: None,
             },
         })
     }

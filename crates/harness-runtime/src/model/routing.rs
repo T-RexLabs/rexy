@@ -264,6 +264,7 @@ impl Input {
             selection: Selection {
                 provider: self.connection.clone(),
                 model: self.policy.target(tier).to_owned(),
+                reasoning_effort: None,
             },
             usage: response.usage,
         })

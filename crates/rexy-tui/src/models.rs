@@ -12,8 +12,26 @@ pub(crate) struct Picker {
     pub(crate) position: usize,
     pub(crate) manual: Option<String>,
     pub(crate) manual_connection: Option<(String, String)>,
+    pub(crate) effort: Option<EffortStep>,
     pub(crate) saving: bool,
     pub(crate) failure: Option<String>,
+}
+
+pub(crate) struct EffortStep {
+    pub(crate) model: String,
+    pub(crate) connection: String,
+    pub(crate) provider: String,
+    pub(crate) levels: Vec<String>,
+    pub(crate) position: usize,
+}
+
+impl EffortStep {
+    pub(crate) fn value(&self) -> &str {
+        self.position
+            .checked_sub(1)
+            .and_then(|index| self.levels.get(index))
+            .map_or("default", String::as_str)
+    }
 }
 
 impl Picker {
@@ -101,7 +119,49 @@ impl Picker {
                 .is_some_and(|entry| entry.id.is_empty())
     }
 
+    pub(crate) fn begin_effort(&mut self, model: &str, connection: &str) -> bool {
+        let Some(choices) = &self.choices else {
+            return false;
+        };
+        let Some(entry) = choices.models.iter().find(|entry| {
+            entry.id == model
+                && entry.connection == connection
+                && !entry.reasoning_efforts.is_empty()
+        }) else {
+            return false;
+        };
+        let position = if choices.current == model && choices.current_connection == connection {
+            entry
+                .reasoning_efforts
+                .iter()
+                .position(|level| Some(level) == choices.current_effort.as_ref())
+                .map_or(0, |index| index + 1)
+        } else {
+            0
+        };
+        self.effort = Some(EffortStep {
+            model: model.to_owned(),
+            connection: connection.to_owned(),
+            provider: entry.provider.clone(),
+            levels: entry.reasoning_efforts.clone(),
+            position,
+        });
+        self.failure = None;
+        true
+    }
+
     pub(crate) fn key(&mut self, code: KeyCode) {
+        if let Some(step) = &mut self.effort {
+            match code {
+                KeyCode::Up => step.position = step.position.saturating_sub(1),
+                KeyCode::Down | KeyCode::Tab => {
+                    step.position = (step.position + 1).min(step.levels.len());
+                }
+                _ => return,
+            }
+            self.failure = None;
+            return;
+        }
         match code {
             KeyCode::Up => self.position = self.position.saturating_sub(1),
             KeyCode::Down | KeyCode::Tab => {
@@ -118,7 +178,7 @@ impl Picker {
     }
 
     pub(crate) fn insert(&mut self, text: &str) {
-        if !self.saving {
+        if !self.saving && self.effort.is_none() {
             filter_text(self.manual.as_mut().unwrap_or(&mut self.query), text, 256);
             self.position = 0;
             self.failure = None;
@@ -126,7 +186,7 @@ impl Picker {
     }
 
     pub(crate) fn erase_word(&mut self) {
-        if !self.saving {
+        if !self.saving && self.effort.is_none() {
             composer::erase_word(self.manual.as_mut().unwrap_or(&mut self.query));
             self.position = 0;
             self.failure = None;
@@ -139,16 +199,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn effort_draft_keeps_its_connection_and_value_across_catalog_refresh() -> std::io::Result<()> {
+        let mut picker = Picker::default();
+        let choices = ModelChoices {
+            current: "model".into(),
+            current_connection: "first".into(),
+            current_effort: Some("high".into()),
+            selectable: true,
+            notice: None,
+            models: vec![ConnectionModel {
+                id: "model".into(),
+                connection: "first".into(),
+                provider: "First".into(),
+                label: "Model".into(),
+                reasoning_efforts: vec!["low".into(), "high".into()],
+            }],
+        };
+        picker.load(choices);
+        assert!(picker.begin_effort("model", "first"));
+        assert_eq!(picker.effort.as_ref().map(EffortStep::value), Some("high"));
+        picker.key(KeyCode::Up);
+
+        let mut choices = picker
+            .choices
+            .take()
+            .ok_or_else(|| std::io::Error::other("expected a loaded model catalog"))?;
+        choices.models[0].connection = "second".into();
+        choices.models[0].reasoning_efforts.clear();
+        picker.load(choices);
+
+        let draft = picker
+            .effort
+            .as_ref()
+            .map(|step| (step.connection.as_str(), step.value()));
+        assert_eq!(draft, Some(("first", "low")));
+        assert!(!picker.begin_effort("model", "second"));
+        Ok(())
+    }
+
+    #[test]
     fn progressive_results_keep_filter_and_selected_connection() {
         let row = |id: &str, connection: &str| ConnectionModel {
             id: id.into(),
             label: id.into(),
             connection: connection.into(),
             provider: connection.into(),
+            reasoning_efforts: Vec::new(),
         };
         let choices = |models| ModelChoices {
             current: "model".into(),
             current_connection: "first".into(),
+            current_effort: None,
             models,
             selectable: true,
             notice: None,
@@ -172,23 +273,27 @@ mod tests {
         picker.load(ModelChoices {
             current: "same".into(),
             current_connection: "chatgpt".into(),
+            current_effort: None,
             models: vec![
                 ConnectionModel {
                     id: "same".into(),
                     label: "Same".into(),
                     connection: "chatgpt".into(),
                     provider: "ChatGPT · personal".into(),
+                    reasoning_efforts: Vec::new(),
                 },
                 ConnectionModel {
                     id: "same".into(),
                     label: "Same".into(),
                     connection: "api".into(),
+                    reasoning_efforts: Vec::new(),
                     provider: "OpenAI API · gateway".into(),
                 },
                 ConnectionModel {
                     id: String::new(),
                     label: "Enter model ID".into(),
                     connection: "api".into(),
+                    reasoning_efforts: Vec::new(),
                     provider: "OpenAI API · gateway".into(),
                 },
             ],

@@ -71,6 +71,7 @@ fn websocket_delta_and_evicted_response_full_replay() -> TestResult {
         selection: Selection {
             provider: "fixture".into(),
             model: "gpt-6.2-astra".into(),
+            reasoning_effort: None,
         },
         messages: Vec::new(),
         tools: Vec::new(),
