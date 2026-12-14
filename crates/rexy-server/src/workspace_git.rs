@@ -14,6 +14,8 @@ use std::{
 };
 
 mod repository;
+mod write;
+pub(crate) use write::write_binding;
 
 use repository::{capture, Capture, Repository};
 
@@ -88,7 +90,7 @@ impl TurnTool for Git {
     }
 
     fn description(&self) -> &'static str {
-        "Inspect local Git repositories in the workspace. Use log for recent work and commits, status for working tree and index changes, diff for changes, show for a specific commit, or branches and tags for refs. A file selects one patch for diff or show. All operations are read-only. Output is limited to 48 KiB; truncated=true means more exists, so narrow with file, revision, count, or skip."
+        "Inspect local Git repositories in the workspace. Use log for recent work and commits, status for working tree and index changes, diff for changes, show for a specific commit, or branches and tags for refs. A file selects one patch for diff or show. All inspection operations are read-only. For authorized changes use direct git argv through workspace.command when host execution is available. Output is limited to 48 KiB; truncated=true means more exists, so narrow with file, revision, count, or skip."
     }
 
     fn argument_schema(&self) -> Value {

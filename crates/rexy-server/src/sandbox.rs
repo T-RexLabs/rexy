@@ -243,7 +243,25 @@ pub(crate) fn run_on_host_with_progress(
 ) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        use rexy_server::permissions::git::{self, Write};
+        let access = git::write(&command.argv);
+        if let Some(write) = access {
+            let automatic = automatic(&command.policy);
+            let current =
+                crate::workspace_git::write_binding(workspace, &command.directory, &command.argv);
+            if (automatic && write != Write::Local)
+                || current.as_ref().ok() != Some(&command.snapshot)
+            {
+                return Ok((rexy_protocol::CommandState::Stale, rexy_protocol::CommandOutput {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    detail: "Git state or permission changed. Inspect the repository and request the command again.".into(),
+                }));
+            }
+        }
         let host = host::HostCommand {
+            git_write: access.is_some(),
             workspace,
             directory: &command.directory,
             argv: &command.argv,

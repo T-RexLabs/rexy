@@ -1968,6 +1968,102 @@ mod native_commands {
     }
 
     #[test]
+    fn host_git_write_is_scoped_to_the_reviewed_invocation() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("host.lua");
+        std::fs::write(
+            &config,
+            r#"return { permissions = { network = true, commands = {
+            allow = { "git add *", "git merge *", "git switch *", "git restore *", "bash *" } } } }"#,
+        )?;
+        let mut server = Server::with_options(
+            root.path(),
+            0,
+            &["--config", config.to_str().ok_or("config")?],
+        )?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let project = root.path().join("project");
+        let git = |args: &[&str]| -> Result<String> {
+            let result = Command::new("git")
+                .current_dir(&project)
+                .args(args)
+                .output()?;
+            assert!(result.status.success(), "{result:?}");
+            Ok(String::from_utf8(result.stdout)?)
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        git(&["config", "user.name", "Fixture"])?;
+        git(&["config", "user.email", "fixture@example.invalid"])?;
+        git(&["config", "commit.gpgsign", "false"])?;
+        let hook = project.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().ok_or("hooks")?)?;
+        std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n")?;
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        let original_config = std::fs::read(project.join(".git/config"))?;
+        std::fs::write(project.join("notes.txt"), "first\n")?;
+        std::fs::write(project.join("other.txt"), "unrelated\n")?;
+        let rows = exec(&mut server, "stage", &["git", "add", "--", "notes.txt"])?;
+        let staged = rows.first().ok_or("missing git add")?;
+        assert!(staged.policy.contains("network off"));
+        assert_eq!(
+            staged.state,
+            CommandState::Succeeded,
+            "{staged:?} {:?}",
+            output(&mut server, staged.id)?
+        );
+        assert_eq!(git(&["diff", "--cached", "--name-only"])?, "notes.txt\n");
+
+        let commit = r#":exec {"argv":["git","commit","-m","docs: add notes"]}"#;
+        let asked = propose(&mut server, "commit", commit)?;
+        assert!(asked.policy.contains("network off") && asked.policy.contains("hooks off"));
+        check_restricted_approval(&mut server, &asked)?;
+        let cursor = latest(&mut server)?;
+        decide(&mut server, &asked, CommandDecision::Approve)?;
+        wait_state(&mut server, asked.id, CommandState::Succeeded)?;
+        server.until(SESSION, cursor, |_, events| {
+            ended(events)
+                && events.iter().any(|event| {
+                    matches!(&event.item, EventItem::Assistant { text }
+                        if text.contains("docs: add notes"))
+                })
+        })?;
+        assert!(!project.join("hook-ran").exists());
+        assert_eq!(git(&["show", "HEAD:notes.txt"])?, "first\n");
+        assert_eq!(git(&["status", "--porcelain"])?, "?? other.txt\n");
+        let wrapped = exec(&mut server, "wrapped", &["bash", "-c", "git add other.txt"])?;
+        assert_eq!(wrapped[0].state, CommandState::Failed);
+        assert!(git(&["diff", "--cached", "--name-only"])?.is_empty());
+
+        exec(&mut server, "switch", &["git", "switch", "-c", "feature"])?;
+        assert_eq!(git(&["branch", "--show-current"])?, "feature\n");
+        git(&["add", "other.txt"])?;
+        exec(
+            &mut server,
+            "unstage",
+            &["git", "restore", "--staged", "--", "other.txt"],
+        )?;
+        assert!(git(&["diff", "--cached", "--name-only"])?.is_empty());
+        assert_eq!(std::fs::read(project.join(".git/config"))?, original_config);
+        let merge = propose(
+            &mut server,
+            "merge",
+            r#":exec {"argv":["git","merge","main"],"resume":false}"#,
+        )?;
+        assert!(merge.policy.contains("hooks off"));
+        decide(&mut server, &merge, CommandDecision::Reject)?;
+        let stale = propose(&mut server, "stale", commit)?;
+        git(&["add", "other.txt"])?;
+        decide(&mut server, &stale, CommandDecision::Approve)?;
+        wait_state(&mut server, stale.id, CommandState::Stale)?;
+        assert_eq!(git(&["rev-list", "--count", "HEAD"])?, "1\n");
+        Ok(())
+    }
+
+    #[test]
     fn host_commands_follow_the_operators_permissions() -> Result<()> {
         let root = tempfile::tempdir()?;
         let config = root.path().join("host.lua");

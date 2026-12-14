@@ -71,8 +71,8 @@ pub(crate) fn operator_arguments(command: &str) -> Result<Vec<u8>, &'static str>
 
 use crate::sandbox::POLICY;
 const MAX_ARG_BYTES: usize = 1_600;
-/// Host commands run in the live workspace, so they bind to no snapshot. The
-/// ledger stores snapshots as 64 characters.
+/// Ordinary host commands have no snapshot. Git writes bind to the reviewed
+/// repository state instead. The ledger stores snapshots as 64 characters.
 const HOST_SNAPSHOT: &str = "hosthosthosthosthosthosthosthosthosthosthosthosthosthosthosthost";
 
 pub(crate) const PINS: [Capability<'static>; 3] = [
@@ -105,6 +105,34 @@ pub(crate) struct ProjectCheck {
     directory: String,
 }
 
+/// Scope recorded before automatic or human review of a live command.
+struct HostRun {
+    network: bool,
+    snapshot: String,
+}
+
+impl HostRun {
+    fn prepare(workspace: &Path, args: &Arguments, host: &Host) -> Result<Self, &'static str> {
+        let snapshot = if rexy_server::permissions::git::write(&args.argv).is_some() {
+            crate::workspace_git::write_binding(workspace, &args.directory, &args.argv)?
+        } else {
+            HOST_SNAPSHOT.into()
+        };
+        Ok(Self {
+            network: host.network_for(&args.argv),
+            snapshot,
+        })
+    }
+
+    fn policy(&self, automatic: bool) -> String {
+        let mut policy = crate::sandbox::host_policy(self.network, automatic);
+        if self.snapshot != HOST_SNAPSHOT {
+            policy.push_str(" · Git write · hooks off");
+        }
+        policy
+    }
+}
+
 /// Commands that run on the host, and the rules that decide which ask first.
 #[derive(Clone)]
 pub(crate) struct Host {
@@ -118,6 +146,26 @@ impl Host {
             network,
             rules: Arc::new(rules),
         }
+    }
+
+    fn network_for(&self, argv: &[String]) -> bool {
+        use rexy_server::permissions::git::{self, Write};
+        self.network && matches!(git::write(argv), None | Some(Write::Remote))
+    }
+
+    pub(crate) fn reviewed_policy(&self) -> String {
+        crate::sandbox::host_policy(self.network, false)
+    }
+
+    fn pending_policy(&self, command: &CommandSummary) -> String {
+        if command.snapshot == HOST_SNAPSHOT {
+            return self.reviewed_policy();
+        }
+        HostRun {
+            network: self.network_for(&command.argv),
+            snapshot: command.snapshot.clone(),
+        }
+        .policy(false)
     }
 
     /// The configured rules and network setting, with the rules saved for
@@ -137,11 +185,6 @@ impl Host {
             deny: texts(&self.rules.deny),
             saved,
         }
-    }
-
-    /// The policy for commands that waited for approval.
-    pub(crate) fn reviewed_policy(&self) -> String {
-        crate::sandbox::host_policy(self.network, false)
     }
 }
 
@@ -250,7 +293,14 @@ impl Commands {
         snapshot: &str,
         decision: CommandDecision,
     ) -> rusqlite::Result<bool> {
-        let host_policy = self.host.as_ref().map(Host::reviewed_policy);
+        let host_policy = match &self.host {
+            Some(host) if snapshot != HOST_SNAPSHOT => self
+                .ledger
+                .get(session, id)?
+                .filter(|command| crate::sandbox::on_host(&command.policy))
+                .map(|command| host.pending_policy(&command)),
+            other => other.as_ref().map(Host::reviewed_policy),
+        };
         if !self.readiness.can_offer_commands()
             && host_policy.is_none()
             && decision == CommandDecision::Approve
@@ -559,7 +609,7 @@ fn execute_on_host(
 ) -> (&'static str, CommandOutput) {
     let Some(host) = place
         .host
-        .filter(|host| host.reviewed_policy() == command.policy)
+        .filter(|host| host.pending_policy(command) == command.policy)
     else {
         return (
             "stale",
@@ -595,9 +645,15 @@ fn execute_on_host(
     if let Err(error) = ledger.observe_git(command.id, git.as_ref()) {
         eprintln!("Could not record command Git metadata: {error}");
     }
-    match crate::sandbox::run_on_host(place.workspace.path(), command, host.network, &stopping) {
+    match crate::sandbox::run_on_host(
+        place.workspace.path(),
+        command,
+        host.network_for(&command.argv),
+        &stopping,
+    ) {
         Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),
         Ok((CommandState::Succeeded, output)) => ("succeeded", output),
+        Ok((CommandState::Stale, output)) => ("stale", output),
         Ok((_, output)) => ("failed", output),
         Err(error) => {
             eprintln!("Rexy host command: {error}");

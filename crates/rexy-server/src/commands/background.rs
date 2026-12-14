@@ -114,6 +114,7 @@ fn run(mut ledger: Ledger, command: &CommandSummary, launch: &Launch) {
                 },
             )
         }
+        Ok((CommandState::Stale, output)) => ("stale", output),
         Ok((_, output)) => ("failed", output),
         Err(error) => {
             eprintln!("Rexy background command: {error}");
