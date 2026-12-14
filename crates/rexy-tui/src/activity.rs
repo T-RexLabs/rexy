@@ -52,6 +52,8 @@ pub(crate) struct Activity {
     pub(crate) edit_notice: Option<String>,
     records: BTreeMap<i64, Record>,
     endings: BTreeMap<i64, TurnEnd>,
+    updates: BTreeMap<i64, rexy_protocol::ModelUpdate>,
+    expanded_summaries: BTreeSet<i64>,
     pub(crate) tool_events: usize,
     expanded: BTreeMap<i64, bool>,
     work: Option<WorkStep>,
@@ -85,6 +87,8 @@ impl Activity {
             edit_notice: None,
             records: BTreeMap::new(),
             endings: BTreeMap::new(),
+            updates: BTreeMap::new(),
+            expanded_summaries: BTreeSet::new(),
             tool_events: 0,
             expanded: BTreeMap::new(),
             work: None,
@@ -140,6 +144,53 @@ impl Activity {
                 self.record(record);
             }
         }
+    }
+
+    pub(crate) fn ingest_updates(
+        &mut self,
+        updates: Vec<rexy_protocol::ModelUpdate>,
+        through: i64,
+    ) {
+        for update in updates {
+            if (1..=through).contains(&update.sequence) {
+                self.updates.insert(update.sequence, update);
+            }
+        }
+    }
+
+    pub(crate) fn toggle_summary(&mut self, sequence: i64) {
+        if !self.expanded_summaries.remove(&sequence) {
+            self.expanded_summaries.insert(sequence);
+        }
+    }
+
+    /// Keep adjacent summaries folded together until a progress message or turn boundary.
+    pub(crate) fn progress(&self, through: i64) -> Vec<Progress<'_>> {
+        let mut blocks: Vec<Progress<'_>> = Vec::new();
+        for (&sequence, update) in self.updates.range(..=through) {
+            let end = self.endings.range(sequence..=through).next();
+            let reply = end.map(|(&seq, _)| seq);
+            if let Some(last) = blocks.last_mut() {
+                if last.reply == reply && last.commentary.is_empty() && update.commentary.is_empty()
+                {
+                    last.summaries.push(&update.summary);
+                    continue;
+                }
+            }
+            let summaries = (!update.summary.is_empty())
+                .then_some(update.summary.as_str())
+                .into_iter()
+                .collect();
+            blocks.push(Progress {
+                sequence,
+                anchor: end.map(|(_, end)| end.anchor),
+                reply,
+                commentary: &update.commentary,
+                summaries,
+                expanded: self.expanded_summaries.contains(&sequence),
+            });
+        }
+        blocks
     }
 
     pub(crate) fn observe_reply(&mut self, sequence: i64, anchor: i64) {
@@ -267,6 +318,11 @@ impl Activity {
         let mut turns: Vec<Turn<'_>> = Vec::new();
         let mut calls = BTreeMap::new();
         let mut endings = self.endings.range(..=through).peekable();
+        let mut commentary = self
+            .updates
+            .range(..=through)
+            .filter(|(_, update)| !update.commentary.is_empty())
+            .peekable();
         for (&sequence, record) in self.records.range(..=through) {
             // A queued prompt can be delivered between tool batches for the same reply.
             while endings.peek().is_some_and(|(&end, _)| end < sequence) {
@@ -277,7 +333,12 @@ impl Activity {
                 Record::Dispatch(call) => call.turn,
                 Record::Observation(record) => record.turn,
             };
-            if turns.last().is_none_or(|turn| turn.end != end_sequence) {
+            let mut split = false;
+            while commentary.peek().is_some_and(|(&at, _)| at < sequence) {
+                commentary.next();
+                split = true;
+            }
+            if split || turns.last().is_none_or(|turn| turn.end != end_sequence) {
                 calls.clear();
                 turns.push(Turn {
                     id: sequence,
@@ -362,6 +423,7 @@ impl Activity {
             lines.extend(turn.recent());
             lines
         } else if turn.end.is_none()
+            && turn.tools.len() == 1
             && !self.is_expanded(turn.id)
             && !self.expanded.contains_key(&turn.id)
         {
@@ -373,9 +435,12 @@ impl Activity {
                 format!("{marker} {summary} · Alt+T Toggle"),
                 summary_tone(&turn.tools),
             )];
-            if expanded {
-                lines.extend(turn.tools.iter().map(Tool::detail));
-            }
+            lines.extend(
+                turn.tools
+                    .iter()
+                    .filter(|tool| expanded || (turn.end.is_none() && tool.has_issue()))
+                    .map(Tool::detail),
+            );
             lines
         } else {
             Vec::new()
@@ -393,6 +458,15 @@ impl Activity {
     pub(crate) fn can_toggle(&self, turn: &Turn<'_>) -> bool {
         self.tools != ToolVisibility::Hidden && !turn.tools.is_empty()
     }
+}
+
+pub(crate) struct Progress<'a> {
+    pub(crate) sequence: i64,
+    pub(crate) anchor: Option<i64>,
+    reply: Option<i64>,
+    pub(crate) commentary: &'a str,
+    pub(crate) summaries: Vec<&'a str>,
+    pub(crate) expanded: bool,
 }
 
 pub(crate) struct Turn<'a> {

@@ -337,6 +337,7 @@ mod tests {
                 id: "model".into(),
                 label: "Model".into(),
                 reasoning_efforts: Vec::new(),
+                supports_reasoning_summaries: false,
             }],
             windows: BTreeMap::from([("model".into(), 272_000)]),
         }
@@ -376,6 +377,7 @@ mod tests {
                 id: id.into(),
                 label: "Bad".into(),
                 reasoning_efforts: Vec::new(),
+                supports_reasoning_summaries: false,
             });
             write_entry(
                 &path,
@@ -393,6 +395,7 @@ mod tests {
                 id: rexy_protocol::AUTO_MODEL.into(),
                 label: "Bad".into(),
                 reasoning_efforts: Vec::new(),
+                supports_reasoning_summaries: false,
             });
             Ok(data)
         });

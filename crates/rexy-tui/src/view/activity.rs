@@ -19,7 +19,7 @@ use ratatui_widgets::paragraph::Paragraph;
 use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
-/// Returns the delay until the visible spinner changes.
+/// Returns the spinner delay and the shortcut already shown above the composer.
 pub(super) fn render_activity(
     frame: &mut Frame,
     status: &WorkStatus<'_>,
@@ -27,10 +27,10 @@ pub(super) fn render_activity(
     area: Rect,
     padding: u16,
     surface: &SurfaceColors,
-) -> Option<Duration> {
+) -> (Option<Duration>, &'static str) {
     let area = inset_row(area);
     if status.label.is_empty() || area.is_empty() {
-        return None;
+        return (None, "");
     }
     let width = usize::from(area.width);
     let action = if status.label.width() + status.action.width() + 3 <= width {
@@ -87,7 +87,8 @@ pub(super) fn render_activity(
             ..area
         },
     );
-    status.spinner.as_ref().map(|spinner| spinner.redraw_after)
+    let delay = status.spinner.as_ref().map(|spinner| spinner.redraw_after);
+    (delay, if show_action { status.shortcut } else { "" })
 }
 
 pub(super) fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {

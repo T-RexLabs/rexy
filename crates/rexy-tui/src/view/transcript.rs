@@ -7,7 +7,7 @@ use super::status::elapsed_label;
 use super::style::muted;
 use super::Viewport;
 use crate::{
-    activity::Detail,
+    activity::{Detail, Progress},
     app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase},
     diff::{Preview, PREVIEW_LIMIT},
     theme::SurfaceColors,
@@ -145,6 +145,7 @@ pub(super) struct TranscriptBlock {
 pub(super) enum TranscriptLink {
     Command(i64),
     Edit(i64),
+    Summary(i64),
     Task(i64),
 }
 
@@ -269,6 +270,48 @@ impl TranscriptBlock {
         block
     }
 
+    fn progress(update: &Progress<'_>, area: Rect, ui: &Ui) -> Self {
+        let mut lines = Vec::new();
+        let mut link = None;
+        if !update.summaries.is_empty() {
+            let label = if update.expanded {
+                "▾ Reasoning summary"
+            } else {
+                "▸ Reasoning summary"
+            };
+            link = Some((
+                TranscriptLink::Summary(update.sequence),
+                u16::try_from(label.width()).unwrap_or_default(),
+            ));
+            lines.push(Line::styled(label, muted(&ui.theme.surface)));
+            if update.expanded {
+                for summary in &update.summaries {
+                    lines.extend(
+                        text_rows(summary)
+                            .into_iter()
+                            .map(|line| line.style(muted(&ui.theme.surface))),
+                    );
+                }
+            }
+        }
+        let mut files = Vec::new();
+        if !update.commentary.is_empty() {
+            let width = transcript_width(LineKind::Assistant, area, ui.max_width);
+            let layout =
+                crate::markdown::Document::parse(&clean(update.commentary), ui.theme.markdown)
+                    .layout(usize::from(width));
+            files = layout.links;
+            for file in &mut files {
+                file.row += lines.len();
+            }
+            lines.extend(layout.lines);
+        }
+        let mut block = Self::new(lines, LineKind::Assistant, area, ui);
+        block.link = link;
+        block.files = files;
+        block
+    }
+
     pub(super) fn applied_edit(preview: &Preview, area: Rect, ui: &Ui) -> Self {
         let surface = &ui.theme.surface;
         let width = usize::from(transcript_width(LineKind::AppliedEdit, area, ui.max_width));
@@ -277,8 +320,10 @@ impl TranscriptBlock {
             Some(path) => format!("Applied edit · {path}"),
             None => "Applied edit".into(),
         };
+        let title = trim_menu_text(&title, width);
+        let link_width = u16::try_from(title.width()).unwrap_or_default();
         let mut lines = vec![Line::styled(
-            trim_menu_text(&title, width),
+            title,
             Style::new().fg(colors.strong).add_modifier(Modifier::BOLD),
         )];
         let mut patch = preview.patch.lines(width, colors, false);
@@ -289,30 +334,8 @@ impl TranscriptBlock {
         }
         lines.extend(patch);
 
-        let edit_link = if let Some(id) = preview.id {
-            let label = if partial {
-                "Partial diff · Open full diff (Alt+D)"
-            } else {
-                "Open full diff (Alt+D)"
-            };
-            lines.push(Line::styled(
-                label,
-                Style::new()
-                    .fg(colors.link)
-                    .add_modifier(Modifier::UNDERLINED),
-            ));
-            Some((id, u16::try_from(label.width()).unwrap_or_default()))
-        } else {
-            if partial {
-                lines.push(Line::styled(
-                    "Partial diff · F3 for full diff",
-                    muted(surface),
-                ));
-            }
-            None
-        };
         let mut block = Self::new(lines, LineKind::AppliedEdit, area, ui);
-        block.link = edit_link.map(|(id, width)| (TranscriptLink::Edit(id), width));
+        block.link = preview.id.map(|id| (TranscriptLink::Edit(id), link_width));
         block
     }
 
@@ -320,10 +343,15 @@ impl TranscriptBlock {
         if self.toggle_activity {
             viewport.activity.push((inset_row(visible), sequence));
         }
+        if let Some((TranscriptLink::Edit(id), _)) = self.link {
+            // The shortcut still works when the header has scrolled out of view.
+            viewport.last_edit = Some(id);
+        }
         if let Some((kind, link)) = self.visible_link(visible, skip) {
             match kind {
                 TranscriptLink::Command(sequence) => viewport.commands.push((link, sequence)),
                 TranscriptLink::Edit(id) => viewport.edits.push((link, id)),
+                TranscriptLink::Summary(id) => viewport.summaries.push((link, id)),
                 TranscriptLink::Task(source) => viewport.tasks.push((link, source)),
             }
         }
@@ -350,7 +378,11 @@ impl TranscriptBlock {
         skip: usize,
     ) -> Option<(TranscriptLink, Rect)> {
         let (kind, width) = self.link?;
-        let offset = self.rows.checked_sub(1 + skip)?;
+        let row = match kind {
+            TranscriptLink::Edit(_) | TranscriptLink::Summary(_) => 0,
+            TranscriptLink::Task(_) | TranscriptLink::Command(_) => self.rows.checked_sub(1)?,
+        };
+        let offset = row.checked_sub(skip)?;
         if offset >= usize::from(visible.height) || width == 0 || self.width == 0 {
             return None;
         }
@@ -479,6 +511,44 @@ pub(super) enum TranscriptEntry<'a> {
     Message(&'a crate::app::Line),
     Task(&'a rexy_protocol::TaskUpdate),
     Activity(Vec<Detail>, bool),
+    Progress(Progress<'a>),
+}
+
+fn add_activity<'a>(
+    app: &'a App,
+    through: i64,
+    messages: &mut Vec<(i64, i64, TranscriptEntry<'a>)>,
+) -> std::collections::BTreeMap<i64, usize> {
+    let turns = app.activity.turns(through);
+    for update in app.activity.progress(through) {
+        let next = turns.partition_point(|turn| turn.id < update.sequence);
+        let anchor = update
+            .anchor
+            .or_else(|| turns.get(next).map(|turn| turn.anchor))
+            .unwrap_or(update.sequence);
+        messages.push((anchor, update.sequence, TranscriptEntry::Progress(update)));
+    }
+    let mut tool_counts = std::collections::BTreeMap::new();
+    let mut incomplete = std::collections::BTreeSet::new();
+    for turn in &turns {
+        let partial = app.partial_activity(turn.id);
+        if let Some(reply) = turn.reply.filter(|_| turn.tool_count() > 0) {
+            if partial {
+                incomplete.insert(reply);
+            }
+            *tool_counts.entry(reply).or_insert(0) += turn.tool_count();
+        }
+        let lines = app.activity.transcript(turn, partial);
+        if !lines.is_empty() {
+            messages.push((
+                turn.anchor,
+                turn.id,
+                TranscriptEntry::Activity(lines, app.activity.can_toggle(turn)),
+            ));
+        }
+    }
+    tool_counts.retain(|reply, _| !incomplete.contains(reply));
+    tool_counts
 }
 
 pub(super) fn transcript_blocks(
@@ -518,30 +588,22 @@ pub(super) fn transcript_blocks(
         app.task_updates_at(through)
             .map(|(sequence, update)| (sequence, sequence, TranscriptEntry::Task(update))),
     );
-    let turns = app.activity.turns(through);
-    let mut tool_counts = std::collections::BTreeMap::new();
-    for turn in &turns {
-        let partial = app.partial_activity(turn.id);
-        if let Some(reply) = turn.reply.filter(|_| !partial && turn.tool_count() > 0) {
-            tool_counts.insert(reply, turn.tool_count());
-        }
-        let lines = app.activity.transcript(turn, partial);
-        if !lines.is_empty() {
-            messages.push((
-                turn.anchor,
-                turn.id,
-                TranscriptEntry::Activity(lines, app.activity.can_toggle(turn)),
-            ));
-        }
-    }
-    // Keep the activity after all user messages delivered for this reply.
-    messages.sort_by_key(|(anchor, sequence, _)| (*anchor, (*sequence).max(*anchor)));
+    let tool_counts = add_activity(app, through, &mut messages);
+    // A final answer can include a summary at the same sequence.
+    messages.sort_by_key(|(anchor, sequence, item)| {
+        (
+            *anchor,
+            (*sequence).max(*anchor),
+            !matches!(item, TranscriptEntry::Progress(_)),
+        )
+    });
     let blocks = messages.into_iter().map(move |(_, sequence, item)| {
         let block = match item {
             TranscriptEntry::Message(entry) => {
                 let tool_count = tool_counts.get(&sequence).copied();
                 TranscriptBlock::message(entry, area, &app.ui, tool_count, today)
             }
+            TranscriptEntry::Progress(update) => TranscriptBlock::progress(&update, area, &app.ui),
             TranscriptEntry::Task(update) => TranscriptBlock::task(update, area, &app.ui),
             TranscriptEntry::Activity(details, toggle) => {
                 let lines = activity_rows(details, &app.ui.theme.activity);

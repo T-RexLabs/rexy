@@ -626,7 +626,7 @@ fn update_plan_combines_with_calls_and_degrades_to_a_reply_without_them() -> Res
 }
 
 #[test]
-fn text_without_calls_is_a_reply_and_commentary_with_calls_is_dropped() {
+fn text_without_calls_is_a_reply_and_commentary_with_calls_is_separate() {
     let catalog = Catalog::of(&request(Vec::new()));
     let text = catalog.parse(NativeReply {
         text: "Done.".to_owned(),
@@ -638,10 +638,15 @@ fn text_without_calls_is_a_reply_and_commentary_with_calls_is_dropped() {
             text: "Done.".to_owned()
         })
     );
-    let commentary = catalog.parse(NativeReply {
-        text: "Let me look.".to_owned(),
-        calls: vec![call("a", "workspace_read", &json!({}))],
-    });
+    let mut update = crate::model::ModelUpdate::default();
+    let commentary = catalog.parse_with_update(
+        NativeReply {
+            text: "Let me look.".to_owned(),
+            calls: vec![call("a", "workspace_read", &json!({}))],
+        },
+        &mut update,
+    );
+    assert_eq!(update.commentary, "Let me look.");
     assert!(matches!(commentary, Ok(Content::TurnTools { .. })));
     assert_eq!(
         catalog
@@ -658,6 +663,7 @@ fn the_system_prompt_has_no_envelope_and_follows_the_verification_state() {
     )]);
     off.turn_tools.push(turn_tool("workspace.edit"));
     let off_text = prompt::system(prompt::BASE, &off);
+    assert!(off_text.contains("give a short public update alongside the first tool call"));
     assert!(!off_text.contains("\"finish\""));
     assert!(!off_text.contains("task_request") && !off_text.contains("propose_task"));
     assert!(off_text.contains("Before replying after making a development change"));

@@ -201,6 +201,7 @@ fn response(content: Content) -> Response {
     Response {
         prompt_revision: None,
         cache_trace: None,
+        update: harness_runtime::model::ModelUpdate::default(),
         native_output: None,
         schema: model::SCHEMA,
         request_id: "fixture".into(),

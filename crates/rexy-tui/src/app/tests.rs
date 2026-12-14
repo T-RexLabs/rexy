@@ -653,6 +653,24 @@ fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
         .find(|&(column, row)| app.viewport.edit_at(column, row) == Some(12))
         .ok_or_else(|| io::Error::other("Missing first diff link"))?;
 
+    let row = terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(80)
+        .nth(usize::from(first_link.1))
+        .ok_or_else(|| io::Error::other("Missing edit header"))?;
+    let header: String = row.iter().map(Cell::symbol).collect();
+    assert!(header.contains("Applied edit · first.txt"), "{header}");
+    let display: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(Cell::symbol)
+        .collect();
+    assert!(!display.contains("Open full diff"));
+
     app.click_transcript(first_link.0, first_link.1, &connection)?;
     let fetch = calls.try_recv().map_err(io::Error::other)?;
     assert!(matches!(fetch, Call::EditDiff { id: 12, .. }));
@@ -895,7 +913,8 @@ fn latest_transcript_shows_reply_after_applied_edit() -> io::Result<()> {
         matches!(diff.zip(reply), Some((diff, reply)) if diff < reply),
         "{display}"
     );
-    assert!(display.contains("Partial diff"));
+    assert!(!display.contains("Partial diff"));
+    assert!(!display.contains("Open full diff"));
     assert!(!display.contains("Last changed line"));
     Ok(())
 }

@@ -959,6 +959,7 @@ impl Provider for Offline {
         Ok(Response {
             prompt_revision: None,
             cache_trace: None,
+            update: harness_runtime::model::ModelUpdate::default(),
             native_output: None,
             schema: model::SCHEMA,
             request_id: format!(

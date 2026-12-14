@@ -54,7 +54,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, surface: &SurfaceColors, label
     let width = u16::try_from(mascot.width()).unwrap_or(u16::MAX);
     let height = u16::try_from(mascot.height()).unwrap_or(u16::MAX);
     let block_height = height.saturating_add(2);
-    // Keep the same center when the two footer rows appear.
+    // Keep the same center when the footer appears.
     let row = if area.width >= width && area.height.saturating_sub(4) >= block_height {
         let x = area.x + (area.width - width) / 2;
         let y = area.y + (area.height - block_height) / 2;

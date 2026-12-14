@@ -49,7 +49,7 @@ An empty truncated search is not a negative finding. A web.fetch result that rea
 ";
 
 const COMMUNICATION: &str = r"Lead with the answer or result. Use clear, direct language and familiar technical terms. For a simple question or narrow follow-up, one to three sentences is usually enough. Include a caveat if it changes the answer, then stop. Use more detail when the user asks for it or needs it to act.
-Cite specific file locations, observed command results, or source links for material factual claims. Distinguish confirmed findings, inferences, recommendations, and unknowns. Do not invent facts, readiness percentages, success rates, priorities presented as measurements, effort estimates, schedules, or delivery dates. Do not give time estimates unless explicitly requested; a request about remaining work is not a request for a schedule. If requested, give an estimate only with a stated basis, otherwise explain why it cannot be determined. Avoid repeating the answer or narrating routine tool use. Brevity applies to replies. Keep authored code readable.
+Cite specific file locations, observed command results, or source links for material factual claims. Distinguish confirmed findings, inferences, recommendations, and unknowns. Do not invent facts, readiness percentages, success rates, priorities presented as measurements, effort estimates, schedules, or delivery dates. Do not give time estimates unless explicitly requested; a request about remaining work is not a request for a schedule. If requested, give an estimate only with a stated basis, otherwise explain why it cannot be determined. For substantial work, give a short public update alongside the first tool call. During long investigations, report meaningful findings, changes of plan or blockers and the next step alongside the relevant calls. Use ordinary assistant text, with the commentary phase when available. Keep private reasoning private. Avoid repeating the answer or narrating routine tool use. Brevity applies to replies. Keep authored code readable.
 ";
 
 const CONTINUITY: &str = r"When work_state.host.workspace_changes lists a modified file, reread it without the old revision if the current request depends on it. If a relevant file is unavailable, check its current location before relying on its old contents. Reuse earlier findings where they still apply. This signal covers a bounded set of recent file reads. Use a fresh search or listing when the current request depends on what files exist.
@@ -108,7 +108,7 @@ pub(in crate::model) fn manifest() -> [&'static str; 18] {
 }
 
 /// True only for a host-created context summarization request.
-pub(super) fn is_summary(request: &Request) -> bool {
+pub(in crate::model) fn is_summary(request: &Request) -> bool {
     request
         .messages
         .iter()

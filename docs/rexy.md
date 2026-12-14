@@ -270,7 +270,8 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Shift+Tab | Cycle Work, Read-only, and Plan modes. |
 | Ctrl+T | Open activity for the current session. |
 | Alt+T | Expand or collapse the last visible tool group in the transcript. |
-| Alt+D | Open the full diff for the last visible diff link. You can also click any diff link to open that edit. |
+| Alt+I | Expand or collapse the last visible reasoning summary. |
+| Alt+D | Open the full diff for the last visible edit. You can also click an applied edit header. |
 | Ctrl+F | Search messages in the current conversation. |
 | Ctrl+G | Open queued prompts from the composer. |
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
@@ -326,9 +327,11 @@ If the server stops while the TUI is open, Ctrl+R brings back the session and an
 
 Queued prompts appear separately until a model request includes them. Page Up lets you read earlier messages while a reply arrives. Page Down returns to the latest messages.
 
-The line above the composer shows what Rexy is doing, with the tool target when available. It shows elapsed time from the first recorded model input. The timer continues across model and tool steps and includes time spent paused when a turn resumes. Waiting for approval or a paused turn has a static status and shows the relevant shortcut.
+The line above the composer shows what Rexy is doing, with the tool target when available. It shows elapsed time from the first recorded model input. The timer continues across model and tool steps and includes time spent paused when a turn resumes. Waiting for approval or a paused turn has a static status and shows the relevant shortcut. The line below the composer shares space between shortcuts and notices. If both do not fit, the notice takes priority.
 
-The transcript shows recent calls and their results while Rexy works. In Summary mode the calls collapse into one row when Rexy saves the reply. Click a tool group or press Alt+T to expand or collapse the last visible group. The reply footer shows elapsed time and the number of dispatched calls, including failures and unknown outcomes. Provider output speed uses the measured provider call duration. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Failed and uncertain outcomes stay visible. Review requests remain available with F2 or F3.
+Rexy keeps short progress messages between tool groups. In Summary mode, the transcript shows a single live call by name and groups multiple calls while work continues. Failed or uncertain calls show details during work and counts after the reply. Click a tool group or press Alt+T to expand or collapse the last visible group. The reply footer shows elapsed time and the number of dispatched calls, including failures and unknown outcomes. Provider output speed uses the measured provider call duration. Use `/tool-activity` or **Cycle tool visibility** in the palette to switch between Summary, Expanded, and Hidden. Hidden mode still shows failed and uncertain calls. Review requests remain available with F2 or F3.
+
+When a ChatGPT model advertises reasoning summaries, Rexy requests them during tool work unless reasoning effort is set to **none**. Click **Reasoning summary** or press Alt+I to read a summary supplied by the provider. Summaries start collapsed. The effort setting controls model work independently of what the transcript shows.
 
 If you scroll back while Rexy works, the transcript keeps your position, including the part of a reply that has streamed so far. New output continues to arrive without moving the view. Scroll down to the bottom or press Ctrl+End to follow the latest reply. Rexy shows a hint when new output is available.
 
@@ -576,7 +579,7 @@ Define up to four more panels in a `panels` table. Rexy draws `panel` first and 
 
 A panel line can be a string or a list of spans. A span is a string or a table with `text` and optional `role`, `fg`, `bg`, `bold`, `italic`, and `dim`. A role uses a theme color: `working`, `success`, `warning`, `error`, `notice`, `muted`, `metadata`, `heading`, `link`, or `code`. `fg` and `bg` accept the same colors as `theme` and take precedence over the role. A line can have up to 32 spans and 512 bytes of text.
 
-Return a line from `status` to show it at the right of the shortcut row. Rexy hides it when the row is too narrow or shows a hint to the latest output.
+Return a line from `status` to show it at the right of the shortcut row. Rexy hides it when the row is too narrow or shows a notice or a hint to the latest output.
 
 ```lua
 panels = {
@@ -999,7 +1002,7 @@ To remap the default shortcut in `ui.lua`:
 keymaps = { ["Shift+Tab"] = false, ["Alt+m"] = "mode" }
 ```
 
-Long diffs show a partial preview. Click **Open full diff** in the transcript to inspect the whole patch, or press Alt+D for the last visible diff link. Press Esc to return to the transcript.
+Long diffs show a partial preview. Click the **Applied edit** header to inspect the whole patch, or press Alt+D for the last visible edit. Press Esc to return to the transcript.
 
 Ask for a preview to stage a diff. Press F3 to review staged edits. An edit that was pending before an upgrade still needs approval.
 

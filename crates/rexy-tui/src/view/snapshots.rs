@@ -136,12 +136,12 @@ fn stopped_with_a_provider_detail() -> io::Result<()> {
 
 
 
+
     Stopped
 
   ▏  Write a follow-up
   ▏
-    Ctrl+R Resume  Ctrl+P Commands
-    HTTP 400: Unsupported parameter The provider rejected the reques
+    HTTP 400: Unsupported parameter · Ctrl+R Retry
 ",
     );
     Ok(())

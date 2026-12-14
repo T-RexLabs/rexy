@@ -2,8 +2,8 @@ use super::{
     catalog,
     native::{self, Catalog, NativeCall, NativeMessage, NativeReply, NativeTool},
     routing::ClassifierEffort,
-    wire, Content, Error, NativeOutput, Provider, Request, Response, ResponseCache, Selection,
-    Usage, SCHEMA,
+    wire, Content, Error, ModelUpdate, NativeOutput, Provider, Request, Response, ResponseCache,
+    Selection, Usage, SCHEMA,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -48,6 +48,7 @@ pub struct Responses {
     kind: ConnectionKind,
     account_context_window: Option<u32>,
     reasoning_effort: Option<String>,
+    reasoning_summaries: bool,
     last_wire: Option<continuation::Snapshot>,
     websocket_preferred: bool,
     websocket_disabled: bool,
@@ -88,6 +89,7 @@ impl Responses {
             kind: ConnectionKind::Plan,
             account_context_window: None,
             reasoning_effort: None,
+            reasoning_summaries: false,
             last_wire: None,
             websocket_preferred: false,
             websocket_disabled: false,
@@ -165,6 +167,7 @@ impl Responses {
             agent: ureq::AgentBuilder::new().redirects(0).build(),
             account_context_window: None,
             reasoning_effort: None,
+            reasoning_summaries: false,
             last_wire: None,
             websocket_preferred: false,
             websocket_disabled: false,
@@ -182,6 +185,13 @@ impl Responses {
         }
         self.selection.provider = wire::scoped_revision(&self.selection.provider, scope);
         Ok(self)
+    }
+
+    /// Enables public reasoning summaries for a connection that advertises support.
+    #[must_use]
+    pub fn with_reasoning_summaries(mut self, supported: bool) -> Self {
+        self.reasoning_summaries = supported && self.kind != ConnectionKind::Gateway;
+        self
     }
 
     /// Sets the `reasoning.effort` sent with each request, or leaves the model's default.
@@ -271,6 +281,13 @@ impl Responses {
         }
         if let Some(effort) = reasoning_effort {
             body["reasoning"] = json!({"effort": effort});
+        }
+        if self.reasoning_summaries
+            && reasoning_effort != Some("none")
+            && !request.turn_tools.is_empty()
+            && !native::prompt::is_summary(request)
+        {
+            body["reasoning"]["summary"] = json!("auto");
         }
         if self.kind != ConnectionKind::Plan {
             body["max_output_tokens"] = json!(request.max_output_tokens);
@@ -595,6 +612,8 @@ impl Provider for Responses {
 enum Event {
     #[serde(rename = "response.output_text.delta")]
     Delta { delta: String },
+    #[serde(rename = "response.reasoning_summary_text.delta")]
+    SummaryDelta { delta: String },
     #[serde(rename = "response.output_item.added")]
     ItemAdded { output_index: u32, item: Output },
     #[serde(rename = "response.function_call_arguments.delta")]
@@ -657,8 +676,14 @@ enum Output {
     #[serde(rename = "message")]
     Message {
         role: String,
+        phase: Option<String>,
         #[serde(default)]
         content: Vec<MessagePart>,
+    },
+    #[serde(rename = "reasoning")]
+    Reasoning {
+        #[serde(default)]
+        summary: Vec<Value>,
     },
     #[serde(rename = "function_call")]
     FunctionCall {
@@ -688,7 +713,8 @@ struct Stream {
     text: String,
     /// Calls by output index, so argument fragments reach the right call.
     calls: BTreeMap<u32, NativeCall>,
-    draft_shown: bool,
+    summary: String,
+    messages: BTreeMap<u32, Output>,
     received: usize,
 }
 
@@ -696,21 +722,13 @@ impl Stream {
     fn push_text(&mut self, delta: &str, on_draft: &mut dyn FnMut(&str)) -> Result<(), Error> {
         self.count(delta.len())?;
         self.text.push_str(delta);
-        // Text before a tool call is commentary the worker discards, so it is only
-        // shown as a draft while no call has begun.
         if !delta.is_empty() && self.calls.is_empty() {
             on_draft(&self.text);
-            self.draft_shown = true;
         }
         Ok(())
     }
 
-    fn open_call(
-        &mut self,
-        index: u32,
-        item: Output,
-        on_draft: &mut dyn FnMut(&str),
-    ) -> Result<(), Error> {
+    fn open_call(&mut self, index: u32, item: Output) -> Result<(), Error> {
         let Output::FunctionCall {
             call_id,
             name,
@@ -723,10 +741,6 @@ impl Stream {
             return Err(Error::new("provider_response_size"));
         }
         self.count(call_id.len() + name.len() + arguments.len())?;
-        if self.draft_shown {
-            on_draft("");
-            self.draft_shown = false;
-        }
         self.calls.insert(
             index,
             NativeCall {
@@ -800,14 +814,28 @@ fn consume_events(
     loop {
         match next()? {
             Event::Delta { delta } => stream.push_text(&delta, on_draft)?,
+            Event::SummaryDelta { delta } => {
+                let mut end = delta
+                    .len()
+                    .min(ModelUpdate::MAX_BYTES - stream.summary.len());
+                while !delta.is_char_boundary(end) {
+                    end -= 1;
+                }
+                stream.summary.push_str(&delta[..end]);
+            }
             Event::ItemAdded { output_index, item } => {
-                stream.open_call(output_index, item, on_draft)?;
+                stream.open_call(output_index, item)?;
             }
             Event::ArgumentsDelta {
                 output_index,
                 delta,
             } => stream.push_arguments(output_index, &delta)?,
-            Event::ItemDone { output_index, item } => stream.close_call(output_index, item),
+            Event::ItemDone { output_index, item } => match item {
+                Output::Message { .. } | Output::Reasoning { .. } => {
+                    stream.messages.insert(output_index, item);
+                }
+                _ => stream.close_call(output_index, item),
+            },
             Event::Completed { response } => return response.finish(stream, catalog),
             Event::Incomplete {
                 response: Some(ref details),
@@ -850,19 +878,46 @@ enum Outcome {
 
 /// Prefers the response's final output list. The `ChatGPT` plan endpoint can send an
 /// empty list, in which case the streamed items are the reply.
-fn outcome(output: Vec<Output>, streamed: Stream) -> Result<Outcome, Error> {
+fn outcome(
+    mut output: Vec<Output>,
+    streamed: Stream,
+    update: &mut ModelUpdate,
+) -> Result<Outcome, Error> {
     let mut reply = NativeReply::default();
+    let fallback = output.is_empty();
+    if fallback {
+        output.extend(streamed.messages.into_values());
+    }
     let mut listed = false;
     for item in output {
         match item {
-            Output::Message { role, content } if role == "assistant" => {
+            Output::Reasoning { summary } => {
+                for part in summary {
+                    if part["type"] == "summary_text" {
+                        if let Some(text) = part["text"].as_str() {
+                            ModelUpdate::append(&mut update.summary, text);
+                        }
+                    }
+                }
+            }
+            Output::Message {
+                role,
+                phase,
+                content,
+            } if role == "assistant" => {
                 listed = true;
+                let mut message = String::new();
                 for part in content {
                     match part {
-                        MessagePart::Text { text } => reply.text.push_str(&text),
+                        MessagePart::Text { text } => message.push_str(&text),
                         MessagePart::Refusal => return Ok(Outcome::Refused),
                         MessagePart::Other => return Err(shape()),
                     }
+                }
+                if phase.as_deref() == Some("commentary") {
+                    ModelUpdate::append(&mut update.commentary, &message);
+                } else {
+                    reply.text.push_str(&message);
                 }
             }
             Output::FunctionCall {
@@ -880,13 +935,16 @@ fn outcome(output: Vec<Output>, streamed: Stream) -> Result<Outcome, Error> {
             Output::Message { .. } | Output::Other => {}
         }
     }
-    if listed {
-        return Ok(Outcome::Reply(reply));
+    if update.summary.is_empty() {
+        ModelUpdate::append(&mut update.summary, &streamed.summary);
     }
-    Ok(Outcome::Reply(NativeReply {
-        text: streamed.text,
-        calls: streamed.calls.into_values().collect(),
-    }))
+    if !listed {
+        reply.text = streamed.text;
+    }
+    if fallback || !listed {
+        reply.calls = streamed.calls.into_values().collect();
+    }
+    Ok(Outcome::Reply(reply))
 }
 
 impl Completed {
@@ -914,18 +972,30 @@ impl Completed {
             .map(serde_json::from_value)
             .collect::<Result<Vec<Output>, _>>()
             .map_err(|_| shape())?;
-        let content = match outcome(parsed, streamed)? {
-            Outcome::Refused => Content::Blocked,
+        let mut update = ModelUpdate::default();
+        let content = match outcome(parsed, streamed, &mut update)? {
+            Outcome::Refused => {
+                update = ModelUpdate::default();
+                Content::Blocked
+            }
+            Outcome::Reply(ref reply)
+                if reply.calls.is_empty()
+                    && reply.text.trim().is_empty()
+                    && !update.commentary.is_empty() =>
+            {
+                Content::Commentary
+            }
             Outcome::Reply(reply) => {
                 if reply.text.len() > MAX_TEXT_BYTES {
                     return Err(shape());
                 }
-                catalog.parse(reply)?
+                catalog.parse_with_update(reply, &mut update)?
             }
         };
         Ok(Response {
             prompt_revision: None,
             cache_trace: None,
+            update,
             native_output: Self::native_output(self.output, &content),
             schema: SCHEMA,
             request_id: self.id,

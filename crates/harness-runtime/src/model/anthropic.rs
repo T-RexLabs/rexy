@@ -333,16 +333,20 @@ fn finalize(
     reply: NativeReply,
     catalog: &Catalog,
 ) -> Result<Response, Error> {
+    let mut update = super::ModelUpdate::default();
     let content = match reason {
         "max_tokens" => Content::Limit,
         "model_context_window_exceeded" => return Err(Error::new("provider_context_overflow")),
         "refusal" => Content::Blocked,
-        "end_turn" | "stop_sequence" | "tool_use" => catalog.parse(reply)?,
+        "end_turn" | "stop_sequence" | "tool_use" => {
+            catalog.parse_with_update(reply, &mut update)?
+        }
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
         prompt_revision: None,
         cache_trace: None,
+        update,
         native_output: None,
         schema: SCHEMA,
         request_id: id,
@@ -418,7 +422,6 @@ struct Stream {
     active: Option<(usize, Active)>,
     next_block: usize,
     reply: NativeReply,
-    draft_shown: bool,
     received: usize,
 }
 
@@ -477,7 +480,6 @@ impl Stream {
                     return Err(Error::new("provider_response_size"));
                 }
                 self.count(id.len() + name.len())?;
-                self.clear_draft(on_draft);
                 self.reply.calls.push(NativeCall {
                     id,
                     name,
@@ -523,23 +525,13 @@ impl Stream {
         self.next_block += 1;
     }
 
-    /// Adds reply text. Text before a tool call is commentary the worker discards, so
-    /// it is only shown as a draft while no call has begun.
     fn push_text(&mut self, text: &str, on_draft: &mut dyn FnMut(&str)) -> Result<(), Error> {
         self.count(text.len())?;
         self.reply.text.push_str(text);
         if !text.is_empty() && self.reply.calls.is_empty() {
             on_draft(&self.reply.text);
-            self.draft_shown = true;
         }
         Ok(())
-    }
-
-    fn clear_draft(&mut self, on_draft: &mut dyn FnMut(&str)) {
-        if self.draft_shown {
-            on_draft("");
-            self.draft_shown = false;
-        }
     }
 
     /// Bounds everything one reply may accumulate.

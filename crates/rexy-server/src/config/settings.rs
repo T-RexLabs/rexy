@@ -557,7 +557,7 @@ impl ModelProfile {
         settings.reasoning_effort = None;
         settings.responses_websocket = false;
         let context_window = self.load_context_window(&settings.model);
-        settings.connect_with_context(version.instructions(), context_window)
+        settings.connect_with_context(version.instructions(), context_window, false)
     }
 
     pub(crate) fn connect_conversation(
@@ -572,7 +572,7 @@ impl ModelProfile {
     pub(crate) fn connect_for_catalog(&self) -> Result<Box<dyn Provider + Send>, Failure> {
         self.settings
             .clone()
-            .connect_with_context(&self.conversation_instructions(), None)
+            .connect_with_context(&self.conversation_instructions(), None, false)
     }
 
     fn conversation_instructions(&self) -> std::borrow::Cow<'_, str> {
@@ -594,8 +594,18 @@ impl ModelProfile {
         if let Some(model) = model {
             model.clone_into(&mut settings.model);
         }
-        let context_window = self.load_context_window(&settings.model);
-        settings.connect_with_context(instructions, context_window)
+        let (window, summaries) = if self.chatgpt_account().is_some() && settings.model != "default"
+        {
+            let catalog = self.catalog_view(Some((false, Duration::from_secs(5))));
+            let supported = catalog
+                .models()
+                .iter()
+                .any(|entry| entry.id == settings.model && entry.supports_reasoning_summaries);
+            (catalog.window(&settings.model), supported)
+        } else {
+            (self.reported_context_window(&settings.model), false)
+        };
+        settings.connect_with_context(instructions, window, summaries)
     }
 
     fn load_context_window(&self, model: &str) -> Option<u32> {
@@ -910,13 +920,14 @@ impl ModelSettings {
     }
 
     pub(super) fn connect(self, instructions: &str) -> Result<Box<dyn Provider + Send>, Failure> {
-        self.connect_with_context(instructions, None)
+        self.connect_with_context(instructions, None, false)
     }
 
     fn connect_with_context(
         self,
         instructions: &str,
         context_window: Option<u32>,
+        summaries: bool,
     ) -> Result<Box<dyn Provider + Send>, Failure> {
         if self.model == rexy_protocol::AUTO_MODEL {
             return Err("The automatic routing entry is not a provider model ID.".into());
@@ -939,6 +950,7 @@ impl ModelSettings {
                 self.reasoning_effort.as_deref(),
                 instructions,
                 context_window,
+                summaries,
             );
         }
         if self.account.is_some() {
@@ -1257,6 +1269,7 @@ fn list_api_models(
                 id: model.id,
                 label: model.label,
                 reasoning_efforts: Vec::new(),
+                supports_reasoning_summaries: false,
             })
             .collect()
     }))

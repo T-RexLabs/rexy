@@ -1,4 +1,4 @@
-//! The bottom pane: composer editor, hint footer, and feedback row.
+//! The composer editor and its single line of feedback and shortcuts.
 
 use super::layout::{inset_row, paint_surface, single_line};
 use super::menu::trim_menu_text;
@@ -21,7 +21,16 @@ use rexy_protocol::CommandState;
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
-pub(super) fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
+/// Notices must not move the composer. Full-screen reviews keep their controls.
+pub(super) fn row_counts(app: &App, auxiliary: bool, editor_rows: u16, height: u16) -> (u16, u16) {
+    if auxiliary {
+        (0, 1 + u16::from(feedback(app).is_some()))
+    } else {
+        (editor_rows + 1 + 2 * u16::from(height >= 18), 1)
+    }
+}
+
+fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
     let surface = &app.ui.theme.surface;
     let error = app.error.as_deref().or(app.ui.error.as_deref());
     if let Some(error) = error {
@@ -62,6 +71,7 @@ pub(super) fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
                 "Automatic routing unavailable. Press Ctrl+L for a manual model, then Ctrl+R."
             }
             "provider_unavailable" => "The provider had a server error. Press Ctrl+R to retry.",
+            "provider_http_status" if app.suspension_detail.is_some() => "· Ctrl+R Retry",
             "provider_http_status" => "The provider rejected the request. Press Ctrl+R to retry.",
             "provider_response_failed" | "provider_transport" => {
                 "Provider request failed. Press Ctrl+R to retry."
@@ -123,13 +133,19 @@ pub(super) fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
         .map(|status| (status.into(), muted(surface)))
 }
 
-pub(super) fn footer(frame: &mut Frame, app: &App, area: Rect) {
-    let surface = &app.ui.theme.surface;
+pub(super) fn footer(frame: &mut Frame, app: &App, area: Rect, visible_shortcut: &str) {
+    let shortcuts = footer_shortcuts(app, area.width, visible_shortcut);
+    let hint = app.latest_hint();
+    let width = usize::from(area.width);
     let [hints, message] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-    let shortcuts = footer_shortcuts(app, area.width);
-    let hint = app.latest_hint();
-    let width = usize::from(hints.width);
+    if let Some((text, style)) = feedback(app) {
+        if message.is_empty() {
+            draw_feedback(frame, app, hints, hint.unwrap_or(&shortcuts), &text, style);
+            return;
+        }
+        frame.render_widget(Line::styled(feedback_text(&text, width), style), message);
+    }
     let status = app
         .ui
         .status
@@ -147,33 +163,62 @@ pub(super) fn footer(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         shortcuts
     };
-    let instrument = app.ui.theme.components.footer == PanelStyle::Instrument;
-    let hints_line = if instrument {
-        instrument_hints(&hints_text, surface, width)
-    } else {
-        Line::raw(hints_text.as_ref())
-    };
-    frame.render_widget(Paragraph::new(hints_line).style(muted(surface)), hints);
+    draw_hints(frame, app, hints, &hints_text);
     if let Some(status) = status {
         frame.render_widget(
             Paragraph::new(status.render(&app.ui.theme)).alignment(Alignment::Right),
             hints,
         );
     }
-    if let Some((text, style)) = feedback(app) {
-        let mut line = clean(text.lines().next().unwrap_or_default());
-        if instrument && line.width() > width {
-            if let Some(status) = line.strip_suffix(" · F1 Workspace") {
-                line = format!("{} · F1", trim_menu_text(status, width.saturating_sub(5)));
-            } else {
-                line = trim_menu_text(&line, width);
-            }
-        }
-        frame.render_widget(Paragraph::new(line).style(style), message);
+}
+
+fn draw_feedback(frame: &mut Frame, app: &App, area: Rect, keys: &str, text: &str, style: Style) {
+    let width = usize::from(area.width);
+    let mut message = feedback_text(text, width);
+    let retry = matches!(app.phase, Phase::Stopped(_) | Phase::Disconnected);
+    let keys = if retry && message.contains("Ctrl+R") && keys.starts_with("Ctrl+R") {
+        ""
+    } else if keys.width() + message.width() + 3 <= width {
+        keys
+    } else if retry && !message.contains("Ctrl+R") && width >= 22 {
+        message = feedback_text(text, width - "Ctrl+R   ".width());
+        "Ctrl+R"
+    } else {
+        ""
+    };
+    let line = Line::styled(message, style);
+    if keys.is_empty() {
+        frame.render_widget(line, area);
+    } else {
+        draw_hints(frame, app, area, keys);
+        frame.render_widget(line.right_aligned(), area);
     }
 }
 
-fn footer_shortcuts(app: &App, width: u16) -> Cow<'static, str> {
+fn feedback_text(text: &str, width: usize) -> String {
+    let line = clean(text.lines().next().unwrap_or_default());
+    if line.width() > width {
+        if let Some(status) = line.strip_suffix(" · F1 Workspace") {
+            return format!("{} · F1", trim_menu_text(status, width.saturating_sub(5)));
+        }
+        return trim_menu_text(&line, width);
+    }
+    line
+}
+
+fn draw_hints(frame: &mut Frame, app: &App, area: Rect, text: &str) {
+    let surface = &app.ui.theme.surface;
+    let line = if app.ui.theme.components.footer == PanelStyle::Instrument {
+        instrument_hints(text, surface, usize::from(area.width))
+    } else {
+        Line::raw(text)
+    };
+    frame.render_widget(Paragraph::new(line).style(muted(surface)), area);
+}
+
+fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'static, str> {
+    let review_command = visible_shortcut != "F2" && app.commands.pending() != 0;
+    let review_edit = visible_shortcut != "F3" && app.edits.pending();
     let shortcuts = if app.phase == Phase::Disconnected {
         if app.mode == ConnectionMode::Attached {
             "Ctrl+R Reconnect  Ctrl+Q Quit"
@@ -216,11 +261,11 @@ fn footer_shortcuts(app: &App, width: u16) -> Cow<'static, str> {
         } else {
             "PgUp/PgDn Scroll  Esc Latest"
         }
-    } else if app.commands.pending() != 0 && app.edits.pending() {
+    } else if review_command && review_edit {
         "F2 Review command  F3 Review edit"
-    } else if app.commands.pending() != 0 {
+    } else if review_command {
         "F2 Review command"
-    } else if app.edits.pending() {
+    } else if review_edit {
         "F3 Review edit"
     } else if width < 22 && matches!(app.phase, Phase::Running | Phase::Queued) {
         "Ctrl+C Pause"

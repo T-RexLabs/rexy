@@ -1022,7 +1022,8 @@ impl Server {
                     continue;
                 }
                 let source = origin.as_deref().unwrap_or(session);
-                let Some((message, _)) = self.stored_message(event, source)? else {
+                let Some((message, _)) = self.stored_message(event, source, &mut Vec::new())?
+                else {
                     continue;
                 };
                 bytes = bytes.saturating_add(message.text.len());
@@ -1048,6 +1049,7 @@ impl Server {
         &self,
         event: &harness_store::Event,
         session: &str,
+        updates: &mut Vec<rexy_protocol::ModelUpdate>,
     ) -> Result<Option<(SharedMessage, Option<u32>)>, RemoteError> {
         let bytes = self
             .store
@@ -1071,6 +1073,13 @@ impl Server {
                 }
                 let response: model::Response = serde_json::from_slice(&bytes)
                     .map_err(|_| rpc_error(-32603, "Invalid stored model response"))?;
+                if !response.update.is_empty() {
+                    updates.push(rexy_protocol::ModelUpdate {
+                        sequence: event.sequence,
+                        commentary: display_text(&response.update.commentary),
+                        summary: display_text(&response.update.summary),
+                    });
+                }
                 Ok(
                     if let model::Content::Reply { text } | model::Content::Waiting { text, .. } =
                         response.content
@@ -1443,7 +1452,11 @@ impl Server {
                 else {
                     continue;
                 };
-                let Some(projected) = self.project(origin.as_deref().unwrap_or(session), &event)?
+                let Some(projected) = self.project(
+                    origin.as_deref().unwrap_or(session),
+                    &event,
+                    &mut page.updates,
+                )?
                 else {
                     continue;
                 };
@@ -1505,6 +1518,7 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
         Ok(EventPage {
+            updates: saved.updates,
             sandbox: (!more).then(|| self.workspace.readiness.info()),
             pending_findings: self
                 .store
@@ -1579,9 +1593,10 @@ impl Server {
         let mut events = Vec::new();
         let mut records = Vec::new();
         let mut tool_calls = Vec::new();
+        let mut updates = Vec::new();
         for (origin, event) in page {
             let source = origin.as_deref().unwrap_or(session);
-            let projected = self.project(source, &event)?;
+            let projected = self.project(source, &event, &mut updates)?;
             let item = projected.as_ref().map(|event| &event.item);
             if origin.is_none() {
                 if event.kind == EventKind::ToolIntent {
@@ -1597,6 +1612,7 @@ impl Server {
             }
         }
         Ok(rexy_protocol::EarlierHistory {
+            updates,
             earlier_through: after,
             through,
             events,
@@ -1770,6 +1786,7 @@ impl Server {
         &self,
         session: &str,
         event: &harness_store::Event,
+        updates: &mut Vec<rexy_protocol::ModelUpdate>,
     ) -> Result<Option<Event>, RemoteError> {
         let mut generation = None;
         let mut operator_command = None;
@@ -1788,7 +1805,9 @@ impl Server {
                 item
             }
             EventKind::Message | EventKind::ModelOutput => {
-                let Some((message, output_tokens)) = self.stored_message(event, session)? else {
+                let Some((message, output_tokens)) =
+                    self.stored_message(event, session, updates)?
+                else {
                     return Ok(None);
                 };
                 let text = display_text(&message.text);

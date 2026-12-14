@@ -5,7 +5,7 @@ use super::{
     controls::{self, Control},
     names, schema, NativeReply, NativeTool,
 };
-use crate::model::{Content, Error, Proposal, Request, TurnProposal};
+use crate::model::{Content, Error, ModelUpdate, Proposal, Request, TurnProposal};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -112,11 +112,34 @@ impl Catalog {
             .unwrap_or_else(|| names::sanitize(name))
     }
 
+    /// Keep narration only for accepted calls. A reply or refusal owns its text.
+    pub(in crate::model) fn parse_with_update(
+        &self,
+        reply: NativeReply,
+        update: &mut ModelUpdate,
+    ) -> Result<Content, Error> {
+        let mut commentary = String::new();
+        if !reply.calls.is_empty() {
+            ModelUpdate::append(&mut commentary, &reply.text);
+        }
+        let content = self.parse(reply)?;
+        if matches!(
+            content,
+            Content::TurnTools { .. } | Content::Tools { .. } | Content::Work { .. }
+        ) {
+            if update.commentary.is_empty() {
+                update.commentary = commentary;
+            } else {
+                ModelUpdate::append(&mut update.commentary, &commentary);
+            }
+        }
+        Ok(content)
+    }
+
     /// Maps a native reply to the content the worker handles.
     ///
     /// A turn-ending control call wins over every other call, as one finish applied
-    /// to one response before. Text next to ordinary calls is commentary and is not
-    /// kept. A call to a name the request did not offer is an invalid response.
+    /// to one response before. The worker handles tools independently of commentary. A call to a name the request did not offer is an invalid response.
     pub(in crate::model) fn parse(&self, reply: NativeReply) -> Result<Content, Error> {
         let mut resolved = Vec::new();
         for call in reply.calls {

@@ -357,6 +357,8 @@ pub(super) struct Model {
     pub(super) context_window: Option<u32>,
     #[serde(default)]
     pub(super) supported_reasoning_levels: Vec<ReasoningLevel>,
+    #[serde(default)]
+    pub(super) supports_reasoning_summaries: bool,
 }
 
 #[derive(Deserialize)]
@@ -599,13 +601,15 @@ mod tests {
     fn catalog_preserves_account_context_and_does_not_assume_maximum() -> Result<(), Failure> {
         let models = read_catalog(br#"{"models":[
             {"slug":"gpt-6.2-astra","visibility":"list","context_window":272000,"max_context_window":872000},
-            {"slug":"gpt-6.2-sol","visibility":"list","context_window":500000,"max_context_window":872000},
+            {"slug":"gpt-6.2-sol","visibility":"list","context_window":500000,"max_context_window":872000,"supports_reasoning_summaries":true},
             {"slug":"unknown","visibility":"list","max_context_window":872000},
             {"slug":"hidden","visibility":"hidden","context_window":1000000}
         ]}"#.as_slice())?;
         assert_eq!(models.len(), 3);
         assert_eq!(models[0].context_window, Some(272_000));
         assert_eq!(models[1].context_window, Some(500_000));
+        assert!(models[1].supports_reasoning_summaries);
+        assert!(!models[2].supports_reasoning_summaries);
         assert_eq!(models[2].context_window, None);
         Ok(())
     }

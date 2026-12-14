@@ -1,7 +1,7 @@
 //! Draws the whole screen from the app state.
 
 use self::activity::render_activity;
-use self::bottom_pane::{feedback, footer, Editor};
+use self::bottom_pane::{footer, Editor};
 use self::dialog::{draw_access_review, draw_dialog, modal_rows};
 use self::layout::{conversation_area, inset_row};
 use self::palette::Suggestions;
@@ -53,13 +53,26 @@ pub(crate) struct Viewport {
     pub(crate) rendered_scroll: Option<usize>,
     pub(crate) rendered_command_scroll: Option<u16>,
     activity: Vec<(Rect, i64)>,
+    summaries: Vec<(Rect, i64)>,
     edits: Vec<(Rect, i64)>,
+    last_edit: Option<i64>,
     tasks: Vec<(Rect, i64)>,
     commands: Vec<(Rect, i64)>,
     files: Vec<(Rect, std::rc::Rc<str>)>,
 }
 
 impl Viewport {
+    pub(crate) fn last_summary(&self) -> Option<i64> {
+        self.summaries.last().map(|(_, sequence)| *sequence)
+    }
+
+    pub(crate) fn summary_at(&self, column: u16, row: u16) -> Option<i64> {
+        self.summaries
+            .iter()
+            .find(|(area, _)| area.contains(ratatui_core::layout::Position::new(column, row)))
+            .map(|(_, sequence)| *sequence)
+    }
+
     pub(crate) fn last_activity(&self) -> Option<i64> {
         self.activity.last().map(|(_, turn)| *turn)
     }
@@ -72,7 +85,7 @@ impl Viewport {
     }
 
     pub(crate) fn last_edit(&self) -> Option<i64> {
-        self.edits.last().map(|(_, id)| *id)
+        self.last_edit
     }
 
     pub(crate) fn edit_at(&self, column: u16, row: u16) -> Option<i64> {
@@ -149,12 +162,8 @@ pub(crate) fn draw_in(
     } else {
         Suggestions::from_app(app)
     };
-    let status_rows = 1 + u16::from(feedback(app).is_some());
-    let composer_rows = if auxiliary {
-        0
-    } else {
-        editor_rows + 1 + 2 * u16::from(area.height >= 18)
-    };
+    let (composer_rows, status_rows) =
+        bottom_pane::row_counts(app, auxiliary, editor_rows, area.height);
     let activity = activity_status(app, now_ms);
     let available = area
         .height
@@ -178,10 +187,11 @@ pub(crate) fn draw_in(
     .areas(area);
     if let Some(label) = startup::label(app) {
         startup::draw(frame, outer, surface, label);
-        footer(frame, app, inset_row(status));
+        footer(frame, app, inset_row(status), "");
         return viewport;
     }
     header_view(frame, app, inset_row(header));
+    let mut visible_shortcut = "";
     let review = Rect::new(body.x, body.y, body.width, body.height + composer.height);
     if app.edits.visible {
         app.edits
@@ -197,7 +207,7 @@ pub(crate) fn draw_in(
         result_view(frame, app, result, body);
     } else {
         viewport = panels_view(frame, app, body);
-        viewport.redraw_after = render_activity(
+        (viewport.redraw_after, visible_shortcut) = render_activity(
             frame,
             &activity,
             phase_style(&app.phase, &app.ui.theme.activity),
@@ -219,15 +229,15 @@ pub(crate) fn draw_in(
         viewport.transcript = None;
         viewport.redraw_after = None;
     }
-    draw_overlays(frame, app, status, scene, dialog_rows);
+    if app.references.is_none() {
+        footer(frame, app, inset_row(status), visible_shortcut);
+    }
+    draw_overlays(frame, app, scene, dialog_rows);
     viewport
 }
 
-fn draw_overlays(frame: &mut Frame, app: &App, status: Rect, scene: Rect, dialog_rows: usize) {
+fn draw_overlays(frame: &mut Frame, app: &App, scene: Rect, dialog_rows: usize) {
     let surface = &app.ui.theme.surface;
-    if app.references.is_none() {
-        footer(frame, app, inset_row(status));
-    }
     if dialog_rows > 0 {
         draw_dialog(frame, app, scene, dialog_rows);
     }

@@ -543,6 +543,7 @@ mod tests {
             Ok(model::Response {
                 prompt_revision: None,
                 cache_trace: None,
+                update: harness_runtime::model::ModelUpdate::default(),
                 native_output: None,
                 schema: model::SCHEMA,
                 request_id: self.calls.to_string(),
@@ -608,6 +609,7 @@ mod tests {
             },
             prompt_revision: None,
             cache_trace: None,
+            update: harness_runtime::model::ModelUpdate::default(),
             native_output: None,
         };
         let mut meter = Metered {
