@@ -631,3 +631,68 @@ fn foreground_work_has_priority_over_automatic_learning() -> TestResult {
     assert!(!store.foreground_work_pending(22)?);
     Ok(())
 }
+
+#[test]
+fn snapshots_share_immutable_bytes_and_replay_through_sql_and_store() -> TestResult {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("history.db");
+    let mut store = Store::open(&path)?;
+    store.submit(&submission(b"start"), 1)?;
+    store.activate("fixture-session", 1)?;
+    let lease = store.claim_next(2, 1_000)?.ok_or("claim")?;
+    store.import_inbox(&lease, 3)?;
+    let mut originals = Vec::new();
+    let mut records = Vec::new();
+    for sequence in 1..=16 {
+        records.push(serde_json::json!({"sequence":sequence, "text":format!("record {sequence} {}","é\n".repeat(2_000))}));
+        let bytes = serde_json::to_vec(&serde_json::json!({"messages":records,"tools":[]}))?;
+        let seq = store.append_model_event(&lease, ModelEventKind::Input, &bytes, 4)?;
+        originals.push((seq, bytes));
+    }
+    let checkpoint = serde_json::to_vec(&serde_json::json!({"messages":records,"through":16,
+        "summary_response":{"usage":{"input_tokens":123,"output_tokens":4}}}))?;
+    store.save_context_checkpoint(&lease, &checkpoint, 5)?;
+    drop(store);
+    let reopened = Store::open_read_only(&path)?;
+    let direct = rusqlite::Connection::open(&path)?;
+    let mut logical = 0;
+    for (seq, bytes) in &originals {
+        let digest = format!("sha256:{:x}", Sha256::digest(bytes));
+        assert_eq!(&reopened.event_payload("fixture-session", *seq)?, bytes);
+        assert_eq!(&reopened.payload(&digest)?, bytes);
+        let raw: Vec<u8> = direct.query_row(
+            "SELECT bytes FROM payloads WHERE digest=?1",
+            [digest],
+            |row| row.get(0),
+        )?;
+        assert_eq!(&raw, bytes);
+        logical += bytes.len();
+    }
+    assert_eq!(
+        reopened.context_checkpoint("fixture-session")?,
+        Some(checkpoint)
+    );
+    assert_eq!(
+        reopened.conversation_usage("fixture-session")?.input_tokens,
+        123
+    );
+    let stored: i64 = direct.query_row(
+        "SELECT sum(length(bytes)) + (SELECT sum(length(bytes)) FROM snapshot_chunks) FROM payload_records",
+        [], |row| row.get(0),
+    )?;
+    assert!(
+        usize::try_from(stored)? < logical / 2,
+        "stored {stored} of {logical} bytes"
+    );
+    for statement in [
+        "UPDATE snapshot_chunks SET bytes=x'00'",
+        "DELETE FROM snapshot_chunks",
+        "INSERT OR REPLACE INTO snapshot_chunks SELECT id, digest, x'00' FROM snapshot_chunks",
+        "UPDATE payload_records SET chunked=0",
+        "INSERT OR REPLACE INTO payload_records SELECT digest,bytes,0 FROM payload_records WHERE chunked=1"
+    ] {
+        assert!(direct.execute(statement, []).is_err(), "{statement}");
+    }
+    Ok(())
+}

@@ -1,6 +1,6 @@
 use crate::{
     activations::queue_activation,
-    history::{append_run_event, save_payload, RunEvent},
+    history::{append_run_event, save_worker_payload, RunEvent},
     scheduler::{close_run, require_lease},
     ActivationReason, Error, Lease, RunOutcome, Store,
 };
@@ -1449,7 +1449,7 @@ pub(crate) fn append_worker_record(
     payload: &[u8],
     at_ms: i64,
 ) -> Result<i64, Error> {
-    let digest = save_payload(transaction, payload)?;
+    let digest = save_worker_payload(transaction, kind, payload)?;
     append_run_event(
         transaction,
         lease,

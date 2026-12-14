@@ -24,6 +24,7 @@ mod session_models;
 mod session_preferences;
 mod session_tags;
 mod session_view;
+mod snapshots;
 pub use message_queue::QueuedMessage;
 pub use session_activity::ActiveWork;
 pub use session_view::{ConversationView, SessionDetails};
