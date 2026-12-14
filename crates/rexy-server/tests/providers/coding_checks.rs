@@ -284,7 +284,7 @@ fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
         ),
         ("malformed.txt", r#"{"decision":"allow"}"#),
     ] {
-        let (mut connection, _, body) = read_provider_request(listener)?;
+        let (connection, _, body) = read_provider_request(listener)?;
         assert!(body["messages"][0]["content"]
             .as_str()
             .is_some_and(|text| text.contains("independent command safety reviewer")));
@@ -304,18 +304,105 @@ fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
         assert!(input["request"]
             .as_str()
             .is_some_and(|text| text.contains("Create allowed.txt")));
-        let content = json!({"finish": "reply", "text": answer}).to_string();
-        let response = json!({"id":"review-fixture", "model":"openai-fixture",
-            "choices":[{"finish_reason":native::finish_reason(&content),"message":native::message(&content)}],
-            "usage":{"prompt_tokens":1,"completion_tokens":1}})
-        .to_string();
-        write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
+        send_review(connection, answer)?;
     }
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?;
     assert!(projection.to_string().contains("Outside the request"));
     assert!(projection.to_string().contains("operator_command_denied"));
     send_reply(connection, "Command review finished.")
+}
+
+fn send_review(mut connection: TcpStream, answer: &str) -> Result<(), Failure> {
+    let content = json!({"finish": "reply", "text": answer}).to_string();
+    let response = json!({"id":"review-fixture", "model":"openai-fixture",
+            "choices":[{"finish_reason":native::finish_reason(&content),"message":native::message(&content)}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}})
+        .to_string();
+    write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
+    Ok(())
+}
+
+#[test]
+fn git_commands_receive_separate_reviews_before_writing() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let git = |args: &[&str]| -> Result<String, Failure> {
+        let out = Command::new("git")
+            .current_dir(&project)
+            .args(args)
+            .output()?;
+        assert!(out.status.success(), "{out:?}");
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    git(&["config", "user.name", "Fixture"])?;
+    git(&["config", "user.email", "fixture@example.invalid"])?;
+    git(&["config", "commit.gpgsign", "false"])?;
+    fs::write(project.join("notes.txt"), "reviewed\n")?;
+    fs::write(project.join("other.txt"), "unrelated\n")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port())
+            .replace("host = false", "host = true"),
+    )?;
+    let (_server, mut call) = connect(root.path(), &project, &config, true)?;
+    call("initialize", json!({"version": VERSION}))?;
+    if call("permissions.list", Value::Null)?["host"] != true {
+        assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+        return Ok(());
+    }
+    call("session.open", json!({"session":"shared"}))?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        for (command, decision) in [
+            (json!(["git", "add", "--", "notes.txt"]), "allow"),
+            (json!(["git", "commit", "-m", "docs: add notes"]), "allow"),
+            (json!(["git", "add", "--", "other.txt"]), "deny"),
+        ] {
+            let (connection, _, _) = read_provider_request(&listener)?;
+            send_tools(
+                connection,
+                &json!([{"name":"workspace.command","arguments":{"argv":command,"preview":false}}]),
+            )?;
+            let (connection, _, body) = read_provider_request(&listener)?;
+            let projection = model_projection(&body)?;
+            let input: Value = serde_json::from_str(
+                projection["messages"][0]["text"]
+                    .as_str()
+                    .ok_or("Missing review")?,
+            )?;
+            assert_eq!(input["argv"], command);
+            assert_eq!(input["network"], false);
+            assert_eq!(input["git_write"], true);
+            send_review(
+                connection,
+                &json!({"decision":decision, "reason":"Checked requested paths"}).to_string(),
+            )?;
+        }
+        let (connection, _, _) = read_provider_request(&listener)?;
+        send_reply(connection, "Committed notes.")
+    });
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"git",
+        "text":"Stage notes.txt and commit it. Leave other.txt alone."}),
+    )?;
+    let page = wait_for_reply(&mut call, "Committed notes.")?;
+    fixture.join().map_err(|_| "Review fixture failed")??;
+    let rows = page["commands"].as_array().ok_or("No commands")?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for row in rows {
+        assert_eq!(row["state"], "succeeded", "{row}");
+        let policy = row["policy"].as_str().ok_or("No policy")?;
+        assert!(policy.contains("network off") && policy.contains("independent review"));
+    }
+    assert_eq!(git(&["show", "HEAD:notes.txt"])?, "reviewed\n");
+    assert_eq!(git(&["status", "--porcelain"])?, "?? other.txt\n");
+    Ok(())
 }
 
 fn setup_project(project: &Path) -> Result<(), Failure> {

@@ -95,13 +95,13 @@ pub(super) fn run_on_host(
     ledger: &mut Ledger,
     context: &TurnContext<'_>,
     args: &Arguments,
-    host: &super::Host,
+    host: &super::HostRun,
     workspace: &std::path::Path,
     access: &Arc<crate::access::Access>,
     review: Option<&str>,
 ) -> Result<Outcome, crate::Failure> {
     let git = crate::workspace_history::git::observe(workspace, &args.directory);
-    let mut policy = sandbox::host_policy(host.network, true);
+    let mut policy = host.policy(true);
     if review.is_some() {
         policy.push_str(" · independent review");
     }
@@ -110,7 +110,7 @@ pub(super) fn run_on_host(
             context.action_id,
             context.session,
             args,
-            super::HOST_SNAPSHOT,
+            &host.snapshot,
             git.as_ref(),
             &policy,
         )?
@@ -143,6 +143,7 @@ pub(super) fn run_on_host(
     let (state, output) = match sandbox::run_on_host(workspace, &command, host.network, &stopping) {
         Ok((CommandState::Succeeded, output)) => ("succeeded", output),
         Ok((CommandState::Cancelled, output)) => ("cancelled", output),
+        Ok((CommandState::Stale, output)) => ("stale", output),
         Ok((_, output)) => ("failed", output),
         Err(error) => {
             eprintln!("Rexy host command: {error}");

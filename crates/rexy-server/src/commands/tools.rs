@@ -265,6 +265,10 @@ impl Propose {
         host: &Host,
     ) -> Result<Outcome, &'static str> {
         let mut verdict = self.host_verdict(args, host)?;
+        if verdict.decision == Decision::Deny {
+            return Err("operator_command_denied");
+        }
+        let mut run = super::HostRun::prepare(self.workspace.path(), args, host)?;
         if verdict.review_eligible && args.preview != Some(true) {
             if let Some(models) = &self.settings.reviewer {
                 let reviewed = review::decide(models, context, args);
@@ -275,13 +279,12 @@ impl Propose {
                     review::Decision::Allow => {
                         // Independent review cannot grant network access. A user
                         // allow rule or explicit approval retains the host's policy.
-                        let mut confined = host.clone();
-                        confined.network = false;
+                        run.network = false;
                         return automatic::run_on_host(
                             &mut self.ledger,
                             context,
                             args,
-                            &confined,
+                            &run,
                             self.workspace.path(),
                             &self.access,
                             Some(&reviewed.reason),
@@ -312,7 +315,7 @@ impl Propose {
                     &mut self.ledger,
                     context,
                     args,
-                    host,
+                    &run,
                     workspace,
                     &self.access,
                     None,
@@ -331,9 +334,9 @@ impl Propose {
                         context.action_id,
                         context.session,
                         args,
-                        super::HOST_SNAPSHOT,
+                        &run.snapshot,
                         git.as_ref(),
-                        &host.reviewed_policy(),
+                        &run.policy(false),
                     )
                     .map_err(|_| "command_storage")?
                     .ok_or("command_request_limit")?;
@@ -401,7 +404,7 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files, and .git is read-only. Read-only commands and those the operator allows run now; eligible other commands receive automatic review and, if allowed, run with network off. Manual approval uses the network policy shown to the operator, which can be network on. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Read-only commands and those the operator allows run now; eligible other commands receive automatic review and, if allowed, run with network off. Manual approval uses the network policy shown to the operator, which can be network on. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with no host or external network access. Provisioned guests can run private loopback tests. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools, Cargo cache and build target. Leave CARGO_HOME and CARGO_TARGET_DIR unchanged; do not redirect builds to /tmp. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {

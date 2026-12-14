@@ -2,7 +2,7 @@
 //! write only the workspace and temporary files.
 //!
 //! macOS uses Seatbelt through `sandbox-exec`; Linux uses Bubblewrap. Both
-//! keep `.git` read-only, hide common credential directories, remove
+//! protect Git metadata except during reviewed Git writes, hide credentials, remove
 //! secret-named environment variables, and turn the network off when the
 //! operator's permissions say so.
 
@@ -47,6 +47,8 @@ pub(crate) struct HostCommand<'a> {
     pub(crate) argv: &'a [String],
     /// Whether the command may use the network.
     pub(crate) network: bool,
+    /// Set only after matching an authorized command and repository binding.
+    pub(crate) git_write: bool,
 }
 
 /// Why host commands are unavailable, or `None` when they work.
@@ -61,6 +63,7 @@ pub(crate) fn unavailable() -> Option<&'static str> {
             "echo ok > probe".to_owned(),
         ];
         let command = HostCommand {
+            git_write: false,
             workspace: &workspace,
             directory: ".",
             argv: &argv,
@@ -143,7 +146,67 @@ pub(super) fn execute_with_progress(
 
 /// One execution environment for host commands and their confined probes.
 fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolState) -> Command {
-    let mut process = launcher(command, directory, &state.read_only);
+    let mut read_only = state.read_only.clone();
+    let git = command.workspace.join(".git");
+    if command.git_write {
+        for name in ["config", "config.worktree", "hooks", "modules", "worktrees"] {
+            read_only.push(git.join(name));
+        }
+    } else {
+        read_only.push(git);
+    }
+    let mut process = launcher(command, directory, &read_only);
+    if command.git_write {
+        // Never run a PATH shim, inherited Git overrides or repository hooks with
+        // write access to metadata. Keep the operator's Git identity and signing policy.
+        process
+            .current_dir(directory)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_DIR", command.workspace.join(".git"))
+            .env("GIT_WORK_TREE", command.workspace)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env(
+                "GIT_ALLOW_PROTOCOL",
+                if command.network {
+                    "https:http:ssh:git"
+                } else {
+                    ""
+                },
+            )
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_EDITOR", "false")
+            .env("GIT_SEQUENCE_EDITOR", "false")
+            .env("GIT_MERGE_AUTOEDIT", "no");
+        if let Some(home) = std::env::home_dir() {
+            process.env("HOME", home);
+        }
+        process
+            .args([
+                "/usr/bin/git",
+                "--no-pager",
+                "--no-replace-objects",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "branch.autoSetupMerge=false",
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "credential.helper=",
+                "-c",
+                "push.autoSetupRemote=false",
+            ])
+            .args(&command.argv[1..]);
+        return process;
+    }
+    process.args(command.argv);
     let state = state.private.path();
     process
         .current_dir(directory)
@@ -197,11 +260,7 @@ fn temporary_directories() -> Vec<PathBuf> {
 #[cfg(target_os = "macos")]
 fn launcher(command: &HostCommand<'_>, _directory: &Path, read_only: &[PathBuf]) -> Command {
     let mut process = Command::new(SANDBOX_EXEC);
-    process
-        .arg("-p")
-        .arg(profile(command, read_only))
-        .arg("--")
-        .args(command.argv);
+    process.arg("-p").arg(profile(command, read_only)).arg("--");
     process
 }
 
@@ -223,11 +282,6 @@ fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
             .map(|path| format!("(subpath {path})"))
             .collect::<Vec<_>>()
             .join(" ")
-    );
-    let _ = writeln!(
-        profile,
-        "(deny file-write* (subpath {}))",
-        quote(&command.workspace.join(".git"))
     );
     for directory in read_only {
         let _ = writeln!(profile, "(deny file-write* (subpath {}))", quote(directory));
@@ -269,13 +323,9 @@ fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) 
     // The rest of the root is already read-only. Add mounts only within the
     // trees we just exposed, before applying the Git and credential masks.
     for path in read_only {
-        if writable.iter().any(|root| path.starts_with(root)) {
+        if path.exists() && writable.iter().any(|root| path.starts_with(root)) {
             process.arg("--ro-bind").arg(path).arg(path);
         }
-    }
-    let git = command.workspace.join(".git");
-    if git.exists() {
-        process.arg("--ro-bind").arg(&git).arg(&git);
     }
     for path in credential_directories() {
         process.arg("--tmpfs").arg(path);
@@ -283,11 +333,7 @@ fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) 
     if !command.network {
         process.args(["--unshare-user", "--unshare-net"]);
     }
-    process
-        .arg("--chdir")
-        .arg(directory)
-        .arg("--")
-        .args(command.argv);
+    process.arg("--chdir").arg(directory).arg("--");
     process
 }
 
@@ -314,6 +360,7 @@ mod tests {
             let workspace = self.workspace.path().canonicalize()?;
             let argv = ["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()];
             let command = HostCommand {
+                git_write: false,
                 workspace: &workspace,
                 directory: ".",
                 argv: &argv,

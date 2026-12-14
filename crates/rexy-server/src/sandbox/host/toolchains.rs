@@ -46,6 +46,7 @@ struct Probe<'a> {
 impl Probe<'_> {
     fn run(&self, argv: &[String], stopping: &impl Fn() -> bool) -> Option<String> {
         let command = HostCommand {
+            git_write: false,
             workspace: self.workspace,
             directory: self.directory,
             argv,

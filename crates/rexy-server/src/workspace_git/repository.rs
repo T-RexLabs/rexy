@@ -99,6 +99,24 @@ impl Repository {
         reads_worktree: bool,
         stop: &impl Fn() -> bool,
     ) -> Result<(), &'static str> {
+        self.check_settings(reads_worktree, false, stop)
+    }
+
+    pub(super) fn check_write_config(&self, stop: &impl Fn() -> bool) -> Result<(), &'static str> {
+        for name in ["hooks", "modules", "worktrees", "logs"] {
+            if metadata(&self.metadata.join(name))?.is_some_and(|entry| !entry.is_dir()) {
+                return Err(UNSUPPORTED);
+            }
+        }
+        self.check_settings(true, true, stop)
+    }
+
+    fn check_settings(
+        &self,
+        reads_worktree: bool,
+        writing: bool,
+        stop: &impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
         for path in [
             self.common.join("config"),
             self.metadata.join("config.worktree"),
@@ -124,6 +142,7 @@ impl Repository {
                     key.starts_with("include.")
                         || key.starts_with("includeif.")
                         || reads_worktree && key.starts_with("filter.")
+                        || writing && !super::write::supported_key(key)
                 })
             {
                 return Err(UNSUPPORTED);

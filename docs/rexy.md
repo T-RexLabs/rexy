@@ -1028,7 +1028,7 @@ A reviewed command can set `preview = true` and `resume = true`. After the comma
 
 ## Host commands and permissions
 
-On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, and `~/.kube` are hidden, and environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD` are removed. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
+On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only except for [direct Git writes](#make-git-changes). Rexy hides `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, and `~/.kube`. It removes environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD`. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
 
 ### Background commands
 
@@ -1246,6 +1246,20 @@ This mode checks exact text-file contents on macOS and Linux. It uses the checke
 ### Inspect Git repositories
 
 Ask Rexy about recent commits, working tree or staged changes, a specific commit, branches, or tags. The read-only tool is `workspace.git`. It uses local Git and can inspect a repository at or below the active workspace. A linked worktree needs its Git metadata inside that workspace. A diff can list changed files or show a patch for one visible file.
+
+### Make Git changes
+
+In Work mode, ask for a specific change. For example, “Stage only README.md, check the staged diff, and commit it.” Rexy uses `workspace.command` for each step. An instruction to edit files alone does not authorize a commit.
+
+| Direct command | Permission |
+| --- | --- |
+| `git status`, `git diff`, `git log`, `git show` | Read-only by default |
+| `git add -- README.md`, `git restore --staged -- README.md`, `git commit -m "docs: update setup"`, `git branch topic`, `git switch -c topic` | Your rules apply first. Otherwise, each command gets an independent review. An uncertain review asks you. |
+| `git add -A`, `git add .`, `git merge`, `git rebase`, `git pull`, `git push`, resets, forced switches, branch deletion and forced cleanup | Require your approval even with an allow rule. Deny rules still apply. |
+
+The supported write forms require the repository root as the workspace and command directory, with a local `.git` directory. Shell scripts, wrappers, linked worktrees and other argument forms do not get write access to Git metadata. A commit uses the entire staged index. If the index, current branch tip or repository configuration changes while approval is pending, inspect the changes and request the command again. Staging reads the live files when Git runs.
+
+Rexy uses `/usr/bin/git` with Git hooks and credential helpers disabled. Local Git writes run offline. Pull and push also require network access under your host policy. Repository settings that select external helpers, local includes and alternate object stores are unsupported. Signing and remote authentication can fail under confinement. If your project requires hooks, run the operation yourself in your terminal.
 
 ### Search workspace history
 

@@ -144,10 +144,13 @@ fn git_concern(arguments: &[String]) -> Option<String> {
     let has = |words: &[&str]| rest.iter().any(|word| words.contains(word));
     let discards = match subcommand {
         "push" => return Some("git push changes a remote".to_owned()),
+        "merge" | "rebase" | "pull" => return Some(format!("git {subcommand} integrates history")),
+        "commit" if has(&["--amend"]) => true,
         "reset" => has(&["--hard", "--merge", "--keep"]),
         "clean" => !has(&["-n", "--dry-run"]),
         "checkout" => has(&["--", "-f", "--force", "."]),
-        "switch" => has(&["-f", "--force", "--discard-changes"]),
+        "switch" => has(&["-f", "--force", "--discard-changes", "-C", "--force-create"]),
+        "restore" if super::git::unstage(rest) => false,
         "restore" | "filter-branch" | "filter-repo" => true,
         "branch" => {
             has(&["-D"]) || (has(&["-d", "--delete", "-m", "--move"]) && has(&["-f", "--force"]))
@@ -158,9 +161,6 @@ fn git_concern(arguments: &[String]) -> Option<String> {
         "gc" => rest.iter().any(|word| word.starts_with("--prune")),
         "submodule" if has(&["foreach"]) => {
             return Some("git submodule foreach runs a command".to_owned())
-        }
-        "rebase" if has(&["-x", "--exec"]) => {
-            return Some("git rebase --exec runs a command".to_owned())
         }
         "bisect" if has(&["run"]) => return Some("git bisect run runs a command".to_owned()),
         _ => false,

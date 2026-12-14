@@ -5,6 +5,7 @@
 //! over allow rules; fixed risk checks ask even when a rule allows the command;
 //! read-only commands need no rule; unresolved commands may be independently reviewed.
 
+pub mod git;
 pub mod risk;
 pub mod rules;
 pub mod scan;
@@ -101,6 +102,9 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
     }
     if let Some(reason) = concern(&commands, place) {
         return Verdict::new(Decision::Ask, reason);
+    }
+    if git::write(argv).is_some_and(|access| access != git::Write::Local) {
+        return Verdict::new(Decision::Ask, "This Git operation needs operator approval");
     }
     let unruled: Vec<&Simple> = simples
         .into_iter()
@@ -282,6 +286,44 @@ mod tests {
             directory: Path::new("/work/repo"),
         };
         check(&argv(words), rules, place)
+    }
+
+    #[test]
+    fn git_writes_preserve_manual_risk_and_operator_precedence() {
+        let any = rules(&["git *"], &[], &[]);
+        for args in [
+            &["git", "merge", "topic"][..],
+            &["git", "add", "-A"],
+            &["git", "add", "--", "."],
+            &["git", "pull"],
+            &["git", "rebase", "main"],
+            &["git", "reset", "--hard"],
+            &["git", "push", "--force"],
+            &["git", "clean", "-fd"],
+            &["git", "branch", "-D", "topic"],
+            &["git", "switch", "-f", "main"],
+        ] {
+            let verdict = decide(args, &any);
+            assert_eq!(verdict.decision, Decision::Ask, "{args:?}");
+            assert!(!verdict.review_eligible && verdict.suggestions.is_empty());
+        }
+        for args in [
+            &["git", "add", "--", "file"][..],
+            &["git", "commit", "-m", "docs: test"],
+            &["git", "restore", "--staged", "--", "file"],
+            &["git", "switch", "-c", "feature"],
+            &["git", "branch", "topic"],
+        ] {
+            assert!(
+                decide(args, &rules(&[], &[], &[])).review_eligible,
+                "{args:?}"
+            );
+            assert_eq!(decide(args, &any).decision, Decision::Allow);
+            assert_eq!(
+                decide(args, &rules(&["git *"], &[], &["git *"])).decision,
+                Decision::Deny
+            );
+        }
     }
 
     #[test]

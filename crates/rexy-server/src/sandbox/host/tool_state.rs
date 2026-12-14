@@ -86,6 +86,7 @@ mod tests {
             .into(),
         ];
         let command = HostCommand {
+            git_write: false,
             workspace: &root,
             directory: ".",
             argv: &argv,
