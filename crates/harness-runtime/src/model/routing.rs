@@ -282,6 +282,7 @@ mod tests {
             request_id: "classification".into(),
             model: "router-fixture".into(),
             content,
+            update: crate::model::ModelUpdate::default(),
             native_output: None,
             prompt_revision: None,
             cache_trace: None,

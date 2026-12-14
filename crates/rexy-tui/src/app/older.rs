@@ -157,6 +157,7 @@ impl App {
         self.older.read = ReadState::Idle;
         let live = self.activity.live;
         self.activity.live = false;
+        self.activity.ingest_updates(page.updates, page.through);
         self.activity
             .ingest_records(page.records, page.tool_calls, after, page.through);
         // Everything before this window came from the opening exchange. It can

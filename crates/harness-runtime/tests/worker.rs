@@ -58,6 +58,7 @@ fn response(content: Content, request_id: &str) -> Response {
     Response {
         prompt_revision: None,
         cache_trace: None,
+        update: harness_runtime::model::ModelUpdate::default(),
         native_output: None,
         schema: model::SCHEMA,
         request_id: request_id.to_owned(),
@@ -1132,6 +1133,29 @@ fn implementation_plan_recap_gets_one_chance_to_start_work() -> TestResult {
         assert_eq!(outcome, Outcome::Finished);
         assert_eq!(count.get(), usize::from(repair));
         assert_eq!(calls, if repair { 4 } else { 2 });
+    }
+    Ok(())
+}
+
+#[test]
+fn commentary_waits_for_the_answer_and_cannot_loop() -> TestResult {
+    for repeat in [false, true] {
+        let (outcome, seen) = run_with_answers(&mut |call, _| {
+            assert!(call <= 2);
+            if call == 2 && !repeat {
+                return reply("Done.");
+            }
+            let mut update = response(Content::Commentary, "progress");
+            update.update.commentary = "Checking the input.".into();
+            update
+        })?;
+        let expected = if repeat {
+            Outcome::Suspended("repeated_commentary_without_action")
+        } else {
+            Outcome::Finished
+        };
+        assert_eq!(outcome, expected);
+        assert_eq!(seen.len(), 2);
     }
     Ok(())
 }

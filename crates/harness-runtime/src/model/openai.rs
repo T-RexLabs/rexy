@@ -382,17 +382,21 @@ fn native_reply(message: Reply) -> NativeReply {
 
 fn finalize(record: Completion, catalog: &Catalog) -> Result<Response, Error> {
     let [choice] = record.choices;
+    let mut update = super::ModelUpdate::default();
     let content = match choice.finish_reason.as_str() {
         "length" => Content::Limit,
         "content_filter" => Content::Blocked,
         // Some gateways report "stop" for a reply that carries tool calls.
         "stop" | "tool_calls" if choice.message.refusal.is_some() => Content::Blocked,
-        "stop" | "tool_calls" => catalog.parse(native_reply(choice.message))?,
+        "stop" | "tool_calls" => {
+            catalog.parse_with_update(native_reply(choice.message), &mut update)?
+        }
         _ => return Err(Error::new("provider_finish_reason")),
     };
     Ok(Response {
         prompt_revision: None,
         cache_trace: None,
+        update,
         native_output: None,
         schema: SCHEMA,
         request_id: record.id,

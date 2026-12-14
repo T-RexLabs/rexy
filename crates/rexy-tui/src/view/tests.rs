@@ -227,6 +227,7 @@ fn configured_colors_reach_saved_replies_drafts_and_tool_results() -> io::Result
         .legacy_tool(3, "workspace.list".into(), ToolOutcome::Unknown);
     app.activity
         .legacy_tool(4, "workspace.search".into(), ToolOutcome::Failed);
+    app.activity.toggle_turn(2);
     app.update_draft(Some("# Draft heading".into()));
 
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).map_err(io::Error::other)?;
@@ -942,11 +943,15 @@ fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<
     );
     let display = screen(&app, 88, 22)?;
     assert!(display.contains("Waiting for model"), "{display}");
-    assert_eq!(
-        display.matches("Read workspace file").count(),
-        2,
+    assert!(
+        display.contains("2 file reads · 1 search · 1 failed"),
         "{display}"
     );
+    assert!(
+        display.contains("Searched workspace files (failed)"),
+        "{display}"
+    );
+    assert!(!display.contains("Read workspace file"), "{display}");
     assert!(display.contains("Saved 1 workspace memory"), "{display}");
     assert!(display.contains("F3 Review edit"), "{display}");
 
@@ -1001,6 +1006,12 @@ fn a_stop_or_scheduled_retry_shows_the_providers_explanation() -> io::Result<()>
         display.contains("HTTP 400: Unsupported parameter"),
         "{display}"
     );
+    for width in [36, 112] {
+        let display = screen(&app, width, 16)?;
+        let footer = display.lines().last().unwrap_or_default();
+        assert!(footer.contains("HTTP 400"), "{display}");
+        assert_eq!(footer.matches("Ctrl+R").count(), 1, "{display}");
+    }
     app.phase = Phase::Queued;
     app.suspension_detail = Some("HTTP 503: overloaded; retrying automatically".into());
     let display = screen(&app, 88, 24)?;
@@ -1040,7 +1051,90 @@ fn auto_routing_without_detail_shows_the_general_fallback() -> io::Result<()> {
 }
 
 #[test]
-fn tool_calls_stay_visible_until_the_reply_and_replay_with_one_count() -> io::Result<()> {
+fn progress_keeps_tool_order_and_separates_summaries_from_replies() -> io::Result<()> {
+    use crate::{
+        app::Input,
+        connection::{Connection, Notice},
+    };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rexy_protocol::Call;
+    use serde_json::json;
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("fixture".into());
+    let saved = json!({
+        "through": 9, "more": false, "paused": false, "commands": [], "edits": [],
+        "events": [
+            {"sequence":1,"kind":"user","message_id":"one","text":"Investigate"},
+            {"sequence":9,"kind":"assistant","text":"Fixed.","at_ms":1000,"turn_elapsed_ms":2000}
+        ],
+        "activity":{"records":[
+            {"sequence":4,"turn":1,"kind":"tool","name":"workspace.read","outcome":"succeeded"},
+            {"sequence":7,"turn":1,"kind":"tool","name":"workspace.search","outcome":"succeeded"}
+        ]},
+        "updates":[
+            {"sequence":2,"commentary":"Checking files.","summary":""},
+            {"sequence":5,"commentary":"Found a mismatch.","summary":"Verified the input."},
+            {"sequence":9,"commentary":"","summary":"Reviewed results."}
+        ],
+        "conversation":{"source_through":1,"replies":[[9,1]],"waiting":0,"previews":[]}
+    });
+    let replay = |app: &mut App| {
+        app.notice(
+            Notice::Reply(
+                Call::Events {
+                    session: "fixture".into(),
+                    after: 0,
+                },
+                saved.clone(),
+            ),
+            &connection,
+        )
+    };
+    app.update_draft(Some("Checking files.".into()));
+    replay(&mut app)?;
+    let display = screen(&app, 100, 34)?;
+    let mut remaining = display.as_str();
+    for label in [
+        "Checking files.",
+        "1 file read",
+        "Found a mismatch.",
+        "1 search",
+        "Fixed.",
+        "2 tool calls",
+    ] {
+        remaining = remaining
+            .split_once(label)
+            .ok_or_else(|| io::Error::other(format!("Missing {label} in order: {display}")))?
+            .1;
+    }
+    assert_eq!(display.matches("Checking files.").count(), 1);
+    assert!(!display.contains("Reviewed results."));
+    assert!(!display.contains("Verified the input."));
+    let mut terminal = Terminal::new(TestBackend::new(100, 34)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| app.viewport = draw(frame, &app))
+        .map_err(io::Error::other)?;
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::ALT)),
+        &connection,
+    )?;
+    let expanded = screen(&app, 100, 34)?;
+    assert!(expanded.contains("Reviewed results."));
+    assert!(!expanded.contains("Verified the input."));
+    let (area, _) = app.viewport.summaries[0];
+    app.click_transcript(area.x, area.y, &connection)?;
+    assert!(screen(&app, 100, 34)?.contains("Verified the input."));
+    let mut reopened = App::new(None, Ui::default());
+    reopened.session = Some("fixture".into());
+    replay(&mut reopened)?;
+    assert_eq!(screen(&reopened, 100, 34)?, display);
+    Ok(())
+}
+
+#[test]
+fn tool_calls_group_during_work_and_replay_with_one_count() -> io::Result<()> {
     use crate::connection::{Connection, Notice};
     use rexy_protocol::Call;
     use serde_json::json;
@@ -1099,13 +1193,13 @@ fn tool_calls_stay_visible_until_the_reply_and_replay_with_one_count() -> io::Re
     page(&mut app, 3, second.clone())?;
     let live = screen(&app, 100, 24)?;
     for expected in [
-        "Read notes.txt · Lines 1–3",
+        "1 file read · 1 search · 1 failed",
         "Search for marker in docs · Failed: Path unavailable",
         "Waiting for model",
     ] {
         assert!(live.contains(expected), "{live}");
     }
-    assert_eq!(live.matches("Read notes.txt").count(), 1, "{live}");
+    assert!(!live.contains("Read notes.txt"), "{live}");
 
     let reply = json!({
         "through": 9, "more": false, "paused": false, "commands": [], "edits": [],
@@ -1718,6 +1812,7 @@ fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
             .any(|line| line.contains("Edit staged") && line.contains("F3 Review edit")),
         "{display}"
     );
+    assert_eq!(display.matches("F3").count(), 1, "{display}");
     app.edits.open();
     app.edits.key(crossterm::event::KeyCode::Enter);
     assert!(!screen(&app, 44, 15)?.contains("A Apply"));
@@ -1754,6 +1849,7 @@ fn waiting_command_approvals_are_visible_when_the_worker_is_idle() -> io::Result
         "{display}"
     );
     assert!(display.contains("F2 Review commands"), "{display}");
+    assert_eq!(display.matches("F2").count(), 1, "{display}");
 
     app.commands.update(vec![pending(2)]);
     let display = screen(&app, 100, 24)?;
@@ -1821,6 +1917,55 @@ fn host_command_review_explains_why_it_asks() -> io::Result<()> {
     assert!(display.contains("  touch *"), "{display}");
     assert!(display.contains("W Always allow"), "{display}");
     assert!(!display.contains("Snapshot SHA-256"), "{display}");
+    Ok(())
+}
+
+#[test]
+fn composer_keeps_one_footer_row_during_command_review() -> io::Result<()> {
+    let ui = Ui::from_source("return {theme={preset='flight-deck'}}")
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let mut app = App::new(None, ui);
+    app.workspace_mode = Some(rexy_protocol::WorkspaceMode::Work);
+    app.phase = Phase::Ready;
+    app.commands.update(
+        (1..=3)
+            .map(|id| rexy_protocol::CommandSummary {
+                id,
+                argv: vec!["cargo".into(), "test".into()],
+                directory: ".".into(),
+                policy: "Host v1 · workspace write · network off".into(),
+                edit_id: None,
+                snapshot: "a".repeat(64),
+                state: CommandState::Pending,
+                permission: None,
+            })
+            .collect(),
+    );
+    for width in [36, 112] {
+        app.status = None;
+        let before = screen(&app, width, 24)?;
+        app.status = Some("Model changed to Auto.".into());
+        let after = screen(&app, width, 24)?;
+        assert!(
+            after
+                .lines()
+                .nth_back(1)
+                .is_some_and(|row| row.contains('└')),
+            "{after}"
+        );
+        assert!(
+            after
+                .lines()
+                .last()
+                .is_some_and(|row| row.contains("Model changed to Auto.")),
+            "{after}"
+        );
+        assert!(
+            before.lines().take(23).eq(after.lines().take(23)),
+            "{after}"
+        );
+        assert_eq!(after.matches("F2").count(), 1, "{after}");
+    }
     Ok(())
 }
 

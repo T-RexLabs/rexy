@@ -602,7 +602,70 @@ fn streamed_text_reaches_the_draft_from_the_first_delta() -> TestResult {
 }
 
 #[test]
-fn text_before_a_function_call_is_withdrawn_from_the_draft() -> TestResult {
+fn public_summary_and_commentary_are_distinct_from_the_final_answer() -> TestResult {
+    let events = [
+        json!({"type":"response.reasoning_summary_text.delta","delta":"Partial"}),
+        completed(
+            &json!([
+                {"type":"reasoning","encrypted_content":"opaque","content":[{"type":"reasoning_text","text":"hidden"}],
+                 "summary":[{"type":"summary_text","text":"Checked the limit."}]},
+                {"type":"message","phase":"commentary","role":"assistant","content":[{"type":"output_text","text":"I found the cause."}]},
+                {"type":"message","phase":"final_answer","role":"assistant","content":[{"type":"output_text","text":"Done."}]}
+            ]),
+            &usage(),
+        ),
+    ];
+    let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |_| {})?;
+    assert_eq!(response.update.commentary, "I found the cause.");
+    assert_eq!(response.update.summary, "Checked the limit.");
+    assert_eq!(
+        response.content,
+        Content::Reply {
+            text: "Done.".into()
+        }
+    );
+    let saved = serde_json::to_vec(&response)?;
+    assert_eq!(serde_json::from_slice::<Response>(&saved)?, response);
+    Ok(())
+}
+
+#[test]
+fn commentary_only_is_nonterminal_even_with_an_empty_completed_list() -> TestResult {
+    let events = [
+        json!({"type":"response.reasoning_summary_text.delta","delta":"Checking"}),
+        json!({"type":"response.output_item.done","output_index":1,"item":{
+            "type":"message","phase":"commentary","role":"assistant",
+            "content":[{"type":"output_text","text":"Checking the input."}]}}),
+        completed(&json!([]), &usage()),
+    ];
+    let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |_| {})?;
+    assert_eq!(response.update.commentary, "Checking the input.");
+    assert_eq!(response.update.summary, "Checking");
+    assert_eq!(response.content, Content::Commentary);
+    Ok(())
+}
+
+#[test]
+fn summaries_require_support_and_preserve_effort() -> TestResult {
+    let plan = Responses::configured("model".into(), "registration", "", |_| {
+        Ok("synthetic".into())
+    })?;
+    let request = request(&plan, Vec::new());
+    assert!(body_of(&plan, &request).get("reasoning").is_none());
+    let plan = plan.with_reasoning_summaries(true);
+    assert_eq!(body_of(&plan, &request)["reasoning"]["summary"], "auto");
+    let plan = plan.with_reasoning_effort(Some("high"))?;
+    assert_eq!(
+        body_of(&plan, &request)["reasoning"],
+        json!({"effort":"high","summary":"auto"})
+    );
+    let gateway = api_provider()?.with_reasoning_summaries(true);
+    assert!(body_of(&gateway, &request).get("reasoning").is_none());
+    Ok(())
+}
+
+#[test]
+fn text_before_a_function_call_is_retained_as_commentary() -> TestResult {
     let events = [
         json!({"type": "response.output_text.delta", "delta": "Looking."}),
         json!({"type": "response.output_item.added", "output_index": 1,
@@ -614,7 +677,8 @@ fn text_before_a_function_call_is_withdrawn_from_the_draft() -> TestResult {
     let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |draft| {
         drafts.push(draft.to_owned());
     })?;
-    assert_eq!(drafts, ["Looking.", ""]);
+    assert_eq!(drafts, ["Looking."]);
+    assert_eq!(response.update.commentary, "Looking.");
     assert_eq!(
         response.content,
         Content::TurnTools {

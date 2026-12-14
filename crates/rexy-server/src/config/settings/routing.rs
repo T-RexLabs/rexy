@@ -207,6 +207,7 @@ mod tests {
             .map(|id| ChatGptModel {
                 id: (*id).into(),
                 reasoning_efforts: Vec::new(),
+                supports_reasoning_summaries: false,
                 label: (*id).into(),
             })
             .collect()

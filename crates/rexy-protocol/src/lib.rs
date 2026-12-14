@@ -58,6 +58,9 @@ pub struct ChatGptModel {
     /// Explicit effort levels advertised by the model catalog.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
+    /// Whether the account advertises public reasoning summaries for this model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_reasoning_summaries: bool,
 }
 
 /// A model or manual entry associated with a configured connection.
@@ -813,12 +816,26 @@ pub struct EarlierHistory {
     pub through: i64,
     /// Transcript, task and lifecycle events in chronological order.
     pub events: Vec<Event>,
+    /// Public model updates. These do not close a turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<ModelUpdate>,
     /// Reply sequence and the delivery boundary of its model request.
     pub replies: Vec<(i64, i64)>,
     /// Tool and memory observations in the window.
     pub records: Vec<ActivityRecord>,
     /// Durable tool dispatches in the window.
     pub tool_calls: Vec<ToolCallActivity>,
+}
+
+/// A display-only update associated with a saved model output.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ModelUpdate {
+    /// Original output sequence, also used to deduplicate replay.
+    pub sequence: i64,
+    /// Public assistant text accompanying work.
+    pub commentary: String,
+    /// Provider-designated public summary, if supplied.
+    pub summary: String,
 }
 
 /// The result of scanning a page, including events hidden from the client.
@@ -868,6 +885,9 @@ pub struct EventPage {
     pub paused: bool,
     /// Displayable events in durable order.
     pub events: Vec<Event>,
+    /// Public model updates. These do not close a turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<ModelUpdate>,
     /// Task updates in the same sequence range.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub task_events: Vec<Event>,

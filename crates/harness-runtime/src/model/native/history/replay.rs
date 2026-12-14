@@ -79,6 +79,7 @@ pub(super) fn completed_turn(
     if !matches!(
         response.content,
         Content::Reply { .. }
+            | Content::Commentary
             | Content::TurnTools { .. }
             | Content::Tools { .. }
             | Content::Work { .. }

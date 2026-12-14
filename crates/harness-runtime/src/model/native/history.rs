@@ -310,6 +310,7 @@ fn assistant_text(saved: &str) -> Option<String> {
     };
     let content = &response["content"];
     match content["finish"].as_str()? {
+        "commentary" => response["update"]["commentary"].as_str().map(str::to_owned),
         "reply" | "waiting" => content["text"].as_str().map(str::to_owned),
         _ => None,
     }

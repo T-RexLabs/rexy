@@ -156,6 +156,11 @@ impl App {
                     self.navigate_turn(key.code == KeyCode::Down);
                 }
             }
+            KeyCode::Char('i') if key.modifiers == KeyModifiers::ALT => {
+                if let Some(sequence) = self.viewport.last_summary() {
+                    self.activity.toggle_summary(sequence);
+                }
+            }
             KeyCode::Char('t') if key.modifiers == KeyModifiers::ALT => {
                 if let Some(turn) = self.viewport.last_activity() {
                     self.toggle_activity(turn, connection)?;

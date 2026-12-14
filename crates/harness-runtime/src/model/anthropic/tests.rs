@@ -380,7 +380,7 @@ fn streamed_text_reaches_the_draft_from_the_first_delta() -> TestResult {
 }
 
 #[test]
-fn text_before_a_tool_call_is_withdrawn_from_the_draft() -> TestResult {
+fn text_before_a_tool_call_becomes_saved_commentary() -> TestResult {
     let mut events = vec![
         start(),
         json!({"type": "content_block_start", "index": 0,
@@ -397,10 +397,11 @@ fn text_before_a_tool_call_is_withdrawn_from_the_draft() -> TestResult {
     ];
     events.extend(finish("tool_use"));
     let mut drafts = Vec::new();
-    read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |draft| {
+    let response = read_stream(stream_of(&events).as_bytes(), &catalog()?, &mut |draft| {
         drafts.push(draft.to_owned());
     })?;
-    assert_eq!(drafts, ["Let me look.", ""]);
+    assert_eq!(drafts, ["Let me look."]);
+    assert_eq!(response.update.commentary, "Let me look.");
     Ok(())
 }
 

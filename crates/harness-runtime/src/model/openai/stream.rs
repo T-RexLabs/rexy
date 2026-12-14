@@ -119,15 +119,12 @@ impl Stream {
         if let Some(piece) = &choice.delta.content {
             self.count(piece.len())?;
             self.content.push_str(piece);
-            // Text before a tool call is commentary the worker discards, so it is
-            // only shown as a draft while no call has begun.
             if self.refusal.is_none() && self.calls.is_empty() {
                 on_draft(&self.content);
                 self.draft_shown = true;
             }
         }
         if let Some(fragments) = &choice.delta.tool_calls {
-            self.clear_draft(on_draft);
             for fragment in fragments {
                 self.take_fragment(fragment)?;
             }
@@ -340,7 +337,8 @@ mod tests {
         let response = read(stream.as_bytes(), &catalog, &mut |draft| {
             drafts.push(draft.to_owned());
         })?;
-        assert_eq!(drafts, ["Looking", ""]);
+        assert_eq!(drafts, ["Looking"]);
+        assert_eq!(response.update.commentary, "Looking");
         assert_eq!(
             response.content,
             Content::TurnTools {

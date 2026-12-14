@@ -255,6 +255,8 @@ pub enum Content {
         /// Assistant response text.
         text: String,
     },
+    /// A public progress update without a terminal answer. Continue the turn.
+    Commentary,
     /// The model proposed tool calls.
     Tools {
         /// Tool proposals, in dispatch order.
@@ -363,6 +365,45 @@ pub struct CacheTrace {
     pub incremental: bool,
 }
 
+/// Public interim text, kept separate from replies and opaque provider history.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ModelUpdate {
+    /// Assistant narration, including text accompanying ordinary tool calls.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub commentary: String,
+    /// Only provider-designated public summary text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+impl ModelUpdate {
+    /// Whether this response has no progress to display.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.commentary.is_empty() && self.summary.is_empty()
+    }
+
+    const MAX_BYTES: usize = 4096;
+
+    fn append(target: &mut String, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        // Keep display metadata bounded independently of native replay and tool payloads.
+        let separator = if target.is_empty() { "" } else { "\n\n" };
+        let available = Self::MAX_BYTES.saturating_sub(target.len() + separator.len());
+        let mut end = available.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end > 0 {
+            target.push_str(separator);
+            target.push_str(&text[..end]);
+        }
+    }
+}
+
 /// One finalized model response stored in the event log.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -375,6 +416,9 @@ pub struct Response {
     pub model: String,
     /// Response body and finish reason.
     pub content: Content,
+    /// Optional public progress for this response, independent of the finish reason.
+    #[serde(default, skip_serializing_if = "ModelUpdate::is_empty")]
+    pub update: ModelUpdate,
     /// Opaque provider response history, independent of interpreted content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_output: Option<NativeOutput>,

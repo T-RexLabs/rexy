@@ -133,6 +133,8 @@ impl App {
         }
         if let Some(id) = self.viewport.edit_at(column, row) {
             self.open_applied_edit(id, connection)?;
+        } else if let Some(sequence) = self.viewport.summary_at(column, row) {
+            self.activity.toggle_summary(sequence);
         } else if let Some(turn) = self.viewport.activity_at(column, row) {
             self.toggle_activity(turn, connection)?;
         } else if let Some(source) = self.viewport.task_at(column, row) {

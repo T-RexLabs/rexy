@@ -45,7 +45,30 @@ fn api_key_gateway_defaults_gpt_models_to_responses_after_model_switch() -> Resu
         json!({"session":"responses","message_id":"read","text":"Read README.md and report what it says."}),
     )?;
     provider.join().map_err(|_| "Responses fixture stopped")??;
-    wait_for_session_message(&mut call, "responses", "fixture response source")?;
+    let page = wait_for_session_message(&mut call, "responses", "fixture response source")?;
+    let updates = page["updates"]
+        .as_array()
+        .ok_or("Missing public progress")?;
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["commentary"], "Checking the readme.");
+    assert_eq!(updates[0]["summary"], "Located the file.");
+    assert!(!page.to_string().contains("opaque fixture"));
+    assert_eq!(
+        page["events"]
+            .as_array()
+            .ok_or("Missing events")?
+            .iter()
+            .filter(|event| event["kind"] == "assistant")
+            .count(),
+        1
+    );
+    let earlier = call(
+        "session.earlier",
+        json!({"session":"responses","through":page["through"]}),
+    )?;
+    assert_eq!(earlier["updates"], page["updates"]);
+    let restored = call("session.open", json!({"session":"responses","recent":true}))?;
+    assert_eq!(restored["recent"]["page"]["updates"], page["updates"]);
     assert_eq!(
         call("session.usage", json!({"session":"responses"}))?["responses"],
         2
@@ -71,7 +94,10 @@ fn serve_responses(listener: &TcpListener) -> Result<(), Failure> {
     send_response(
         connection,
         "gpt-6.2-sol",
-        &json!([{"type":"function_call","call_id":"call_fixture","name":"workspace_read","arguments":"{\"path\":\"README.md\"}"}]),
+        &json!([
+            {"type":"reasoning","encrypted_content":"opaque fixture","summary":[{"type":"summary_text","text":"Located the file."}]},
+            {"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking the readme."}]},
+            {"type":"function_call","call_id":"call_fixture","name":"workspace_read","arguments":"{\"path\":\"README.md\"}"}]),
     )?;
     let (connection, headers, body) = read_provider_request(listener)?;
     assert!(headers.starts_with("post /v1/responses "));

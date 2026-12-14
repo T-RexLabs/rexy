@@ -2039,6 +2039,19 @@ impl Run<'_, '_> {
                 }
                 (false, Step::Continue)
             }
+            Content::Commentary => {
+                let previous = self
+                    .store
+                    .preceding_handled_output(self.lease.session(), turn)?
+                    .map(|sequence| self.read_record::<model::Response>(sequence))
+                    .transpose()?;
+                if previous.is_some_and(|response| matches!(response.content, Content::Commentary))
+                {
+                    (false, Step::Stop("repeated_commentary_without_action"))
+                } else {
+                    (true, Step::Continue)
+                }
+            }
             Content::Waiting { .. } => (false, Step::Continue),
             Content::Work { progress, calls }
                 if calls.is_empty()

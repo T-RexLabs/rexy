@@ -202,6 +202,7 @@ impl App {
                 "Server returned an invalid history cursor",
             ));
         }
+        self.activity.ingest_updates(page.updates, page.through);
         let detailed = page.activity.is_some();
         if let Some(activity) = page.activity {
             self.activity.ingest(activity, self.cursor, page.through);

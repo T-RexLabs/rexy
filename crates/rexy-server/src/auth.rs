@@ -218,6 +218,7 @@ pub(crate) fn account_catalog(
                 id: model.slug,
                 label,
                 reasoning_efforts: catalog_efforts(model.supported_reasoning_levels),
+                supports_reasoning_summaries: model.supports_reasoning_summaries,
             }
         })
         .collect();
@@ -276,6 +277,7 @@ pub(crate) fn provider(
     reasoning_effort: Option<&str>,
     instructions: &str,
     context_window: Option<u32>,
+    summaries: bool,
 ) -> Result<Box<dyn Provider + Send>, Failure> {
     let account = account.unwrap_or(DEFAULT_ACCOUNT).to_owned();
     let vault = vault::Vault::local()?;
@@ -287,6 +289,7 @@ pub(crate) fn provider(
             .map_err(|_| model::Error::new("chatgpt_account_needs_attention"))
     })?
     .with_account_context_window(context_window)
+    .with_reasoning_summaries(summaries)
     .with_reasoning_effort(reasoning_effort)?;
     Ok(Box::new(provider))
 }
