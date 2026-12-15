@@ -4,8 +4,8 @@
 mod json;
 
 use super::{read, write, Engine, Message, Reply, Value, MAX_LINE};
+use crate::lua_runner::ProgramError;
 use rexy_lua::mlua::{self, Error, Lua, Result, Value as LuaValue};
-use rexy_server::lua_runner::ProgramError;
 use serde_json::json;
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 

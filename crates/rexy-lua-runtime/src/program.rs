@@ -1,15 +1,16 @@
 //! One ephemeral Lua function per model proposal. The interpreter gets a
 //! message pipe, never a workspace handle or an MCP client.
 
+use crate::lua_runner::{self, Access, Capabilities, Request, Runner};
 use harness_runtime::{
     gateway::{Capability, Outcome, ProgramHost, ToolProgram, TurnContext, TurnTool},
     model::TurnProposal,
 };
-use rexy_server::lua_runner::{self, Access, Capabilities, Request, Runner};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub(super) const PIN: Capability<'static> = Capability {
+/// Session pin for the read-only program adapter.
+pub const PIN: Capability<'static> = Capability {
     name: "tools.execute",
     version: "1",
 };
@@ -17,9 +18,26 @@ pub(super) const PIN: Capability<'static> = Capability {
 const MAX_SOURCE: usize = 8 * 1024;
 const MAX_RESULT: usize = 16 * 1024;
 
-pub(super) struct Program(pub(super) Option<Runner>);
+/// A read-only program adapter. An unavailable runner keeps old pins resolvable.
+pub struct LuaProgram(Option<Runner>);
 
-impl TurnTool for Program {
+impl LuaProgram {
+    /// Use a configured runner, or disable new programs with `None`.
+    /// An unconfined runner is never offered to a model.
+    #[must_use]
+    pub fn new(runner: Option<Runner>) -> Self {
+        Self(runner)
+    }
+
+    /// Locate the helper next to the host executable.
+    /// # Errors
+    /// Returns an error when the executable path is unavailable.
+    pub fn installed() -> std::io::Result<Self> {
+        Runner::installed().map(|runner| Self::new(Some(runner)))
+    }
+}
+
+impl TurnTool for LuaProgram {
     fn capability(&self) -> Capability<'_> {
         PIN
     }
@@ -65,7 +83,7 @@ Lua string, table, math and utf8 are available. No pcall, xpcall, require, load,
     }
 }
 
-impl ToolProgram for Program {
+impl ToolProgram for LuaProgram {
     fn run(&self, arguments: &Value, host: &mut dyn ProgramHost) -> Outcome {
         let Some(runner) = self.0.as_ref().filter(|r| r.sandboxed()) else {
             return Outcome::Failed("program_sandbox_unavailable");
@@ -131,5 +149,19 @@ impl Capabilities for Bridge<'_> {
             }
         }
         Ok(Value::Array(pages))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_and_unconfined_runners_only_resolve_pins() {
+        for runner in [None, Some(Runner::new("unused".into()))] {
+            let program = LuaProgram::new(runner);
+            assert_eq!(program.capability(), PIN);
+            assert!(!program.available());
+        }
     }
 }

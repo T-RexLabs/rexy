@@ -14,6 +14,7 @@ harness-runtime = { path = "../harness-runtime" }
 harness-store = { path = "../harness-store" }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 rexy-lua = { path = "../rexy-lua" }
+rexy-lua-runtime = { path = "../rexy-lua-runtime" }
 rexy-protocol = { path = "../rexy-protocol" }
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
 getrandom = "=0.3.4"

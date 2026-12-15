@@ -1705,6 +1705,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rexy-lua-runtime"
+version = "0.1.0"
+dependencies = [
+ "harness-runtime",
+ "rexy-lua",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rexy-platform"
 version = "0.1.0"
 dependencies = [
@@ -1763,6 +1775,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "rexy-lua",
+ "rexy-lua-runtime",
  "rexy-protocol",
  "ring",
  "rusqlite",
