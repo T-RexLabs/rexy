@@ -100,7 +100,7 @@ class VersionPolicy(unittest.TestCase):
         self.root = Path(temp.name)
         self.git("init", "-q")
         (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n')
-        for name in ("rexy-tui", "rexy-server"):
+        for name in ("rexy-tui", "rexy-server", "harness-core", "harness-runtime", "harness-store", "rexy-bend"):
             directory = self.root / "crates" / name
             (directory / "src").mkdir(parents=True)
             (directory / "src/lib.rs").touch()
@@ -108,7 +108,8 @@ class VersionPolicy(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "chore: establish baseline")
         self.base = self.git("rev-parse", "HEAD")
-        self.git("commit", "-qm", "feat: add terminal", "--allow-empty")
+        (self.root / "crates/rexy-tui/src/lib.rs").write_text("// Added a terminal feature.")
+        self.git("commit", "-qam", "feat: add terminal")
 
     def git(self, *args):
         return subprocess.check_output(
@@ -122,9 +123,9 @@ class VersionPolicy(unittest.TestCase):
             f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'
         )
 
-    def run_policy(self, *args, error=None):
+    def run_policy(self, *args, error=None, product="tui"):
         result = subprocess.run(
-            [sys.executable, HERE / "release-policy.py", "tui-version", *args],
+            [sys.executable, HERE / "release-policy.py", f"{product}-version", *args],
             cwd=self.root, text=True, capture_output=True,
         )
         if error:
@@ -133,6 +134,31 @@ class VersionPolicy(unittest.TestCase):
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
+
+    def test_independent_tags_and_notes(self):
+        self.git("tag", "v0.1.0", self.base)
+        self.git("tag", "sdk-v0.1.0", self.base)
+        self.run_policy("--draft", product="sdk", error="no release")
+        (self.root / "crates/harness-runtime/src/lib.rs").write_text("// SDK fix")
+        (self.root / "Cargo.lock").write_text("# Generated dependency changes")
+        self.git("add", ".")
+        self.git("commit", "-qm", "fix(sdk): restore model selection")
+        for name in ("harness-core", "harness-runtime", "harness-store", "rexy-bend"):
+            self.version(name, "0.1.1")
+        self.version("rexy-tui", "0.2.0")
+        self.version("rexy-server", "0.2.0")
+        self.assertEqual(self.run_policy("--draft", "--notes", "sdk.md", product="sdk"), "0.1.1")
+        self.assertEqual(self.run_policy("--draft", "--notes", "terminal.md"), "0.2.0")
+        self.assertEqual((self.root / "sdk.md").read_text(), "- fix(sdk): restore model selection\n")
+        self.assertEqual((self.root / "terminal.md").read_text(), "- feat: add terminal\n")
+
+    def test_shared_checker_affects_both_versions(self):
+        (self.root / "verification").mkdir()
+        (self.root / "verification/check.rs").touch()
+        self.git("add", ".")
+        self.git("commit", "-qm", "feat!: replace checker")
+        for product in ("tui", "sdk"):
+            self.run_policy("--draft", "--initial-base", self.base, product=product, error="gives 1.0.0")
 
     def test_preview_and_draft(self):
         self.assertEqual(self.run_policy(), "0.1.0")
