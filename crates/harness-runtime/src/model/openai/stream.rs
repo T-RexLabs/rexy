@@ -249,6 +249,7 @@ mod tests {
                 description: "Read a file.".to_owned(),
                 arguments: json!({"type": "object"}),
                 deferred: false,
+                program_deferred: false,
             }],
             memory: Vec::new(),
             max_output_tokens: 1,

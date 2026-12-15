@@ -35,6 +35,32 @@ impl ToolProgram for Program {
     }
 
     fn run(&self, args: &Value, host: &mut dyn ProgramHost) -> ToolOutcome {
+        if args["discover"] == true {
+            use harness_runtime::gateway::ProgramQuery;
+            let Ok(page) = host.discover(ProgramQuery::List {
+                namespace: "mcp.docs".into(),
+                offset: 0,
+            }) else {
+                return ToolOutcome::Failed("list_failed");
+            };
+            assert_eq!(page["total"], 1);
+            let name = "mcp.docs.tool00.aaaaaaaaaaaa";
+            assert_eq!(page["tools"][0]["name"], name);
+            assert_eq!(
+                host.discover(ProgramQuery::Describe(
+                    "mcp.docs.tool01.aaaaaaaaaaaa".into()
+                )),
+                Ok(Value::Null)
+            );
+            let Ok(details) = host.discover(ProgramQuery::Describe(name.into())) else {
+                return ToolOutcome::Failed("describe_failed");
+            };
+            assert_eq!(details["arguments"]["type"], "object");
+            let Ok(found) = host.discover(ProgramQuery::Search(name.into())) else {
+                return ToolOutcome::Failed("search_failed");
+            };
+            assert_eq!(found["tools"][0]["name"], name);
+        }
         let Some(names) = args["reads"].as_array() else {
             return ToolOutcome::Failed("invalid_fixture");
         };
@@ -148,5 +174,27 @@ fn pure_calls_neither_select_nor_clear_a_read_source() -> TestResult {
         &json!({"reads":["fixture.compute","session.tool_result"]}),
         "program_tool_denied",
         1,
+    )
+}
+
+#[test]
+fn discovery_neither_loads_direct_tools_nor_grants_other_deferred_tools() -> TestResult {
+    exercise(
+        ProgramLimits::default(),
+        &json!({"discover":true,"reads":["mcp.docs.tool00.aaaaaaaaaaaa"]}),
+        "done",
+        1,
+    )?;
+    exercise(
+        ProgramLimits::default(),
+        &json!({"reads":["mcp.docs.tool01.aaaaaaaaaaaa"]}),
+        "program_tool_not_offered",
+        0,
+    )?;
+    exercise(
+        ProgramLimits::default(),
+        &json!({"reads":["unregistered"]}),
+        "program_tool_not_offered",
+        0,
     )
 }

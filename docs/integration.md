@@ -88,3 +88,9 @@ Implement `TurnTool::program_source` for reads that may share data within a
 named source. For local computations over arguments alone, a trusted adapter
 can instead return `ProgramAccess::Pure` from `program_access`. The two
 permissions are independent of whether the tool implements `ConcurrentRead`.
+
+For a pinned extension to be callable before the model loads it, also return
+`true` from `TurnTool::allow_deferred_program_calls`. This defaults to false.
+The worker records the permission in the request and checks the live adapter
+again at dispatch. Older requests lack this permission. Loading a tool for
+direct calls still goes through the normal search path.

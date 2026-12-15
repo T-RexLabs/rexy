@@ -186,6 +186,13 @@ pub trait ProgramHost {
     /// Refusals, failures and uncertain reads stop the program.
     fn read(&mut self, calls: &[crate::model::TurnProposal]) -> Result<Vec<Value>, &'static str>;
 
+    /// Inspect permitted tool metadata without loading it into model history.
+    /// # Errors
+    /// Returns a safe diagnostic if the host cannot serve this query.
+    fn discover(&mut self, _query: super::ProgramQuery) -> Result<Value, &'static str> {
+        Err("program_discovery_unavailable")
+    }
+
     /// Records a numeric source location without exposing script error text.
     fn failure_line(&mut self, line: u32);
 
@@ -320,6 +327,12 @@ pub trait TurnTool {
     fn program_access(&self) -> ProgramAccess<'_> {
         self.program_source()
             .map_or(ProgramAccess::Denied, ProgramAccess::Read)
+    }
+
+    /// Opt a versioned extension into program discovery while its schema is deferred.
+    /// The saved request and current adapter must both permit this.
+    fn allow_deferred_program_calls(&self) -> bool {
+        false
     }
 
     /// Detaches the interpreter so the worker can dispatch reads on this gateway.
