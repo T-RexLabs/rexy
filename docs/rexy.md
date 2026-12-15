@@ -235,7 +235,7 @@ return {
 
 Run `rexy` in your project. F1 shows the selected model and account label. Use `rexy accounts` to list accounts and `rexy logout --account personal` to revoke one session. Rexy uses a protected local credential store and refreshes access when needed. Review plan limits and usage in [ChatGPT Settings](https://chatgpt.com/#settings/Usage). [Accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
-Rexy renders Markdown in replies as they arrive. Headings, emphasis, links, lists, quotes, code blocks, and tables have terminal styles. Wide tables stack by field in narrow windows. The session history records the final reply after the model call completes.
+Rexy renders Markdown in replies as they arrive. Headings, emphasis, links, lists, quotes, code blocks, and tables have terminal styles. Tables wrap text within each column. A cell that contains only a comma-separated list of inline code items shows one item per line. In narrow windows, tables stack by field when the columns no longer fit. The session history records the final reply after the model call completes.
 
 Click a local file link in a reply to open it in your terminal editor. An inline code path such as `src/main.rs` or `docs/` also opens on click. Files open with the active workspace as the working directory. Directories open with the selected directory as the working directory. Drag across a link to select transcript text.
 
