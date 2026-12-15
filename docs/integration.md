@@ -53,3 +53,19 @@ executable that calls `rexy_lua_runtime::runner_main()` beside your host.
 Register `LuaProgram::installed()?` and pin `rexy_lua_runtime::PIN` for sessions
 that allow programs. The adapter requires a working OS sandbox. Registering
 `LuaProgram::new(None)` keeps previous pins resolvable while disabling new programs.
+
+### Run an embedded build report
+
+Build both examples to put the helper beside the offline host. No provider
+credentials or terminal server are needed. On Linux, Bubblewrap must be able to
+create user namespaces. On macOS, the runner uses Seatbelt.
+
+```sh
+cargo build --locked -p rexy-lua-runtime --examples
+cargo run --locked -p rexy-lua-runtime --example builds
+```
+
+The [host](../crates/rexy-lua-runtime/examples/builds.rs) pins a custom
+`builds.list` read alongside the program. The fixture checks that the next
+model request contains only the failed build name and a saved read reference.
+The logs stay in the temporary session store until the example exits.
