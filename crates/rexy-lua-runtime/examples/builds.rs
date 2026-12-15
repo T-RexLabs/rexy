@@ -1,6 +1,6 @@
 //! An offline model runs one Lua program over a host's build results.
 use harness_runtime::{
-    gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool},
+    gateway::{Capability, Gateway, InvocationSource, Outcome, TurnContext, TurnTool},
     model::{self, Content, Provider, Request, Response, Selection, TurnProposal, Usage},
     worker::{Limits, Worker},
 };
@@ -39,7 +39,14 @@ impl TurnTool for Builds {
         }
     }
 
-    fn execute(&mut self, _: &TurnContext<'_>, _: &Value) -> Outcome {
+    fn execute(&mut self, context: &TurnContext<'_>, _: &Value) -> Outcome {
+        assert!(matches!(
+            context.source,
+            InvocationSource::Program {
+                read_index: Some(0),
+                ..
+            }
+        ));
         Outcome::Succeeded(json!([
             {"name":"unit","passed":true,"log":"private detail"},
             {"name":"lint","passed":false,"log":"private detail"}

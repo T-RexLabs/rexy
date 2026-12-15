@@ -13,10 +13,45 @@ use std::{
 /// How often the coordinating thread refreshes the pause flag while reads run.
 const PAUSE_POLL: Duration = Duration::from_millis(20);
 
+/// Origin of a call, retained during reconciliation. The worker assigns the identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InvocationSource<'a> {
+    /// A top-level model proposal.
+    Model,
+    /// An operator command with its durable sequence.
+    Operator(i64),
+    /// A child read within a single program.
+    Program {
+        /// Durable action that requested this read.
+        parent_action_id: &'a str,
+        /// Zero-based ordinal when the action uses the worker's child ID format.
+        read_index: Option<usize>,
+    },
+}
+
+impl<'a> InvocationSource<'a> {
+    fn from_action(id: &str, parent: Option<&'a str>, operator: Option<i64>) -> Self {
+        if let Some(parent_action_id) = parent {
+            // The persisted relationship establishes parentage. IDs alone never do.
+            let read_index = id
+                .strip_prefix(parent_action_id)
+                .and_then(|suffix| suffix.strip_prefix(":read:"))
+                .and_then(|index| index.parse().ok());
+            return Self::Program {
+                parent_action_id,
+                read_index,
+            };
+        }
+        operator.map_or(Self::Model, Self::Operator)
+    }
+}
+
 /// Metadata for a tool acting on behalf of a saved model turn.
 pub struct TurnContext<'a> {
     /// Durable action ID used to correlate dispatch and recovery.
     pub action_id: &'a str,
+    /// Origin of the action being executed or reconciled.
+    pub source: InvocationSource<'a>,
     /// Session on whose behalf this action runs.
     pub session: &'a str,
     /// Durable input sequence of the turn that supplied the action.
@@ -94,6 +129,7 @@ impl TurnContext<'_> {
         let pause = AtomicBool::new(self.pause_requested());
         let context = ReadContext {
             action_id: self.action_id,
+            source: self.source,
             session: self.session,
             input_sequence: self.input_sequence,
             actor: self.actor,
@@ -111,6 +147,8 @@ impl TurnContext<'_> {
 pub struct ReadContext<'a> {
     /// Durable action ID used to correlate dispatch and recovery.
     pub action_id: &'a str,
+    /// Origin of the action being executed or reconciled.
+    pub source: InvocationSource<'a>,
     /// Session on whose behalf this action runs.
     pub session: &'a str,
     /// Durable input sequence of the turn that supplied the action.
@@ -248,6 +286,12 @@ pub(crate) struct TurnGrant<'a> {
     // Discovery scope, not a capability grant.
     pub(crate) discovery_source: Option<i64>,
     pub(crate) capability: Capability<'a>,
+}
+
+impl<'a> TurnGrant<'a> {
+    fn source(&self, id: &str) -> InvocationSource<'a> {
+        InvocationSource::from_action(id, self.program_parent, self.operator_command)
+    }
 }
 
 /// One saved call with the authority selected for it.
@@ -496,6 +540,7 @@ impl<'a> Gateway<'a> {
             };
             let context = TurnContext {
                 action_id: call.call.id,
+                source: call.grant.source(call.call.id),
                 session: lease.session(),
                 input_sequence: call.grant.input_sequence,
                 actor,
@@ -551,6 +596,7 @@ impl<'a> Gateway<'a> {
                     arguments: &call.call.arguments,
                     context: ReadContext {
                         action_id: call.call.id,
+                        source: call.grant.source(call.call.id),
                         session: lease.session(),
                         input_sequence: call.grant.input_sequence,
                         actor,
@@ -630,6 +676,7 @@ impl<'a> Gateway<'a> {
 
         let context = TurnContext {
             action_id: call.id,
+            source: grant.source(call.id),
             session: lease.session(),
             input_sequence: grant.input_sequence,
             actor: &actor,
@@ -674,6 +721,11 @@ impl<'a> Gateway<'a> {
             };
             let context = TurnContext {
                 action_id: &action.id,
+                source: InvocationSource::from_action(
+                    &action.id,
+                    action.program_parent.as_deref(),
+                    action.operator_command,
+                ),
                 session: lease.session(),
                 input_sequence: action.input_sequence,
                 actor: &action.actor,
@@ -693,5 +745,30 @@ impl<'a> Gateway<'a> {
             })?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::InvocationSource;
+
+    #[test]
+    fn only_a_recorded_parent_makes_an_action_a_program_read() {
+        let id = "turn:read:12";
+        assert_eq!(
+            InvocationSource::from_action(id, None, None),
+            InvocationSource::Model
+        );
+        assert_eq!(
+            InvocationSource::from_action(id, None, Some(9)),
+            InvocationSource::Operator(9)
+        );
+        assert_eq!(
+            InvocationSource::from_action(id, Some("turn"), None),
+            InvocationSource::Program {
+                parent_action_id: "turn",
+                read_index: Some(12)
+            }
+        );
     }
 }

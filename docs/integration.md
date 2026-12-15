@@ -69,3 +69,9 @@ The [host](../crates/rexy-lua-runtime/examples/builds.rs) pins a custom
 `builds.list` read alongside the program. The fixture checks that the next
 model request contains only the failed build name and a saved read reference.
 The logs stay in the temporary session store until the example exits.
+
+Both sequential and concurrent adapters receive `context.source`. Match
+`InvocationSource::Program` to correlate a read with its parent and zero-based
+index. Reconciliation uses the recorded relationship, so even a direct action
+whose ID ends in `:read:0` remains direct. The index is optional for IDs
+created outside the worker. Use the complete action ID for idempotency.

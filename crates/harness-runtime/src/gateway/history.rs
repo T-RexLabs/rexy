@@ -223,6 +223,7 @@ mod tests {
             let context = TurnContext {
                 session,
                 action_id: "lookup",
+                source: crate::gateway::InvocationSource::Model,
                 input_sequence: input,
                 actor: "owner",
                 deadline_ms: 100,
