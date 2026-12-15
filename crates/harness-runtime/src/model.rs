@@ -351,6 +351,7 @@ pub struct Usage {
 
 impl Usage {
     /// Record total token counts when the provider supplies no cache details.
+    #[must_use]
     pub fn new(input_tokens: u32, output_tokens: u32) -> Self {
         Self {
             input_tokens,
