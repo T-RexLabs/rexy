@@ -8,6 +8,16 @@ Use the harness as a Rust framework. Your application is the host. It decides ho
 | [Rexy TUI](tui-architecture.md) | A local client and server for persistent conversations, workspace tools, and checkable tasks. |
 | [Rexy Platform](platform-architecture.md) | An embedded HTTP host that adds workspace routing, source adapters, and durable workflows. |
 
+## SDK compatibility
+
+Use `harness-runtime` for execution and `harness-store` for durable state. These two crates form the supported Rust SDK. Use the store's re-exports for domain types. The CLI, local terminal protocol and server internals have separate responsibilities. An extra wrapper crate would duplicate the same interfaces.
+
+For a separate project, set both dependencies to the same Git URL (`https://github.com/T-RexLabs/rexy.git`) and full reviewed commit in Cargo's `rev` field. Commit the resulting lockfile. Hosts that need the native workspace task checker can also select `rexy-bend` at that revision. Its `TASK_CHECKER` bytes are available on macOS and Linux. The SDK has no dependency on this checker. Keep the approved contract, artifact and evidence digests with each result.
+
+Use `Selection::new`, `Response::new` and `Usage::new` to implement a provider. Set optional metadata only when observed. Use `with_reasoning_effort` for an explicit override. The compatibility promise covers these constructors and the documented host operations. Struct literals that enumerate optional fields can require edits when fields are added. Read existing stored events with their original schema and defaults. Changes to required fields, event meaning or supported signatures require an explicit compatibility review and a migration or version change.
+
+Run `python3 scripts/check-sdk.py` from a committed checkout to exercise the [external host](../crates/harness-runtime/tests/host_workload.rs). It registers a tool, reopens a certificate and detects a false completion after an incorrect write.
+
 ## Add the framework
 
 Add both crates as path dependencies. If your application is in another repository, point the paths at your checkout of this repository.

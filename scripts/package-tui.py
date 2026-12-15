@@ -23,8 +23,6 @@ PROGRAMS = {"rexy", "rexy-server", "rexy-task-checker", "rexy-lua-runner"}
 NOTICES = (
     "THIRD_PARTY_NOTICES.md",
     "contracts/workspace-task/BEND-LICENSE.txt",
-    "crates/rexy-platform/web/fonts/dm-sans.OFL.txt",
-    "crates/rexy-platform/web/fonts/instrument-serif.OFL.txt",
 )
 
 

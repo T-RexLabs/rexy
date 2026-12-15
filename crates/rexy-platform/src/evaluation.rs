@@ -531,7 +531,7 @@ impl Checker {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const BEND: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/task-bend"));
+    const BEND: &'static [u8] = rexy_bend::TASK_CHECKER;
 
     pub(crate) fn artifact_digest(&self) -> Option<&str> {
         self.digest.as_deref()

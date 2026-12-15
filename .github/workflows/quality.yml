@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install pinned tools
@@ -49,6 +50,9 @@ jobs:
           target/debug/harness-cli --db build/verification/smoke.sqlite --json doctor | tee build/verification/doctor.json
           cp target/debug/harness-cli build/verification/harness-cli
           shasum -a 256 build/verification/harness-cli | tee build/verification/harness-cli.sha256
+
+      - name: Verify the SDK from an external Git consumer
+        run: python3 scripts/check-sdk.py
 
       - name: Check Bend proofs and their Rust test cases
         shell: bash
