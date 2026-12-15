@@ -38,7 +38,8 @@ project="$sources"
 if [ "$profile" = development ]; then
     project="$working/project"
     mkdir "$project"
-    git -C "$repo" ls-files -z -- Cargo.toml Cargo.lock rust-toolchain.toml crates > "$working/files"
+    git -C "$repo" ls-files -z -- Cargo.toml Cargo.lock rust-toolchain.toml \
+        sdk terminal verification contracts/workspace-task > "$working/files"
     tar -C "$repo" -cf "$working/project.tar" --null -T "$working/files"
     tar -C "$project" -xf "$working/project.tar"
 fi
