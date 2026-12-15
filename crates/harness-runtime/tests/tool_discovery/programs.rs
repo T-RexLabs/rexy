@@ -58,6 +58,15 @@ fn exercise(limits: ProgramLimits, args: &Value, expected: &str, count: usize) -
     let root = tempfile::tempdir()?;
     let mut store = open(&database(&root))?;
     let (mut gateway, session) = setup(&mut store, 10, None)?;
+    for name in ["fixture.compute", "fixture.other"] {
+        store.pin_session_tools(SESSION, "owner", &[Capability { name, version: "1" }])?;
+        gateway.register_turn_tool(Fixture {
+            name: name.into(),
+            description: name.into(),
+            exposure: Exposure::Core,
+            executed: session.executed.clone(),
+        })?;
+    }
     let program = Program(limits);
     store.pin_session_tools(SESSION, "owner", &[program.capability()])?;
     gateway.register_turn_tool(program)?;
@@ -116,6 +125,28 @@ fn read_limit_is_checked_before_dispatch() -> TestResult {
         },
         &json!({"reads":["workspace.read","workspace.read"]}),
         "program_call_limit",
+        1,
+    )
+}
+
+#[test]
+fn pure_calls_neither_select_nor_clear_a_read_source() -> TestResult {
+    exercise(
+        ProgramLimits::default(),
+        &json!({"reads":["fixture.compute","workspace.read","fixture.compute"]}),
+        "done",
+        3,
+    )?;
+    exercise(
+        ProgramLimits::default(),
+        &json!({"reads":["workspace.read","fixture.compute","fixture.other"]}),
+        "program_source_changed",
+        2,
+    )?;
+    exercise(
+        ProgramLimits::default(),
+        &json!({"reads":["fixture.compute","session.tool_result"]}),
+        "program_tool_denied",
         1,
     )
 }

@@ -341,3 +341,13 @@ Counterexamples are fixture tests. With 70 extension tools the request offers ev
 Long sessions save much of the same history on each turn. Schema 38 stores reusable parts of new model inputs and context checkpoints of at least 16 KiB in an immutable table. It groups messages by their serialized boundaries and separates tool definitions so a changed prefix can reuse the remainder. Each snapshot contains an ordered list of chunk IDs. Reading one snapshot does not require replaying earlier turns.
 
 The event digest still covers the original bytes. The `payloads` view returns those bytes to the store and SQL readers. Chunks, the snapshot and the event commit in the same transaction. The migration keeps existing payloads inline, so it avoids rewriting history and does not reclaim space in an existing database. Older workers that support only earlier schema versions cannot open the upgraded store for writing.
+
+## Local computation in read programs
+
+Hosts may declare a deterministic argument-only operation as `ProgramAccess::Pure`.
+For example, a checksum can process a build record without taking ownership of
+its data source. Such a call neither sets nor clears the source selected by the
+first read. The host must enforce purity in its own implementation. Never infer
+it from a remote read-only hint. Calls still require ordinary screening, budgets
+and audit records. The default derives read access from the existing source
+declaration and denies tools without a source.
