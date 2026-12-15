@@ -66,7 +66,7 @@ jobs:
         include:
           - {runner: ubuntu-24.04, platform: linux-x64}
           - {runner: ubuntu-24.04-arm, platform: linux-arm64}
-          - {runner: macos-15, platform: macos-arm64}
+          - {runner: macos-26, platform: macos-arm64}
           - {runner: macos-15-intel, platform: macos-x64}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -82,7 +82,8 @@ jobs:
             sudo apt-get install -y --no-install-recommends clang-18 tmux
             echo 'CC=clang-18' >> "$GITHUB_ENV"
           else
-            command -v tmux || brew install tmux
+            bash scripts/setup-tmux.sh "$RUNNER_TEMP/rexy-tmux"
+            echo "$RUNNER_TEMP/rexy-tmux/bin" >> "$GITHUB_PATH"
           fi
       - name: Build and train with the unpacked executables
         run: make package-tui
