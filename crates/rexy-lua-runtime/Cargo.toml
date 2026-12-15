@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
 harness-store = { path = "../harness-store" }
 harness-runtime = { path = "../harness-runtime" }
 rexy-lua = { path = "../rexy-lua" }

@@ -69,6 +69,10 @@ pub enum ProgramError {
     InvalidValue,
     /// A short read helper cannot return a complete file.
     Paging,
+    /// Invalid pattern or excessive compiled expression size.
+    InvalidRegex,
+    /// The program exhausted its native regex budget.
+    RegexLimit,
     /// Another execution error.
     Script,
 }
@@ -196,6 +200,8 @@ impl Failure {
                 ProgramError::InvalidJson => "program_invalid_json",
                 ProgramError::InvalidValue => "program_invalid_value",
                 ProgramError::Paging => "program_use_paged_read",
+                ProgramError::InvalidRegex => "program_invalid_regex",
+                ProgramError::RegexLimit => "program_regex_limit",
                 ProgramError::Script => "lua_script_failed",
             },
             Self::Script(_) => "lua_script_failed",

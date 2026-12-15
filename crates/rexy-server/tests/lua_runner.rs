@@ -197,3 +197,93 @@ fn shared_values_are_bounded_before_json_conversion() {
         for i=1,10 do t={t,t} end return t end}";
     assert!(script_error(&run(source)).contains("expansion limit"));
 }
+
+fn run_program(source: &str) -> Report {
+    let mut capabilities = Recorded::default();
+    let report = runner().run(
+        &Request {
+            schema: rexy_server::lua_runner::PROGRAM_SCHEMA,
+            name: "program.lua".into(),
+            source: source.into(),
+            function: vec![],
+            argument: Value::Null,
+        },
+        &mut Access {
+            granted: &[],
+            capabilities: &mut capabilities,
+            deadline: Instant::now() + Duration::from_secs(10),
+            cancelled: &|| false,
+        },
+    );
+    assert!(report.denied.is_empty());
+    assert!(capabilities.calls.is_empty());
+    report
+}
+
+#[test]
+fn regex_matches_inside_the_program_without_host_calls() {
+    let report = run_program(
+        r"
+        local r = rexy.regex
+        assert(r.captures('absent', 'abc') == nil)
+        for i=1,20 do assert(r.is_match('(?i)error|warn', 'ERROR')) end
+        return {r.captures('(a)?(b)', 'b'), r.find_all('[0-9]+', 'a11b22'),
+                r.find_all('missing', 'abc'), r.find_all('', 'å')}
+    ",
+    );
+    assert_eq!(
+        report.outcome,
+        Ok(json!([["b", null, "b"], ["11", "22"], [], ["", ""]]))
+    );
+    assert_eq!(
+        run("return {run=function() return rexy.regex == nil end}").outcome,
+        Ok(json!(true))
+    );
+}
+
+#[test]
+fn regex_rejects_bad_patterns_without_exposing_text() {
+    use rexy_server::lua_runner::ProgramError;
+    for pattern in ["(private", "a{9999999}", "(?=x)"] {
+        let report = run_program(&format!(
+            "return rexy.regex.is_match('{pattern}', 'private')"
+        ));
+        assert!(
+            matches!(
+                report.outcome,
+                Err(Failure::Program(ProgramError::InvalidRegex, _))
+            ),
+            "{report:?}"
+        );
+    }
+    assert!(matches!(
+        run_program(r"return rexy.regex.find_all('.', string.char(255))").outcome,
+        Err(Failure::Program(ProgramError::InvalidValue, _))
+    ));
+}
+
+#[test]
+fn regex_limits_are_shared_and_reset_for_each_program() {
+    use rexy_server::lua_runner::ProgramError;
+    for source in [
+        "return rexy.regex.is_match(string.rep('x',1025), '')",
+        "for i=1,17 do rexy.regex.is_match(tostring(i),'') end return true",
+        "for i=1,4097 do rexy.regex.is_match('a','') end return true",
+        "local s=string.rep('x',1048576) for i=1,3 do rexy.regex.is_match('a',s) end return true",
+        "rexy.regex.find_all('',string.rep('x',999)) return rexy.regex.captures('a','a')",
+        "return rexy.regex.captures('(.+)',string.rep('a',8193))",
+    ] {
+        let report = run_program(source);
+        assert!(
+            matches!(
+                report.outcome,
+                Err(Failure::Program(ProgramError::RegexLimit, _))
+            ),
+            "{source}: {report:?}"
+        );
+    }
+    assert_eq!(
+        run_program("return #rexy.regex.find_all('',string.rep('x',999))").outcome,
+        Ok(json!(1000))
+    );
+}

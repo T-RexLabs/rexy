@@ -361,3 +361,13 @@ availability, exposure and source restrictions as dispatch. The gateway still
 screens arguments and records each read. A fixture with ten deferred tools
 allows just one. Lua can find and call it, a guessed second name fails before
 execution, and all ten remain deferred on the next model request.
+
+## Pattern matching inside a Lua program
+
+The runner owns the regex cache for one execution. It accepts strings already
+available to the program and needs no gateway grant. Rust allocations and
+matching work are outside Lua's instruction hook, so all operations share
+bounded input, compilation, call and extraction allowances. The process CPU
+limit and host deadline still apply. An empty pattern can produce 1,000 results
+from 999 ASCII characters. A subsequent capture in the same program fails
+before allocation, even though no matching text has been copied.

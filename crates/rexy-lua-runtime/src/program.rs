@@ -60,12 +60,13 @@ impl TurnTool for LuaProgram {
     }
 
     fn description(&self) -> &'static str {
-        r"Use read-only Lua for dependent reads, pagination and filtering. Return one JSON value with selected fields, counts and gaps.
+        r"Read-only Lua for dependent reads and filtering. Return selected JSON, counts and gaps.
 rexy.tools.search('keyword') and rexy.tools.list('namespace',0) return .tools (up to 10) and .total. rexy.tools.describe(name) returns .arguments and metadata or nil. Lookups and reads share 32 host requests.
 rexy.call('workspace.list',{path='.'}) uses ordinary arguments. Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}}}) preserves order. Read MCP sequentially. Stop on nil or rexy.json.null cursors. Use one source or shared group.
 For whole files use for line,n in rexy.each_line('path') do ... end (paged, revision checked). rexy.lines('a') returns lines. rexy.lines({'a','b'}) reads small files in parallel. On program_use_paged_read switch to each_line.
-Use rexy.json.decode(line) and rexy.json.encode(value). rexy.json.null is truthy. Missing fields are nil. Return dense arrays or string-keyed objects. Empty {} results are arrays. Use rexy.json.object() or rexy.json.array() for empty containers.
-Lua string, table, math and utf8 are available. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Cite saved observations."
+rexy.regex.is_match, find_all and captures take (Rust pattern,text). captures returns nil or {full,groups...}.
+rexy.json.decode(line), rexy.json.encode(value). rexy.json.null is truthy, missing is nil. Return dense arrays or string-keyed objects. Empty {} results are arrays. Use rexy.json.object() or rexy.json.array() for empty containers.
+Lua string, table, math, utf8. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Cite saved observations."
     }
 
     fn session_description(&self, _: &harness_store::Store, _: &str) -> Option<String> {

@@ -2,6 +2,7 @@
 //! the same host pipe. No workspace handles or remote clients enter this VM.
 #[path = "program/json.rs"]
 mod json;
+mod patterns;
 
 use super::{read, write, Engine, Message, Reply, Value, MAX_LINE};
 use crate::lua_runner::ProgramError;
@@ -77,6 +78,7 @@ fn execute(source: &str) -> Result<(Value, bool)> {
     )?;
     let api = lua.create_table()?;
     let nested = Rc::new(Cell::new(false));
+    api.set("regex", patterns::api(lua)?)?;
     api.set("tools", catalog(lua)?)?;
     api.set("json", json::api(lua, Rc::clone(&nested))?)?;
     api.set(
