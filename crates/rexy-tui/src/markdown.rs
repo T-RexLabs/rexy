@@ -9,6 +9,9 @@ use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+mod table;
+use table::Table;
+
 #[derive(Default)]
 pub(crate) struct Document {
     blocks: Vec<Block>,
@@ -19,7 +22,7 @@ enum Block {
     Text(TextRow),
     Code(String),
     Diff(Diff),
-    Table(Vec<Vec<Runs>>),
+    Table(Table),
     Rule,
 }
 
@@ -135,7 +138,7 @@ impl Document {
                 Block::Text(row) => row.wrap(width, marker, &mut layout),
                 Block::Code(text) => layout.lines.extend(code_lines(text, width, code)),
                 Block::Diff(diff) => layout.lines.extend(diff.lines(width, *colors, true)),
-                Block::Table(rows) => table_lines(rows, width, colors, &mut layout),
+                Block::Table(table) => table.render(width, colors, &mut layout),
                 Block::Rule => layout.lines.push(Line::styled(
                     "─".repeat(width.min(36)),
                     Style::new().fg(colors.muted),
@@ -186,12 +189,6 @@ impl List {
     }
 }
 
-#[derive(Default)]
-struct Table {
-    rows: Vec<Vec<Runs>>,
-    row: Vec<Runs>,
-}
-
 impl ParserState {
     fn event(&mut self, event: Event<'_>) {
         match event {
@@ -209,6 +206,9 @@ impl ParserState {
                 }
             }
             Event::Code(value) => {
+                if let Some(table) = &mut self.table {
+                    table.record_code(self.line.len());
+                }
                 let style = Style::new().fg(self.document.colors.inline_code);
                 if self.links.is_empty() && crate::editor::looks_like_path(&value) {
                     self.push_target(
@@ -387,17 +387,17 @@ impl ParserState {
             }
             TagEnd::TableCell => {
                 if let Some(table) = &mut self.table {
-                    table.row.push(std::mem::take(&mut self.line));
+                    table.finish_cell(std::mem::take(&mut self.line));
                 }
             }
             TagEnd::TableHead | TagEnd::TableRow => {
                 if let Some(table) = &mut self.table {
-                    table.rows.push(std::mem::take(&mut table.row));
+                    table.finish_row();
                 }
             }
             TagEnd::Table => {
                 if let Some(table) = self.table.take() {
-                    self.document.blocks.push(Block::Table(table.rows));
+                    self.document.blocks.push(Block::Table(table));
                 }
                 self.blank();
             }
@@ -495,31 +495,30 @@ impl TextRow {
             let room = width.saturating_sub(prefix.width()).max(2);
             let (end, next) = wrap_break(&text[start..], room);
             let mut spans = vec![Span::styled(prefix.to_owned(), marker).into()];
-            spans.extend(self.styled_range(start..start + end));
+            spans.extend(styled_range(&self.text, start..start + end));
             layout.push_runs(spans, Style::new());
             start += next;
             leader = &self.continuation;
         }
     }
+}
 
-    fn styled_range(&self, range: Range<usize>) -> impl Iterator<Item = Run> + '_ {
-        self.text
-            .iter()
-            .scan(0, move |offset, run| {
-                let span = &run.span;
-                if *offset >= range.end {
-                    return None;
-                }
-                let start = range.start.saturating_sub(*offset);
-                let end = range.end.saturating_sub(*offset).min(span.content.len());
-                *offset += span.content.len();
-                Some((start < end).then(|| Run {
-                    span: Span::styled(span.content[start..end].to_owned(), span.style),
-                    target: run.target.clone(),
-                }))
-            })
-            .flatten()
-    }
+fn styled_range(runs: &[Run], range: Range<usize>) -> impl Iterator<Item = Run> + '_ {
+    runs.iter()
+        .scan(0, move |offset, run| {
+            let span = &run.span;
+            if *offset >= range.end {
+                return None;
+            }
+            let start = range.start.saturating_sub(*offset);
+            let end = range.end.saturating_sub(*offset).min(span.content.len());
+            *offset += span.content.len();
+            Some((start < end).then(|| Run {
+                span: Span::styled(span.content[start..end].to_owned(), span.style),
+                target: run.target.clone(),
+            }))
+        })
+        .flatten()
 }
 
 fn trim_prefix(prefix: &str, limit: usize) -> &str {
@@ -580,95 +579,6 @@ fn code_row(text: &str, style: Style) -> Line<'static> {
         Span::styled("  ", style),
         Span::styled(text.to_owned(), style),
     ])
-}
-
-fn table_lines(rows: &[Vec<Runs>], width: usize, colors: &MarkdownColors, layout: &mut Layout) {
-    let Some(header) = rows.first() else {
-        return;
-    };
-    let mut widths = vec![0; header.len()];
-    let header_style = Style::new()
-        .fg(colors.table_header)
-        .add_modifier(Modifier::BOLD);
-    let separator = Style::new().fg(colors.muted);
-    for row in rows {
-        for (cell, size) in row.iter().zip(&mut widths) {
-            *size = (*size).max(runs_width(cell));
-        }
-    }
-    if widths.iter().sum::<usize>() + widths.len().saturating_sub(1) * 3 > width {
-        stacked_table(header, &rows[1..], header_style, width, layout);
-        return;
-    }
-    for (index, row) in rows.iter().enumerate() {
-        if index == 1 {
-            layout.lines.push(Line::styled(
-                widths
-                    .iter()
-                    .map(|size| "─".repeat(*size))
-                    .collect::<Vec<_>>()
-                    .join("─┼─"),
-                separator,
-            ));
-        }
-        let mut cells = Vec::new();
-        for (column, (cell, size)) in row.iter().zip(&widths).enumerate() {
-            if column > 0 {
-                cells.push(Span::styled(" │ ", separator).into());
-            }
-            cells.extend(cell.iter().cloned());
-            if column + 1 < widths.len() {
-                cells.push(Span::raw(" ".repeat(size.saturating_sub(runs_width(cell)))).into());
-            }
-        }
-        let style = if index == 0 {
-            header_style
-        } else {
-            Style::new()
-        };
-        layout.push_runs(cells, style);
-    }
-}
-
-fn stacked_table(
-    header: &[Runs],
-    rows: &[Vec<Runs>],
-    header_style: Style,
-    width: usize,
-    layout: &mut Layout,
-) {
-    if rows.is_empty() {
-        for cell in header {
-            TextRow {
-                text: cell.clone(),
-                ..TextRow::default()
-            }
-            .wrap(width, Style::new(), layout);
-        }
-        return;
-    }
-    for (index, row) in rows.iter().enumerate() {
-        if index > 0 {
-            layout.lines.push(Line::default());
-        }
-        for (label, cell) in header.iter().zip(row) {
-            let mut spans: Vec<_> = label
-                .iter()
-                .cloned()
-                .map(|mut run| {
-                    run.span.style = header_style.patch(run.span.style);
-                    run
-                })
-                .collect();
-            spans.push(Span::raw("  ").into());
-            spans.extend(cell.iter().cloned());
-            TextRow {
-                text: spans,
-                ..TextRow::default()
-            }
-            .wrap(width, Style::new(), layout);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -760,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn tables_stack_when_columns_do_not_fit() {
+    fn compact_tables_stack_only_when_columns_are_unreadable() {
         let document = parse(
             "| Check | Outcome |
 | --- | --- |
@@ -770,13 +680,60 @@ mod tests {
         assert_eq!(
             wide,
             [
-                "Check       │ Outcome",
-                "────────────┼────────",
-                "Cargo build │ Passed"
+                "Check          Outcome",
+                "──────────────────────",
+                "Cargo build    Passed"
             ]
         );
         let narrow: Vec<_> = document.lines(16).iter().map(ToString::to_string).collect();
         assert_eq!(narrow, ["Check  Cargo build", "Outcome  Passed"]);
+    }
+
+    #[test]
+    fn long_tool_tables_keep_one_header_and_wrap_each_column() {
+        let document = parse(
+            "| Tool | What it does |
+|---|---|
+| `workspace_git`, `workspace_search_history`, `workspace_read_history` | Inspect Git history, diffs, and prior workspace findings. |
+| `tools_execute` | Runs read-only queries across workspace data for filtering, counting, or paginated reads. |",
+        );
+        for width in [60, 90, 132] {
+            let lines = document.lines(width);
+            assert!(lines.iter().all(|line| line.width() <= width));
+            let rows: Vec<_> = lines.iter().map(ToString::to_string).collect();
+            assert_eq!(rows[0], format!("{:28}What it does", "Tool"));
+            assert_eq!(rows[1], "─".repeat(width.min(117)));
+            assert!(rows[2].is_empty());
+            assert!(rows[3].starts_with(&format!("{:28}Inspect Git", "workspace_git")));
+            assert!(rows[4].starts_with("workspace_search_history"));
+            assert!(rows[5].starts_with("workspace_read_history"));
+            assert!(rows[6].is_empty());
+            assert!(rows[7].starts_with(&format!("{:28}Runs read-only", "tools_execute")));
+            assert!(rows.last().is_some_and(|row| row.ends_with("reads.")));
+        }
+    }
+
+    #[test]
+    fn wrapped_cells_keep_styles_and_align_past_empty_cells() {
+        let document = parse(
+            "| Name | Details | State |
+|---|---|---|
+| 界 | **one two three four five** | ready |
+| | `a,b`, then `c` | done |",
+        );
+        let lines = document.lines(29);
+        assert!(lines.iter().all(|line| line.width() <= 29));
+        assert_eq!(lines[3].to_string(), "界      one two         ready");
+        assert_eq!(lines[4].to_string(), "        three four");
+        assert_eq!(lines[5].to_string(), "        five");
+        assert_eq!(lines[7].to_string(), "        a,b, then c     done");
+        assert!(lines[4]
+            .spans
+            .iter()
+            .any(|span| span.content == "three four"
+                && span.style.add_modifier.contains(Modifier::BOLD)));
+        assert!(lines[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(lines[1].style.fg, Some(MarkdownColors::default().muted));
     }
 
     #[test]

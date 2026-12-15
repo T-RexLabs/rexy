@@ -1490,6 +1490,51 @@ fn long_transcript_keeps_older_replies_available_when_scrolling() -> io::Result<
 }
 
 #[test]
+fn wrapped_table_links_match_the_selectable_terminal_cells() -> io::Result<()> {
+    use crate::selection::Selection;
+    use ratatui_core::layout::Position;
+
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let path = "src/long_directory/another_directory/implementation.rs";
+    app.transcript.push(TranscriptLine::message(
+        1,
+        1,
+        LineKind::Assistant,
+        format!("| Kind | Source |\n|---|---|\n| 界 | `{path}` |"),
+        MessageMetadata::default(),
+    ));
+    for width in [44, 80] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).map_err(io::Error::other)?;
+        let mut viewport = Viewport::default();
+        let mut selection = Selection::default();
+        terminal
+            .draw(|frame| {
+                viewport = draw(frame, &app);
+                selection.draw(frame, viewport.transcript.as_slice());
+            })
+            .map_err(io::Error::other)?;
+
+        assert_eq!(viewport.files.len(), if width == 44 { 2 } else { 1 });
+        let mut copied = String::new();
+        for (area, _) in &viewport.files {
+            assert_eq!(viewport.file_at(area.x, area.y), Some(path));
+            assert_eq!(viewport.file_at(area.right() - 1, area.y), Some(path));
+            assert_eq!(viewport.file_at(area.x - 1, area.y), None);
+            selection.down(Position::new(area.x, area.y));
+            assert!(!selection.up(Position::new(area.right() - 1, area.y)));
+            copied.push_str(
+                &selection
+                    .text()
+                    .ok_or_else(|| io::Error::other("missing selection"))?,
+            );
+        }
+        assert_eq!(copied, path);
+    }
+    Ok(())
+}
+
+#[test]
 fn markdown_and_generation_details_fit_the_conversation_column() -> io::Result<()> {
     let mut app = App::new(None, crate::ui::Ui::default());
     app.phase = Phase::Ready;
