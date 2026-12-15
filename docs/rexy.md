@@ -742,6 +742,34 @@ The next model input contains the selected `result` and an ordered `reads` array
 
 A warning can indicate a missing key that exists in a child object. This check examines up to 32 entries at one level and leaves the missing value unchanged. A failure includes a category and the source line when available. A failed child read can include its one-based index, saved sequence and cause. Raw Lua error messages and stack traces stay out of the model input.
 
+### Match text inside Lua
+
+Use `workspace.search` with `regex=true` to search files. For text already in
+memory, use `rexy.regex` directly. Matching runs inside the isolated process
+and consumes no host requests. Lua's long brackets preserve backslashes.
+
+```lua
+local r = rexy.regex
+local line = "error-123 warning-45"
+if r.is_match([[(?i)error|warning]], line) then
+    return r.find_all([[\d+]], line) -- {"123", "45"}
+end
+return rexy.json.array()
+```
+
+All three functions take a Rust regex pattern and UTF-8 text. `is_match`
+returns a boolean. `find_all` returns an array of non-overlapping matches.
+`captures` returns `nil` for no match. Otherwise index 1 holds the first full
+match and subsequent indices hold groups in order. An unmatched optional
+group is `rexy.json.null`.
+
+A program can reuse up to 16 distinct patterns, each at most 1 KiB with
+a 256 KiB compiled size limit. Invalid or overly complex patterns stop the
+program with `program_invalid_regex`. Calls share budgets of 4,096 operations,
+2 MiB of input text, 1,000 returned entries (including empty matches and
+capture slots) and 16 KiB of extracted text. Exceeding a budget or the
+pattern length limit stops the program with `program_regex_limit`.
+
 ### MCP reads in a program
 
 In Work mode a program can call one configured read-only MCP tool repeatedly by its advertised dotted name. To let a program pass data between specific reads, add `program_tools` to that connection. Each name must already be in `tools`. For example, this connection permits project lookup followed by issue listing.
