@@ -46,12 +46,16 @@ pub struct TurnAction {
     pub version: String,
     /// Digest of the saved argument bytes.
     pub input_digest: String,
+    /// Parent action for a read dispatched by a program.
+    pub program_parent: Option<String>,
+    /// Operator command sequence for a direct operator action.
+    pub operator_command: Option<i64>,
     /// Current execution state.
     pub state: ActionState,
 }
 
 const COLUMNS: &str =
-    "id, session_id, coalesce(turn_input_sequence, 0), actor, tool, tool_version, input_digest, state";
+    "id, session_id, coalesce(turn_input_sequence, 0), actor, tool, tool_version, input_digest, state, program_parent, operator_command";
 
 impl Store {
     /// Records versioned tools allowed for future turns in an owned session.
@@ -189,12 +193,7 @@ impl Store {
         }
         let digest = save_payload(&transaction, intent.input)?;
         if let Some(existing) = read(&transaction, intent.id)? {
-            let recorded_parent: Option<String> = transaction.query_row(
-                "SELECT program_parent FROM actions WHERE id=?1",
-                [intent.id],
-                |row| row.get(0),
-            )?;
-            let same = recorded_parent.as_deref() == parent
+            let same = existing.program_parent.as_deref() == parent
                 && existing.session == lease.session()
                 && existing.input_sequence == intent.input_sequence
                 && existing.actor == intent.actor
@@ -363,5 +362,7 @@ fn map_action(row: &Row<'_>) -> rusqlite::Result<TurnAction> {
         version: row.get(5)?,
         input_digest: row.get(6)?,
         state: read_state(row, 7)?,
+        program_parent: row.get(8)?,
+        operator_command: row.get(9)?,
     })
 }

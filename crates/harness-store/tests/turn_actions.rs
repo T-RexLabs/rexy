@@ -284,6 +284,9 @@ fn program_reads_keep_their_parent_and_stay_out_of_model_history(
     drop(store);
 
     let store = Store::open(&path)?;
+    let saved = store.turn_action(child.id)?.ok_or("missing child")?;
+    assert_eq!(saved.program_parent.as_deref(), Some(parent.id));
+    assert_eq!(saved.operator_command, None);
     let (sequence, raw) = store.program_read_result(parent.id, child.id)?;
     assert_eq!(raw, b"raw");
     assert_eq!(
