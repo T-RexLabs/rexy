@@ -381,3 +381,9 @@ child. The child validates these values again before constructing the VM.
 A loop that exceeds the default instruction budget succeeds with 500,000
 instructions. It stops again in a fresh default runner. A zero memory limit
 would disable the allocator guard, so both sides reject it.
+
+## Product ownership and SDK distribution
+
+The SDK and Terminal share one Cargo workspace so an execution change and its local protocol and presentation can be reviewed together. Independent release tags let a Rust host pin its own revision. The Platform host owns its application state, HTTP surface, grants, workflow contracts and release process in a separate repository. It consumes the same SDK and optional workspace checker through pinned Git dependencies.
+
+The split changes source ownership only. Each host continues to choose its contracts, observations and tools. Existing evidence and certificates retain their original identities. Preserve the previous executable and state backup when upgrading a host. Restore the matching pair if an upgrade cannot read old state. The original source remains in Git history.

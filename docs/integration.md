@@ -6,7 +6,7 @@ Use the harness as a Rust framework. Your application is the host. It decides ho
 |---|---|
 | [Harness CLI](cli.md) | A small scriptable host for local sessions, a worker, and status inspection. |
 | [Rexy TUI](tui-architecture.md) | A local client and server for persistent conversations, workspace tools, and checkable tasks. |
-| [Rexy Platform](platform-architecture.md) | An embedded HTTP host that adds workspace routing, source adapters, and durable workflows. |
+| [Rexy Platform](https://github.com/T-RexLabs/rexy-platform/blob/main/docs/platform-architecture.md) | An embedded HTTP host that adds workspace routing, source adapters, and durable workflows. |
 
 ## SDK compatibility
 

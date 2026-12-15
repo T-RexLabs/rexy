@@ -1,6 +1,6 @@
 # Rexy architecture
 
-Rexy is a Rust framework for running agents with durable history, controlled tool use, and independent checks of outcomes. The terminal client and browser platform are reference implementations that show two ways to host the same framework.
+Rexy is a Rust framework for running agents with durable history, controlled tool use, and independent checks of outcomes. The terminal and the separately maintained browser Platform show two ways to host this framework. Platform documentation requires access to its repository.
 
 ```mermaid
 flowchart TD
@@ -18,8 +18,8 @@ Each host opens its own store. The diagram shows shared crates, not a shared ser
 | If you want to understand | Start here |
 |---|---|
 | How a terminal message reaches the worker, how Auto chooses a model and how tools access files | [TUI architecture](tui-architecture.md) |
-| How a browser draft, connected event, or workflow reaches execution | [Platform architecture](platform-architecture.md) |
-| How a report links to its evidence | [Investigation sources](platform-architecture.md#from-an-investigation-to-its-sources) |
+| How a browser draft, connected event, or workflow reaches execution | [Platform architecture](https://github.com/T-RexLabs/rexy-platform/blob/main/docs/platform-architecture.md) |
+| How a report links to its evidence | [Investigation sources](https://github.com/T-RexLabs/rexy-platform/blob/main/docs/platform-architecture.md#from-an-investigation-to-its-sources) |
 | How to check whether a command can change the live workspace | [Command execution](rexy.md#where-commands-run) |
 | How to embed the worker and store in a Rust application | [Framework integration](integration.md) |
 | How a run resumes and uncertain effects are handled | [Durable execution](runtime-design.md) |

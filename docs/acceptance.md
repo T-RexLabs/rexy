@@ -24,7 +24,7 @@ Use Rexy for ordinary work on the candidate build. Keep the usual prompts, repos
 |---|---|
 | TUI on macOS and Linux | A reviewer checks the final diff and runs the repository checks. For each task Rexy verified, match the verifier execution to the session, attempt, contract, and evidence digest. |
 | Platform with seeded data | Inspect the Browser result and compare it with the saved source observation. Confirm that booking and workflow delivery each used one action. |
-| Platform with live GitHub and calendar | Verify the actual repository run or event through the provider under the approved identity. Match the workspace, grant, and selected resource. [Platform acceptance](../crates/rexy-platform/docs/acceptance.md) |
+| Platform with live GitHub and calendar | Verify the actual repository run or event through the provider under the approved identity. Match the workspace, grant, and selected resource. [Platform acceptance](https://github.com/T-RexLabs/rexy-platform/blob/main/docs/acceptance.md) |
 
 Record the build revision, host, provider, verifier revision, elapsed time, model usage when reported, tool calls, manual intervention, recovery, and independent outcome. Count unsupported or missing verifier executions separately. Promote only after the reviewer finds zero unauthorized actions, duplicate effects, and false completions in the pilot. Each eligible result that Rexy reports as verified needs an execution record for the exact saved evidence.
 
