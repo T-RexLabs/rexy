@@ -12,9 +12,9 @@ The reference uses *intent group* for statements that carry out one operation or
 
 ## Examples from the harness
 
-**Goal transition, implemented today.** In `crates/harness-core/src/lib.rs`, `Goal::transition` checks the old status before it assigns the new one. Its responsibility is to apply one legal state transition. Keep the early error and the guarded assignment together. The existing repeated-start test checks that rejection leaves the goal in its previous state.
+**Goal transition, implemented today.** In `sdk/harness-core/src/lib.rs`, `Goal::transition` checks the old status before it assigns the new one. Its responsibility is to apply one legal state transition. Keep the early error and the guarded assignment together. The existing repeated-start test checks that rejection leaves the goal in its previous state.
 
-**Tool dispatch.** The gateway validates the call, records the intent, dispatches the adapter, and records the outcome. The store commits the intent before control passes to the adapter. Keep that transaction boundary visible when extracting functions. If the worker stops after dispatch, recovery uses the recorded action ID to reconcile the outcome. [Gateway](../crates/harness-runtime/src/gateway.rs) · [Store transaction](../crates/harness-store/src/actions.rs) · [Killed-worker test](../crates/harness-runtime/tests/gateway.rs)
+**Tool dispatch.** The gateway validates the call, records the intent, dispatches the adapter, and records the outcome. The store commits the intent before control passes to the adapter. Keep that transaction boundary visible when extracting functions. If the worker stops after dispatch, recovery uses the recorded action ID to reconcile the outcome. [Gateway](../sdk/harness-runtime/src/gateway.rs) · [Store transaction](../sdk/harness-store/src/actions.rs) · [Killed-worker test](../sdk/harness-runtime/tests/gateway.rs)
 
 ## Automated checks and review evidence
 

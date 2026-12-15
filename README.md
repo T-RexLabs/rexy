@@ -6,7 +6,7 @@ Rexy is a Rust agent harness for work you want to resume, inspect, and verify. U
 
 ## Rexy Terminal
 
-Work in your own repository from the terminal. Ask Rexy to investigate a bug, inspect the files it reads, and continue the conversation in a saved session. [Terminal quickstart](#terminal) · [TUI architecture](docs/tui-architecture.md)
+Work in your own repository from the terminal. Ask Rexy to investigate a bug, inspect the files it reads, and continue the conversation in a saved session. [Terminal quickstart](#terminal) · [TUI architecture](docs/terminal/architecture.md)
 
 ![Rexy shows the file it read, suggests a pagination test and identifies the model selected by Auto](docs/screenshots/rexy-terminal.png)
 
@@ -54,9 +54,9 @@ The default install includes the terminal client, server, task checker and Lua r
 
 ## Embed the harness
 
-The [Rust SDK](docs/integration.md) and [Terminal](docs/tui-architecture.md) share a Cargo workspace and have [separate releases](docs/ci-and-release.md). [Rexy Platform](https://github.com/T-RexLabs/rexy-platform) is a separate application with restricted repository access.
+The [Rust SDK](docs/integration.md) and [Terminal](docs/terminal/architecture.md) share a Cargo workspace and have [separate releases](docs/ci-and-release.md). [Rexy Platform](https://github.com/T-RexLabs/rexy-platform) is a separate application with restricted repository access.
 
-Use `harness-runtime` to run a worker and `harness-store` to save sessions, goals, and results. Your application supplies the model, tools, and completion rules. Use `harness-cli` to run and inspect a local worker from scripts. [Integration guide](docs/integration.md) · [CLI reference](docs/cli.md) · [Architecture](docs/architecture.md)
+Use `harness-runtime` to run a worker and `harness-store` to save sessions, goals, and results. Your application supplies the model, tools, and completion rules. Use `harness-cli` to run and inspect a local worker from scripts. [Integration guide](docs/integration.md) · [CLI reference](docs/sdk/cli.md) · [Architecture](docs/architecture.md)
 
 ## Help and contributions
 

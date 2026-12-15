@@ -2,7 +2,7 @@
 set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-sources="$repo/crates/rexy-server/native/macos"
+sources="$repo/terminal/rexy-server/native/macos"
 profile=standard
 if [ "${1:-}" = --development ]; then
     profile=development

@@ -19,8 +19,8 @@ check_proof() {
     [[ $proof == 'ALL PROOFS CHECK' ]]
 }
 
-assertion=crates/harness-runtime/tests/fixtures/assertion
-completion=crates/harness-store/tests/fixtures/goal_completion
+assertion=sdk/harness-runtime/tests/fixtures/assertion
+completion=sdk/harness-store/tests/fixtures/goal_completion
 file=contracts/workspace-file
 task=contracts/workspace-task
 check_proof "$assertion"

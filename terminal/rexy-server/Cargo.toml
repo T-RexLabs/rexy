@@ -11,8 +11,8 @@ base64 = "=0.22.1"
 cap-fs-ext = "=4.0.3"
 cap-std = "=4.0.3"
 clap = { version = "4.5.28", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
-harness-runtime = { path = "../harness-runtime" }
-harness-store = { path = "../harness-store" }
+harness-runtime = { path = "../../sdk/harness-runtime" }
+harness-store = { path = "../../sdk/harness-store" }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 rexy-lua = { path = "../rexy-lua" }
 rexy-lua-runtime = { path = "../rexy-lua-runtime" }

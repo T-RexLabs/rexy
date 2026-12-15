@@ -17,7 +17,7 @@ Each host opens its own store. The diagram shows shared crates, not a shared ser
 
 | If you want to understand | Start here |
 |---|---|
-| How a terminal message reaches the worker, how Auto chooses a model and how tools access files | [TUI architecture](tui-architecture.md) |
+| How a terminal message reaches the worker, how Auto chooses a model and how tools access files | [TUI architecture](terminal/architecture.md) |
 | How a browser draft, connected event, or workflow reaches execution | [Platform architecture](https://github.com/T-RexLabs/rexy-platform/blob/main/docs/platform-architecture.md) |
 | How a report links to its evidence | [Investigation sources](https://github.com/T-RexLabs/rexy-platform/blob/main/docs/platform-architecture.md#from-an-investigation-to-its-sources) |
 | How to check whether a command can change the live workspace | [Command execution](rexy.md#where-commands-run) |
@@ -29,11 +29,11 @@ Each host opens its own store. The diagram shows shared crates, not a shared ser
 
 | Component | Responsibility |
 |---|---|
-| [`harness-core`](../crates/harness-core/src/lib.rs) | Defines goal identity, contract pins, and lifecycle states. |
-| [`harness-store`](../crates/harness-store/src/lib.rs) | Persists requests, events, activations, leases, actions, and verification certificates in SQLite. |
-| [`harness-runtime`](../crates/harness-runtime/src/lib.rs) | Projects context, calls the selected model, dispatches validated tool calls, and invokes the host's finalizer where configured. |
+| [`harness-core`](../sdk/harness-core/src/lib.rs) | Defines goal identity, contract pins, and lifecycle states. |
+| [`harness-store`](../sdk/harness-store/src/lib.rs) | Persists requests, events, activations, leases, actions, and verification certificates in SQLite. |
+| [`harness-runtime`](../sdk/harness-runtime/src/lib.rs) | Projects context, calls the selected model, dispatches validated tool calls, and invokes the host's finalizer where configured. |
 | Host application | Authenticates actors, selects capabilities and contracts, supplies tools and collectors, and chooses how to present the result. |
-| [`harness-cli`](../crates/harness-cli) | Provides a local command-line host for running and inspecting the framework from scripts. |
+| [`harness-cli`](../sdk/harness-cli) | Provides a local command-line host for running and inspecting the framework from scripts. |
 
 A session holds the conversation and can contain several goals. A run is one period during which a worker holds the session lease. A goal is a checkable outcome and can span several runs or attempts. An ordinary conversation reply can finish a run without creating a goal. [System vision](vision.md)
 

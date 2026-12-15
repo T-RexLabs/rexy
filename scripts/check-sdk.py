@@ -18,7 +18,7 @@ def check_consumer():
     with tempfile.TemporaryDirectory(prefix="rexy-consumer-") as directory:
         host = Path(directory)
         (host / "tests").mkdir()
-        fixture = git("show", f"{revision}:crates/harness-runtime/tests/host_workload.rs")
+        fixture = git("show", f"{revision}:sdk/harness-runtime/tests/host_workload.rs")
         (host / "tests/host_workload.rs").write_text(fixture)
         (host / "Cargo.lock").write_text(git("show", f"{revision}:Cargo.lock"))
         (host / "Cargo.toml").write_text(f"""[package]
