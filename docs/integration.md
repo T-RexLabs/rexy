@@ -44,3 +44,12 @@ Only the host chooses the trusted registry, configures capabilities, and authent
 ## Add workspace memory
 
 Open `harness_store::MemoryStore` with a host-controlled database path. Use an authenticated `MemoryScope` to save, search, share, or remove memory. Pass a `harness_runtime::memory::MemoryContext` in `ContextOptions` when you call `Worker::run_next_with_context`. The worker uses the session owner and the workspace identity supplied by the host. Saved requests include the exact memory and source revisions used for replay.
+
+## Read-only Lua programs
+
+The optional [Lua adapter](../crates/rexy-lua-runtime) implements the worker's
+`TurnTool` and `ToolProgram` interfaces. Ship a separate `rexy-lua-runner`
+executable that calls `rexy_lua_runtime::runner_main()` beside your host.
+Register `LuaProgram::installed()?` and pin `rexy_lua_runtime::PIN` for sessions
+that allow programs. The adapter requires a working OS sandbox. Registering
+`LuaProgram::new(None)` keeps previous pins resolvable while disabling new programs.

@@ -16,7 +16,6 @@ mod lua_check;
 mod mode;
 mod models;
 mod policy;
-mod program;
 mod progress;
 mod sandbox;
 #[cfg(target_os = "macos")]
@@ -39,6 +38,7 @@ use harness_runtime::{
     worker::{ContextOptions, Limits, Outcome, RunOptions, Worker},
 };
 use harness_store::{MemoryStore, Store, ToolPin};
+use rexy_lua_runtime as program;
 use std::{
     process::ExitCode,
     sync::{
@@ -483,7 +483,7 @@ fn worker_gateway(
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
     // Resolve existing pins even when the operator has disabled new programs.
-    gateway.register_turn_tool(program::Program(
+    gateway.register_turn_tool(program::LuaProgram::new(
         (!extensions.code_mode_disabled)
             .then(rexy_server::lua_runner::Runner::installed)
             .transpose()?,
