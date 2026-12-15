@@ -880,11 +880,7 @@ fn offline_follow_up(text: &str, request: &Request) -> Option<String> {
 
 impl Provider for Offline {
     fn selection(&self) -> Selection {
-        Selection {
-            provider: "rexy-platform".to_owned(),
-            model: "offline-v1".to_owned(),
-            reasoning_effort: None,
-        }
+        Selection::new("rexy-platform", "offline-v1")
     }
 
     fn complete(
@@ -956,25 +952,12 @@ impl Provider for Offline {
         } else {
             Content::Reply { text:"The local fixture can run connected investigations. Configure a Responses model for general chat.".to_owned() }
         };
-        Ok(Response {
-            prompt_revision: None,
-            cache_trace: None,
-            update: harness_runtime::model::ModelUpdate::default(),
-            native_output: None,
-            schema: model::SCHEMA,
-            request_id: format!(
-                "{}-{}",
-                request.session,
-                request.messages.last().map_or(0, |item| item.sequence)
-            ),
-            model: "offline-v1".to_owned(),
+        let sequence = request.messages.last().map_or(0, |item| item.sequence);
+        Ok(Response::new(
+            format!("{}-{sequence}", request.session),
+            "offline-v1",
             content,
-            usage: Usage {
-                input_tokens: 0,
-                output_tokens: 0,
-                cached_input_tokens: 0,
-                cache_write_tokens: None,
-            },
-        })
+            Usage::default(),
+        ))
     }
 }

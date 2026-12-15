@@ -4,7 +4,7 @@
 use harness_runtime::{
     evaluation::{compare, Observation as TrialObservation},
     gateway::{Capability, Context, Gateway, Outcome as ToolOutcome, Tool},
-    model::{self, Content, Proposal, Response, Scripted, Usage},
+    model::{Content, Proposal, Response, Scripted, Usage},
     verification::ContractFinalizer,
     worker::{Limits, Outcome, Worker},
 };
@@ -103,22 +103,7 @@ impl Collector for ReceiptState {
 }
 
 fn response(id: &str, content: Content) -> Response {
-    Response {
-        prompt_revision: None,
-        cache_trace: None,
-        update: harness_runtime::model::ModelUpdate::default(),
-        native_output: None,
-        schema: model::SCHEMA,
-        request_id: id.to_owned(),
-        model: "host-test".to_owned(),
-        content,
-        usage: Usage {
-            input_tokens: 1,
-            output_tokens: 1,
-            cached_input_tokens: 0,
-            cache_write_tokens: None,
-        },
-    }
+    Response::new(id, "host-test", content, Usage::new(1, 1))
 }
 
 #[test]

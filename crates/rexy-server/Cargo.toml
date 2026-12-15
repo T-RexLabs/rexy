@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+rexy-bend = { path = "../../verification/rexy-bend" }
 base64 = "=0.22.1"
 cap-fs-ext = "=4.0.3"
 cap-std = "=4.0.3"
@@ -30,9 +31,6 @@ url = "=2.5.9"
 yaml_serde = "=0.10.7"
 
 tempfile = "=3.22.0"
-
-[build-dependencies]
-cc = "=1.11.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "=1.1.6", features = ["event", "fs", "process"] }

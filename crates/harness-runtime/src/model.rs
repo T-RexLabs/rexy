@@ -36,6 +36,24 @@ pub struct Selection {
     pub reasoning_effort: Option<String>,
 }
 
+impl Selection {
+    /// Select a provider and model with the connection's default reasoning effort.
+    pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+            reasoning_effort: None,
+        }
+    }
+
+    /// Override the connection default for this selection.
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, effort: impl Into<String>) -> Self {
+        self.reasoning_effort = Some(effort.into());
+        self
+    }
+}
+
 /// One referenced item in the model context.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -331,6 +349,17 @@ pub struct Usage {
     pub cache_write_tokens: Option<u32>,
 }
 
+impl Usage {
+    /// Record total token counts when the provider supplies no cache details.
+    pub fn new(input_tokens: u32, output_tokens: u32) -> Self {
+        Self {
+            input_tokens,
+            output_tokens,
+            ..Self::default()
+        }
+    }
+}
+
 /// Provider-owned response data retained for stateless continuation only.
 /// It grants no permission and is never the source of an action or its outcome.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -433,6 +462,28 @@ pub struct Response {
     pub cache_trace: Option<CacheTrace>,
     /// Measured token consumption.
     pub usage: Usage,
+}
+
+impl Response {
+    /// Build a response in the current schema without optional provider metadata.
+    pub fn new(
+        request_id: impl Into<String>,
+        model: impl Into<String>,
+        content: Content,
+        usage: Usage,
+    ) -> Self {
+        Self {
+            schema: SCHEMA,
+            request_id: request_id.into(),
+            model: model.into(),
+            content,
+            usage,
+            update: ModelUpdate::default(),
+            native_output: None,
+            prompt_revision: None,
+            cache_trace: None,
+        }
+    }
 }
 
 /// Estimates tokens for request bytes without a tokenizer.
