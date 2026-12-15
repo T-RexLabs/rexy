@@ -1,0 +1,75 @@
+name: SDK release
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create an unpublished SDK release from reviewed main
+        type: boolean
+        default: false
+      initial_base:
+        description: Reviewed baseline commit SHA for the first draft
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sdk-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          INITIAL_BASE: ${{ inputs.initial_base }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [[ "$DRAFT" == true ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/quality.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0].conclusion')
+            test "$result" = success
+            options=(--draft --initial-base "$INITIAL_BASE" --notes notes.md)
+          fi
+          version=$(python3 scripts/release-policy.py sdk-version "${options[@]}")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Pin the [SDK]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/integration.md) at $GITHUB_SHA." >> notes.md
+      - run: python3 scripts/check-sdk.py
+      - run: cargo test --locked -p harness-core -p harness-store -p harness-runtime -p rexy-bend
+        env:
+          CC: clang-18
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: sdk-notes-${{ github.run_attempt }}
+          path: notes.md
+          if-no-files-found: error
+
+  draft:
+    if: inputs.draft && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name "sdk-notes-$GITHUB_RUN_ATTEMPT"
+          gh release create "sdk-v$VERSION" --draft --target "$GITHUB_SHA" --title "Rexy SDK v$VERSION" --notes-file notes.md

@@ -10,7 +10,15 @@ Send every change to `main` through a pull request. Use a Conventional Commit su
 
 The `main` ruleset requires a pull request and the `PR title`, `acceptance`, and `macos-install` checks, and allows only squash merges. It requires no approving review, so a sole maintainer can merge their own change once the checks pass. Require the branch to be current before merging. Review changes to these checks as part of the pull request. [GitHub rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
 
-## Version selection
+## SDK releases
+
+The [SDK workflow](../.github/workflows/sdk-release.yml) uses `sdk-vX.Y.Z` tags. The terminal workflow uses `vX.Y.Z` tags. Both read first-parent history. Each counts changes under its own product directories, including their previous locations. A change to both products counts for both. The shared checker, workspace task contract, root manifest and Rust toolchain affect both. A lockfile update alone does not determine the affected product. Include a dependency change in its owning manifest when it affects a release.
+
+Use `python3 scripts/release-policy.py dry-run --product sdk --base "$base" --version "$version" --head HEAD` with the last SDK tag and its numeric version. For the first release, use a reviewed baseline SHA and its harness-runtime version. Keep harness-core, harness-store, harness-runtime and rexy-bend at the same SDK version. Update Cargo.lock and run `python3 scripts/release-policy.py sdk-version --draft` before requesting a draft. Add `--initial-base "$base"` for the first draft.
+
+Run **SDK release** with draft off to verify a revision. The external host must still compile, reopen saved outcomes and reject a false completion. Review the [compatibility rules](integration.md#sdk-compatibility) before selecting a version. After Harness quality passes on the exact main revision, enable draft to prepare a Git release for review. Review the scoped notes and commit before publishing. Consumers pin the full revision. The workflow does not publish to a Cargo registry.
+
+## Terminal version selection
 
 Run the [release policy](../scripts/release-policy.py) in a checkout with the full first-parent history and release tags. Check out the candidate revision first. The dry run calculates the next version without changing the manifests, creating a tag or publishing a release.
 
@@ -49,7 +57,7 @@ Before tagging, confirm that the release revision is reviewed and that its decla
 Run `make package-tui` with the [source build prerequisites](../README.md#build-from-source), Python 3.12 or later and tmux. This stages the compact install in a temporary directory, checks the archive contents, extracts it and runs the scripted training flow outside the checkout. The archive and its `.sha256` file go to `build/tui-release/`. Local changes add `-dirty` to the revision in `BUILD.txt`. Run `python3 -B scripts/test-tui-release.py` to test the release checks with temporary Git history and sample archives.
 
 1. In GitHub Actions, run [**TUI release**](../.github/workflows/tui-release.yml) with **draft** off for a preview. Each native runner builds and tests one [supported archive](rexy.md#install-a-release). The `rexy-tui-<attempt>` artifact contains all four archives and `SHA256SUMS`. If a job fails, rerun all jobs to keep the packages from one attempt.
-2. Before a draft, use the [version policy](#version-selection). Update the versions of `rexy-tui` and `rexy-server` together with their entries in `Cargo.lock` through the usual review process. Check the reviewed revision with `python3 scripts/release-policy.py tui-version --draft`. For the first release, append `--initial-base` and the full reviewed baseline commit SHA. Later runs use the highest stable `vX.Y.Z` tag reachable from the revision.
+2. Before a draft, use the [version policy](#terminal-version-selection). Update the versions of `rexy-tui` and `rexy-server` together with their entries in `Cargo.lock` through the usual review process. Check the reviewed revision with `python3 scripts/release-policy.py tui-version --draft`. For the first release, append `--initial-base` and the full reviewed baseline commit SHA. Later runs use the highest stable `vX.Y.Z` tag reachable from the revision.
 3. Wait for successful **Harness quality** and **Native TUI acceptance** push runs on that exact `main` commit. Run **TUI release** on `main` with **draft** on. For the first draft only, enter the same SHA in **initial_base**. A version mismatch, existing tag or failed check stops the draft. A push to `main` runs the checks only. It does not create a release.
 4. Review the unpublished GitHub release. Compare the target commit with `BUILD.txt` in each archive, run `sha256sum --check SHA256SUMS` with all four downloads and retain the linked workflow run and training logs. Confirm the [installation instructions](rexy.md#install-a-release) and platform limitations. The workflow does not sign or notarize macOS downloads. Publish manually after review.
 

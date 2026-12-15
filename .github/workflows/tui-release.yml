@@ -39,7 +39,7 @@ jobs:
           options=()
           if [[ "$DRAFT" == true ]]; then
             test "$GITHUB_REF" = refs/heads/main
-            options=(--draft --initial-base "$INITIAL_BASE")
+            options=(--draft --initial-base "$INITIAL_BASE" --notes notes.md)
             for workflow in quality.yml tui-native.yml; do
               result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&branch=main&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0].conclusion')
               if [[ "$result" != success ]]; then
@@ -50,6 +50,13 @@ jobs:
           fi
           version=$(python3 scripts/release-policy.py tui-version "${options[@]}")
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - if: inputs.draft
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: terminal-notes-${{ github.run_attempt }}
+          path: notes.md
+          if-no-files-found: error
 
   package:
     needs: plan
@@ -122,9 +129,10 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           gh run download "$GITHUB_RUN_ID" --name "rexy-tui-$GITHUB_RUN_ATTEMPT" --dir release
+          gh run download "$GITHUB_RUN_ID" --name "terminal-notes-$GITHUB_RUN_ATTEMPT" --dir notes
           cd release
           sha256sum --strict --check SHA256SUMS
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Rexy v$VERSION" \
-            --notes "Download the archive for your platform and SHA256SUMS. [Installation instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/rexy.md#install-and-uninstall). Built from $GITHUB_SHA in [GitHub Actions]($run)." \
+          echo "[Installation instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/rexy.md#install-a-release). Built from $GITHUB_SHA in [GitHub Actions]($run)." >> ../notes/notes.md
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Rexy v$VERSION" --notes-file ../notes/notes.md \
             rexy-*.tar.gz SHA256SUMS
