@@ -78,6 +78,35 @@ def reply(text):
     return {"finish": "reply", "text": text}
 
 
+def collect_sources(messages, observed):
+    """Keep results seen by this provider and request any cleared before delivery."""
+    cleared = {}
+    for message in messages:
+        if message["kind"] != "tool_result":
+            continue
+        sequence = message["sequence"]
+        text = message["text"]
+        notice = re.match(r"\[output cleared to save context: (\S+) result #(\d+)\.", text)
+        if notice:
+            assert int(notice[2]) == sequence
+            if notice[1] != "session.tool_result":
+                cleared[sequence] = notice[1]
+            continue
+
+        result = json.loads(text)
+        if result.get("historical"):
+            # Each workspace result in this fixture fits in one history page.
+            assert result["state"] == "succeeded"
+            assert result["offset"] == 0 and result["next_offset"] is None
+            sequence = result["sequence"]
+            assert result["tool"] == cleared[sequence]
+            result = json.loads(result["text"])
+        observed[sequence] = result
+
+    return [{"name": "session.tool_result", "arguments": {"sequence": seq}}
+            for seq in cleared if seq not in observed]
+
+
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -103,8 +132,6 @@ class Provider(BaseHTTPRequestHandler):
         context = native_provider.context(request)
         messages = context["messages"]
         assert any(m["kind"] == "work_state" for m in messages)
-        sources = [json.loads(m["text"]) for m in messages if m["kind"] == "tool_result"]
-        pages = {result["path"]: result for result in sources if "path" in result}
         case = context["session"]
         expected = CASES[case]
         assert any(m["kind"] == "message" and m["text"] == expected["prompt"] for m in messages)
@@ -113,6 +140,13 @@ class Provider(BaseHTTPRequestHandler):
             assert "Do not give time estimates unless explicitly requested" in system
             assert "Answer self-contained questions directly" in system
             assert "inspect the actual implementation and tests" in system
+
+        observed = self.server.observed[case]
+        missing = collect_sources(messages, observed)
+        if missing:
+            return calls(*missing)
+        sources = [observed[seq] for seq in sorted(observed)]
+        pages = {result["path"]: result for result in sources if "path" in result}
         if case == "simple":
             if not pages:
                 return calls(read("settings.toml"))
@@ -132,11 +166,12 @@ class Provider(BaseHTTPRequestHandler):
         assert sources[0]["truncated"] is True and sources[0]["items"] == []
         assert sources[0]["incomplete"] is True
         if "docs/release.md" not in pages:
-            return calls(search("docs", "Queue service planning reference"),
-                         search("docs/release.md", "Release observation"), read("docs/release.md"),
-                         read("README.md"), read("src/submit.py"), read("src/delivery.py"),
+            # Keep large pages recent so recovery only needs the small file results.
+            return calls(read("README.md"), read("src/submit.py"), read("src/delivery.py"),
                          read("src/recovery.py"), read("src/provider.py"), read("tests/test_submit.py"),
-                         read("tests/test_delivery.py"), read("reports/latest.txt"))
+                         read("tests/test_delivery.py"), read("reports/latest.txt"),
+                         search("docs/release.md", "Release observation"), read("docs/release.md"),
+                         search("docs", "Queue service planning reference"))
         planning_pages = [
             result for result in sources
             if "items" in result and any("Queue service planning reference" in item.get("text", "") for item in result["items"])
@@ -215,6 +250,9 @@ def run_case(root, client, server, case, provider, chatgpt, model, account):
         missing = [pattern for pattern in CASES[case]["facts"] if not re.search(pattern, final, re.I)]
         estimated = bool(re.search(r"\b\d+(?:\s*[-–]\s*\d+)?\s+(?:engineering\s+)?(?:days?|weeks?|months?|hours?)\b|\b\d+\s*%", final, re.I))
         if not chatgpt:
+            # A compacted request can hide a repeated call from the provider.
+            searches = [value for kind, value in rows if kind == "tool_intent" and "query" in json.loads(value)]
+            assert len(searches) == len(set(searches)), "Repeated workspace search"
             if case == "simple":
                 marker = "7 active jobs"
             elif estimated:
@@ -255,6 +293,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         provider.errors = []
+        provider.observed = {case: {} for case in CASES}
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         with tempfile.TemporaryDirectory(prefix="rexy-research-") as directory:
             for case in CASES:
