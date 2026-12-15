@@ -3,7 +3,7 @@
 
 use super::{advertised_turn_tool, refusal_code, turn_call, Error, Run, Screen};
 use crate::{
-    gateway::{self, Dispatch, Outcome, ProgramHost, ProgramLimits, ToolProgram},
+    gateway::{self, Dispatch, Outcome, ProgramAccess, ProgramHost, ProgramLimits, ToolProgram},
     model::{Request, TurnProposal},
 };
 use harness_store::{ActionOutcome, ActionState, ModelTurn, TurnAction};
@@ -177,11 +177,16 @@ impl Reads<'_, '_, '_> {
             else {
                 return Ok(self.fail("program_tool_unavailable"));
             };
-            let Some(source) = adapter.program_source() else {
-                return Ok(self.fail("program_tool_denied"));
-            };
-            if self.source.get_or_insert_with(|| source.to_owned()) != source {
-                return Ok(self.fail("program_source_changed"));
+            match adapter.program_access() {
+                ProgramAccess::Denied | ProgramAccess::Read("") => {
+                    return Ok(self.fail("program_tool_denied"));
+                }
+                ProgramAccess::Read(source) => {
+                    if self.source.get_or_insert_with(|| source.to_owned()) != source {
+                        return Ok(self.fail("program_source_changed"));
+                    }
+                }
+                ProgramAccess::Pure => {}
             }
             concurrent &= adapter.concurrent_read().is_some();
             if !concurrent && calls.len() > 1 {

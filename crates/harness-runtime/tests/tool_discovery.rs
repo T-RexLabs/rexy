@@ -36,8 +36,14 @@ impl TurnTool for Fixture {
     fn exposure(&self, _: &Store, _: &str) -> Exposure {
         self.exposure
     }
-    fn program_source(&self) -> Option<&str> {
-        Some("fixtures")
+    fn program_access(&self) -> harness_runtime::gateway::ProgramAccess<'_> {
+        use harness_runtime::gateway::ProgramAccess;
+        match self.name.as_str() {
+            "fixture.compute" => ProgramAccess::Pure,
+            "fixture.other" => ProgramAccess::Read("other"),
+            "session.tool_result" => ProgramAccess::Denied,
+            _ => ProgramAccess::Read("fixtures"),
+        }
     }
     fn description(&self) -> &'static str {
         "Fixture tool"

@@ -83,3 +83,8 @@ deadline still applies. Read bytes are measured after the gateway saves each
 outcome. A batch that crosses the budget stays in audit history and stops the
 program before Lua receives that batch. Use backend page limits to bound work
 at the source.
+
+Implement `TurnTool::program_source` for reads that may share data within a
+named source. For local computations over arguments alone, a trusted adapter
+can instead return `ProgramAccess::Pure` from `program_access`. The two
+permissions are independent of whether the tool implements `ConcurrentRead`.

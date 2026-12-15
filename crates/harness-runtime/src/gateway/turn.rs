@@ -258,6 +258,19 @@ pub(crate) enum Dispatch {
     Program(Box<dyn ToolProgram>),
 }
 
+/// Host assertion about the data a program call may consume.
+/// This never grants access to an unpinned tool or enables concurrent execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProgramAccess<'a> {
+    /// Keep a tool outside programs.
+    Denied,
+    /// Reads can be combined only within the same nonempty host-defined group.
+    Read(&'a str),
+    /// Deterministic local computation over arguments alone. The host guarantees
+    /// no external I/O, credentials, side effects or use of ambient session data.
+    Pure,
+}
+
 /// A host-registered adapter for ordinary model turns.
 pub trait TurnTool {
     /// Returns the tool name and version.
@@ -300,6 +313,13 @@ pub trait TurnTool {
     /// Opts a read into programs. A program may use only one data source.
     fn program_source(&self) -> Option<&str> {
         None
+    }
+
+    /// Declares program access. Existing source declarations remain authoritative
+    /// unless the host explicitly implements this method.
+    fn program_access(&self) -> ProgramAccess<'_> {
+        self.program_source()
+            .map_or(ProgramAccess::Denied, ProgramAccess::Read)
     }
 
     /// Detaches the interpreter so the worker can dispatch reads on this gateway.
