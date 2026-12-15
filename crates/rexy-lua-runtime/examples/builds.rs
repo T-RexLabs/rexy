@@ -9,7 +9,15 @@ use rexy_lua_runtime::{LuaProgram, PIN};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-struct Builds;
+#[path = "builds/benchmark.rs"]
+mod benchmark;
+
+type Error = Box<dyn std::error::Error>;
+
+struct Builds {
+    rows: Value,
+    nested: bool,
+}
 
 impl TurnTool for Builds {
     fn capability(&self) -> Capability<'_> {
@@ -40,17 +48,18 @@ impl TurnTool for Builds {
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, _: &Value) -> Outcome {
-        assert!(matches!(
-            context.source,
-            InvocationSource::Program {
-                read_index: Some(0),
-                ..
-            }
-        ));
-        Outcome::Succeeded(json!([
-            {"name":"unit","passed":true,"log":"private detail"},
-            {"name":"lint","passed":false,"log":"private detail"}
-        ]))
+        if self.nested {
+            assert!(matches!(
+                context.source,
+                InvocationSource::Program {
+                    read_index: Some(0),
+                    ..
+                }
+            ));
+        } else {
+            assert_eq!(context.source, InvocationSource::Model);
+        }
+        Outcome::Succeeded(self.rows.clone())
     }
 }
 
@@ -69,9 +78,9 @@ for _, build in ipairs(rexy.call(tool.name, {})) do
 end
 return failed";
 
-#[derive(Default)]
 struct Offline {
-    result: Option<Value>,
+    proposal: TurnProposal,
+    result: Option<String>,
 }
 
 impl Provider for Offline {
@@ -86,23 +95,20 @@ impl Provider for Offline {
     fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
         let content =
             if let Some(message) = request.messages.iter().find(|m| m.kind == "tool_result") {
-                assert!(request
-                    .messages
-                    .iter()
-                    .all(|m| !m.text.contains("private detail")));
-                self.result = Some(
-                    serde_json::from_str(&message.text)
-                        .map_err(|_| model::Error::new("invalid_result"))?,
-                );
+                assert!(!message.truncated);
+                if self.proposal.name == PIN.name {
+                    assert!(request
+                        .messages
+                        .iter()
+                        .all(|m| !m.text.contains("private detail")));
+                }
+                self.result = Some(message.text.clone());
                 Content::Reply {
-                    text: message.text.clone(),
+                    text: "done".into(),
                 }
             } else {
                 Content::TurnTools {
-                    calls: vec![TurnProposal {
-                        name: PIN.name.into(),
-                        arguments: json!({"code": SOURCE}),
-                    }],
+                    calls: vec![self.proposal.clone()],
                 }
             };
 
@@ -125,19 +131,23 @@ impl Provider for Offline {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn run(rows: Value, proposal: TurnProposal) -> Result<String, Error> {
+    let builds = Builds {
+        rows,
+        nested: proposal.name == PIN.name,
+    };
     let program = LuaProgram::installed()?;
     if !program.available() {
         return Err("Build both examples and enable OS confinement for rexy-lua-runner".into());
     }
     let mut gateway = Gateway::new();
     gateway.register_turn_tool(program)?;
-    gateway.register_turn_tool(Builds)?;
 
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path().join("builds.sqlite"))?;
     store.open_session("demo", "owner")?;
-    store.pin_session_tools("demo", "owner", &[PIN, Builds.capability()])?;
+    store.pin_session_tools("demo", "owner", &[PIN, builds.capability()])?;
+    gateway.register_turn_tool(builds)?;
     store.enqueue_owned(
         &Message {
             session: "demo",
@@ -149,10 +159,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     store.activate("demo", 1)?;
 
-    let mut provider = Offline::default();
-    let worker = Worker::new(Limits::default())?;
+    let mut provider = Offline {
+        proposal,
+        result: None,
+    };
+    // Compare complete results even when a log exceeds the default context window.
+    let worker = Worker::new(Limits {
+        context_bytes_per_record: 65_536,
+        ..Limits::default()
+    })?;
     worker.run_next(&mut store, &mut provider, &mut gateway, &|| 1)?;
-    let result = provider.result.ok_or("no program result")?;
+    provider.result.ok_or_else(|| "missing tool result".into())
+}
+
+fn program_call() -> TurnProposal {
+    TurnProposal {
+        name: PIN.name.into(),
+        arguments: json!({"code": SOURCE}),
+    }
+}
+
+fn main() -> Result<(), Error> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--benchmark") => return benchmark::compare(false),
+        Some("--payloads") => return benchmark::compare(true),
+        Some(_) => return Err("expected --benchmark or --payloads".into()),
+        None => {}
+    }
+    let builds = json!([
+        {"name":"unit","passed":true,"log":"private detail"},
+        {"name":"lint","passed":false,"log":"private detail"}
+    ]);
+    let result: Value = serde_json::from_str(&run(builds, program_call())?)?;
     assert_eq!(result["result"], json!(["lint"]));
     assert_eq!(result["reads"].as_array().map(Vec::len), Some(1));
     println!("{result}");

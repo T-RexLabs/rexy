@@ -94,3 +94,33 @@ For a pinned extension to be callable before the model loads it, also return
 The worker records the permission in the request and checks the live adapter
 again at dispatch. Older requests lack this permission. Loading a tool for
 direct calls still goes through the normal search path.
+
+### Compare direct and Lua calls offline
+
+After building both examples, run the same read in fresh sessions with a
+scripted provider. Each session gets 64 KiB per record so the direct result
+fits. Both paths must agree on every failed build, and the Lua path must keep
+the logs out of the next model request.
+
+```sh
+cargo run --locked -p rexy-lua-runtime --example builds -- --benchmark
+cargo run --locked -p rexy-lua-runtime --example builds -- --payloads
+```
+
+The benchmark counts the serialized proposal (including Lua source) plus
+the result text sent back to the provider. The second command also emits
+those two strings in each of `direct` and `lua`. Tokenize each string separately
+and sum the two lengths. This sample uses `o200k_base` from `js-tiktoken` 1.0.21.
+
+| Builds | Direct bytes | Lua bytes | Direct tokens | Lua tokens |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 152 | 531 | 41 | 148 |
+| 10 | 1,169 | 531 | 293 | 148 |
+| 100 | 11,528 | 630 | 2,813 | 184 |
+| 300 | 34,948 | 870 | 8,413 | 264 |
+
+The one-row response costs less to send directly. As logs grow, filtering in
+Lua pays for its source by dropping fields and passing only failed build names
+and a read reference. These counts exclude shared instructions, schemas,
+provider framing, caching, reasoning and the final reply. Production costs
+depend on the model, output pricing and how much data the program selects.
