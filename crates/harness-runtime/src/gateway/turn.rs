@@ -196,8 +196,59 @@ pub trait ProgramHost {
     fn cancelled(&self) -> bool;
 }
 
+/// Per-proposal resource limits. Hosts may tighten the worker's ceilings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProgramLimits {
+    /// Total child calls, including calls inside batches.
+    pub max_reads: usize,
+    /// Maximum width of a single batch.
+    pub max_batch: usize,
+    /// Wall time in milliseconds, also bounded by the worker deadline.
+    pub duration_ms: u32,
+    /// Bytes of UTF-8 Lua source.
+    pub max_source_bytes: usize,
+    /// Bytes of JSON selected by Lua before adding host evidence.
+    pub max_result_bytes: usize,
+    /// Cumulative serialized child data delivered to a program.
+    pub max_total_read_bytes: usize,
+}
+
+impl Default for ProgramLimits {
+    fn default() -> Self {
+        Self {
+            max_reads: 32,
+            max_batch: 8,
+            duration_ms: 10_000,
+            max_source_bytes: 8192,
+            max_result_bytes: 16384,
+            max_total_read_bytes: 32 * MAX_PAYLOAD_BYTES,
+        }
+    }
+}
+
+impl ProgramLimits {
+    /// Apply hard ceilings even when the caller supplied a larger allowance.
+    #[must_use]
+    pub fn bounded(self) -> Self {
+        let ceiling = Self::default();
+        Self {
+            max_reads: self.max_reads.min(ceiling.max_reads),
+            max_batch: self.max_batch.min(ceiling.max_batch).min(self.max_reads),
+            duration_ms: self.duration_ms.min(ceiling.duration_ms),
+            max_source_bytes: self.max_source_bytes.min(ceiling.max_source_bytes),
+            max_result_bytes: self.max_result_bytes.min(ceiling.max_result_bytes),
+            max_total_read_bytes: self.max_total_read_bytes.min(ceiling.max_total_read_bytes),
+        }
+    }
+}
+
 /// An isolated computation that can request reads through the worker.
 pub trait ToolProgram {
+    /// Resource allowances for this execution.
+    fn limits(&self) -> ProgramLimits {
+        ProgramLimits::default()
+    }
+
     /// Returns only the value selected by the program or a safe failure code.
     fn run(&self, arguments: &Value, host: &mut dyn ProgramHost) -> Outcome;
 }

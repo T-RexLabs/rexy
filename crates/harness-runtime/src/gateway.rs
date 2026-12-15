@@ -19,8 +19,8 @@ pub use escaped::{escaped_prefix, escaped_suffix};
 pub use history::{SavedToolResult, SAVED_TOOL_RESULT};
 pub use task_draft::{SavedTaskDraft, SAVED_TASK_DRAFT};
 pub use turn::{
-    ConcurrentRead, Exposure, InvocationSource, ProgramHost, ReadContext, ToolProgram, ToolSummary,
-    TurnContext, TurnTool,
+    ConcurrentRead, Exposure, InvocationSource, ProgramHost, ProgramLimits, ReadContext,
+    ToolProgram, ToolSummary, TurnContext, TurnTool,
 };
 pub(crate) use turn::{Dispatch, TurnCall, TurnGrant};
 

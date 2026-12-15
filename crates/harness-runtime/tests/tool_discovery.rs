@@ -1,4 +1,6 @@
 //! Extension tools are deferred behind `tool_search` and never displace built-in tools.
+#[path = "tool_discovery/programs.rs"]
+mod programs;
 
 use harness_runtime::{
     gateway::{
@@ -33,6 +35,9 @@ impl TurnTool for Fixture {
     }
     fn exposure(&self, _: &Store, _: &str) -> Exposure {
         self.exposure
+    }
+    fn program_source(&self) -> Option<&str> {
+        Some("fixtures")
     }
     fn description(&self) -> &'static str {
         "Fixture tool"

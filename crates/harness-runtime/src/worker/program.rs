@@ -3,15 +3,11 @@
 
 use super::{advertised_turn_tool, refusal_code, turn_call, Error, Run, Screen};
 use crate::{
-    gateway::{self, Dispatch, Outcome, ProgramHost, ToolProgram},
+    gateway::{self, Dispatch, Outcome, ProgramHost, ProgramLimits, ToolProgram},
     model::{Request, TurnProposal},
 };
 use harness_store::{ActionOutcome, ActionState, ModelTurn, TurnAction};
 use serde_json::{json, Value};
-
-const MAX_READS: usize = 32;
-const MAX_BATCH: usize = 8;
-const MAX_DURATION_MS: i64 = 10_000;
 
 struct Reads<'a, 'run, 'tool> {
     run: &'a mut Run<'run, 'tool>,
@@ -19,6 +15,8 @@ struct Reads<'a, 'run, 'tool> {
     turn: &'a ModelTurn,
     parent: &'a str,
     deadline: i64,
+    limits: ProgramLimits,
+    bytes_left: usize,
     source: Option<String>,
     sequences: Vec<i64>,
     failure: Option<Outcome>,
@@ -36,15 +34,18 @@ impl Run<'_, '_> {
         arguments: &Value,
         program: &dyn ToolProgram,
     ) -> Result<bool, Error> {
+        let limits = program.limits().bounded();
         let deadline = self
             .deadline
-            .min((self.clock)().saturating_add(MAX_DURATION_MS));
+            .min((self.clock)().saturating_add(i64::from(limits.duration_ms)));
         let mut reads = Reads {
             run: self,
             request,
             turn,
             parent,
             deadline,
+            limits,
+            bytes_left: limits.max_total_read_bytes,
             source: None,
             sequences: Vec::new(),
             failure: None,
@@ -52,7 +53,11 @@ impl Run<'_, '_> {
             pending: Vec::new(),
             error: None,
         };
-        let result = program.run(arguments, &mut reads);
+        let result = if reads.cancelled() {
+            Outcome::Failed("program_cancelled")
+        } else {
+            program.run(arguments, &mut reads)
+        };
         if let Some(error) = reads.error {
             return Err(error);
         }
@@ -133,8 +138,8 @@ impl Reads<'_, '_, '_> {
 
     fn dispatch(&mut self, calls: &[TurnProposal]) -> Result<Vec<Value>, Error> {
         if calls.is_empty()
-            || calls.len() > MAX_BATCH
-            || self.sequences.len() + calls.len() > MAX_READS
+            || calls.len() > self.limits.max_batch
+            || self.sequences.len() + calls.len() > self.limits.max_reads
         {
             return Ok(self.fail("program_call_limit"));
         }
@@ -231,6 +236,13 @@ impl Reads<'_, '_, '_> {
                         .run
                         .store
                         .program_read_result(self.parent, &action.id)?;
+                    // The action is durable even if the remaining budget cannot deliver it.
+                    let Some(remaining) = self.bytes_left.checked_sub(bytes.len()) else {
+                        self.failure
+                            .get_or_insert(Outcome::Failed("program_read_byte_limit"));
+                        continue;
+                    };
+                    self.bytes_left = remaining;
                     self.sequences.push(sequence);
                     let page = serde_json::from_slice(&bytes)?;
                     if call.name == "workspace.read" {
