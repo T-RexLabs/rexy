@@ -99,6 +99,12 @@ impl Run<'_, '_> {
                 description: describe(adapter, self.store, session),
                 arguments: adapter.argument_schema(),
                 deferred: false,
+                program_deferred: exposure == Exposure::Extension
+                    && adapter.allow_deferred_program_calls()
+                    && matches!(
+                        adapter.program_access(),
+                        gateway::ProgramAccess::Pure | gateway::ProgramAccess::Read(_)
+                    ),
             };
             match exposure {
                 Exposure::Core => pinned.core.push(definition),
@@ -138,7 +144,11 @@ fn routed_definitions(
     offered
 }
 
-fn describe(adapter: &dyn TurnTool, store: &harness_store::Store, session: &str) -> String {
+pub(super) fn describe(
+    adapter: &dyn TurnTool,
+    store: &harness_store::Store,
+    session: &str,
+) -> String {
     match adapter.session_description(store, session) {
         Some(extra) => format!("{}\n\n{extra}", adapter.description()),
         None => adapter.description().to_owned(),
@@ -204,6 +214,7 @@ fn deferred_stub(tool: TurnToolDefinition) -> TurnToolDefinition {
         description: String::new(),
         arguments: Value::Null,
         deferred: true,
+        program_deferred: tool.program_deferred,
     }
 }
 

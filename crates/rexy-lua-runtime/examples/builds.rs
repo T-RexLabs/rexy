@@ -55,8 +55,14 @@ impl TurnTool for Builds {
 }
 
 const SOURCE: &str = r"
+local listed = rexy.tools.list('builds')
+assert(listed.total == 1)
+local first = rexy.tools.search('builds').tools[1]
+local tool = rexy.tools.describe(first.name)
+assert(tool.arguments.type == 'object')
+assert(rexy.tools.describe('tools.execute') == nil)
 local failed = rexy.json.array()
-for _, build in ipairs(rexy.call('builds.list', {})) do
+for _, build in ipairs(rexy.call(tool.name, {})) do
     if not build.passed then
         failed[#failed + 1] = build.name
     end

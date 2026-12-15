@@ -77,6 +77,7 @@ fn execute(source: &str) -> Result<(Value, bool)> {
     )?;
     let api = lua.create_table()?;
     let nested = Rc::new(Cell::new(false));
+    api.set("tools", catalog(lua)?)?;
     api.set("json", json::api(lua, Rc::clone(&nested))?)?;
     api.set(
         "call",
@@ -112,9 +113,40 @@ fn execute(source: &str) -> Result<(Value, bool)> {
     Ok((json::output(lua, value, true)?, nested.get()))
 }
 
+fn catalog(lua: &Lua) -> Result<mlua::Table> {
+    let tools = lua.create_table()?;
+    for operation in ["search", "describe"] {
+        tools.set(
+            operation,
+            lua.create_function(move |lua, key: String| {
+                let value = request("catalog", json!({(operation):key}))?;
+                if value.is_null() {
+                    return Ok(LuaValue::Nil);
+                }
+                json::input(lua, &value)
+            })?,
+        )?;
+    }
+    tools.set(
+        "list",
+        lua.create_function(|lua, (namespace, offset): (String, Option<usize>)| {
+            let value = request(
+                "catalog",
+                json!({"list":{"namespace":namespace, "offset":offset.unwrap_or_default()}}),
+            )?;
+            json::input(lua, &value)
+        })?,
+    )?;
+    Ok(tools)
+}
+
 fn batch(calls: Value) -> Result<Value> {
+    request("reads", calls)
+}
+
+fn request(capability: &str, calls: Value) -> Result<Value> {
     write(&Message::Call {
-        capability: "reads".into(),
+        capability: capability.into(),
         argument: calls,
     })
     .map_err(Error::external)?;

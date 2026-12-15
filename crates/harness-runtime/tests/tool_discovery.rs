@@ -36,6 +36,9 @@ impl TurnTool for Fixture {
     fn exposure(&self, _: &Store, _: &str) -> Exposure {
         self.exposure
     }
+    fn allow_deferred_program_calls(&self) -> bool {
+        self.name == "mcp.docs.tool00.aaaaaaaaaaaa"
+    }
     fn program_access(&self) -> harness_runtime::gateway::ProgramAccess<'_> {
         use harness_runtime::gateway::ProgramAccess;
         match self.name.as_str() {

@@ -61,6 +61,7 @@ impl TurnTool for LuaProgram {
 
     fn description(&self) -> &'static str {
         r"Use read-only Lua for dependent reads, pagination and filtering. Return one JSON value with just the selected fields, counts and gaps.
+Use rexy.tools.search('keyword') or rexy.tools.list('namespace', 0) for up to 10 permitted tools in .tools and a .total count. rexy.tools.describe('name') returns metadata with .arguments or nil. Call eligible names via rexy.call(name, arguments). Catalog lookups share the 32 host request limit with reads.
 For entire files use for line,n in rexy.each_line('path') do ... end (text, line number). It follows actual pages and joins clipped lines with revision checks. rexy.lines('a') returns plain strings for a small file. rexy.lines({'a','b'}) reads small files in parallel and returns ordered line arrays. On program_use_paged_read switch to each_line.
 Use rexy.json.decode(line) for JSON or JSONL and rexy.json.encode(value) for text. JSON null is rexy.json.null (truthy), missing is nil. Return dense arrays or string-keyed objects, never mixed or sparse. Empty {} results are arrays. Use rexy.json.object() or rexy.json.array() for explicit empty containers.
 rexy.call('workspace.list',{path='.'}), workspace.search and workspace.read use ordinary arguments. Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}},{name='workspace.read',arguments={path='b'}}}) returns ordered results. Alternatively call an advertised MCP Lua read name sequentially. Stop on nil OR rexy.json.null cursors. Never mix sources except an explicitly shared MCP group.
@@ -130,7 +131,7 @@ impl ToolProgram for LuaProgram {
         let report = runner.run(
             &request,
             &mut Access {
-                granted: &["reads".to_owned()],
+                granted: &["reads".to_owned(), "catalog".to_owned()],
                 capabilities: &mut Bridge(host),
                 deadline: Instant::now()
                     + Duration::from_millis(u64::from(self.limits.duration_ms)),
@@ -165,7 +166,15 @@ impl Capabilities for Bridge<'_> {
         self.0.cancelled()
     }
 
-    fn call(&mut self, _: &str, argument: &Value) -> Result<Value, &'static str> {
+    fn call(&mut self, capability: &str, argument: &Value) -> Result<Value, &'static str> {
+        if capability == "catalog" {
+            let query =
+                serde_json::from_value(argument.clone()).map_err(|_| "invalid_program_query")?;
+            return self.0.discover(query);
+        }
+        if capability != "reads" {
+            return Err("program_tool_denied");
+        }
         let calls: Vec<TurnProposal> =
             serde_json::from_value(argument.clone()).map_err(|_| "invalid_program_read")?;
         let mut pages = self.0.read(&calls)?;

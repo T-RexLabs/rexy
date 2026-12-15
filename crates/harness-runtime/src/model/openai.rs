@@ -700,6 +700,7 @@ mod tests {
             description: "Read a file.".to_owned(),
             arguments: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
             deferred: false,
+            program_deferred: false,
         });
         request
     }

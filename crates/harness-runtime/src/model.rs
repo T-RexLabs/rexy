@@ -86,9 +86,12 @@ pub struct TurnToolDefinition {
     pub arguments: Value,
     /// Whether the tool exists but is not offered until `tool_search` loads it.
     ///
-    /// A deferred entry carries only its name and version.
+    /// A deferred entry omits its schema and description.
     #[serde(default, skip_serializing_if = "is_false")]
     pub deferred: bool,
+    /// Host opt-in captured at request creation. Old requests grant no deferred access.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub program_deferred: bool,
 }
 
 #[allow(

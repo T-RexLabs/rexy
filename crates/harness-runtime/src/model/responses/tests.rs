@@ -53,6 +53,7 @@ fn request(provider: &Responses, messages: Vec<Message>) -> Request {
             description: "Read a file.".to_owned(),
             arguments: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
             deferred: false,
+            program_deferred: false,
         }],
         memory: Vec::new(),
         max_output_tokens: 48,

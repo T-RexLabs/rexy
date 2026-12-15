@@ -2572,15 +2572,32 @@ impl Run<'_, '_> {
         let Some(tool) = advertised_turn_tool(request, proposal) else {
             return Ok(Screen::Refused(unoffered_code(request, proposal)));
         };
+        let call = turn_call(
+            id,
+            turn.input_sequence,
+            tool,
+            proposal,
+            self.discovery_source(),
+        );
+        self.screen_selected_call(request, turn, proposal, &call)
+    }
+
+    // Direct and program selection differ. Qualification and validation stay shared.
+    fn screen_selected_call(
+        &mut self,
+        request: &Request,
+        turn: &ModelTurn,
+        proposal: &TurnProposal,
+        selected: &TurnCall<'_>,
+    ) -> Result<Screen, Error> {
         let input_sequence = turn.input_sequence;
         let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
         if !self.planning_allows(proposal, output_sequence)? {
             return Ok(Screen::Refused("work_plan_required"));
         }
-        let TurnCall { grant, call } =
-            turn_call(id, input_sequence, tool, proposal, self.discovery_source());
+        let TurnCall { grant, call } = selected;
         // Static validation must precede baseline capture and model review.
-        if let Err(error) = self.gateway.validate_turn_tool(&grant, &call) {
+        if let Err(error) = self.gateway.validate_turn_tool(grant, call) {
             return Ok(Screen::Refused(refusal_code(error)?));
         }
         if let Some(host) = self.finalizer.as_deref_mut() {

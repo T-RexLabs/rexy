@@ -56,6 +56,7 @@ fn turn_tool(name: &str) -> TurnToolDefinition {
         description: format!("Runs {name}."),
         arguments: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
         deferred: false,
+        program_deferred: false,
     }
 }
 

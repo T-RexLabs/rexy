@@ -351,3 +351,13 @@ first read. The host must enforce purity in its own implementation. Never infer
 it from a remote read-only hint. Calls still require ordinary screening, budgets
 and audit records. The default derives read access from the existing source
 declaration and denies tools without a source.
+
+## Discovery inside a program
+
+A host can allow a pinned extension to run inside a program without loading
+its full definition into future model requests. The saved request and live
+adapter must both permit deferred access. Discovery checks the same version,
+availability, exposure and source restrictions as dispatch. The gateway still
+screens arguments and records each read. A fixture with ten deferred tools
+allows just one. Lua can find and call it, a guessed second name fails before
+execution, and all ten remain deferred on the next model request.

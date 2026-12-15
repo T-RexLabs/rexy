@@ -22,6 +22,74 @@ const NAME_WEIGHT: usize = 3;
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;
 
+/// Bounded metadata queries against a program's own permitted tools.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProgramQuery {
+    /// Resolve a canonical name and its input schema.
+    Describe(String),
+    /// Rank permitted tools by keyword.
+    Search(String),
+    /// Page through a dotted namespace, starting at a zero-based offset.
+    List {
+        /// Namespace prefix, or empty for all eligible tools.
+        namespace: String,
+        /// First match to return.
+        offset: usize,
+    },
+}
+
+pub(crate) fn program_catalog(
+    tools: &[ToolSummary],
+    query: ProgramQuery,
+) -> Result<Value, &'static str> {
+    let invalid = "invalid_program_query";
+    let (matches, offset) = match query {
+        ProgramQuery::Describe(name) => {
+            if name.is_empty() || name.len() > MAX_QUERY_CHARS {
+                return Err(invalid);
+            }
+            return Ok(tools
+                .iter()
+                .find(|t| t.name == name)
+                .map_or(Value::Null, |tool| {
+                    json!({"name":tool.name, "version":tool.version,
+                    "description":clip(&tool.description, MAX_DESCRIPTION_CHARS),
+                    "arguments":tool.arguments})
+                }));
+        }
+        ProgramQuery::Search(query) => {
+            if query.trim().is_empty() || query.len() > MAX_QUERY_CHARS {
+                return Err(invalid);
+            }
+            (rank(tools, &query, tools.len()), 0)
+        }
+        ProgramQuery::List { namespace, offset } => {
+            if namespace.len() > MAX_QUERY_CHARS {
+                return Err(invalid);
+            }
+            let prefix = format!("{namespace}.");
+            (
+                tools
+                    .iter()
+                    .filter(|tool| namespace.is_empty() || tool.name.starts_with(&prefix))
+                    .collect(),
+                offset,
+            )
+        }
+    };
+    let page: Vec<_> = matches
+        .iter()
+        .skip(offset)
+        .take(MAX_LIMIT)
+        .map(|tool| {
+            json!({"name":tool.name, "version":tool.version,
+            "description":clip(&tool.description, MAX_DESCRIPTION_CHARS)})
+        })
+        .collect();
+    Ok(json!({"tools":page, "total":matches.len()}))
+}
+
 /// An adapter that searches extension tool names and descriptions.
 ///
 /// A found tool is recorded as loaded in this call's saved result. The worker reads

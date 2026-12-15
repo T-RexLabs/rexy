@@ -1,7 +1,7 @@
 //! A program runs inside one model proposal. Its reads have individual action
 //! records, but only the parent's result belongs in the provider conversation.
 
-use super::{advertised_turn_tool, refusal_code, turn_call, Error, Run, Screen};
+use super::{refusal_code, turn_call, Error, Run, Screen};
 use crate::{
     gateway::{self, Dispatch, Outcome, ProgramAccess, ProgramHost, ProgramLimits, ToolProgram},
     model::{Request, TurnProposal},
@@ -103,6 +103,47 @@ impl Run<'_, '_> {
 }
 
 impl ProgramHost for Reads<'_, '_, '_> {
+    fn discover(&mut self, query: gateway::ProgramQuery) -> Result<Value, &'static str> {
+        if self.failure.is_some() || self.error.is_some() || self.cancelled() {
+            return Err("program_stopped");
+        }
+        let catalog: Vec<_> = self
+            .request
+            .turn_tools
+            .iter()
+            .filter_map(|tool| {
+                let adapter = self.eligible(tool)?;
+                match adapter.program_access() {
+                    ProgramAccess::Denied | ProgramAccess::Read("") => return None,
+                    ProgramAccess::Read(source)
+                        if self.source.as_deref().is_some_and(|s| s != source) =>
+                    {
+                        return None
+                    }
+                    _ => {}
+                }
+                Some(gateway::ToolSummary {
+                    name: tool.name.clone(),
+                    version: tool.version.clone(),
+                    description: super::tools::describe(
+                        adapter,
+                        self.run.store,
+                        self.run.lease.session(),
+                    ),
+                    arguments: adapter.argument_schema(),
+                })
+            })
+            .collect();
+        let value = gateway::program_catalog(&catalog, query)?;
+        let size = value.to_string().len();
+        if size > gateway::MAX_PAYLOAD_BYTES || size > self.bytes_left {
+            self.failure = Some(Outcome::Failed("program_read_byte_limit"));
+            return Err("program_read_byte_limit");
+        }
+        self.bytes_left -= size;
+        Ok(value)
+    }
+
     fn failure_line(&mut self, line: u32) {
         self.details["line"] = json!(line);
     }
@@ -131,6 +172,32 @@ impl ProgramHost for Reads<'_, '_, '_> {
 }
 
 impl Reads<'_, '_, '_> {
+    // A name supplied by Lua cannot enlarge the saved request or replace its pin.
+    fn eligible(&self, tool: &super::TurnToolDefinition) -> Option<&dyn gateway::TurnTool> {
+        let adapter = self
+            .run
+            .gateway
+            .approved_turn_adapter(gateway::Capability {
+                name: &tool.name,
+                version: &tool.version,
+            })?;
+        let store = &*self.run.store;
+        let session = self.run.lease.session();
+        let exposure = adapter.exposure(store, session);
+        if matches!(
+            exposure,
+            gateway::Exposure::Hidden | gateway::Exposure::Discovery
+        ) || !adapter.available_for(store, session)
+            || (tool.deferred
+                && !(tool.program_deferred
+                    && exposure == gateway::Exposure::Extension
+                    && adapter.allow_deferred_program_calls()))
+        {
+            return None;
+        }
+        Some(adapter)
+    }
+
     fn fail(&mut self, code: &'static str) -> Vec<Value> {
         self.failure = Some(Outcome::Failed(code));
         Vec::new()
@@ -159,7 +226,12 @@ impl Reads<'_, '_, '_> {
         let mut batch = Vec::new();
         let mut concurrent = true;
         for (id, proposal) in ids.iter().zip(calls) {
-            let Some(tool) = advertised_turn_tool(self.request, proposal) else {
+            let Some(tool) = self
+                .request
+                .turn_tools
+                .iter()
+                .find(|tool| tool.name == proposal.name)
+            else {
                 return Ok(self.fail("program_tool_not_offered"));
             };
             let mut call = turn_call(
@@ -170,31 +242,28 @@ impl Reads<'_, '_, '_> {
                 self.run.discovery_source(),
             );
             call.grant.program_parent = Some(self.parent);
-            let Some(adapter) = self
-                .run
-                .gateway
-                .approved_turn_adapter(call.grant.capability)
-            else {
-                return Ok(self.fail("program_tool_unavailable"));
+            let Some(adapter) = self.eligible(tool) else {
+                return Ok(self.fail("program_tool_not_offered"));
             };
+            concurrent &= adapter.concurrent_read().is_some();
             match adapter.program_access() {
                 ProgramAccess::Denied | ProgramAccess::Read("") => {
                     return Ok(self.fail("program_tool_denied"));
                 }
                 ProgramAccess::Read(source) => {
-                    if self.source.get_or_insert_with(|| source.to_owned()) != source {
+                    let source = source.to_owned();
+                    if self.source.get_or_insert_with(|| source.clone()) != &source {
                         return Ok(self.fail("program_source_changed"));
                     }
                 }
                 ProgramAccess::Pure => {}
             }
-            concurrent &= adapter.concurrent_read().is_some();
             if !concurrent && calls.len() > 1 {
                 return Ok(self.fail("program_requires_sequential_reads"));
             }
             if let Screen::Refused(code) =
                 self.run
-                    .screen_turn_proposal(id, self.request, self.turn, proposal)?
+                    .screen_selected_call(self.request, self.turn, proposal, &call)?
             {
                 return Ok(self.fail(code));
             }

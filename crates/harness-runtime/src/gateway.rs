@@ -12,8 +12,10 @@ mod task_draft;
 mod turn;
 
 pub use context_search::{SearchContext, SEARCH_CONTEXT};
+pub(crate) use discovery::program_catalog;
 pub use discovery::{
-    loaded_tools, loaded_tools_for_route, LoadedTool, ToolSearch, MAX_LOADED_TOOLS, TOOL_SEARCH,
+    loaded_tools, loaded_tools_for_route, LoadedTool, ProgramQuery, ToolSearch, MAX_LOADED_TOOLS,
+    TOOL_SEARCH,
 };
 pub use escaped::{escaped_prefix, escaped_suffix};
 pub use history::{SavedToolResult, SAVED_TOOL_RESULT};

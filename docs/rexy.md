@@ -729,6 +729,8 @@ return selected
 ```
 
 - `rexy.lines(path)` returns plain lines from a small file. A list of paths returns one array per file, in order. A truncated page or line stops this helper with `program_use_paged_read`.
+- `rexy.tools.list("workspace", 0)` lists tools in a namespace from a zero-based offset. Use an empty namespace for all eligible tools. `rexy.tools.search("read")` ranks matches by keyword. Both return `tools` (up to ten summaries) and `total`.
+- `rexy.tools.describe(name)` returns a tool's name, version, description and `arguments` schema, or `nil` for an unavailable name. Discovery respects the current read source. Each lookup uses one of the runner's 32 host requests and counts toward the cumulative data budget.
 - `rexy.call(name, arguments)` uses the ordinary arguments for `workspace.list`, `workspace.read` or `workspace.search`. Check for incomplete coverage. Continue a file read with `next.first`, `next.offset` and `revision`. The final workspace page has no `next` in Lua.
 - `rexy.batch({{name="workspace.read", arguments={path="a"}}, {name="workspace.read", arguments={path="b"}}})` runs up to eight independent workspace reads and preserves their order.
 - `rexy.json.decode(text)` and `rexy.json.encode(value)` convert JSON data. A missing field is `nil`. JSON null is `rexy.json.null`, which is true in a Lua condition. Check for both when following an MCP cursor.
