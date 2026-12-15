@@ -60,12 +60,12 @@ impl TurnTool for LuaProgram {
     }
 
     fn description(&self) -> &'static str {
-        r"Use read-only Lua for dependent reads, pagination and filtering. Return one JSON value with just the selected fields, counts and gaps.
-Use rexy.tools.search('keyword') or rexy.tools.list('namespace', 0) for up to 10 permitted tools in .tools and a .total count. rexy.tools.describe('name') returns metadata with .arguments or nil. Call eligible names via rexy.call(name, arguments). Catalog lookups share the 32 host request limit with reads.
-For entire files use for line,n in rexy.each_line('path') do ... end (text, line number). It follows actual pages and joins clipped lines with revision checks. rexy.lines('a') returns plain strings for a small file. rexy.lines({'a','b'}) reads small files in parallel and returns ordered line arrays. On program_use_paged_read switch to each_line.
-Use rexy.json.decode(line) for JSON or JSONL and rexy.json.encode(value) for text. JSON null is rexy.json.null (truthy), missing is nil. Return dense arrays or string-keyed objects, never mixed or sparse. Empty {} results are arrays. Use rexy.json.object() or rexy.json.array() for explicit empty containers.
-rexy.call('workspace.list',{path='.'}), workspace.search and workspace.read use ordinary arguments. Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}},{name='workspace.read',arguments={path='b'}}}) returns ordered results. Alternatively call an advertised MCP Lua read name sequentially. Stop on nil OR rexy.json.null cursors. Never mix sources except an explicitly shared MCP group.
-Lua string, table, math and utf8 are available. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Use saved observations for evidence."
+        r"Use read-only Lua for dependent reads, pagination and filtering. Return one JSON value with selected fields, counts and gaps.
+rexy.tools.search('keyword') and rexy.tools.list('namespace',0) return .tools (up to 10) and .total. rexy.tools.describe(name) returns .arguments and metadata or nil. Lookups and reads share 32 host requests.
+rexy.call('workspace.list',{path='.'}) uses ordinary arguments. Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}}}) preserves order. Read MCP sequentially. Stop on nil or rexy.json.null cursors. Use one source or shared group.
+For whole files use for line,n in rexy.each_line('path') do ... end (paged, revision checked). rexy.lines('a') returns lines. rexy.lines({'a','b'}) reads small files in parallel. On program_use_paged_read switch to each_line.
+Use rexy.json.decode(line) and rexy.json.encode(value). rexy.json.null is truthy. Missing fields are nil. Return dense arrays or string-keyed objects. Empty {} results are arrays. Use rexy.json.object() or rexy.json.array() for empty containers.
+Lua string, table, math and utf8 are available. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Cite saved observations."
     }
 
     fn session_description(&self, _: &harness_store::Store, _: &str) -> Option<String> {
