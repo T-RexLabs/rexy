@@ -108,10 +108,10 @@ impl TurnTool for LuaProgram {
 
     fn description(&self) -> &'static str {
         r"Read-only Lua. Return selected JSON, counts and gaps.
-rexy.tools.search('keyword') and rexy.tools.list('namespace',0) return .tools (up to 10) and .total. rexy.tools.describe(name) returns .arguments and metadata or nil. Lookups and reads share 32 host requests.
-rexy.call('workspace.list',{path='.'}) uses ordinary arguments. Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}}}) preserves order. Read MCP sequentially. Stop on nil or rexy.json.null cursors. Use one source or shared group.
-For whole files use for line,n in rexy.each_line('path') do ... end (paged, revision checked). rexy.lines('a') returns lines. rexy.lines({'a','b'}) reads small files in parallel. On program_use_paged_read switch to each_line.
-rexy.regex.is_match, find_all and captures take (Rust pattern,text). captures returns nil or {full,groups...}.
+rexy.tools.search(query), rexy.tools.list(namespace,0) return .tools (max 10), .total. rexy.tools.describe(name) returns .arguments and metadata or nil. Reads and lookups share 32 host requests.
+rexy.call('workspace.list',{path='.'}). Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}}}) preserves order. Read MCP sequentially until nil or rexy.json.null cursor. Use one source or shared group.
+rexy.lines('a') returns lines. files=rexy.lines({'a','b'}) reads in parallel. files[1] holds lines of a, files[2] of b. For whole files or program_use_paged_read use for line,n in rexy.each_line(path) do ... end (revision checked).
+rexy.regex.is_match, find_all, captures take (Rust pattern,text). captures returns nil or array m with m[1] full match, m[2] first group.
 rexy.json.decode(line), rexy.json.encode(value). rexy.json.null is truthy, missing is nil. Return dense arrays or string-keyed objects. Empty {} returns an array. Use rexy.json.object() for {}.
 Lua string, table, math, utf8. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Cite saved observations."
     }

@@ -90,6 +90,36 @@ fn run_session_with_programs(
 }
 
 #[test]
+fn program_guidance_matches_parallel_lines_and_capture_indices() -> Result<(), Failure> {
+    run_session_with_programs(
+        "extensions={}",
+        "read_only",
+        |listener, connection, input| {
+            let guidance = input["turn_tools"]
+                .as_array()
+                .and_then(|tools| tools.iter().find(|t| t["name"] == "tools.execute"))
+                .and_then(|tool| tool["description"].as_str())
+                .ok_or("missing program guidance")?;
+            assert!(guidance.contains("files[1]") && guidance.contains("files[2]"));
+            assert!(guidance.contains("m[1]") && guidance.contains("m[2]"));
+
+            let code = r"
+                local files = rexy.lines({'alpha','beta'})
+                local m = rexy.regex.captures('^(sel)ected$', files[1][1])
+                return {m[1], m[2], files[2][1]}
+            ";
+            send_programs(connection, &[program(code)])?;
+            let (connection, _, body) = read_provider_request(listener)?;
+            let observed = results(&body)?;
+            assert_eq!(observed.len(), 1);
+            assert_eq!(observed[0]["result"], json!(["selected", "sel", "second"]));
+            assert!(!body.to_string().contains("never-inline-this"));
+            Ok(connection)
+        },
+    )
+}
+
+#[test]
 fn dependent_reads_keep_only_the_selected_output_and_retrieve_originals() -> Result<(), Failure> {
     run_session_with_programs("extensions={}", "read_only", |listener, connection, _| {
         send_programs(
