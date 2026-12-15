@@ -1,6 +1,6 @@
 # Rexy terminal client
 
-[Install](#install-and-uninstall) · [Try offline](#try-rexy-locally) · [Choose a model](#choose-a-model) · [Keyboard shortcuts](#keyboard-shortcuts) · [Code Mode](#code-mode) · [Workspace modes](#workspace-modes) · [Where commands run](#where-commands-run) · [TUI architecture](tui-architecture.md)
+[Install](#install-and-uninstall) · [Try offline](#try-rexy-locally) · [Choose a model](#choose-a-model) · [Keyboard shortcuts](#keyboard-shortcuts) · [Code Mode](#code-mode) · [Workspace modes](#workspace-modes) · [Where commands run](#where-commands-run) · [TUI architecture](terminal/architecture.md)
 
 The screenshots show a sample project and a scripted local provider. The available models depend on your connection.
 
@@ -1016,7 +1016,7 @@ export REXY_MACOS_SANDBOX_DIR="$PWD/target/debug/rexy-macos-sandbox"
 rexy-server --sandbox-check
 ```
 
-Keep that variable set when you open your project. Restart any [existing workspace server](#shared-workspace-servers) to apply the new setting. A guest installed in `~/.local/bin` is outside the versioned download directory. The server [looks beside its own executable](../crates/rexy-server/src/sandbox/macos.rs) unless you specify a path.
+Keep that variable set when you open your project. Restart any [existing workspace server](#shared-workspace-servers) to apply the new setting. A guest installed in `~/.local/bin` is outside the versioned download directory. The server [looks beside its own executable](../terminal/rexy-server/src/sandbox/macos.rs) unless you specify a path.
 
 The standard guest supplies Bash, GCC, Python 3, and system utilities. Python projects can use a `cli_status` rule such as `python3 -m unittest` without the host interpreter. It has its own `PATH` and cannot use mise, Rustup, or Cargo from the host. A ready sandbox confirms that the guest can start commands. Check required tools inside the guest before relying on a build. On a host configured with mise, run the Rexy quality gate with `mise exec -- make check build doctor`.
 

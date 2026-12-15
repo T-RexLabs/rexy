@@ -69,20 +69,11 @@ These are behavioral requirements. A generic trait, a large number of crates, or
 
 ## Architecture for growth
 
-Organize the Rust workspace by authority and behavior, then by adapter. A possible structure is below. Create a crate when it provides a stable boundary with its own tests and dependencies; begin with modules if splitting crates adds ceremony.
+Organize the Rust workspace by authority and behavior, then by adapter. The SDK and terminal host share the root workspace.
 
-```text
-crates/
-  domain/          goal, request, session, event, obligation, typed IDs
-  store/           transactions, migrations, inbox, event and activation records
-  control/         scheduler, claims, timers, recovery, lifecycle commands
-  execution/       agent loop, context projection, model provider interface
-  gateway/         authority checks, typed tool registry, action reconciliation
-  verification/    evidence collection, contract registry, Bend runner, verdicts
-  evaluation/      scenario reset, trials, graders, version comparison
-  extension/       plugin manifest, restricted Lua runner, capability bridge
-  cli/             interactive and machine-readable entry points
-```
+- `sdk/` contains the domain model, SQLite store, runtime and operator CLI.
+- `terminal/` contains the local server, protocol, terminal client and Lua extensions.
+- `verification/` contains the optional native checker build. Approved rules stay in `contracts/`.
 
 The dependency direction is inward. Domain types know nothing about SQLite, Bend, Lua, or model providers. The orchestration layer calls ports for storage, models, tools, and verification. Adapter crates implement those ports. The CLI assembles implementations. Put the verdict write behind the verification coordinator so an external plugin cannot bypass it. Revisit this structure after two complete scenarios. Do not create all crates as empty shells.
 

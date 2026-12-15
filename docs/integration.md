@@ -4,9 +4,9 @@ Use the harness as a Rust framework. Your application is the host. It decides ho
 
 | Reference implementation | What to use as an example |
 |---|---|
-| [Harness CLI](cli.md) | A small scriptable host for local sessions, a worker, and status inspection. |
-| [Rexy TUI](tui-architecture.md) | A local client and server for persistent conversations, workspace tools, and checkable tasks. |
-| [Rexy Platform](platform-architecture.md) | An embedded HTTP host that adds workspace routing, source adapters, and durable workflows. |
+| [Harness CLI](sdk/cli.md) | A small scriptable host for local sessions, a worker, and status inspection. |
+| [Rexy TUI](terminal/architecture.md) | A local client and server for persistent conversations, workspace tools, and checkable tasks. |
+| [Rexy Platform](https://github.com/T-RexLabs/rexy-platform/blob/main/docs/platform-architecture.md) | An embedded HTTP host that adds workspace routing, source adapters, and durable workflows. |
 
 ## SDK compatibility
 
@@ -16,16 +16,24 @@ For a separate project, set both dependencies to the same Git URL (`https://gith
 
 Use `Selection::new`, `Response::new` and `Usage::new` to implement a provider. Set optional metadata only when observed. Use `with_reasoning_effort` for an explicit override. The compatibility promise covers these constructors and the documented host operations. Struct literals that enumerate optional fields can require edits when fields are added. Read existing stored events with their original schema and defaults. Changes to required fields, event meaning or supported signatures require an explicit compatibility review and a migration or version change.
 
-Run `python3 scripts/check-sdk.py` from a committed checkout to exercise the [external host](../crates/harness-runtime/tests/host_workload.rs). It registers a tool, reopens a certificate and detects a false completion after an incorrect write.
+Run `python3 scripts/check-sdk.py` from a committed checkout to exercise the [external host](../sdk/harness-runtime/tests/host_workload.rs). It registers a tool, reopens a certificate and detects a false completion after an incorrect write.
 
 ## Add the framework
 
-Add both crates as path dependencies. If your application is in another repository, point the paths at your checkout of this repository.
+A separate application can use the same reviewed revision as the first standalone Platform build.
 
 ```toml
 [dependencies]
-harness-store = { path = "../rexy/crates/harness-store" }
-harness-runtime = { path = "../rexy/crates/harness-runtime" }
+harness-store = { git = "https://github.com/T-RexLabs/rexy.git", rev = "44ec01ef5af55d3fb75aa3c47c29393630fefed8" }
+harness-runtime = { git = "https://github.com/T-RexLabs/rexy.git", rev = "44ec01ef5af55d3fb75aa3c47c29393630fefed8" }
+```
+
+For local development with a neighbouring Rexy checkout, use path dependencies instead.
+
+```toml
+[dependencies]
+harness-store = { path = "../rexy/sdk/harness-store" }
+harness-runtime = { path = "../rexy/sdk/harness-runtime" }
 ```
 
 ## Assemble a host
@@ -39,7 +47,7 @@ harness-runtime = { path = "../rexy/crates/harness-runtime" }
 
 A custom listener, job queue, SDK wrapper, or HTTP endpoint can call the same Rust APIs. The CLI has its own local worker. An application that registers custom tools and collectors runs its own host process.
 
-The [host integration test](../crates/harness-runtime/tests/host_workload.rs) shows the complete setup with a custom goal type, configured tool, independent target state, approved checker, and a saved certificate. Run it with:
+The [host integration test](../sdk/harness-runtime/tests/host_workload.rs) shows the complete setup with a custom goal type, configured tool, independent target state, approved checker, and a saved certificate. Run it with:
 
 ```sh
 mise exec -- cargo test --locked -p harness-runtime --test host_workload
@@ -57,7 +65,7 @@ Open `harness_store::MemoryStore` with a host-controlled database path. Use an a
 
 ## Read-only Lua programs
 
-The optional [Lua adapter](../crates/rexy-lua-runtime) implements the worker's
+The optional [Lua adapter](../terminal/rexy-lua-runtime) implements the worker's
 `TurnTool` and `ToolProgram` interfaces. Ship a separate `rexy-lua-runner`
 executable that calls `rexy_lua_runtime::runner_main()` beside your host.
 Register `LuaProgram::installed()?` and pin `rexy_lua_runtime::PIN` for sessions
@@ -75,7 +83,7 @@ cargo build --locked -p rexy-lua-runtime --examples
 cargo run --locked -p rexy-lua-runtime --example builds
 ```
 
-The [host](../crates/rexy-lua-runtime/examples/builds.rs) pins a custom
+The [host](../terminal/rexy-lua-runtime/examples/builds.rs) pins a custom
 `builds.list` read alongside the program. The fixture checks that the next
 model request contains only the failed build name and a saved read reference.
 The logs stay in the temporary session store until the example exits.

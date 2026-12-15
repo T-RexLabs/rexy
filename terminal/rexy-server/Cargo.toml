@@ -1,0 +1,43 @@
+[package]
+name = "rexy-server"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rexy-bend = { path = "../../verification/rexy-bend" }
+base64 = "=0.22.1"
+cap-fs-ext = "=4.0.3"
+cap-std = "=4.0.3"
+clap = { version = "4.5.28", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+harness-runtime = { path = "../../sdk/harness-runtime" }
+harness-store = { path = "../../sdk/harness-store" }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+rexy-lua = { path = "../rexy-lua" }
+rexy-lua-runtime = { path = "../rexy-lua-runtime" }
+rexy-protocol = { path = "../rexy-protocol" }
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
+getrandom = "=0.3.4"
+ring = "=0.17.14"
+rusqlite.workspace = true
+serde = "1.0.229"
+serde_json = "1.0.149"
+sha2 = "0.10.9"
+shlex = "=2.0.1"
+similar = "=2.7.0"
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+url = "=2.5.9"
+yaml_serde = "=0.10.7"
+
+tempfile = "=3.22.0"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "=1.1.6", features = ["event", "fs", "process"] }
+signal-hook = { version = "=0.3.18", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+ctrlc = "=3.5.4"
+
+[lints]
+workspace = true

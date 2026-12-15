@@ -1,26 +1,18 @@
 # Rexy
 
-Rexy is a Rust agent harness for work you want to resume, inspect, and verify. Use it from the terminal, try it in a local browser, or embed the harness in your own Rust application.
+Rexy is a Rust agent harness for work you want to resume, inspect, and verify. Use it from the terminal or embed the SDK in your own Rust application.
 
 [Try Rexy locally](#try-rexy-locally) · [Architecture](docs/architecture.md) · [Embed the harness](#embed-the-harness)
 
-## Reference implementations
+## Rexy Terminal
 
-### Rexy TUI
-
-Work in your own repository from the terminal. Ask Rexy to investigate a bug, inspect the files it reads, and continue the conversation in a saved session. [Terminal quickstart](#terminal) · [TUI architecture](docs/tui-architecture.md)
+Work in your own repository from the terminal. Ask Rexy to investigate a bug, inspect the files it reads, and continue the conversation in a saved session. [Terminal quickstart](#terminal) · [TUI architecture](docs/terminal/architecture.md)
 
 ![Rexy shows the file it read, suggests a pagination test and identifies the model selected by Auto](docs/screenshots/rexy-terminal.png)
 
 To use the theme shown here, run `/theme` and select [Flight Deck](docs/rexy.md#terminal-themes). This example uses a sample Rust project and a scripted local provider. Press `Alt+T` to see which files Rexy read.
 
 [Choose a model](docs/rexy.md#choose-a-model) · [Search project notes](docs/rexy.md#named-markdown-knowledge-directories) · [Review a command](docs/rexy.md#command-approvals)
-
-### Rexy Platform
-
-Ask Rexy to find documents, preview a meeting, or investigate service signals in a browser workspace. [Platform quickstart](#browser) · [Platform architecture](docs/platform-architecture.md)
-
-![Rexy Platform showing a meeting preview with a selected attendee and time in a simulated workspace](docs/screenshots/rexy-platform.jpg)
 
 ## Try Rexy locally
 
@@ -52,16 +44,6 @@ rexy
 
 The default install includes the terminal client, server, task checker and Lua runner. On macOS, ordinary host commands use Seatbelt. The [optional guests](docs/rexy.md#native-sandbox) run checks in an isolated Linux environment.
 
-### Browser
-
-Run this command in the [source checkout](#build-from-source).
-
-```sh
-make platform-demo
-```
-
-Open the URL printed in your terminal and try **Find a document** or **Book a meeting**. The preview uses simulated workplace data and local models, needs no account or API key, and discards its state on a normal stop. [Platform guide](crates/rexy-platform/README.md#start-locally)
-
 ## What Rexy does
 
 - **Resume work from saved history.** Rexy records messages, tool calls, and results in SQLite so you can reopen a session after a restart.
@@ -72,7 +54,9 @@ Open the URL printed in your terminal and try **Find a document** or **Book a me
 
 ## Embed the harness
 
-Use `harness-runtime` to run a worker and `harness-store` to save sessions, goals, and results. Your application supplies the model, tools, and completion rules. Use `harness-cli` to run and inspect a local worker from scripts. [Integration guide](docs/integration.md) · [CLI reference](docs/cli.md) · [Architecture](docs/architecture.md)
+The [Rust SDK](docs/integration.md) and [Terminal](docs/terminal/architecture.md) share a Cargo workspace and have [separate releases](docs/ci-and-release.md). [Rexy Platform](https://github.com/T-RexLabs/rexy-platform) is a separate application with restricted repository access.
+
+Use `harness-runtime` to run a worker and `harness-store` to save sessions, goals, and results. Your application supplies the model, tools, and completion rules. Use `harness-cli` to run and inspect a local worker from scripts. [Integration guide](docs/integration.md) · [CLI reference](docs/sdk/cli.md) · [Architecture](docs/architecture.md)
 
 ## Help and contributions
 

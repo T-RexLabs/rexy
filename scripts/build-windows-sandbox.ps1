@@ -2,7 +2,7 @@ param([string] $OutputDirectory)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$sources = Join-Path $repo 'crates\rexy-server\native\windows'
+$sources = Join-Path $repo 'terminal\rexy-server\native\windows'
 if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $repo 'target\debug\rexy-windows-sandbox'
 }

@@ -1,6 +1,17 @@
 [workspace]
-members = ["crates/harness-core", "crates/harness-store", "crates/harness-runtime", "crates/harness-cli", "crates/rexy-lua", "crates/rexy-lua-runtime", "crates/rexy-protocol", "crates/rexy-server", "crates/rexy-tui", "crates/rexy-platform", "verification/rexy-bend"]
-default-members = ["crates/harness-cli"]
+members = [
+    "sdk/harness-core",
+    "sdk/harness-store",
+    "sdk/harness-runtime",
+    "sdk/harness-cli",
+    "terminal/rexy-lua",
+    "terminal/rexy-lua-runtime",
+    "terminal/rexy-protocol",
+    "terminal/rexy-server",
+    "terminal/rexy-tui",
+    "verification/rexy-bend",
+]
+default-members = ["sdk/harness-cli"]
 resolver = "2"
 
 # Avoid unpacked debug objects on macOS and per-target incremental caches

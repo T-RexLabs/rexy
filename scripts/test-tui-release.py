@@ -152,6 +152,15 @@ class VersionPolicy(unittest.TestCase):
         self.assertEqual((self.root / "sdk.md").read_text(), "- fix(sdk): restore model selection\n")
         self.assertEqual((self.root / "terminal.md").read_text(), "- feat: add terminal\n")
 
+    def test_release_history_spans_the_workspace_move(self):
+        self.git("mv", "crates", "sdk")
+        (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["sdk/*"]\n')
+        self.git("commit", "-qam", "refactor: move packages")
+        (self.root / "sdk/harness-store/src/lib.rs").write_text("// New storage feature")
+        self.git("commit", "-qam", "feat: support another event")
+        for product in ("tui", "sdk"):
+            self.run_policy("--draft", "--initial-base", self.base, product=product, error="gives 0.2.0")
+
     def test_shared_checker_affects_both_versions(self):
         (self.root / "verification").mkdir()
         (self.root / "verification/check.rs").touch()
