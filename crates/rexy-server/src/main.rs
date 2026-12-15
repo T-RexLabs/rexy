@@ -483,11 +483,14 @@ fn worker_gateway(
     edits::register(&mut gateway, database, workspace)?;
     workspace_tools::register(&mut gateway, workspace)?;
     // Resolve existing pins even when the operator has disabled new programs.
-    gateway.register_turn_tool(program::LuaProgram::new(
-        (!extensions.code_mode_disabled)
-            .then(rexy_server::lua_runner::Runner::installed)
-            .transpose()?,
-    ))?;
+    let runner = (!extensions.code_mode_disabled)
+        .then(rexy_server::lua_runner::Runner::installed)
+        .transpose()?;
+    gateway.register_turn_tool(
+        program::LuaProgram::new(runner)
+            .with_limits(extensions.program_limits)
+            .with_resources(extensions.lua_resources)?,
+    )?;
     gateway.register_turn_tool(workspace_git::Git(workspace.clone()))?;
     access::register(&mut gateway, access)?;
     gateway.register_turn_tool(harness_runtime::gateway::SavedToolResult)?;

@@ -5,13 +5,13 @@ mod json;
 mod patterns;
 
 use super::{read, write, Engine, Message, Reply, Value, MAX_LINE};
-use crate::lua_runner::ProgramError;
+use crate::{lua_runner::ProgramError, LuaResources};
 use rexy_lua::mlua::{self, Error, Lua, Result, Value as LuaValue};
 use serde_json::json;
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
-pub(super) fn run(source: &str) -> Message {
-    match execute(source) {
+pub(super) fn run(source: &str, resources: LuaResources) -> Message {
+    match execute(source, resources) {
         Ok((value, nested)) => Message::Returned { value, nested },
         Err(error) => {
             let line = error
@@ -44,6 +44,7 @@ fn category(error: &Error) -> ProgramError {
     }
     match error {
         Error::CallbackError { cause, .. } => category(cause),
+        Error::MemoryError(_) => ProgramError::Memory,
         Error::SyntaxError { .. } => ProgramError::Syntax,
         Error::RuntimeError(text) if text.contains("attempt to call a nil value") => {
             ProgramError::UnavailableFunction
@@ -52,8 +53,8 @@ fn category(error: &Error) -> ProgramError {
     }
 }
 
-fn execute(source: &str) -> Result<(Value, bool)> {
-    let engine = Engine::new()?;
+fn execute(source: &str, resources: LuaResources) -> Result<(Value, bool)> {
+    let engine = Engine::with_limits(resources.memory_bytes, resources.instructions)?;
     let lua = engine.lua();
     // A program cannot replace the JSON container tags.
     for name in ["setmetatable", "getmetatable"] {

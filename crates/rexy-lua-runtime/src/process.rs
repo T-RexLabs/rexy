@@ -5,6 +5,7 @@
 //! standard output and waits for the host's reply on standard input.
 
 use crate::lua_runner::{Message, Reply, Request, API_VERSION, MAX_ERROR, MAX_LINE, SCHEMA};
+use crate::LuaResources;
 use rexy_lua::{
     mlua::{self, LuaSerdeExt, SerializeOptions},
     Engine,
@@ -45,11 +46,20 @@ pub fn runner_main() -> ExitCode {
 
 fn run() -> Result<Message, Box<dyn std::error::Error>> {
     let request: Request = read()?;
-    if request.schema == crate::lua_runner::PROGRAM_SCHEMA {
-        return Ok(program::run(&request.source));
-    }
+    let resources = match request.schema {
+        SCHEMA | crate::lua_runner::PROGRAM_SCHEMA => LuaResources::default(),
+        crate::lua_runner::LIMITED_PROGRAM_SCHEMA => {
+            serde_json::from_value(request.argument.clone())?
+        }
+        _ => return Err("unsupported Lua runner request".into()),
+    };
+    resources.validate()?;
+    // The request is bounded and comes from the host. Lock in the selected CPU
+    // limit before constructing a VM or compiling any untrusted source.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    lower(rustix::process::Resource::Cpu, resources.cpu_seconds)?;
     if request.schema != SCHEMA {
-        return Err("unsupported Lua runner request".into());
+        return Ok(program::run(&request.source, resources));
     }
     let engine = Engine::new()?;
     let lua = engine.lua();
@@ -161,25 +171,30 @@ fn crop(text: &str) -> String {
     text[..end].to_owned()
 }
 
-/// Lowers limits the runner cannot raise again: CPU time, created files,
-/// child processes, open descriptors, and core dumps. Lua's own allocator and
-/// instruction limits still apply inside these.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn lower(resource: rustix::process::Resource, value: u64) -> io::Result<()> {
+    use rustix::process::{getrlimit, setrlimit, Rlimit};
+    let inherited = getrlimit(resource);
+    let value = inherited
+        .current
+        .into_iter()
+        .chain(inherited.maximum)
+        .fold(value, u64::min);
+    setrlimit(
+        resource,
+        Rlimit {
+            current: Some(value),
+            maximum: Some(value),
+        },
+    )
+    .map_err(io::Error::from)
+}
+
+/// Establish hard ceilings even while decoding the initial request.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn restrict() -> io::Result<()> {
-    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
-    let lower = |resource: Resource, value: u64| {
-        let value = getrlimit(resource)
-            .maximum
-            .map_or(value, |hard| hard.min(value));
-        setrlimit(
-            resource,
-            Rlimit {
-                current: Some(value),
-                maximum: Some(value),
-            },
-        )
-    };
-    lower(Resource::Cpu, 2)?;
+    use rustix::process::Resource;
+    lower(Resource::Cpu, LuaResources::MAX_CPU_SECONDS)?;
     lower(Resource::Fsize, 0)?;
     lower(Resource::Core, 0)?;
     lower(Resource::Nproc, 0)?;

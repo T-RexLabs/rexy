@@ -17,11 +17,48 @@ pub const PIN: Capability<'static> = Capability {
     version: "1",
 };
 
+/// Resource allowances enforced inside the confined child process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LuaResources {
+    /// Maximum CPU seconds for the entire helper, including native functions.
+    pub cpu_seconds: u64,
+    /// Lua allocator limit in bytes.
+    pub memory_bytes: usize,
+    /// Number of VM instructions, in multiples of 1,000.
+    pub instructions: u32,
+}
+
+impl Default for LuaResources {
+    fn default() -> Self {
+        Self {
+            cpu_seconds: 2,
+            memory_bytes: rexy_lua::DEFAULT_MEMORY_BYTES,
+            instructions: rexy_lua::DEFAULT_INSTRUCTIONS,
+        }
+    }
+}
+
+impl LuaResources {
+    pub(crate) const MAX_CPU_SECONDS: u64 = 10;
+
+    /// Check host budgets before launch and again in the child.
+    /// # Errors
+    /// Returns the offending field and permitted range.
+    pub fn validate(self) -> Result<(), &'static str> {
+        if !(1..=Self::MAX_CPU_SECONDS).contains(&self.cpu_seconds) {
+            return Err("cpu_seconds must be between 1 and 10");
+        }
+        rexy_lua::Engine::validate_limits(self.memory_bytes, self.instructions)
+    }
+}
+
 /// A read-only program adapter. An unavailable runner keeps old pins resolvable.
 #[derive(Clone)]
 pub struct LuaProgram {
     runner: Option<Runner>,
     limits: ProgramLimits,
+    resources: LuaResources,
 }
 
 impl LuaProgram {
@@ -32,10 +69,20 @@ impl LuaProgram {
         Self {
             runner,
             limits: ProgramLimits::default(),
+            resources: LuaResources::default(),
         }
     }
 
-    /// Restrict this adapter and its worker reads to the given budgets.
+    /// Apply CPU and Lua VM budgets to this program only.
+    /// # Errors
+    /// Returns an error if the requested limits fall outside the runner's bounds.
+    pub fn with_resources(mut self, resources: LuaResources) -> Result<Self, &'static str> {
+        resources.validate()?;
+        self.resources = resources;
+        Ok(self)
+    }
+
+    /// Set this adapter's deadline and worker read budgets.
     #[must_use]
     pub fn with_limits(mut self, limits: ProgramLimits) -> Self {
         self.limits = limits.bounded();
@@ -60,20 +107,21 @@ impl TurnTool for LuaProgram {
     }
 
     fn description(&self) -> &'static str {
-        r"Read-only Lua for dependent reads and filtering. Return selected JSON, counts and gaps.
+        r"Read-only Lua. Return selected JSON, counts and gaps.
 rexy.tools.search('keyword') and rexy.tools.list('namespace',0) return .tools (up to 10) and .total. rexy.tools.describe(name) returns .arguments and metadata or nil. Lookups and reads share 32 host requests.
 rexy.call('workspace.list',{path='.'}) uses ordinary arguments. Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}}}) preserves order. Read MCP sequentially. Stop on nil or rexy.json.null cursors. Use one source or shared group.
 For whole files use for line,n in rexy.each_line('path') do ... end (paged, revision checked). rexy.lines('a') returns lines. rexy.lines({'a','b'}) reads small files in parallel. On program_use_paged_read switch to each_line.
 rexy.regex.is_match, find_all and captures take (Rust pattern,text). captures returns nil or {full,groups...}.
-rexy.json.decode(line), rexy.json.encode(value). rexy.json.null is truthy, missing is nil. Return dense arrays or string-keyed objects. Empty {} results are arrays. Use rexy.json.object() or rexy.json.array() for empty containers.
+rexy.json.decode(line), rexy.json.encode(value). rexy.json.null is truthy, missing is nil. Return dense arrays or string-keyed objects. Empty {} returns an array. Use rexy.json.object() for {}.
 Lua string, table, math, utf8. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Cite saved observations."
     }
 
     fn session_description(&self, _: &harness_store::Store, _: &str) -> Option<String> {
         let limits = self.limits;
         Some(format!(
-            "Limits are {} reads, {} per batch, {} ms, {} source bytes, {} result bytes and {} total read bytes.",
-            limits.max_reads, limits.max_batch, limits.duration_ms, limits.max_source_bytes,
+            "Limits {} reads, {} per batch, {} ms, {} CPU s, {} instructions, {} heap bytes, {} source bytes, {} result bytes, {} total read bytes.",
+            limits.max_reads, limits.max_batch, limits.duration_ms, self.resources.cpu_seconds,
+            self.resources.instructions, self.resources.memory_bytes, limits.max_source_bytes,
             limits.max_result_bytes, limits.max_total_read_bytes
         ))
     }
@@ -122,12 +170,20 @@ impl ToolProgram for LuaProgram {
         if code.len() > self.limits.max_source_bytes {
             return Outcome::Failed("invalid_program");
         }
+        let (schema, argument) = if self.resources == LuaResources::default() {
+            (lua_runner::PROGRAM_SCHEMA, Value::Null)
+        } else {
+            let Ok(value) = serde_json::to_value(self.resources) else {
+                return Outcome::Failed("invalid_program_limits");
+            };
+            (lua_runner::LIMITED_PROGRAM_SCHEMA, value)
+        };
         let request = Request {
-            schema: lua_runner::PROGRAM_SCHEMA,
+            schema,
             name: "program.lua".into(),
             source: code.to_owned(),
             function: Vec::new(),
-            argument: Value::Null,
+            argument,
         };
         let report = runner.run(
             &request,

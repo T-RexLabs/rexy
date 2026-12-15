@@ -199,14 +199,18 @@ fn shared_values_are_bounded_before_json_conversion() {
 }
 
 fn run_program(source: &str) -> Report {
+    program_request(source, rexy_server::lua_runner::PROGRAM_SCHEMA, Value::Null)
+}
+
+fn program_request(source: &str, schema: u32, argument: Value) -> Report {
     let mut capabilities = Recorded::default();
     let report = runner().run(
         &Request {
-            schema: rexy_server::lua_runner::PROGRAM_SCHEMA,
+            schema,
             name: "program.lua".into(),
             source: source.into(),
             function: vec![],
-            argument: Value::Null,
+            argument,
         },
         &mut Access {
             granted: &[],
@@ -286,4 +290,30 @@ fn regex_limits_are_shared_and_reset_for_each_program() {
         run_program("return #rexy.regex.find_all('',string.rep('x',999))").outcome,
         Ok(json!(1000))
     );
+}
+
+#[test]
+fn the_child_checks_custom_limits_and_resets_them_on_exit() {
+    use rexy_server::lua_runner::{ProgramError, LIMITED_PROGRAM_SCHEMA};
+    let source = "local n=0 for i=1,100000 do n=n+1 end return n";
+    let resources = json!({"cpu_seconds":3, "memory_bytes":16_777_216, "instructions":500_000});
+    let raised = program_request(source, LIMITED_PROGRAM_SCHEMA, resources.clone());
+    assert_eq!(raised.outcome, Ok(json!(100_000)));
+    assert!(matches!(
+        run_program(source).outcome,
+        Err(Failure::Program(ProgramError::Instructions, _))
+    ));
+    for (field, value) in [
+        ("memory_bytes", 0),
+        ("cpu_seconds", 11),
+        ("instructions", 999),
+    ] {
+        let mut invalid = resources.clone();
+        invalid[field] = json!(value);
+        let report = program_request("return true", LIMITED_PROGRAM_SCHEMA, invalid);
+        assert!(
+            matches!(report.outcome, Err(Failure::Script(_))),
+            "{field}: {report:?}"
+        );
+    }
 }

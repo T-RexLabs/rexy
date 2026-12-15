@@ -26,6 +26,9 @@ use std::{
 pub const SCHEMA: u32 = 1;
 /// Restricted model program with typed JSON and read helpers.
 pub const PROGRAM_SCHEMA: u32 = 2;
+/// Program with explicit host-selected resource limits in the request argument.
+/// Older runners must reject this request instead of silently ignoring the limits.
+pub const LIMITED_PROGRAM_SCHEMA: u32 = 3;
 /// Highest Lua API version the runner offers in `rexy.api_version`.
 pub const API_VERSION: u32 = 1;
 /// File name of the runner executable installed next to the server.
@@ -42,7 +45,7 @@ const POLL: Duration = Duration::from_millis(20);
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// Format version, either [`SCHEMA`] or [`PROGRAM_SCHEMA`].
+    /// Format version, [`SCHEMA`], [`PROGRAM_SCHEMA`] or [`LIMITED_PROGRAM_SCHEMA`].
     pub schema: u32,
     /// Chunk name shown in Lua error locations.
     pub name: String,
@@ -61,6 +64,8 @@ pub enum ProgramError {
     Syntax,
     /// Attempted to call an unavailable function.
     UnavailableFunction,
+    /// Lua allocator limit.
+    Memory,
     /// VM instruction limit.
     Instructions,
     /// Invalid JSON text or unrepresentable JSON number.
@@ -196,6 +201,7 @@ impl Failure {
             Self::Program(kind, _) => match kind {
                 ProgramError::Syntax => "program_lua_syntax",
                 ProgramError::UnavailableFunction => "program_function_unavailable",
+                ProgramError::Memory => "program_memory_limit",
                 ProgramError::Instructions => "program_instruction_limit",
                 ProgramError::InvalidJson => "program_invalid_json",
                 ProgramError::InvalidValue => "program_invalid_value",

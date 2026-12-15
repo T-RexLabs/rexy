@@ -697,6 +697,52 @@ Press `Alt+T` to expand the latest tool group. Look for **Run Lua program** and 
 
 Code Mode is enabled by default on macOS and Linux when the installed Lua runner passes the operating system's sandbox check. To disable it, set `extensions = { code_mode = false }` in the Rexy configuration and restart the server. A workspace cannot override a user setting of false. The model can still call individual [workspace tools](#workspace-tools) under the current permissions.
 
+### Configure Lua resources
+
+Put `code_mode_limits` inside the `extensions` table in your user
+`~/.config/rexy/init.lua` (or the file selected by `--config`) and restart
+the server. Set only the fields you need. This example allows more processing
+time and memory while limiting how much data the program can read.
+
+```lua
+return {
+    extensions = {
+        code_mode_limits = {
+            duration_ms = 20000,
+            cpu_seconds = 4,
+            memory_bytes = 16 * 1024 * 1024,
+            instructions = 500000,
+            max_reads = 8,
+            max_total_read_bytes = 512 * 1024,
+        },
+    },
+}
+```
+
+| Field | Default | Accepted values per program |
+| --- | ---: | --- |
+| `duration_ms` | 10,000 | 1–60,000 milliseconds of elapsed time, including reads |
+| `cpu_seconds` | 2 | 1–10 seconds of runner CPU time, including native matching |
+| `memory_bytes` | 8,388,608 | 1,048,576–67,108,864 bytes of Lua heap |
+| `instructions` | 100,000 | 1,000–10,000,000 Lua instructions in multiples of 1,000 |
+| `max_reads` | 32 | 1–32 calls, counting each item in a batch |
+| `max_batch` | 8 | 1–8 calls, at most `max_reads`. The default shrinks to fit. |
+| `max_source_bytes` | 8,192 | 1–8,192 bytes of UTF-8 Lua |
+| `max_result_bytes` | 16,384 | 1–16,384 bytes of selected JSON before read references |
+| `max_total_read_bytes` | 2,097,152 | 1–2,097,152 bytes of read results and catalog responses |
+
+The first limit reached stops the program. The worker deadline, operating
+system limits and [regex budgets](#match-text-inside-lua) still apply.
+The Lua heap covers VM allocations. Rust regex storage and the rest of the
+runner use separate memory. Linux also limits the runner's address space to
+512 MiB. Increasing elapsed time alone won't give a CPU-bound loop more
+instructions.
+
+These settings apply only to model-generated `tools.execute` programs.
+Plugins, hooks and configuration scripts retain their own limits. Invalid
+settings and attempts to set this table in a workspace configuration are
+rejected. Workspace extension settings preserve the user's limits.
+
 ### Read-only tool programs
 
 The model calls `tools.execute` (`tools_execute` on native providers) with a Lua function body in the `code` argument. For the request above, the program can use `rexy.each_line(path)` to read the whole file. It yields the text and line number, follows page positions, pins the file revision and joins UTF-8 fragments before returning a line.
@@ -736,7 +782,7 @@ return selected
 - `rexy.json.decode(text)` and `rexy.json.encode(value)` convert JSON data. A missing field is `nil`. JSON null is `rexy.json.null`, which is true in a Lua condition. Check for both when following an MCP cursor.
 - Return one value. Use consecutive array indices starting at 1 or string keys for an object. Sparse arrays, mixed keys, cycles and non-finite numbers cause an error. Empty tables default to arrays in results and objects in call arguments. Use `rexy.json.array()` or `rexy.json.object()` to specify the type. Decoded containers retain their type.
 
-Each program has a 10-second deadline, up to 32 reads, 8 KiB of source and 16 KiB of JSON output. Worker limits also apply. The program cannot run commands, change files, invoke other programs or directly access files, credentials or the network. The Lua libraries include string, table, math and utf8. There is no `pcall`, `xpcall`, `load` or `require`. A refused or failed read stops the program. Other reads in a batch can already be in progress.
+By default each program has a 10-second deadline, up to 32 reads, 8 KiB of source and 16 KiB of JSON output. Worker limits also apply. The program cannot run commands, change files, invoke other programs or directly access files, credentials or the network. The Lua libraries include string, table, math and utf8. There is no `pcall`, `xpcall`, `load` or `require`. A refused or failed read stops the program. Other reads in a batch can already be in progress.
 
 The next model input contains the selected `result` and an ordered `reads` array of saved result sequences. Each read has its own action record. Use `session.tool_result` with a sequence to retrieve an original result. If a file page has an outstanding continuation, `pending_pages` records its sequence, revision and position separately. This tracks file reads only. It cannot prove the program processed each row or applied the correct filter.
 

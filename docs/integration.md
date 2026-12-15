@@ -77,12 +77,18 @@ whose ID ends in `:read:0` remains direct. The index is optional for IDs
 created outside the worker. Use the complete action ID for idempotency.
 
 Use `LuaProgram::with_limits` with `harness_runtime::gateway::ProgramLimits`
-to reduce the defaults of 32 reads, eight per batch, ten seconds, 8 KiB of
-source, 16 KiB of selected JSON and 2 MiB of cumulative read data. The worker
-deadline still applies. Read bytes are measured after the gateway saves each
+to adjust the ten-second deadline up to 60 seconds or reduce the defaults
+of 32 reads, eight per batch, 8 KiB of source, 16 KiB of selected JSON and
+2 MiB of cumulative read data. The worker deadline still applies. Read bytes are measured after the gateway saves each
 outcome. A batch that crosses the budget stays in audit history and stops the
 program before Lua receives that batch. Use backend page limits to bound work
 at the source.
+
+Pass `rexy_lua_runtime::LuaResources` to `LuaProgram::with_resources` to set
+CPU seconds, Lua heap bytes and instructions. The adapter rejects invalid
+values. [Code Mode settings](rexy.md#configure-lua-resources) lists the ranges.
+Ship the matching runner with your host. A runner that predates custom
+resource settings rejects a program carrying them.
 
 Implement `TurnTool::program_source` for reads that may share data within a
 named source. For local computations over arguments alone, a trusted adapter

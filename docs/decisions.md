@@ -164,9 +164,9 @@ The platform owns its evaluation schedule. Each case uses disposable connection 
 
 ## Lua runner process
 
-Server-side Lua runs in `rexy-lua-runner`, a separate executable installed with the server. Each call starts a fresh process with an empty environment, an empty scratch directory as its working directory, and piped standard streams. Before it reads Lua, the runner lowers its CPU time to 2 seconds, created file size to zero, child processes to zero, open descriptors to its three standard streams, and on Linux its address space to 512 MiB; it cannot raise these again. The Lua VM keeps its own 8 MiB allocator limit and instruction budget and has no file, operating system, package, debug, or code-loading functions. Lua reaches the host only through `rexy.call(capability, argument)`, which the host answers for capabilities the operator granted and refuses for the rest. The host kills and reaps the process at its deadline, on cancellation, or when its output exceeds 1 MiB. Windows runs the same process without the resource limits and relies on the deadline and the VM limits.
+Server-side Lua runs in `rexy-lua-runner`, a separate executable installed with the server. Each call starts a fresh process with an empty environment, an empty scratch directory as its working directory, and piped standard streams. Before reading input on Linux and macOS, the runner caps CPU time at 10 seconds, created file size and child processes at zero, and open descriptors at its three standard streams. Linux also caps the address space at 512 MiB. Before running any Lua, the process locks in the selected CPU budget (two seconds by default). Inherited lower limits remain in force. The Lua VM keeps its own allocator limit (8 MiB by default) and instruction budget and has no file, operating system, package, debug, or code-loading functions. Lua reaches the host only through `rexy.call(capability, argument)`, which the host answers for capabilities the operator granted and refuses for the rest. The host kills and reaps the process at its deadline, on cancellation, or when its output exceeds 1 MiB. Windows runs the same process without the resource limits and relies on the deadline and the VM limits.
 
-Where the platform provides a sandbox launcher, the host also starts the runner inside it. On Linux, Bubblewrap gives it new user, process, network, IPC, and UTS namespaces, mounts only the system library directories and the runner itself read-only, and adds an empty `/tmp`. On macOS, a Seatbelt profile denies everything except starting the runner, reading system libraries and the loader cache, and reading file metadata. The server checks once at startup that the sandboxed runner can return a value and starts it directly when it cannot, for example on a Linux host without user namespaces; `/extensions` shows which applies. The command sandbox's VM and AppContainer backends are not used here because each call starts a fresh process, and a VM boot per hook would dominate every tool call. The TUI's `ui.lua` continues to run in the client process, because it can only describe display changes and call host-mediated client actions.
+Where the platform provides a sandbox launcher, the host also starts the runner inside it. On Linux, Bubblewrap gives it new user, process, network, IPC, and UTS namespaces, mounts only the system library directories and the runner itself read-only, and adds an empty `/tmp`. On macOS, a Seatbelt profile denies everything except starting the runner, reading system libraries and the loader cache, and reading file metadata. The server probes the sandbox at startup. When it cannot launch the isolated runner, model programs are unavailable. Plugin and hook execution can use the direct runner. The command sandbox's VM and AppContainer backends are not used here because each call starts a fresh process, and a VM boot per hook would dominate every tool call. The TUI's `ui.lua` continues to run in the client process, because it can only describe display changes and call host-mediated client actions.
 
 ## Model-written read programs
 
@@ -371,3 +371,13 @@ bounded input, compilation, call and extraction allowances. The process CPU
 limit and host deadline still apply. An empty pattern can produce 1,000 results
 from 999 ASCII characters. A subsequent capture in the same program fails
 before allocation, even though no matching text has been copied.
+
+## User budgets for model programs
+
+Only the operator can grant extra CPU, elapsed time, instructions or Lua heap
+space. Replacing extension declarations in a workspace preserves user budgets.
+A versioned request carries explicit VM and CPU limits from the host to the
+child. The child validates these values again before constructing the VM.
+A loop that exceeds the default instruction budget succeeds with 500,000
+instructions. It stops again in a fresh default runner. A zero memory limit
+would disable the allocator guard, so both sides reject it.
