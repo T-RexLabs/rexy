@@ -4,4 +4,4 @@ mod process;
 mod program;
 
 pub use process::runner_main;
-pub use program::{LuaProgram, PIN};
+pub use program::{LuaProgram, LuaResources, PIN};

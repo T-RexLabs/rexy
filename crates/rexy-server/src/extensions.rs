@@ -1,3 +1,4 @@
+pub(crate) mod code_mode;
 pub(crate) mod lua;
 mod mcp;
 mod skills;
@@ -34,6 +35,7 @@ type Failure = super::Failure;
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     pub(crate) code_mode: Option<bool>,
+    pub(crate) code_mode_limits: Option<code_mode::Limits>,
     skills: Vec<PathBuf>,
     plugins: Vec<PathBuf>,
     mcp: BTreeMap<String, mcp::Config>,
@@ -58,6 +60,8 @@ impl Settings {
 #[derive(Default)]
 pub(crate) struct Registry {
     pub(crate) code_mode_disabled: bool,
+    pub(crate) program_limits: gateway::ProgramLimits,
+    pub(crate) lua_resources: rexy_lua_runtime::LuaResources,
     catalog: Vec<Extension>,
     skills: BTreeMap<String, Skill>,
     library: SkillLibrary,
@@ -117,7 +121,14 @@ impl Registry {
         {
             return Err("Workspace extension limit exceeded.".into());
         }
+        let (program_limits, lua_resources) = settings
+            .code_mode_limits
+            .unwrap_or_default()
+            .resolve()
+            .map_err(|error| format!("Invalid extensions.code_mode_limits.{error}."))?;
         let mut registry = Self {
+            program_limits,
+            lua_resources,
             code_mode_disabled: settings.code_mode == Some(false),
             ..Self::default()
         };

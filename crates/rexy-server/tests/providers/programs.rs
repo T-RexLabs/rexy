@@ -470,3 +470,38 @@ fn only_granted_reads_on_one_connection_can_share_results() -> Result<(), Failur
     })?;
     fixture.join().map_err(|_| "MCP fixture stopped")?
 }
+
+#[test]
+fn configured_program_budgets_reach_the_worker_and_child() -> Result<(), Failure> {
+    let settings = "extensions={code_mode_limits={duration_ms=15000,cpu_seconds=3,
+        memory_bytes=1048576,instructions=10000,max_reads=1,max_source_bytes=512,max_result_bytes=32}}";
+    run_session_with_programs(settings, "work", |listener, connection, input| {
+        let tool = input["turn_tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|t| t["name"] == "tools.execute"))
+            .ok_or("missing program")?;
+        assert_eq!(tool["arguments"]["properties"]["code"]["maxLength"], 512);
+        assert!(tool["description"]
+            .as_str()
+            .is_some_and(|s| s.contains("15000 ms")));
+        send_programs(
+            connection,
+            &[
+                program("local n=0 for i=1,20000 do n=n+i end return n"),
+                program("return #string.rep('x',1310720)"),
+                program("rexy.lines('entry') return rexy.lines('alpha')"),
+                program("return string.rep('a',32)"),
+                program("return rexy.regex.find_all('[0-9]+','build 123')"),
+            ],
+        )?;
+        let (connection, _, body) = read_provider_request(listener)?;
+        let observed = results(&body)?;
+        assert_eq!(observed.len(), 5);
+        assert_eq!(observed[0]["code"], "program_instruction_limit");
+        assert_eq!(observed[1]["code"], "program_memory_limit");
+        assert_eq!(observed[2]["code"], "program_call_limit");
+        assert_eq!(observed[3]["code"], "program_output_limit");
+        assert_eq!(observed[4]["result"], json!(["123"]));
+        Ok(connection)
+    })
+}

@@ -257,15 +257,8 @@ impl Settings {
             if project.worker.is_some() {
                 settings.worker = project.worker;
             }
-            if let Some(mut extensions) = project.extensions {
-                if settings
-                    .extensions
-                    .as_ref()
-                    .is_some_and(|user| user.code_mode == Some(false))
-                {
-                    extensions.code_mode = Some(false);
-                }
-                settings.extensions = Some(extensions);
+            if let Some(extensions) = project.extensions {
+                settings.apply_project_extensions(extensions)?;
             }
             if project.checks.is_some() {
                 settings.checks = project.checks;
@@ -370,6 +363,24 @@ impl Settings {
 
     pub(super) fn has_manual_conversation(&self) -> bool {
         self.manual_conversation
+    }
+
+    fn apply_project_extensions(
+        &mut self,
+        mut project: crate::extensions::Settings,
+    ) -> Result<(), Failure> {
+        if project.code_mode_limits.is_some() {
+            return Err("Set extensions.code_mode_limits in user configuration only.".into());
+        }
+        // Keep the user's restrictions when a workspace replaces the rest of the catalog.
+        if let Some(user) = self.extensions.take() {
+            project.code_mode_limits = user.code_mode_limits;
+            if user.code_mode == Some(false) {
+                project.code_mode = Some(false);
+            }
+        }
+        self.extensions = Some(project);
+        Ok(())
     }
 
     pub(super) fn extensions(&mut self) -> crate::extensions::Settings {
@@ -1393,6 +1404,67 @@ pub(super) fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_user_can_set_code_mode_limits() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let user = root.path().join("user.lua");
+        let project = root.path().join(".rexy/config.lua");
+        std::fs::create_dir(root.path().join(".rexy"))?;
+        std::fs::write(&user, "return {extensions={code_mode_limits={duration_ms=22000, max_reads=2, instructions=200000}}}")?;
+        std::fs::write(&project, "return {extensions={code_mode=true}}")?;
+        let mut settings = Settings::load(Some(&user), root.path(), true)?;
+        let registry = crate::extensions::Registry::load(settings.extensions(), root.path(), true)?;
+        assert_eq!(registry.program_limits.duration_ms, 22000);
+        assert_eq!(registry.program_limits.max_reads, 2);
+        assert_eq!(registry.program_limits.max_batch, 2);
+        assert_eq!(registry.lua_resources.instructions, 200_000);
+        assert_eq!(
+            registry.lua_resources.memory_bytes,
+            rexy_lua::DEFAULT_MEMORY_BYTES
+        );
+
+        std::fs::write(
+            &project,
+            "return {extensions={code_mode_limits={instructions=300000}}}",
+        )?;
+        assert!(Settings::load(Some(&user), root.path(), true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_code_mode_limits_fail_closed() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let user = root.path().join("user.lua");
+        for field in [
+            "duration_ms=0",
+            "duration_ms=60001",
+            "max_batch=9",
+            "max_reads=33",
+            "max_reads=1,max_batch=2",
+            "max_source_bytes=8193",
+            "max_result_bytes=16385",
+            "max_total_read_bytes=2097153",
+            "memory_bytes=0",
+            "memory_bytes=67108865",
+            "instructions=9999",
+            "instructions=10001000",
+            "cpu_seconds=11",
+            "cpu_seconds=-1",
+            "unknown=1",
+        ] {
+            std::fs::write(
+                &user,
+                format!("return {{extensions={{code_mode_limits={{{field}}}}}}}"),
+            )?;
+            let result =
+                Settings::load(Some(&user), root.path(), false).and_then(|mut settings| {
+                    crate::extensions::Registry::load(settings.extensions(), root.path(), true)
+                });
+            assert!(result.is_err(), "{field}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn workspace_cannot_enable_disabled_code_mode() -> Result<(), Failure> {

@@ -234,6 +234,9 @@ impl Default for ProgramLimits {
 }
 
 impl ProgramLimits {
+    /// Maximum explicit program deadline. The worker can end a run earlier.
+    pub const MAX_DURATION_MS: u32 = 60_000;
+
     /// Apply hard ceilings even when the caller supplied a larger allowance.
     #[must_use]
     pub fn bounded(self) -> Self {
@@ -241,7 +244,7 @@ impl ProgramLimits {
         Self {
             max_reads: self.max_reads.min(ceiling.max_reads),
             max_batch: self.max_batch.min(ceiling.max_batch).min(self.max_reads),
-            duration_ms: self.duration_ms.min(ceiling.duration_ms),
+            duration_ms: self.duration_ms.min(Self::MAX_DURATION_MS),
             max_source_bytes: self.max_source_bytes.min(ceiling.max_source_bytes),
             max_result_bytes: self.max_result_bytes.min(ceiling.max_result_bytes),
             max_total_read_bytes: self.max_total_read_bytes.min(ceiling.max_total_read_bytes),

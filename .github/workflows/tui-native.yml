@@ -45,6 +45,7 @@ jobs:
           cargo run --locked -p rexy-lua-runtime --example builds
           cargo run --locked -p rexy-lua-runtime --example builds -- --benchmark
           cargo test --locked -p rexy-server --test lua_runner
+          cargo test --locked -p rexy-server --test providers configured_program_budgets
 
       - name: Check host commands inside Bubblewrap
         env:
