@@ -194,7 +194,10 @@ impl App {
         arguments: &str,
         connection: &Connection,
     ) -> io::Result<bool> {
-        match crate::permissions::call(arguments) {
+        let Some(session) = self.session.as_deref() else {
+            return Ok(false);
+        };
+        match crate::permissions::call(session, arguments) {
             Ok(call) => {
                 connection.send(call)?;
                 Ok(true)
@@ -216,6 +219,12 @@ impl App {
             return Ok(());
         }
         let info: rexy_protocol::PermissionsInfo = serde_json::from_value(result)?;
+        if let Call::SessionPermissions { session, .. } = call {
+            if self.session.as_ref() != Some(&session) {
+                return Ok(());
+            }
+            self.permission_profile = info.profile;
+        }
         self.show_result("Permissions", crate::permissions::text(&info));
         Ok(())
     }
@@ -305,6 +314,7 @@ impl App {
             info.sandbox = sandbox;
         }
         self.workspace_mode = page.mode;
+        self.permission_profile = page.permission_profile;
         self.access = page.access.take();
         if self
             .access_review

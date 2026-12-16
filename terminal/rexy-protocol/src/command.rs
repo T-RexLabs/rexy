@@ -1,5 +1,40 @@
 use serde::{Deserialize, Serialize};
 
+/// How a session admits commands within the operator's policy.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionProfile {
+    /// Keep the original independent review policy.
+    #[default]
+    Restricted,
+    /// Run routine development checks offline.
+    Standard,
+    /// Also run scoped formatters and local project tasks offline.
+    Trusted,
+}
+
+impl PermissionProfile {
+    /// Stable preference value and slash command spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Restricted => "restricted",
+            Self::Standard => "standard",
+            Self::Trusted => "trusted",
+        }
+    }
+
+    /// Name displayed beside the workspace mode.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Restricted => "Restricted",
+            Self::Standard => "Standard",
+            Self::Trusted => "Trusted",
+        }
+    }
+}
+
 /// Current state of a command request.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +111,12 @@ pub struct CommandSummary {
 pub struct CommandPermission {
     /// Why the command needs approval.
     pub reason: String,
+    /// This exact invocation may be remembered for offline use.
+    #[serde(default)]
+    pub session_allowed: bool,
+    /// The review belongs to an earlier request or does not wake the worker.
+    #[serde(default)]
+    pub optional: bool,
     /// Allow rules that would let commands like this one run without asking.
     #[serde(default)]
     pub suggested_rules: Vec<String>,
@@ -96,6 +137,15 @@ pub struct PermissionsInfo {
     pub deny: Vec<String>,
     /// Allow rules saved with "always allow" for this workspace.
     pub saved: Vec<String>,
+    /// Current session profile when requested.
+    #[serde(default)]
+    pub profile: Option<PermissionProfile>,
+    /// Exact offline approvals in this session.
+    #[serde(default)]
+    pub session_grants: Vec<String>,
+    /// Operator-configured service names and destinations.
+    #[serde(default)]
+    pub services: Vec<String>,
 }
 
 /// One operator decision about a command.
@@ -106,6 +156,10 @@ pub enum CommandDecision {
     Approve,
     /// Approve, and save the suggested allow rules for this workspace.
     AlwaysApprove,
+    /// Approve once and remember the exact command offline in this session.
+    SessionApprove,
+    /// Withdraw a pending request without starting a new turn.
+    Withdraw,
     /// Reject the pending request.
     Reject,
     /// Cancel a queued or running command.

@@ -62,13 +62,77 @@ pub(super) fn summary(output: &CommandOutput) -> Value {
         text: stderr,
         next: stderr_next,
     } = preview(&output.stderr);
-    json!({
+    let mut result = json!({
         "exit_code": output.exit_code, "detail": output.detail,
         "stdout": stdout, "stderr": stderr,
         "truncated": stdout_next.is_some() || stderr_next.is_some(),
         "next": {"stdout": stdout_next, "stderr": stderr_next},
         "diagnostics": compiler_diagnostics(&output.stdout),
-    })
+    });
+    if let Some((kind, guidance)) = recovery(output) {
+        result["recovery"] = json!({"kind":kind,"guidance":guidance,"source":"diagnostic_hint"});
+    }
+    result
+}
+
+/// Output is untrusted. Hints never grant access or trigger retries.
+fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
+    if output.exit_code == Some(0) {
+        return None;
+    }
+    let text = format!("{} {}", output.detail, output.stderr).to_ascii_lowercase();
+    if text.contains("remote outcome unknown") {
+        Some((
+            "unknown_outcome",
+            "Check remote state before considering a new request.",
+        ))
+    } else if output.exit_code == Some(127)
+        || text.contains("command not found")
+        || text.contains("host_go_")
+    {
+        Some(("missing_tool", "Check tools in the selected environment. A host check cannot replace independent verification."))
+    } else if text.contains("authentication")
+        || text.contains("http 401")
+        || text.contains("http 403")
+        || text.contains(".config/gh/")
+        || text.contains("gh auth login")
+    {
+        Some((
+            "authentication",
+            "Check configured services. Do not request or print credentials.",
+        ))
+    } else if text.contains("could not resolve host")
+        || text.contains("network is unreachable")
+        || text.contains("failed to connect")
+    {
+        Some((
+            "network",
+            "Check the network policy and target. Request access only if necessary.",
+        ))
+    } else if text.contains("read-only file system")
+        || text.contains("permission denied")
+        || text.contains("operation not permitted")
+    {
+        Some((
+            "access",
+            "Check the path and policy. Prefer private tool state or a scoped input grant.",
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn failure_hints_are_advisory() {
+    let mut output = super::detail("Command exited with an error.");
+    output.exit_code = Some(127);
+    assert_eq!(summary(&output)["recovery"]["kind"], "missing_tool");
+    output.exit_code = Some(1);
+    output.stderr = "open .config/gh/config.yml: operation not permitted".into();
+    assert_eq!(summary(&output)["recovery"]["kind"], "authentication");
+    output.exit_code = Some(0);
+    assert!(summary(&output).get("recovery").is_none());
 }
 
 /// The start and end of a stream, with the position where the omitted middle begins.

@@ -139,7 +139,7 @@ pub(crate) const BUILTINS: &[Builtin] = &[
     Builtin {
         action: Action::Permissions,
         name: "permissions",
-        description: "Show command permissions, or forget a saved rule",
+        description: "View permissions or set restricted, standard or trusted",
         arguments: None,
     },
     Builtin {

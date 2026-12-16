@@ -284,6 +284,29 @@ fn submit_hook_rewrites_or_holds_new_prompts() -> io::Result<()> {
 }
 
 #[test]
+fn permissions_complete_and_change_the_current_session_only() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/permissions ".into());
+    app.complete_arguments();
+    assert_eq!(
+        app.references.take().map(|options| options.entries.len()),
+        Some(3)
+    );
+    app.composer = Composer::at_end("/permissions tr".into());
+    app.complete_arguments();
+    assert_eq!(app.composer.text.trim(), "/permissions trusted");
+    assert!(calls.try_recv().is_err());
+    app.send(&connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::SessionPermissions {
+        session, profile: Some(rexy_protocol::PermissionProfile::Trusted), clear: false
+    }) if session=="main"));
+    Ok(())
+}
+
+#[test]
 fn shift_tab_cycles_modes_and_lua_can_remap_it() -> io::Result<()> {
     use rexy_protocol::WorkspaceMode;
     let (connection, calls) = Connection::test_requests();
@@ -1451,6 +1474,18 @@ fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
     assert!(
         summary.contains("Status: Waiting for command approval\n"),
         "{summary}"
+    );
+
+    command.permission = Some(rexy_protocol::CommandPermission {
+        optional: true,
+        session_allowed: false,
+        reason: "Earlier request".into(),
+        suggested_rules: Vec::new(),
+    });
+    app.commands.update(vec![command.clone()]);
+    assert_eq!(
+        app.command_approval_status().as_deref(),
+        Some("Ready · 1 optional command review")
     );
 
     app.phase = Phase::Running;

@@ -36,3 +36,26 @@ pub(crate) fn set_verification(
     let value = if enabled { "on" } else { "off" };
     store.set_session_preference(session, crate::app::ACTOR, VERIFICATION, value)
 }
+
+const PROFILE: &str = "rexy.command_profile";
+
+pub(crate) fn profile(
+    store: &Store,
+    session: &str,
+) -> Result<rexy_protocol::PermissionProfile, Error> {
+    use rexy_protocol::PermissionProfile;
+    match store.session_preference(session, PROFILE)?.as_deref() {
+        None | Some("restricted") => Ok(PermissionProfile::Restricted),
+        Some("standard") => Ok(PermissionProfile::Standard),
+        Some("trusted") => Ok(PermissionProfile::Trusted),
+        Some(_) => Err(Error::InvalidInput("command profile")),
+    }
+}
+
+pub(crate) fn set_profile(
+    store: &mut Store,
+    session: &str,
+    profile: rexy_protocol::PermissionProfile,
+) -> Result<(), Error> {
+    store.set_session_preference(session, crate::app::ACTOR, PROFILE, profile.name())
+}

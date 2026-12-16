@@ -13,7 +13,7 @@ pub mod windows_local;
 
 pub use command::{
     CommandDecision, CommandOutput, CommandPermission, CommandState, CommandSummary,
-    PermissionsInfo,
+    PermissionProfile, PermissionsInfo,
 };
 pub use edit::{EditState, EditSummary};
 pub use goal::{
@@ -244,6 +244,17 @@ pub enum Call {
     /// Reads host command permissions and saved allow rules.
     #[serde(rename = "permissions.list")]
     Permissions,
+    /// Inspect or change the current session's command policy.
+    #[serde(rename = "permissions.session")]
+    SessionPermissions {
+        /// Owned session.
+        session: String,
+        /// New profile, if requested.
+        profile: Option<PermissionProfile>,
+        /// Revoke all session grants.
+        #[serde(default)]
+        clear: bool,
+    },
     /// Removes an allow rule saved with "always allow".
     #[serde(rename = "permissions.forget")]
     PermissionsForget {
@@ -850,6 +861,9 @@ pub struct EventPage {
     /// Effective access mode reported by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<WorkspaceMode>,
+    /// Command permissions are independent of the workspace mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_profile: Option<PermissionProfile>,
     /// Advisory findings waiting for a turn.
     #[serde(default)]
     pub pending_findings: u32,

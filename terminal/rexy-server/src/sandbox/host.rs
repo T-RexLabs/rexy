@@ -47,6 +47,8 @@ pub(crate) struct HostCommand<'a> {
     pub(crate) argv: &'a [String],
     /// Whether the command may use the network.
     pub(crate) network: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) loopback: bool,
     /// Set only after matching an authorized command and repository binding.
     pub(crate) git_write: bool,
 }
@@ -63,6 +65,8 @@ pub(crate) fn unavailable() -> Option<&'static str> {
             "echo ok > probe".to_owned(),
         ];
         let command = HostCommand {
+            #[cfg(target_os = "macos")]
+            loopback: false,
             git_write: false,
             workspace: &workspace,
             directory: ".",
@@ -215,6 +219,15 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
         .env("MISE_STATE_DIR", state.join("mise-state"))
         .env("MISE_CACHE_DIR", state.join("mise-cache"))
         .env("GOCACHE", state.join("go-cache"))
+        .env("GH_CONFIG_DIR", state.join("gh"))
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("npm_config_cache", state.join("npm-cache"))
+        .env("PIP_CACHE_DIR", state.join("pip-cache"))
+        .env("UV_CACHE_DIR", state.join("uv-cache"))
+        .env("DOTNET_CLI_HOME", state.join("dotnet"))
+        .env("NUGET_HTTP_CACHE_PATH", state.join("nuget-http"))
+        .env_remove("SSH_AUTH_SOCK")
         .env("MISE_AUTO_INSTALL", "false")
         .env("MISE_NOT_FOUND_SYSTEM_FALLBACK", "false")
         .env("GOTOOLCHAIN", "local");
@@ -222,7 +235,27 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
 }
 
 pub(crate) fn toolchain_inventory(workspace: &Path) -> serde_json::Value {
-    toolchains::inventory(workspace)
+    use std::os::unix::fs::PermissionsExt;
+    let mut inventory = toolchains::inventory(workspace);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let tools = [
+        "git", "gh", "cargo", "rustc", "rustfmt", "go", "dotnet", "node", "npm", "pnpm", "python3",
+        "make", "docker", "kubectl", "aws",
+    ];
+    let found = tools
+        .into_iter()
+        .filter(|name| {
+            std::env::split_paths(&path)
+                .filter(|dir| dir.is_absolute())
+                .any(|dir| {
+                    dir.join(name)
+                        .metadata()
+                        .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+                })
+        })
+        .collect::<Vec<_>>();
+    inventory["path_candidates"] = serde_json::json!(found);
+    inventory
 }
 
 fn secret(name: &str) -> bool {
@@ -295,6 +328,15 @@ fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
     }
     if !command.network {
         profile.push_str("(deny network*)\n(allow network* (remote unix-socket))\n");
+        if command.loopback {
+            profile.push_str(
+                r#"
+(allow network-outbound (remote tcp "localhost:*"))
+(allow network-bind (local tcp "localhost:*"))
+(allow network-inbound (local tcp "localhost:*"))
+"#,
+            );
+        }
     }
     profile
 }
@@ -360,6 +402,8 @@ mod tests {
             let workspace = self.workspace.path().canonicalize()?;
             let argv = ["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()];
             let command = HostCommand {
+                #[cfg(target_os = "macos")]
+                loopback: false,
                 git_write: false,
                 workspace: &workspace,
                 directory: ".",
@@ -376,6 +420,55 @@ mod tests {
         let required = std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some();
         assert!(!required || unavailable().is_none(), "{:?}", unavailable());
         unavailable().is_none()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn loopback_is_an_explicit_grant() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let workspace = tempfile::tempdir()?;
+        let argv = ["/usr/bin/python3".into(), "-c".into(),
+            "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); c=socket.create_connection(s.getsockname()); print('connected')".into()];
+        let mut command = HostCommand {
+            workspace: workspace.path(),
+            directory: ".",
+            argv: &argv,
+            network: false,
+            git_write: false,
+            loopback: false,
+        };
+        let run = |cmd: &HostCommand<'_>| execute(cmd, Duration::from_secs(8), &|| false);
+        assert!(!run(&command)?.is_success());
+        command.loopback = true;
+        let output = run(&command)?;
+        assert!(output.is_success(), "{output:?}");
+        assert_eq!(output.stdout.trim(), "connected");
+        Ok(())
+    }
+
+    #[test]
+    fn cli_state_is_private_and_removed_after_exit() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let output = run.shell(r#"
+            set -eu
+            test "$GH_CONFIG_DIR" != "$HOME/.config/gh"
+            for path in "$GH_CONFIG_DIR" "$npm_config_cache" "$PIP_CACHE_DIR" "$UV_CACHE_DIR" "$DOTNET_CLI_HOME" "$NUGET_HTTP_CACHE_PATH"; do
+                mkdir -p "$path"
+                echo fixture > "$path/state"
+                echo "$path"
+            done
+        "#, false)?;
+        assert!(output.is_success(), "{output:?}");
+        assert_eq!(output.stdout.lines().count(), 6);
+        for path in output.stdout.lines() {
+            assert!(!Path::new(path).exists());
+        }
+        Ok(())
     }
 
     #[test]

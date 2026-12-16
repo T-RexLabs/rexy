@@ -59,6 +59,16 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect, activity: &Activity
                 .argv
                 .first()
                 .map_or_else(String::new, |program| clean(program));
+            let label = if entry.state == CommandState::Pending
+                && entry
+                    .permission
+                    .as_ref()
+                    .is_some_and(|permission| permission.optional)
+            {
+                "Optional review"
+            } else {
+                entry.state.label()
+            };
             let color = status_color(entry.state, activity);
             let style = Style::new().fg(color);
             let style = if focused {
@@ -67,11 +77,7 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect, activity: &Activity
                 style
             };
             Line::styled(
-                format!(
-                    "{marker} #{}  {}  {executable}",
-                    entry.id,
-                    entry.state.label()
-                ),
+                format!("{marker} #{}  {}  {executable}", entry.id, label),
                 style,
             )
         })
@@ -115,6 +121,9 @@ fn review(
             Style::new().add_modifier(Modifier::BOLD),
         ));
         lines.push(Line::raw(clean(&permission.reason)));
+        if permission.session_allowed {
+            lines.push(Line::raw("S approves once and remembers this exact command and directory offline for this session."));
+        }
         if !permission.suggested_rules.is_empty() {
             lines.push(Line::raw(""));
             lines.push(Line::styled(

@@ -185,7 +185,9 @@ impl App {
                 let entries: Vec<rexy_protocol::Extension> = serde_json::from_value(result)?;
                 self.extension_catalog(&entries);
             }
-            call @ (Call::Permissions | Call::PermissionsForget { .. }) => {
+            call @ (Call::Permissions
+            | Call::SessionPermissions { .. }
+            | Call::PermissionsForget { .. }) => {
                 self.permissions_reply(call, result)?;
             }
             Call::References { prefix } => {

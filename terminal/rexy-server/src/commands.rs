@@ -3,7 +3,9 @@
 mod automatic;
 mod background;
 mod output;
+mod profile;
 mod review;
+pub(crate) mod service;
 mod store;
 mod tools;
 
@@ -138,14 +140,24 @@ impl HostRun {
 pub(crate) struct Host {
     network: bool,
     rules: Arc<rexy_server::permissions::rules::Rules>,
+    services: Arc<service::Services>,
 }
 
 impl Host {
-    pub(crate) fn new(network: bool, rules: rexy_server::permissions::rules::Rules) -> Self {
+    pub(crate) fn new(
+        network: bool,
+        rules: rexy_server::permissions::rules::Rules,
+        services: service::Services,
+    ) -> Self {
         Self {
             network,
             rules: Arc::new(rules),
+            services: Arc::new(services),
         }
+    }
+
+    pub(crate) fn network_enabled(&self) -> bool {
+        self.network
     }
 
     fn network_for(&self, argv: &[String]) -> bool {
@@ -158,6 +170,19 @@ impl Host {
     }
 
     fn pending_policy(&self, command: &CommandSummary) -> String {
+        if is_service(&command.argv) {
+            return service::lookup(&self.services, &command.argv)
+                .filter(|service| self.network && service.binding() == command.snapshot)
+                .map(service::Service::policy)
+                .unwrap_or_default();
+        }
+        if command.snapshot == HOST_SNAPSHOT
+            && self.network
+            && (command.policy == OFFLINE_POLICY
+                || (cfg!(target_os = "macos") && command.policy == LOOPBACK_POLICY))
+        {
+            return command.policy.clone();
+        }
         if command.snapshot == HOST_SNAPSHOT {
             return self.reviewed_policy();
         }
@@ -179,11 +204,13 @@ impl Host {
         };
         PermissionsInfo {
             host: true,
+            services: service::catalog(&self.services),
             network: self.network,
             allow: texts(&self.rules.allow),
             ask: texts(&self.rules.ask),
             deny: texts(&self.rules.deny),
             saved,
+            ..PermissionsInfo::default()
         }
     }
 }
@@ -249,6 +276,35 @@ impl Commands {
         self.ledger.list(session)
     }
 
+    pub(crate) fn display_list(
+        &self,
+        session: &str,
+        store: &harness_store::Store,
+    ) -> rusqlite::Result<Vec<CommandSummary>> {
+        let mut commands = self.list(session)?;
+        if commands
+            .iter()
+            .any(|command| command.state == CommandState::Pending)
+        {
+            let arrival = store
+                .latest_user_message(session)
+                .ok()
+                .flatten()
+                .and_then(|(sequence, _)| store.message_arrival(session, sequence).ok().flatten());
+            if let Some(arrival) = arrival {
+                for command in commands
+                    .iter_mut()
+                    .filter(|command| command.state == CommandState::Pending)
+                {
+                    if let Some(permission) = &mut command.permission {
+                        permission.optional |= self.ledger.earlier(command.id, arrival)?;
+                    }
+                }
+            }
+        }
+        Ok(commands)
+    }
+
     pub(crate) fn pending_suggestion(&self) -> rusqlite::Result<Option<i64>> {
         self.ledger.pending_suggestion()
     }
@@ -281,6 +337,18 @@ impl Commands {
         })
     }
 
+    pub(crate) fn session_permissions(
+        &self,
+        session: &str,
+        profile: rexy_protocol::PermissionProfile,
+        clear: bool,
+    ) -> rusqlite::Result<PermissionsInfo> {
+        let mut info = self.permissions()?;
+        info.profile = Some(profile);
+        info.session_grants = self.ledger.session_grants(session, clear)?;
+        Ok(info)
+    }
+
     /// Removes an allow rule saved with "always allow".
     pub(crate) fn forget_rule(&self, rule: &str) -> rusqlite::Result<bool> {
         self.ledger.forget_rule(rule)
@@ -293,13 +361,16 @@ impl Commands {
         snapshot: &str,
         decision: CommandDecision,
     ) -> rusqlite::Result<bool> {
+        if decision == CommandDecision::Withdraw {
+            return self.ledger.withdraw(session, id, snapshot);
+        }
         let host_policy = match &self.host {
-            Some(host) if snapshot != HOST_SNAPSHOT => self
+            Some(host) => self
                 .ledger
                 .get(session, id)?
                 .filter(|command| crate::sandbox::on_host(&command.policy))
                 .map(|command| host.pending_policy(&command)),
-            other => other.as_ref().map(Host::reviewed_policy),
+            None => None,
         };
         if !self.readiness.can_offer_commands()
             && host_policy.is_none()
@@ -378,9 +449,25 @@ pub(crate) fn register_worker(
     )
 }
 
+const OFFLINE_POLICY: &str = "Host v1 · workspace write · network off · local request";
+pub(crate) const LOOPBACK_POLICY: &str = "Host v1 · workspace write · TCP loopback only";
+
+fn is_service(argv: &[String]) -> bool {
+    argv.first()
+        .is_some_and(|program| program == service::PROGRAM)
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AccessRequest {
+    Network,
+    Loopback,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    access: Option<AccessRequest>,
     argv: Vec<String>,
     #[serde(default = "root")]
     directory: String,
@@ -405,6 +492,18 @@ impl Arguments {
     fn parse(value: &serde_json::Value) -> Result<Self, &'static str> {
         let args: Self =
             serde_json::from_value(value.clone()).map_err(|_| "invalid_command_arguments")?;
+        let service = is_service(&args.argv);
+        if (service || args.access.is_some())
+            && (args.edit_id.is_some()
+                || args.verification
+                || !args.outputs.is_empty()
+                || args.external_input.is_some()
+                || args.https_origin.is_some()
+                || (service && (args.background || args.access.is_some() || args.directory != "."))
+                || rexy_server::permissions::git::write(&args.argv).is_some())
+        {
+            return Err("invalid_command_access");
+        }
         if args.argv.is_empty()
             || args.argv[0].trim().is_empty()
             || args.argv.len() > 24
@@ -641,6 +740,15 @@ fn execute_on_host(
         }
         stop.load(Ordering::Relaxed) || cancelled.get()
     };
+    if is_service(&command.argv) {
+        if stopping() {
+            return stopped(cancelled.get());
+        }
+        return match service::lookup(&host.services, &command.argv) {
+            Some(operation) => operation.execute(&command.argv),
+            None => ("stale", detail("The service is no longer configured.")),
+        };
+    }
     let git = crate::workspace_history::git::observe(place.workspace.path(), &command.directory);
     if let Err(error) = ledger.observe_git(command.id, git.as_ref()) {
         eprintln!("Could not record command Git metadata: {error}");
@@ -648,7 +756,9 @@ fn execute_on_host(
     match crate::sandbox::run_on_host(
         place.workspace.path(),
         command,
-        host.network_for(&command.argv),
+        host.network_for(&command.argv)
+            && command.policy != OFFLINE_POLICY
+            && command.policy != LOOPBACK_POLICY,
         &stopping,
     ) {
         Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),

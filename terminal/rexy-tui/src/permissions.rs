@@ -1,15 +1,25 @@
 //! `/permissions`: show host command permissions and remove saved rules.
 
-use rexy_protocol::{Call, PermissionsInfo};
+use rexy_protocol::{Call, PermissionProfile, PermissionsInfo};
 
 /// Usage shown when the arguments are not understood.
-const USAGE: &str = "Use /permissions, or /permissions forget RULE to remove a saved rule.";
+const USAGE: &str = "Use /permissions [restricted|standard|trusted|clear|forget RULE].";
 
 /// The server call for `/permissions` with these arguments.
-pub(crate) fn call(arguments: &str) -> Result<Call, String> {
+pub(crate) fn call(session: &str, arguments: &str) -> Result<Call, String> {
     let arguments = arguments.trim();
-    if arguments.is_empty() {
-        return Ok(Call::Permissions);
+    let profile = match arguments {
+        "restricted" => Some(PermissionProfile::Restricted),
+        "standard" => Some(PermissionProfile::Standard),
+        "trusted" => Some(PermissionProfile::Trusted),
+        _ => None,
+    };
+    if matches!(arguments, "" | "clear") || profile.is_some() {
+        return Ok(Call::SessionPermissions {
+            session: session.into(),
+            profile,
+            clear: arguments == "clear",
+        });
     }
     match arguments.split_once(char::is_whitespace) {
         Some(("forget", rule)) if !rule.trim().is_empty() => Ok(Call::PermissionsForget {
@@ -19,11 +29,53 @@ pub(crate) fn call(arguments: &str) -> Result<Call, String> {
     }
 }
 
+const PROFILES: [(PermissionProfile, &str); 3] = [
+    (
+        PermissionProfile::Restricted,
+        "Review unclassified commands",
+    ),
+    (
+        PermissionProfile::Standard,
+        "Run routine local checks offline",
+    ),
+    (
+        PermissionProfile::Trusted,
+        "Also run local tasks and formatters",
+    ),
+];
+
+pub(crate) fn choices(prefix: &str) -> Vec<crate::ui::Choice> {
+    PROFILES
+        .iter()
+        .filter(|(profile, _)| profile.name().starts_with(prefix))
+        .map(|(profile, description)| crate::ui::Choice {
+            value: profile.name().into(),
+            description: (*description).into(),
+        })
+        .collect()
+}
+
 /// The permissions as the result panel shows them.
 pub(crate) fn text(info: &PermissionsInfo) -> String {
     let mut lines = Vec::new();
+    if let Some(profile) = info.profile {
+        lines.push(format!("Profile  {}", profile.label()));
+        for (choice, description) in PROFILES {
+            let marker = if choice == profile { "›" } else { " " };
+            lines.push(format!(
+                "{marker} /permissions {:<11}  {description}",
+                choice.name()
+            ));
+        }
+        lines.push(String::new());
+    }
     if info.host {
-        let network = if info.network { "on" } else { "off" };
+        let network = match (info.network, info.profile) {
+            (false, _) => "off",
+            (true, Some(PermissionProfile::Restricted)) => "off except reviewed remote Git writes",
+            (true, Some(PermissionProfile::Standard)) => "by request",
+            (true, _) => "on for rules and manual approvals",
+        };
         lines.push(format!(
             "Commands run on this machine in the workspace · network {network}"
         ));
@@ -31,15 +83,24 @@ pub(crate) fn text(info: &PermissionsInfo) -> String {
         lines.push("Commands run in the native sandbox, not on this machine.".to_owned());
     }
     for (heading, rules) in [
+        ("Session grants · offline", &info.session_grants),
+        (
+            if info.profile == Some(PermissionProfile::Restricted) || !info.network {
+                "Services · disabled"
+            } else {
+                "Services · ask each time"
+            },
+            &info.services,
+        ),
         ("Allow", &info.allow),
         ("Ask", &info.ask),
         ("Deny", &info.deny),
         ("Always allowed here", &info.saved),
     ] {
-        lines.push(String::new());
-        if rules.is_empty() {
+        if rules.is_empty() && matches!(heading, "Allow" | "Ask" | "Deny") {
             lines.push(format!("{heading}  none"));
-        } else {
+        } else if !rules.is_empty() {
+            lines.push(String::new());
             lines.push(heading.to_owned());
             lines.extend(rules.iter().map(|rule| format!("  {rule}")));
         }
@@ -47,6 +108,9 @@ pub(crate) fn text(info: &PermissionsInfo) -> String {
     lines.push(String::new());
     lines.push("Read-only commands such as ls, rg, and git status need no rule.".to_owned());
     lines.push("High-risk commands always ask, even when a rule allows them.".to_owned());
+    if !info.session_grants.is_empty() {
+        lines.push("Revoke session grants with /permissions clear.".to_owned());
+    }
     if !info.saved.is_empty() {
         lines.push("Remove a saved rule with /permissions forget RULE.".to_owned());
     }
@@ -59,13 +123,20 @@ mod tests {
 
     #[test]
     fn parses_list_and_forget() {
-        assert!(matches!(call(""), Ok(Call::Permissions)));
         assert!(matches!(
-            call("forget  cargo   test *"),
+            call("main", ""),
+            Ok(Call::SessionPermissions {
+                profile: None,
+                clear: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            call("main", "forget  cargo   test *"),
             Ok(Call::PermissionsForget { rule }) if rule == "cargo test *"
         ));
-        assert!(call("forget").is_err());
-        assert!(call("forgetful x").is_err());
+        assert!(call("main", "forget").is_err());
+        assert!(call("main", "forgetful x").is_err());
     }
 
     #[test]

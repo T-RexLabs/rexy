@@ -46,6 +46,8 @@ struct Probe<'a> {
 impl Probe<'_> {
     fn run(&self, argv: &[String], stopping: &impl Fn() -> bool) -> Option<String> {
         let command = HostCommand {
+            #[cfg(target_os = "macos")]
+            loopback: false,
             git_write: false,
             workspace: self.workspace,
             directory: self.directory,

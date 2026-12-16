@@ -90,6 +90,11 @@ pub(super) fn run(
     result(ledger, context.session, id)
 }
 
+pub(super) enum Admission {
+    Offline(&'static str),
+    Reviewed(String),
+}
+
 /// Runs a host command that the operator's permissions allow, and records it.
 pub(super) fn run_on_host(
     ledger: &mut Ledger,
@@ -98,13 +103,20 @@ pub(super) fn run_on_host(
     host: &super::HostRun,
     workspace: &std::path::Path,
     access: &Arc<crate::access::Access>,
-    review: Option<&str>,
+    admission: Option<&Admission>,
 ) -> Result<Outcome, crate::Failure> {
     let git = crate::workspace_history::git::observe(workspace, &args.directory);
     let mut policy = host.policy(true);
-    if review.is_some() {
-        policy.push_str(" · independent review");
-    }
+    let review = admission.map(|source| match source {
+        Admission::Reviewed(reason) => {
+            policy.push_str(" · independent review");
+            reason.as_str()
+        }
+        Admission::Offline(reason) => {
+            policy.push_str(" · offline permission");
+            *reason
+        }
+    });
     let id = ledger
         .request(
             context.action_id,

@@ -75,3 +75,9 @@ CREATE TABLE IF NOT EXISTS command_background (
     command INTEGER PRIMARY KEY REFERENCES commands(id),
     owner TEXT NOT NULL
 ) STRICT;
+
+-- Only commands explicitly marked reusable by admission may receive a grant.
+CREATE TABLE IF NOT EXISTS command_session_grants (
+    command INTEGER PRIMARY KEY REFERENCES commands(id),
+    granted INTEGER NOT NULL DEFAULT 0 CHECK(granted IN (0,1))
+) STRICT;

@@ -316,6 +316,11 @@ pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
             .as_ref()
             .is_some_and(|permission| !permission.suggested_rules.is_empty())
     });
+    let session = app
+        .commands
+        .selected()
+        .and_then(|command| command.permission.as_ref())
+        .is_some_and(|permission| permission.session_allowed);
     match state {
         Some(CommandState::Pending)
             if app
@@ -324,11 +329,22 @@ pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
         {
             "R Reject   Esc Back · Approve in Work mode"
         }
+        Some(CommandState::Pending) if session && saves_rule && width >= 66 => {
+            "A Approve  S Session  W Always allow  R Reject  X Withdraw  Esc Back"
+        }
+        Some(CommandState::Pending) if session && saves_rule => {
+            "A Once  S Session  W Always  R No  X Withdraw"
+        }
+        Some(CommandState::Pending) if session => {
+            "A Approve  S Session  R Reject  X Withdraw  Esc Back"
+        }
         Some(CommandState::Pending) if saves_rule && width >= 72 => {
             "A Approve   W Always allow   R Reject   ↑↓ Scroll   Esc Back"
         }
         Some(CommandState::Pending) if saves_rule => "A Approve  W Always  R Reject  Esc Back",
-        Some(CommandState::Pending) if width >= 52 => "A Approve   R Reject   ↑↓ Scroll   Esc Back",
+        Some(CommandState::Pending) if width >= 52 => {
+            "A Approve   R Reject   X Withdraw   Esc Back"
+        }
         Some(CommandState::Pending) => "A Approve  R Reject  ↑↓  Esc Back",
         Some(CommandState::Approved | CommandState::Running) => "X Cancel   ↑↓ Scroll   Esc Back",
         _ => "↑↓ Scroll   Esc Back",
@@ -470,6 +486,13 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool, bor
     let mode = app
         .workspace_mode
         .map_or("", rexy_protocol::WorkspaceMode::label);
+    let label = match (app.workspace_mode, app.permission_profile) {
+        (Some(rexy_protocol::WorkspaceMode::Work), Some(profile)) if width >= 48 => {
+            format!("{mode} · {}", profile.label())
+        }
+        _ => mode.to_owned(),
+    };
+    let mode = label.as_str();
     let mode = if app.ui.theme.components.composer.frame == ComposerFrame::Rail {
         Cow::Borrowed(mode)
     } else {

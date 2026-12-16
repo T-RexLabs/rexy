@@ -74,7 +74,11 @@ impl App {
             end: self.composer.cursor,
             prefix: arguments.to_owned(),
         };
-        let Some(mut choices) = self.ui.complete(&name, arguments) else {
+        let mut choices = if name == "permissions" {
+            crate::permissions::choices(arguments)
+        } else if let Some(choices) = self.ui.complete(&name, arguments) {
+            choices
+        } else {
             return;
         };
         match choices.len() {

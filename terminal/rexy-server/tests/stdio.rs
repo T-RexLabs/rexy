@@ -2166,6 +2166,140 @@ mod native_commands {
         Ok(())
     }
 
+    #[test]
+    fn permission_profiles_and_exact_grants_survive_reopening() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Restricted, Standard, Trusted};
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start(root.path(), 0)?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let policy = |profile, clear| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile,
+            clear,
+        };
+        assert_eq!(
+            server.history(SESSION, 0)?.permission_profile,
+            Some(Standard)
+        );
+        let list = exec(&mut server, "inventory", &["git", "remote", "-v"])?;
+        assert!(list[0].state.settled() && list[0].policy.contains("network off"));
+        assert!(list[0]
+            .permission
+            .as_ref()
+            .is_some_and(|p| p.reason.starts_with("Routine")));
+        server.call(&policy(Some(Restricted), false))?;
+        let review = propose(
+            &mut server,
+            "old",
+            r#":exec {"argv":["git","remote","-v"]}"#,
+        )?;
+        assert!(server.call(&policy(Some(Trusted), false)).is_err());
+        assert!(!review.permission.as_ref().ok_or("missing review")?.optional);
+        assert!(review.policy.contains("network off"));
+        let read = exec(&mut server, "new", &["ls"])?;
+        assert!(read[0].policy.contains("network off"));
+        assert!(
+            get(&mut server, review.id)?
+                .permission
+                .ok_or("missing reason")?
+                .optional
+        );
+        decide(&mut server, &review, CommandDecision::Withdraw)?;
+        assert!(decide(&mut server, &review, CommandDecision::Approve).is_err());
+        assert_eq!(get(&mut server, review.id)?.state, CommandState::Cancelled);
+
+        server.call(&policy(Some(Trusted), false))?;
+        let first = propose(&mut server, "first", r#":exec {"argv":["touch","one"]}"#)?;
+        assert!(first.permission.as_ref().is_some_and(|p| p.session_allowed));
+        approve_and_wait_for_reply(&mut server, &first, CommandDecision::SessionApprove)?;
+        drop(server);
+        let mut server = Server::start(root.path(), 0)?;
+        server.open(SESSION)?;
+        assert_eq!(
+            server.history(SESSION, 0)?.permission_profile,
+            Some(Trusted)
+        );
+        let repeated = exec(&mut server, "repeat", &["touch", "one"])?;
+        assert_eq!(repeated[0].state, CommandState::Succeeded);
+        assert!(repeated[0].policy.contains("network off"));
+        let changed = propose(&mut server, "changed", r#":exec {"argv":["touch","two"]}"#)?;
+        decide(&mut server, &changed, CommandDecision::Withdraw)?;
+        server.open("separate")?;
+        assert_eq!(
+            server.call(&Call::SessionPermissions {
+                session: "separate".into(),
+                profile: None,
+                clear: false
+            })?["session_grants"],
+            json!([])
+        );
+        assert_eq!(
+            server.call(&policy(None, true))?["session_grants"],
+            json!([])
+        );
+        let again = propose(&mut server, "again", r#":exec {"argv":["touch","one"]}"#)?;
+        decide(&mut server, &again, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    #[test]
+    fn permission_requests_cannot_override_operator_limits_or_change_services() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("host.lua");
+        let settings = r#"return {permissions = {
+            commands = {ask={"cargo check *"},deny={"pnpm test *"}},
+            services = {draft = {url="https://example.invalid/pulls", method="POST", token_env="REXY_FIXTURE_TOKEN"}}
+        }}"#;
+        std::fs::write(&config, settings)?;
+        let launch = || {
+            Server::with_options(
+                root.path(),
+                0,
+                &["--config", config.to_str().ok_or("config")?],
+            )
+        };
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let denied = exec(&mut server, "deny", &["pnpm", "test"])?;
+        assert!(denied.is_empty());
+        let manual = propose(&mut server, "rule", r#":exec {"argv":["cargo","check"]}"#)?;
+        assert!(decide(&mut server, &manual, CommandDecision::SessionApprove).is_err());
+        decide(&mut server, &manual, CommandDecision::Withdraw)?;
+        let network = propose(
+            &mut server,
+            "network",
+            r#":exec {"argv":["git","--version"],"access":"network"}"#,
+        )?;
+        assert!(network.policy.contains("network on"));
+        assert!(decide(&mut server, &network, CommandDecision::SessionApprove).is_err());
+        decide(&mut server, &network, CommandDecision::Withdraw)?;
+        let service = propose(
+            &mut server,
+            "service",
+            r#":exec {"argv":["rexy-service","draft","{}"]}"#,
+        )?;
+        assert!(service
+            .policy
+            .contains("POST https://example.invalid/pulls"));
+        assert!(!service.policy.contains("TOKEN"));
+        assert!(decide(&mut server, &service, CommandDecision::SessionApprove).is_err());
+        drop(server);
+        std::fs::write(&config, settings.replace("/pulls", "/issues"))?;
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        assert!(decide(&mut server, &service, CommandDecision::Approve).is_err());
+        decide(&mut server, &service, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
     fn approve_and_wait_for_reply(
         server: &mut Server,
         row: &CommandSummary,

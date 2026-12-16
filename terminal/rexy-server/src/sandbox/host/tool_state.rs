@@ -86,6 +86,8 @@ mod tests {
             .into(),
         ];
         let command = HostCommand {
+            #[cfg(target_os = "macos")]
+            loopback: false,
             git_write: false,
             workspace: &root,
             directory: ".",

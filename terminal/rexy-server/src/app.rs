@@ -305,6 +305,11 @@ impl Server {
             } => self.session_tag(&session, &tag, enabled),
             Call::References { prefix } => self.references(&prefix),
             Call::ExtensionCatalog => encode(self.extension_catalog()?),
+            Call::SessionPermissions {
+                session,
+                profile,
+                clear,
+            } => self.command_permissions(&session, profile, clear),
             Call::Permissions => encode(
                 self.commands
                     .permissions()
@@ -519,6 +524,45 @@ impl Server {
         }
     }
 
+    fn command_permissions(
+        &mut self,
+        session: &str,
+        profile: Option<rexy_protocol::PermissionProfile>,
+        clear: bool,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        if let Some(profile) = profile {
+            if self
+                .commands
+                .list(session)
+                .map_err(|error| command_error(&error))?
+                .iter()
+                .any(|command| !command.state.settled())
+            {
+                return Err(rpc_error(
+                    -32006,
+                    "Finish or withdraw outstanding commands before changing profiles.",
+                ));
+            }
+            crate::mode::set_profile(&mut self.store, session, profile).map_err(
+                |error| match error {
+                    Error::RetryBusy => rpc_error(
+                        -32006,
+                        "Finish or pause this turn before changing profiles.",
+                    ),
+                    _ => store_error(&error),
+                },
+            )?;
+        }
+        let current =
+            crate::mode::profile(&self.store, session).map_err(|error| store_error(&error))?;
+        encode(
+            self.commands
+                .session_permissions(session, current, clear)
+                .map_err(|error| command_error(&error))?,
+        )
+    }
+
     fn decide_command(
         &mut self,
         session: &str,
@@ -529,7 +573,9 @@ impl Server {
         self.require_owner(session)?;
         if matches!(
             decision,
-            rexy_protocol::CommandDecision::Approve | rexy_protocol::CommandDecision::AlwaysApprove
+            rexy_protocol::CommandDecision::Approve
+                | rexy_protocol::CommandDecision::SessionApprove
+                | rexy_protocol::CommandDecision::AlwaysApprove
         ) && !crate::mode::writable(&self.store, session)
         {
             return Err(rpc_error(
@@ -781,6 +827,14 @@ impl Server {
             .store
             .open_session_with_model_and_effort(session, ACTOR, selection)
             .map_err(|error| store_error(&error))?;
+        if created {
+            crate::mode::set_profile(
+                &mut self.store,
+                session,
+                rexy_protocol::PermissionProfile::Standard,
+            )
+            .map_err(|error| store_error(&error))?;
+        }
         self.pin_session(session)?;
 
         if recent {
@@ -811,6 +865,17 @@ impl Server {
         self.store
             .fork_conversation(ACTOR, source, through, target)
             .map_err(|error| store_error(&error))?;
+        // A fork must not inherit elevated command authority.
+        let profile =
+            crate::mode::profile(&self.store, source).map_err(|error| store_error(&error))?;
+        if profile == rexy_protocol::PermissionProfile::Trusted {
+            crate::mode::set_profile(
+                &mut self.store,
+                target,
+                rexy_protocol::PermissionProfile::Standard,
+            )
+            .map_err(|error| store_error(&error))?;
+        }
         self.pin_session(target)?;
         Ok(json!({ "session": target }))
     }
@@ -1510,7 +1575,7 @@ impl Server {
             .partition(|event| matches!(event.item, EventItem::Task { .. }));
         let commands = self
             .commands
-            .list(session)
+            .display_list(session, &self.store)
             .map_err(|error| command_error(&error))?;
         let conversation = self
             .store
@@ -1520,6 +1585,9 @@ impl Server {
         Ok(EventPage {
             updates: saved.updates,
             sandbox: (!more).then(|| self.workspace.readiness.info()),
+            permission_profile: Some(
+                crate::mode::profile(&self.store, session).map_err(|error| store_error(&error))?,
+            ),
             pending_findings: self
                 .store
                 .pending_findings(session)

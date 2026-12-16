@@ -65,6 +65,7 @@ impl App {
         self.commands = CommandPanel::default();
         self.edits = Edits::default();
         self.workspace_mode = None;
+        self.permission_profile = None;
         self.access = None;
         self.access_review = None;
         self.activity.reset();

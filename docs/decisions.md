@@ -387,3 +387,13 @@ would disable the allocator guard, so both sides reject it.
 The SDK and Terminal share one Cargo workspace so an execution change and its local protocol and presentation can be reviewed together. Independent release tags let a Rust host pin its own revision. The Platform host owns its application state, HTTP surface, grants, workflow contracts and release process in a separate repository. It consumes the same SDK and optional workspace checker through pinned Git dependencies.
 
 The split changes source ownership only. Each host continues to choose its contracts, observations and tools. Existing evidence and certificates retain their original identities. Preserve the previous executable and state backup when upgrading a host. Restore the matching pair if an upgrade cannot read old state. The original source remains in Git history.
+
+## Session command permissions
+
+A workspace permission rule previously had to cover repeated development commands across sessions, or each invocation needed another decision. A command could pass review and then fail when a tool opened protected user state. A pending review also continued to look like a blocker after later work had finished.
+
+Keep command policy in the terminal server. Session preferences select Restricted, Standard or Trusted. Existing sessions without a preference retain Restricted. The server sets Standard on new sessions. The workspace mode and the operator's explicit rules remain authoritative. Routine local commands run under host confinement with networking disabled. The verifier still uses its own snapshot and toolchain. An unavailable guest prerequisite does not change the required evidence.
+
+A session grant references an immutable command in the workspace ledger. An additive SQLite table records eligibility and approval. The ledger commits a grant with the approval and removes a wake-up with withdrawal. An earlier review remains inspectable until explicitly resolved. Protocol 7 adds an optional profile in event pages, optional permission metadata, a session policy method and review decisions. The original workspace rule methods remain available.
+
+Use private tool state for local commands. Require separate approval for host network requests. For authenticated operations, bind a named service to its method, fixed endpoint, credential source and result fields. The server reads a bearer token at dispatch and never includes it in command arguments. A changed binding invalidates pending approval. This limits the destination and avoids placing a token in a project process. An interrupted remote request has an unknown outcome and must be reconciled before retry.
