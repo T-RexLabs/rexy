@@ -133,6 +133,7 @@ enum Unanswered {
     SessionEdit,
     ModelCatalog,
     ModelSelect,
+    PermissionChange,
 }
 
 #[derive(Eq, PartialEq)]
@@ -152,6 +153,7 @@ pub(crate) struct ResultView {
     pub(crate) title: &'static str,
     pub(crate) text: String,
     pub(crate) scroll: u16,
+    pub(crate) profile_cursor: Option<usize>,
     pub(crate) shares: Vec<rexy_protocol::SessionShare>,
     pub(crate) suggestion: Option<crate::improvements::SuggestionReview>,
     pub(crate) improvement_actions: crate::improvements::Actions,

@@ -232,6 +232,17 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
     } else if app.show_workspace {
         "Esc Back"
     } else if let Some(result) = &app.result {
+        if result.profile_cursor.is_some() {
+            return Cow::Borrowed(
+                if app.commands.items.iter().any(|row| !row.state.settled()) {
+                    "F2 Commands  ↑↓ Move  Enter Apply  Esc Back"
+                } else if width < 54 {
+                    "↑↓ Move  Enter Apply  Esc Back"
+                } else {
+                    "↑↓ Move  Enter Apply  PgUp/PgDn Scroll  Esc Back"
+                },
+            );
+        }
         let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
         if let Some(suggestion) = &result.suggestion {
             if suggestion.can_draft {

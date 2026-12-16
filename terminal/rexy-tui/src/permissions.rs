@@ -29,7 +29,7 @@ pub(crate) fn call(session: &str, arguments: &str) -> Result<Call, String> {
     }
 }
 
-const PROFILES: [(PermissionProfile, &str); 3] = [
+pub(crate) const PROFILES: [(PermissionProfile, &str); 3] = [
     (
         PermissionProfile::Restricted,
         "Review unclassified commands",
@@ -58,17 +58,6 @@ pub(crate) fn choices(prefix: &str) -> Vec<crate::ui::Choice> {
 /// The permissions as the result panel shows them.
 pub(crate) fn text(info: &PermissionsInfo) -> String {
     let mut lines = Vec::new();
-    if let Some(profile) = info.profile {
-        lines.push(format!("Profile  {}", profile.label()));
-        for (choice, description) in PROFILES {
-            let marker = if choice == profile { "›" } else { " " };
-            lines.push(format!(
-                "{marker} /permissions {:<11}  {description}",
-                choice.name()
-            ));
-        }
-        lines.push(String::new());
-    }
     if info.host {
         let network = match (info.network, info.profile) {
             (false, _) => "off",

@@ -74,6 +74,39 @@ def offline_check(fixture):
     print("Copied the reply to tmux, recalled a prompt without sending, and created and reversed a nested file through reviewed edits.")
 
 
+def permissions_check(fixture):
+    fixture.screen("Write a prompt")
+    fixture.submit("/permissions")
+    fixture.screen("› Standard · active")
+    fixture.screen("Enter Apply")
+    fixture.key("Down")
+    screen = fixture.screen("› Trusted")
+    assert "Standard · active" in screen, screen
+    fixture.key("Escape")
+    fixture.wait_closed("Permissions ─")
+    fixture.submit("/permissions")
+    fixture.screen("› Standard · active")
+    fixture.key("Down")
+    fixture.key("Enter")
+    fixture.screen("› Trusted · active")
+    fixture.key("Escape")
+    fixture.wait_closed("Permissions ─")
+    fixture.close()
+    fixture.start()
+    fixture.screen("Write a prompt")
+    fixture.tm("resize-window", "-x", "42", "-y", "16")
+    fixture.submit("/permissions")
+    fixture.screen("› Trusted · active")
+    fixture.key("Up")
+    fixture.key("Up")
+    fixture.key("Enter")
+    fixture.screen("› Restricted · active")
+    fixture.key("Down")
+    fixture.key("Enter")
+    fixture.screen("› Standard · active")
+    print("Changed all three permission profiles in the dialog, cancelled a selection and verified persistence after restart.")
+
+
 def steering_check(fixture):
     fixture.screen("Write a prompt")
     first = "Current work"
@@ -143,7 +176,7 @@ def main():
     parser.add_argument("client", type=Path)
     parser.add_argument("server", type=Path)
     args = parser.parse_args()
-    for check in (offline_check, steering_check, trust_check):
+    for check in (permissions_check, offline_check, steering_check, trust_check):
         with tempfile.TemporaryDirectory(prefix="rexy-daily-") as directory:
             root = Path(directory)
             fixture = TERMINAL.Fixture(root, args.client.resolve(), args.server.resolve(), attached=False)

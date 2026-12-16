@@ -162,6 +162,7 @@ impl App {
                     text: "No transcripts shared with this workspace.".into(),
                     scroll: 0,
                     shares,
+                    profile_cursor: None,
                     suggestion: None,
                     improvement_actions: crate::improvements::Actions::default(),
                 });
@@ -224,8 +225,23 @@ impl App {
                 return Ok(());
             }
             self.permission_profile = info.profile;
+            // A delayed save must not reopen a dismissed picker.
+            if self.unanswered.remove(&Unanswered::PermissionChange)
+                && self
+                    .result
+                    .as_ref()
+                    .and_then(|view| view.profile_cursor)
+                    .is_none()
+            {
+                return Ok(());
+            }
         }
         self.show_result("Permissions", crate::permissions::text(&info));
+        if let Some(view) = &mut self.result {
+            view.profile_cursor = crate::permissions::PROFILES
+                .iter()
+                .position(|(profile, _)| Some(*profile) == info.profile);
+        }
         Ok(())
     }
 

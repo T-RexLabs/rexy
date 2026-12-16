@@ -126,6 +126,12 @@ impl App {
             Call::SharedRead { .. } if self.result.is_none() => {
                 self.result = self.return_result.take();
             }
+            Call::SessionPermissions { session, .. } => {
+                if self.session.as_ref() != Some(&session) {
+                    return;
+                }
+                self.unanswered.remove(&Unanswered::PermissionChange);
+            }
             Call::CommandDecide { .. } => self.commands.deciding = false,
             Call::EditDecide { .. } => self.edits.deciding = false,
             Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {

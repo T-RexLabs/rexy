@@ -1104,7 +1104,7 @@ A reviewed command can set `preview = true` and `resume = true`. After the comma
 
 ## Host commands and permissions
 
-Use `/permissions` to see the profile, configured rules, named services and saved grants. Type `/permissions ` and press Tab to complete a profile name. The profile belongs to the session. Work, Read-only and Plan remain separate. Only Work can start or approve commands.
+Open `/permissions` and use ↑ or ↓ to select a profile. Press Enter to apply it. The active label shows the saved profile. Press Esc to go back without applying a pending selection. Use PgUp and PgDn to scroll through rules, services and saved grants. You can also type `/permissions ` and press Tab to complete a profile name. The profile belongs to the session. Work, Read-only and Plan remain separate. Only Work can start or approve commands.
 
 | Command | Behavior in Work |
 | --- | --- |
@@ -1112,7 +1112,7 @@ Use `/permissions` to see the profile, configured rules, named services and save
 | `/permissions standard` | Run routine development commands offline. Ask for network access when needed. New sessions use this profile. |
 | `/permissions trusted` | Also run selected local tasks and formatters offline. Configured rules and manual approvals can use the host network setting. |
 
-Finish or pause the turn and settle outstanding commands before changing profiles. A session saved before profiles existed opens in Restricted. A fork starts without session grants and drops Trusted to Standard. A more permissive profile cannot enable commands in Plan or Read-only, undo a deny rule or enable a disabled host backend.
+Finish or pause the turn and settle outstanding commands before changing profiles. Press F2 in the dialog to review outstanding commands. Press F2 again to return. A session saved before profiles existed opens in Restricted. A fork starts without session grants and drops Trusted to Standard. A more permissive profile cannot enable commands in Plan or Read-only, undo a deny rule or enable a disabled host backend.
 
 Standard covers direct commands such as `cargo test`, `cargo fmt -p NAME`, `pnpm test`, `npm run build`, `go test ./...`, `dotnet build`, `git remote -v` and `gh --version`. Trusted adds commands such as `cargo fmt --all`, `make check`, `just test` and `pnpm run dev`. These commands can execute project code and modify the live workspace. Use Restricted when you want independent review of unclassified commands. Use `permissions.host = false` for isolated copies only.
 

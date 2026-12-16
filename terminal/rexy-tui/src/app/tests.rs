@@ -307,6 +307,56 @@ fn permissions_complete_and_change_the_current_session_only() -> io::Result<()> 
 }
 
 #[test]
+fn permissions_picker_waits_for_confirmation_and_allows_retry() -> io::Result<()> {
+    use rexy_protocol::PermissionProfile::{Standard, Trusted};
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    let reply = |profile| {
+        serde_json::to_value(rexy_protocol::PermissionsInfo {
+            profile: Some(profile),
+            ..Default::default()
+        })
+    };
+    app.permissions("", &connection)?;
+    app.permissions_reply(
+        calls.try_recv().map_err(io::Error::other)?,
+        reply(Standard)?,
+    )?;
+    app.key(KeyCode::Down.into(), &connection)?;
+    app.key(KeyCode::PageDown.into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    let call = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(&call, Call::SessionPermissions {
+        session, profile: Some(Trusted), clear: false
+    } if session=="main"));
+    assert!(calls.try_recv().is_err());
+    assert_eq!(app.permission_profile, Some(Standard));
+    app.notice(
+        Notice::Rejected(
+            call,
+            rexy_protocol::RemoteError {
+                code: -32006,
+                message: "Finish the pending command.".into(),
+            },
+        ),
+        &connection,
+    )?;
+    assert_eq!(app.permission_profile, Some(Standard));
+    assert_eq!(app.error.as_deref(), Some("Finish the pending command."));
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.permissions_reply(calls.try_recv().map_err(io::Error::other)?, reply(Trusted)?)?;
+    assert_eq!(app.permission_profile, Some(Trusted));
+    assert!(app.result.is_none());
+    assert!(app.error.is_none());
+    Ok(())
+}
+
+#[test]
 fn shift_tab_cycles_modes_and_lua_can_remap_it() -> io::Result<()> {
     use rexy_protocol::WorkspaceMode;
     let (connection, calls) = Connection::test_requests();

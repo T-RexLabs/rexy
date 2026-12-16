@@ -66,6 +66,7 @@ impl App {
         self.edits = Edits::default();
         self.workspace_mode = None;
         self.permission_profile = None;
+        self.unanswered.remove(&Unanswered::PermissionChange);
         self.access = None;
         self.access_review = None;
         self.activity.reset();
