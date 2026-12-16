@@ -82,7 +82,7 @@ pub fn turn(script: &str) -> Turn {
         }
         Some("waiting") => control(
             "request_user_input",
-            &["text", "prerequisite", "missing_tool"],
+            &["choices", "text", "prerequisite", "missing_tool"],
         ),
         Some("goal_request") => control("propose_goal", &["source_sequence"]),
         Some("task_profile") => control("select_task_profile", &["source_sequence", "profile"]),

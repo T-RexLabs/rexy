@@ -255,6 +255,7 @@ impl App {
     ) {
         match &event.item {
             EventItem::Started => {
+                self.question = None;
                 self.activity.paused_elapsed_ms = None;
                 self.suspension_detail = None;
                 self.phase = Phase::Running;
@@ -280,7 +281,15 @@ impl App {
                 };
                 self.suspension_detail.clone_from(detail);
             }
-            EventItem::User { message_id, .. } => self.observe_sent_draft(message_id),
+            EventItem::User { message_id, .. } => {
+                self.question = None;
+                self.observe_sent_draft(message_id);
+            }
+            EventItem::Assistant { text } => {
+                self.question = event.question.clone().map(|question| {
+                    super::question::Dock::new(event.sequence, text.clone(), question)
+                });
+            }
             _ => {}
         }
         self.record_event(event, anchor, detailed);

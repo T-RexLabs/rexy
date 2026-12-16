@@ -47,6 +47,108 @@ fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<Stri
 }
 
 #[test]
+fn blocking_question_replaces_the_composer_with_choices() -> io::Result<()> {
+    let app = question_screen("Which format?", vec!["JSON", "CSV"]);
+    let rendered = screen(&app, 80, 24)?;
+    assert!(rendered.contains("Rexy needs your answer"));
+    assert!(rendered.contains("Which format?"));
+    assert!(rendered.contains("1. JSON"));
+    assert!(rendered.contains("2. CSV"));
+    assert!(rendered.contains("3. Type your own answer"));
+    assert!(!rendered.contains('›'));
+    assert!(!rendered.contains("unsent draft"));
+    Ok(())
+}
+
+fn question_screen(prompt: &str, choices: Vec<&str>) -> App {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("session".into());
+    app.replaying = false;
+    app.composer = Composer::at_end("unsent draft".into());
+    app.question = Some(crate::app::question::Dock::new(
+        1,
+        prompt.into(),
+        rexy_protocol::Question {
+            prerequisite: "Choose a format".into(),
+            choices: choices.into_iter().map(str::to_owned).collect(),
+        },
+    ));
+
+    app
+}
+
+#[test]
+fn compact_question_wraps_the_prompt_and_focused_choice() -> io::Result<()> {
+    let mut app = question_screen(
+        "Which format should Rexy use for downstream clients?",
+        vec!["JSON encoded as a stream of records", "CSV"],
+    );
+    let dock = app
+        .question
+        .as_mut()
+        .ok_or_else(|| io::Error::other("missing dock"))?;
+    dock.selected = Some(0);
+
+    let rendered = screen(&app, 30, 10)?;
+    assert!(rendered.contains("Which format"), "{rendered}");
+    assert!(rendered.contains("use for downstream"), "{rendered}");
+    assert!(rendered.contains("clients?"), "{rendered}");
+    assert!(rendered.contains("› 1. JSON encoded"), "{rendered}");
+    assert!(rendered.contains("stream of records"), "{rendered}");
+    assert!(rendered.contains("↑↓ · Enter · Esc"), "{rendered}");
+
+    let mut terminal = Terminal::new(TestBackend::new(30, 10)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| {
+            draw(frame, &app);
+        })
+        .map_err(io::Error::other)?;
+    let marker = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .find(|cell| cell.symbol() == "›");
+    assert_eq!(
+        marker.map(|cell| cell.bg),
+        Some(app.ui.theme.surface.selection_background)
+    );
+    Ok(())
+}
+
+#[test]
+fn short_question_scrolls_to_the_focused_custom_choice() -> io::Result<()> {
+    let mut app = question_screen("Which format?", vec!["JSON", "CSV", "TSV", "XML"]);
+    let dock = app
+        .question
+        .as_mut()
+        .ok_or_else(|| io::Error::other("missing dock"))?;
+    dock.selected = Some(4);
+    let rendered = screen(&app, 30, 6)?;
+    assert!(rendered.contains("› 5. Type your own"), "{rendered}");
+    assert!(rendered.contains("     answer"), "{rendered}");
+    assert!(!rendered.contains("JSON"), "{rendered}");
+    assert!(rendered.contains("↑↓ · Enter · Esc"), "{rendered}");
+    Ok(())
+}
+
+#[test]
+fn short_question_keeps_the_custom_editor_and_back_hint_visible() -> io::Result<()> {
+    let mut app = question_screen("Which format?", vec!["JSON"]);
+    let dock = app
+        .question
+        .as_mut()
+        .ok_or_else(|| io::Error::other("missing dock"))?;
+    dock.answer = Some(Composer::at_end("use YAML".into()));
+    let rendered = screen(&app, 30, 6)?;
+    assert!(rendered.contains("Which format?"), "{rendered}");
+    assert!(rendered.contains("use YAML"), "{rendered}");
+    assert!(rendered.contains("Esc Back"), "{rendered}");
+    Ok(())
+}
+
+#[test]
 fn startup_keeps_rexy_in_place_until_the_session_opens() -> io::Result<()> {
     let mut app = App::new(None, Ui::default());
     let workspace = screen(&app, 80, 24)?;

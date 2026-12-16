@@ -18,6 +18,90 @@ use std::{
 };
 
 #[test]
+fn question_choice_sends_only_the_answer_and_keeps_the_draft() -> io::Result<()> {
+    let (mut app, connection, calls) = question_fixture(vec!["JSON".into(), "CSV".into()]);
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(calls.try_recv().is_err(), "Enter must not select a default");
+    app.key(KeyCode::Down.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::Send { text, .. }) if text == "JSON"));
+    app.send_reply(&serde_json::json!({"added": true}), &connection)?;
+    assert!(app.question.is_none());
+    assert_eq!(app.composer.text, "unsent draft");
+    Ok(())
+}
+
+#[test]
+fn question_navigation_wraps_without_sending() -> io::Result<()> {
+    let (mut app, connection, calls) = question_fixture(vec!["JSON".into(), "CSV".into()]);
+    for (key, selected) in [
+        (KeyCode::Up, 2),
+        (KeyCode::Char('j'), 0),
+        (KeyCode::Char('k'), 2),
+        (KeyCode::Down, 0),
+        (KeyCode::Down, 1),
+    ] {
+        app.key(key.into(), &connection)?;
+        assert_eq!(
+            app.question.as_ref().and_then(|dock| dock.selected),
+            Some(selected)
+        );
+    }
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn question_restores_custom_text_after_going_back() -> io::Result<()> {
+    let (mut app, connection, calls) = question_fixture(vec!["JSON".into()]);
+    app.key(KeyCode::Char('2').into(), &connection)?;
+    app.paste_answer("use YAML");
+    app.key(KeyCode::Esc.into(), &connection)?;
+    assert!(app
+        .question
+        .as_ref()
+        .is_some_and(|dock| dock.answer.is_none()));
+    assert!(
+        calls.try_recv().is_err(),
+        "Esc must not send the custom answer"
+    );
+    assert_eq!(app.composer.text, "unsent draft");
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::Send { text, .. }) if text == "use YAML"));
+    assert_eq!(app.composer.text, "unsent draft");
+    Ok(())
+}
+
+#[test]
+fn dismissing_question_sends_nothing_and_restores_the_draft() -> io::Result<()> {
+    let (mut app, connection, calls) = question_fixture(Vec::new());
+    app.paste_answer("not sent");
+    app.key(KeyCode::Esc.into(), &connection)?;
+    assert!(app.question.is_none());
+    assert!(calls.try_recv().is_err());
+    assert_eq!(app.composer.text, "unsent draft");
+    Ok(())
+}
+
+fn question_fixture(choices: Vec<String>) -> (App, Connection, std::sync::mpsc::Receiver<Call>) {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("session".into());
+    app.composer = Composer::at_end("unsent draft".into());
+    app.question = Some(question::Dock::new(
+        1,
+        "Which format?".into(),
+        rexy_protocol::Question {
+            prerequisite: "Choose a format".into(),
+            choices,
+        },
+    ));
+    (app, connection, calls)
+}
+
+#[test]
 fn tab_offers_the_arguments_a_lua_command_completes() -> io::Result<()> {
     let ui = Ui::from_source(
         "return { commands = { branch = {
