@@ -450,6 +450,61 @@ mod tests {
     }
 
     #[test]
+    fn explicit_read_methods_keep_the_same_review_as_implicit_reads() {
+        let defaults = rules(&[], &[], &[]);
+        let allow = rules(&["example *", "curl *"], &[], &[]);
+        for args in [
+            &["example", "api", "--method", "GET", "jobs"][..],
+            &["example", "api", "jobs", "--method=GET"],
+            &["example", "api", "-XGET", "jobs"],
+            &["curl", "--request", "HEAD", "https://example.invalid"],
+            &["curl", "-X", "GET", "https://example.invalid"],
+        ] {
+            assert!(decide(args, &defaults).review_eligible, "{args:?}");
+            assert_eq!(decide(args, &allow).decision, Decision::Allow);
+        }
+        let get = ["example", "api", "--method", "GET", "jobs"];
+        assert!(!decide(&get, &rules(&[], &["example api *"], &[])).review_eligible);
+        assert_eq!(
+            decide(&get, &rules(&[], &[], &["example api *"])).decision,
+            Decision::Deny
+        );
+        for args in [
+            &["example", "api", "--method", "POST", "jobs"][..],
+            &["example", "api", "--method=PATCH", "jobs"],
+            &["example", "api", "--method", "GET", "--request=GET", "jobs"],
+            &[
+                "example",
+                "api",
+                "--method",
+                "GET",
+                "--input=payload",
+                "jobs",
+            ],
+            &["example", "api", "--method", "GET", "jobs", "-XDELETE"],
+            &["example", "api", "-XDELETE", "jobs"],
+            &[
+                "example", "api", "--method", "GET", "--method", "DELETE", "jobs",
+            ],
+            &["example", "api", "--method", "GET", "jobs", "-F", "data=x"],
+            &["example", "api", "--method"],
+            &["example", "api", "--method=", "GET"],
+            &[
+                "curl",
+                "--request",
+                "GET",
+                "--data=secret",
+                "https://example.invalid",
+            ],
+            &["curl", "-XGET", "-T", "file", "https://example.invalid"],
+        ] {
+            let verdict = decide(args, &allow);
+            assert_eq!(verdict.decision, Decision::Ask, "{args:?}");
+            assert!(!verdict.review_eligible);
+        }
+    }
+
+    #[test]
     fn allow_rules_do_not_override_fixed_risks() {
         let rules = rules(&["git *", "rm *", "curl *", "echo *", "npm *"], &[], &[]);
         for words in [

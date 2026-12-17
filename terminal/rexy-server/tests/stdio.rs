@@ -2581,6 +2581,8 @@ printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
 
     fn check_tool_limits(server: &mut Server, next: &str, program: &std::path::Path) -> Result<()> {
         check_tool_execution(server, "another", "other", next, " · workspace")?;
+        let get = next.replace(r#""jobs","view""#, r#""api","--method","GET","jobs""#);
+        check_tool_execution(server, "another", "get", &get, " · workspace")?;
         check_tool_execution(
             server,
             SESSION,
@@ -2605,6 +2607,12 @@ printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
             }
             decide(server, &cmd, CommandDecision::Withdraw)?;
         }
+        let post = propose(server, "post", &get.replace("GET", "POST"))?;
+        assert!(post
+            .permission
+            .as_ref()
+            .is_some_and(|p| p.workspace_tool.is_none()));
+        decide(server, &post, CommandDecision::Withdraw)?;
         let count = server.history(SESSION, 0)?.commands.len();
         let cursor = latest(server)?;
         server.send(SESSION, "deny", &next.replace("jobs", "denied"))?;

@@ -1153,6 +1153,8 @@ In Trusted, press T in F2 to review workspace trust for an eligible CLI. Press E
 
 Workspace trust covers **other subcommands, arguments and working directories** in this workspace, including future Trusted sessions. Rexy checks the installed executable, read-only configuration directory and network scope each time. For example, after approving `gh run view` with T, `gh api` can read logs with the same access. A recognized remote change such as `gh pr edit` still asks. Flags or project code can cause side effects that Rexy cannot identify. Choose S or P for a narrower grant.
 
+An explicit GET or HEAD method on an API command or `curl` follows the same rules as an implicit read. For example, `gh api --method GET PATH` can reuse the same tool grant as `gh api PATH`. Other methods, repeated or missing method values, and recognized request bodies and uploads still require review. The method alone cannot grant network or configuration access.
+
 Open `/permissions` to see saved grants. Use `/permissions untrust gh` to remove workspace trust for that program in all network scopes. Use `/permissions clear` for session grants. Each command leaves the other scopes intact. Remove user grants in your `init.lua`.
 
 **Review the command and its output risk.** The CLI and its child processes can use the saved login, run project code and modify the workspace. With network access they can contact any destination. Rexy saves command output and can share it with the model. Reject requests that print credentials. Use a named service when you need a fixed destination and filtered results.

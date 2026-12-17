@@ -114,7 +114,11 @@ fn sensitive_effect(name: &str, arguments: &[String]) -> bool {
     if READ_ONLY.contains(&name) {
         return false;
     }
-    let api = name == "curl" || arguments.iter().any(|arg| arg == "api");
+    if (name == "curl" || arguments.iter().any(|arg| arg == "api"))
+        && sensitive_http_options(name, arguments)
+    {
+        return true;
+    }
     arguments.iter().any(|arg| {
         let word = arg.split('=').next().unwrap_or_default();
         matches!(
@@ -159,21 +163,44 @@ fn sensitive_effect(name: &str, arguments: &[String]) -> bool {
                 | "-toolexec"
                 | "--config"
                 | "--upload-file"
-        ) || (api
-            && (matches!(
-                word,
-                "--method"
-                    | "--request"
-                    | "--field"
-                    | "--raw-field"
-                    | "--input"
-                    | "--form"
-                    | "--json"
-            ) || word.starts_with("--data")
-                || ["-X", "-F", "-f", "-d", "-T"]
-                    .iter()
-                    .any(|flag| word.starts_with(flag) && !(name == "curl" && *flag == "-f"))))
+        )
     })
+}
+
+/// An explicit read method alone adds no authority. Keep inspecting every
+/// option, including repeated methods, uploads and request bodies.
+fn sensitive_http_options(name: &str, arguments: &[String]) -> bool {
+    let mut method_seen = false;
+    for (index, arg) in arguments.iter().enumerate() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+        let method = match flag {
+            "--method" | "--request" | "-X" => {
+                inline.or_else(|| arguments.get(index + 1).map(String::as_str))
+            }
+            _ if arg.starts_with("-X") => arg.strip_prefix("-X"),
+            _ => {
+                if matches!(
+                    flag,
+                    "--field" | "--raw-field" | "--input" | "--form" | "--json"
+                ) || flag.starts_with("--data")
+                    || ["-F", "-d", "-T"]
+                        .iter()
+                        .any(|prefix| flag.starts_with(prefix))
+                    || (name != "curl" && flag.starts_with("-f"))
+                {
+                    return true;
+                }
+                continue;
+            }
+        };
+        if method_seen || !matches!(method, Some("GET" | "HEAD")) {
+            return true;
+        }
+        method_seen = true;
+    }
+    false
 }
 
 /// Words before `--`, where options appear.
