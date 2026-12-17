@@ -74,6 +74,28 @@ def offline_check(fixture):
     print("Copied the reply to tmux, recalled a prompt without sending, and created and reversed a nested file through reviewed edits.")
 
 
+def history_check(fixture):
+    fixture.screen("Write a prompt")
+    for number in range(6):
+        if number:
+            fixture.submit("/new-session")
+            fixture.screen("Write a prompt")
+        fixture.submit(f"Session number {number}")
+        fixture.screen(f"Received: Session number {number}")
+        fixture.screen("Write a follow-up")
+    fixture.close()
+    fixture.client[fixture.client.index("--session") + 1] = "session-eeeeeeeeee"
+    fixture.start()
+    fixture.screen("Write a prompt")
+    fixture.tm("resize-window", "-x", "80", "-y", "17")
+    fixture.key("C-s")
+    screen = fixture.screen("F5  New session")
+    assert "› Session number 5" in screen and "1/6" in screen, screen
+    fixture.key("Enter")
+    fixture.screen("Received: Session number 5")
+    print("Cold-start session history opened at the newest conversation without the empty session.")
+
+
 def permissions_check(fixture):
     fixture.screen("Write a prompt")
     fixture.submit("/permissions")
@@ -176,7 +198,7 @@ def main():
     parser.add_argument("client", type=Path)
     parser.add_argument("server", type=Path)
     args = parser.parse_args()
-    for check in (permissions_check, offline_check, steering_check, trust_check):
+    for check in (history_check, permissions_check, offline_check, steering_check, trust_check):
         with tempfile.TemporaryDirectory(prefix="rexy-daily-") as directory:
             root = Path(directory)
             fixture = TERMINAL.Fixture(root, args.client.resolve(), args.server.resolve(), attached=False)

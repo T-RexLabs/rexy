@@ -284,6 +284,41 @@ fn submit_hook_rewrites_or_holds_new_prompts() -> io::Result<()> {
 }
 
 #[test]
+fn empty_session_history_keeps_drafts_titles_tags_and_legacy_entries() -> io::Result<()> {
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("session-1234567890".into());
+    let catalog = || {
+        serde_json::from_value(serde_json::json!([
+            {"session":"newest","activity_ms":10,"tags":[]},
+            {"session":"named","title":"Keep","tags":[]},
+            {"session":"tagged","tags":["later"]},
+            {"session":"session-1234567890","tags":[]}
+        ]))
+    };
+    app.session_catalog(catalog()?, &connection)?;
+    let picker = app
+        .picker
+        .take()
+        .ok_or_else(|| io::Error::other("no picker"))?;
+    assert_eq!(picker.sessions.len(), 3);
+    assert_eq!(picker.position, 0);
+    app.composer = Composer::at_end("unsent".into());
+    app.session_catalog(catalog()?, &connection)?;
+    assert_eq!(
+        app.picker.take().map(|picker| picker.sessions.len()),
+        Some(4)
+    );
+    app.composer = Composer::default();
+    app.legacy_session_catalog(
+        serde_json::json!(["newest", "session-1234567890"]),
+        &connection,
+    )?;
+    assert_eq!(app.picker.map(|picker| picker.sessions.len()), Some(2));
+    Ok(())
+}
+
+#[test]
 fn permissions_complete_and_change_the_current_session_only() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());

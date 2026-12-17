@@ -40,6 +40,12 @@ impl App {
                 activity_ms: None,
             })
             .collect();
+        // Legacy lists have no activity metadata to distinguish empty sessions.
+        if self.session.is_some() {
+            self.unanswered.remove(&Unanswered::List);
+            self.show_sessions(sessions);
+            return Ok(());
+        }
         self.session_catalog(sessions, connection)
     }
 

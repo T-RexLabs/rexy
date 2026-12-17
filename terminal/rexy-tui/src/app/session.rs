@@ -181,7 +181,7 @@ impl App {
 
     pub(super) fn session_catalog(
         &mut self,
-        sessions: Vec<SessionSummary>,
+        mut sessions: Vec<SessionSummary>,
         connection: &Connection,
     ) -> io::Result<()> {
         self.unanswered.remove(&Unanswered::List);
@@ -194,6 +194,49 @@ impl App {
                 connection,
             );
         }
+        // Opening an empty workspace session creates a catalog entry with no
+        // activity. Do not anchor the picker to that row below the oldest work.
+        sessions.retain(|item| {
+            if item.activity_ms.is_some()
+                || item.preview.is_some()
+                || item.title.is_some()
+                || item.fallback_title.is_some()
+                || !item.tags.is_empty()
+            {
+                return true;
+            }
+            if self.session.as_ref() == Some(&item.session) {
+                return !self
+                    .command_draft
+                    .as_ref()
+                    .unwrap_or(&self.composer)
+                    .text
+                    .is_empty()
+                    || self.pending_send.is_some()
+                    || !self.transcript.is_empty();
+            }
+            if !item
+                .session
+                .strip_prefix("session-")
+                .is_some_and(|id| id.len() == 10 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+            {
+                return true;
+            }
+            if let Some(draft) = self.session_drafts.get(&item.session) {
+                return !draft.composer.text.is_empty() || draft.pending.is_some();
+            }
+            match (&self.draft_store, &self.info) {
+                (Some(store), Some(info)) => {
+                    !matches!(store.load(&info.workspace, &item.session), Ok(None))
+                }
+                _ => true,
+            }
+        });
+        self.show_sessions(sessions);
+        Ok(())
+    }
+
+    pub(super) fn show_sessions(&mut self, sessions: Vec<SessionSummary>) {
         let position = sessions
             .iter()
             .position(|item| Some(&item.session) == self.session.as_ref())
@@ -203,7 +246,6 @@ impl App {
             position,
             ..Picker::default()
         });
-        Ok(())
     }
 
     pub(super) fn open(&mut self, session: String, connection: &Connection) -> io::Result<()> {

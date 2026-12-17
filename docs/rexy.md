@@ -276,7 +276,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+G | Open queued prompts from the composer. |
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
 | Tab | Fill in the selected slash command. |
-| Ctrl+S | Search and open sessions in the current workspace. Use Ctrl+E to rename the highlighted session or Ctrl+T to edit its tags. |
+| Ctrl+S | Search and open sessions in the current workspace. From a new empty session, the picker starts at the latest conversation and omits the empty row. A draft, title or tag keeps a session visible. Use Ctrl+E to rename the highlighted session or Ctrl+T to edit its tags. |
 | F1 | Show the workspace, model, and sandbox status. |
 | F2 | Open command requests and their results. |
 | F3 | Open proposed edits and review their diffs. |
