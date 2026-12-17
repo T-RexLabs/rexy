@@ -2252,64 +2252,133 @@ mod native_commands {
     }
 
     #[test]
-    fn github_account_requests_need_a_fresh_one_time_review() -> Result<()> {
+    fn user_config_is_scoped_to_one_installed_command() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
         let root = tempfile::tempdir()?;
-        let mut server = Server::start(root.path(), 0)?;
+        let home = root.path().join("home");
+        let bin = home.join(".local/bin");
+        let config = home.join(".config/rxfixture");
+        fs::create_dir_all(&bin)?;
+        fs::create_dir_all(&config)?;
+        fs::create_dir_all(home.join(".aws"))?;
+        fs::write(home.join(".aws/private"), "hidden")?;
+        fs::write(config.join("profile"), "fixture")?;
+        let program = bin.join("rxfixture");
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+set -eu
+test -z "${REXY_TEST_TOKEN:-}"
+test ! -e "$HOME/.aws/private"
+if (echo overwrite > "$XDG_CONFIG_HOME/rxfixture/profile") 2>/dev/null; then exit 4; fi
+if (touch .git/unapproved) 2>/dev/null; then exit 5; fi
+printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
+"#,
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let workspace = root.path().join("project");
+        fs::create_dir_all(workspace.join(".git"))?;
+        fs::write(workspace.join("rxfixture"), "#!/bin/sh\necho shadowed")?;
+        fs::set_permissions(
+            workspace.join("rxfixture"),
+            fs::Permissions::from_mode(0o755),
+        )?;
+        let settings = root.path().join("user.lua");
+        fs::write(
+            &settings,
+            r#"return {permissions={commands={allow={"rxfixture *"}}}}"#,
+        )?;
+        let launch = || {
+            Server::start_configured(
+                root.path(),
+                "project",
+                0,
+                &["--config", settings.to_str().ok_or("config")?],
+                |child| {
+                    child
+                        .env("HOME", &home)
+                        .env("REXY_TEST_TOKEN", "masked")
+                        .env("PATH", format!("{}:/usr/bin:/bin", workspace.display()));
+                },
+            )
+        };
+        let mut server = launch()?;
         server.open(SESSION)?;
         if server.call(&Call::Permissions)?["host"] != true {
             assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
             return Ok(());
         }
-        let status = propose(
+        let request = r#":exec {"argv":["rxfixture","line one\nline two"],"user_config":true,"preview":false,"resume":false}"#;
+        let row = propose(&mut server, "one", request)?;
+        assert!(row.policy.contains("user configuration · network off"));
+        assert!(row.policy.contains(".local/bin/rxfixture"));
+        assert!(row.policy.contains(".config/rxfixture"));
+        assert!(decide(&mut server, &row, CommandDecision::SessionApprove).is_err());
+        assert!(decide(&mut server, &row, CommandDecision::AlwaysApprove).is_err());
+        drop(server);
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        decide(&mut server, &row, CommandDecision::Approve)?;
+        wait_state(&mut server, row.id, CommandState::Succeeded)?;
+        assert_eq!(
+            server.call(&Call::CommandOutput {
+                session: SESSION.into(),
+                id: row.id
+            })?["stdout"],
+            "fixture|line one\nline two"
+        );
+        assert_eq!(fs::read_to_string(config.join("profile"))?, "fixture");
+        let again = propose(&mut server, "again", request)?;
+        fs::rename(&program, bin.join("previous"))?;
+        fs::copy(bin.join("previous"), &program)?;
+        assert!(decide(&mut server, &again, CommandDecision::Approve).is_err());
+        decide(&mut server, &again, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    #[test]
+    fn configuration_and_network_are_independent_grants() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Restricted, Trusted};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        fs::create_dir_all(home.join(".local/bin"))?;
+        fs::create_dir_all(home.join(".rxother"))?;
+        let program = home.join(".local/bin/rxother");
+        fs::write(&program, "#!/bin/sh\necho other")?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let mut server = Server::start_configured(root.path(), "project", 0, &[], |child| {
+            child.env("HOME", &home);
+        })?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let network = propose(
             &mut server,
-            "login",
-            r#":exec {"argv":["gh","auth","status","--hostname","github.com"],"access":"network","preview":false}"#,
+            "network",
+            r#":exec {"argv":["rxother","status"],"access":"network"}"#,
         )?;
-        assert!(status
-            .policy
-            .contains("GitHub CLI login · api.github.com · GET /user"));
-        assert!(decide(&mut server, &status, CommandDecision::SessionApprove).is_err());
-        assert!(decide(&mut server, &status, CommandDecision::AlwaysApprove).is_err());
+        assert!(!network.policy.contains("user configuration"));
+        decide(&mut server, &network, CommandDecision::Withdraw)?;
         let change = |profile| Call::SessionPermissions {
             session: SESSION.into(),
             profile: Some(profile),
             clear: false,
         };
-        server.call(&change(rexy_protocol::PermissionProfile::Restricted))?;
-        assert!(decide(&mut server, &status, CommandDecision::Approve).is_err());
-        assert_eq!(get(&mut server, status.id)?.state, CommandState::Pending);
-        decide(&mut server, &status, CommandDecision::Withdraw)?;
-        server.call(&change(rexy_protocol::PermissionProfile::Trusted))?;
-        let argv = [
-            "gh",
-            "pr",
-            "create",
-            "--repo",
-            "org/project",
-            "--head",
-            "fix",
-            "--base",
-            "main",
-            "--draft",
-            "--title",
-            "Keep context",
-            "--body",
-            "first line\nsecond line",
-        ];
-        let draft = propose(
+        server.call(&change(Trusted))?;
+        let both = propose(
             &mut server,
-            "draft",
-            &format!(
-                ":exec {}",
-                json!({"argv":argv,"preview":false,"access":"network"})
-            ),
+            "both",
+            r#":exec {"argv":["rxother","status"],"access":"network","user_config":true}"#,
         )?;
-        assert!(draft.policy.contains("POST /repos/org/project/pulls"));
-        assert_eq!(draft.argv, argv);
-        let permission = draft.permission.as_ref().ok_or("missing review")?;
-        assert!(!permission.session_allowed && permission.suggested_rules.is_empty());
-        assert!(permission.reason.contains("draft pull request"));
-        decide(&mut server, &draft, CommandDecision::Withdraw)?;
+        assert!(both.policy.contains("user configuration · network on"));
+        assert!(both.policy.contains(".rxother"));
+        server.call(&change(Restricted))?;
+        assert!(decide(&mut server, &both, CommandDecision::Approve).is_err());
+        assert_eq!(get(&mut server, both.id)?.state, CommandState::Pending);
+        decide(&mut server, &both, CommandDecision::Withdraw)?;
         Ok(())
     }
 

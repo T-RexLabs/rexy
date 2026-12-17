@@ -68,6 +68,16 @@ pub(crate) fn text(info: &PermissionsInfo) -> String {
         lines.push(format!(
             "Commands run on this machine in the workspace · network {network}"
         ));
+        if matches!(
+            info.profile,
+            Some(PermissionProfile::Standard | PermissionProfile::Trusted)
+        ) {
+            lines.push(if info.network {
+                "User configuration · ask each time · ! --user-config [--network] COMMAND".into()
+            } else {
+                "User configuration · ask each time · ! --user-config COMMAND".into()
+            });
+        }
     } else {
         lines.push("Commands run in the native sandbox, not on this machine.".to_owned());
     }

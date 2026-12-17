@@ -2,7 +2,6 @@
 
 mod automatic;
 mod background;
-mod github;
 mod output;
 mod profile;
 mod review;
@@ -66,13 +65,23 @@ pub(crate) fn transcript_display(
 
 /// Parse argv once, before queue admission, using the executor's schema limits.
 pub(crate) fn operator_arguments(command: &str) -> Result<Vec<u8>, &'static str> {
-    let argv = shlex::split(command).ok_or("Unclosed quote or invalid escape")?;
-    let arguments = serde_json::json!({"argv": argv, "preview": false, "resume": false});
+    let words = shlex::split(command).ok_or("Unclosed quote or invalid escape")?;
+    let mut argv = words.as_slice();
+    let mut arguments = serde_json::json!({"preview": false, "resume": false});
+    while let Some((flag, rest)) = argv.split_first() {
+        match flag.as_str() {
+            "--user-config" => arguments["user_config"] = true.into(),
+            "--network" => arguments["access"] = "network".into(),
+            _ => break,
+        }
+        argv = rest;
+    }
+    arguments["argv"] = serde_json::json!(argv);
     Arguments::parse(&arguments)?;
     serde_json::to_vec(&arguments).map_err(|_| "invalid_command_arguments")
 }
 
-use crate::sandbox::POLICY;
+use crate::sandbox::{user_config, POLICY};
 const MAX_ARG_BYTES: usize = 1_600;
 /// Ordinary host commands have no snapshot. Git writes bind to the reviewed
 /// repository state instead. The ledger stores snapshots as 64 characters.
@@ -171,13 +180,10 @@ impl Host {
     }
 
     fn pending_policy(&self, command: &CommandSummary) -> String {
-        if let Some(operation) = github::Operation::parse(&command.argv) {
-            // A legacy network-only approval never authorizes account access.
-            return if self.network && command.snapshot == operation.binding() {
-                operation.policy()
-            } else {
-                String::new()
-            };
+        if user_config::requested(command) {
+            return user_config::Grant::reviewed(command, self.network)
+                .map(|grant| grant.policy)
+                .unwrap_or_default();
         }
         if is_service(&command.argv) {
             return service::lookup(&self.services, &command.argv)
@@ -274,10 +280,12 @@ fn approval_issue(
     if command.state != CommandState::Pending || !crate::sandbox::on_host(&command.policy) {
         return None;
     }
-    if github::Operation::parse(&command.argv).is_some_and(|op| command.snapshot != op.binding()) {
-        return Some(
-            "This request predates GitHub account access. Withdraw it with X and request it again.",
-        );
+    if command.snapshot != HOST_SNAPSHOT
+        && !is_service(&command.argv)
+        && !user_config::requested(command)
+        && rexy_server::permissions::git::write(&command.argv).is_none()
+    {
+        return Some("This review used a retired permission. Withdraw it with X and request user configuration access.");
     }
     if profile == rexy_protocol::PermissionProfile::Restricted
         && command.policy != crate::sandbox::host_policy(false, false)
@@ -527,6 +535,8 @@ enum AccessRequest {
 #[serde(deny_unknown_fields)]
 struct Arguments {
     access: Option<AccessRequest>,
+    #[serde(default)]
+    user_config: bool,
     argv: Vec<String>,
     #[serde(default = "root")]
     directory: String,
@@ -548,19 +558,27 @@ fn root() -> String {
 }
 
 impl Arguments {
+    fn multiline(&self) -> bool {
+        self.argv.iter().skip(1).any(|arg| arg.contains('\n'))
+    }
+
     fn parse(value: &serde_json::Value) -> Result<Self, &'static str> {
         let args: Self =
             serde_json::from_value(value.clone()).map_err(|_| "invalid_command_arguments")?;
-        let github = github::Operation::parse(&args.argv);
-        if github.is_some()
-            && (args.access == Some(AccessRequest::Loopback)
-                || args.background
-                || args.directory != ".")
+        let multiline = args.multiline();
+        if (args.user_config || multiline)
+            && (args.background
+                || args
+                    .argv
+                    .first()
+                    .is_none_or(|name| !rexy_server::permissions::direct_program(name))
+                || args.access == Some(AccessRequest::Loopback)
+                || is_service(&args.argv))
         {
             return Err("invalid_command_access");
         }
         let service = is_service(&args.argv);
-        if (service || github.is_some() || args.access.is_some())
+        if (service || args.user_config || multiline || args.access.is_some())
             && (args.edit_id.is_some()
                 || args.verification
                 || !args.outputs.is_empty()
@@ -573,12 +591,12 @@ impl Arguments {
         }
         if args.argv.is_empty()
             || args.argv[0].trim().is_empty()
+            || args.argv[0].contains('\n')
             || args.argv.len() > 24
             || args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES
             || args.argv.iter().any(|arg| {
-                arg.chars().any(|ch| {
-                    crate::review_character_is_hidden(ch) && !(ch == '\n' && github.is_some())
-                })
+                arg.chars()
+                    .any(|ch| ch != '\n' && crate::review_character_is_hidden(ch))
             })
             || args
                 .directory
@@ -808,12 +826,6 @@ fn execute_on_host(
         }
         stop.load(Ordering::Relaxed) || cancelled.get()
     };
-    if let Some(operation) = github::Operation::parse(&command.argv) {
-        if stopping() {
-            return stopped(cancelled.get());
-        }
-        return operation.execute(place.workspace.path(), &stopping);
-    }
     if is_service(&command.argv) {
         if stopping() {
             return stopped(cancelled.get());
@@ -863,5 +875,55 @@ fn detail(detail: &str) -> CommandOutput {
         detail: detail.into(),
         stdout: String::new(),
         stderr: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn operator_and_model_use_the_same_resource_requests() -> Result<(), crate::Failure> {
+        for line in [
+            "--user-config --network example list",
+            "--network --user-config example list",
+        ] {
+            let input: serde_json::Value = serde_json::from_slice(&operator_arguments(line)?)?;
+            let command = Arguments::parse(&input)?;
+            assert_eq!(command.argv, ["example", "list"]);
+            assert!(command.user_config && command.access == Some(AccessRequest::Network));
+        }
+        let plain: serde_json::Value =
+            serde_json::from_slice(&operator_arguments("example --network")?)?;
+        let command = Arguments::parse(&plain)?;
+        assert!(!command.user_config && command.access.is_none());
+        assert_eq!(command.argv, ["example", "--network"]);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_text_arguments_keep_line_breaks_and_reject_hidden_controls() {
+        assert!(Arguments::parse(&json!({"argv":["example","publish","first\nsecond"]})).is_ok());
+        for argument in ["first\rline", "a\u{202e}b", "a\u{001b}b"] {
+            assert!(Arguments::parse(&json!({"argv":["example",argument]})).is_err());
+        }
+        assert!(Arguments::parse(&json!({"argv":["sh","-c","date\nid"]})).is_err());
+        for program in ["./example", "env", "sudo", "python3", "bash", "bad\nname"] {
+            assert!(
+                Arguments::parse(&json!({"argv":[program,"test"],"user_config":true})).is_err()
+            );
+        }
+        for mut input in [
+            json!({"background":true}),
+            json!({"verification":true}),
+            json!({"access":"loopback"}),
+            json!({"edit_id":1}),
+        ] {
+            input["argv"] = json!(["example", "list"]);
+            input["user_config"] = true.into();
+            input["preview"] = false.into();
+            assert!(Arguments::parse(&input).is_err());
+        }
     }
 }

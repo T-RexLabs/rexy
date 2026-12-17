@@ -219,6 +219,24 @@ const SUBCOMMANDS: [&str; 21] = [
     "poetry", "dotnet", "mvn", "gradle", "make", "just", "rustup", "brew", "mise",
 ];
 
+/// A bare program name suitable for requesting a tool's own configuration.
+/// Shells, interpreters, privilege changes and wrappers cannot request it.
+#[must_use]
+pub fn direct_program(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        && !NO_PREFIX.contains(&name)
+        && !name.starts_with("python")
+        && !matches!(
+            name,
+            "run0" | "pkexec" | "timeout" | "nice" | "nohup" | "parallel" | "watch" | "osascript"
+        )
+}
+
 /// The prefix rule an "always allow" choice saves for this command.
 #[must_use]
 pub fn suggest(argv: &[String]) -> Option<String> {

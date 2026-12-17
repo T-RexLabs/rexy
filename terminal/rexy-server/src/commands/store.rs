@@ -952,6 +952,7 @@ mod tests {
             https_origin: None,
             resume: None,
             background: false,
+            user_config: false,
             access: None,
         };
         let snap = "a".repeat(64);
@@ -1081,6 +1082,7 @@ mod tests {
             https_origin: None,
             resume: None,
             background: false,
+            user_config: false,
             access: None,
         };
         let snapshot = "a".repeat(64);
@@ -1208,6 +1210,7 @@ mod tests {
             https_origin: None,
             resume: None,
             background: false,
+            user_config: false,
             access: None,
         };
         let snap = "a".repeat(64);

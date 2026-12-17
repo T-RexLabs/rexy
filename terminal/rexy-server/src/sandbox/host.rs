@@ -45,6 +45,8 @@ pub(crate) struct HostCommand<'a> {
     /// Workspace-relative directory to start in.
     pub(crate) directory: &'a str,
     pub(crate) argv: &'a [String],
+    /// One reviewed configuration directory and its installed executable.
+    pub(crate) user_config: Option<&'a super::user_config::Grant>,
     /// Whether the command may use the network.
     pub(crate) network: bool,
     #[cfg(target_os = "macos")]
@@ -67,6 +69,7 @@ pub(crate) fn unavailable() -> Option<&'static str> {
         let command = HostCommand {
             #[cfg(target_os = "macos")]
             loopback: false,
+            user_config: None,
             git_write: false,
             workspace: &workspace,
             directory: ".",
@@ -117,15 +120,19 @@ pub(super) fn execute_with_progress(
     // Keep tool state out of the operator's home. The installed toolchains
     // remain readable, but a command cannot change their installation.
     let tool_state = ToolState::new(&directory)?;
-    let resolved = match toolchains::resolve(&command, &directory, &tool_state, stopping) {
-        Ok(resolved) => resolved,
-        Err(reason) => {
-            return Ok(RunOutput {
-                termination: Termination::Prerequisite,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: reason,
-            })
+    let resolved = if command.user_config.is_some() {
+        None
+    } else {
+        match toolchains::resolve(&command, &directory, &tool_state, stopping) {
+            Ok(resolved) => resolved,
+            Err(reason) => {
+                return Ok(RunOutput {
+                    termination: Termination::Prerequisite,
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: reason,
+                })
+            }
         }
     };
     let mut process = configured_process(&command, &directory, &tool_state);
@@ -148,6 +155,33 @@ pub(super) fn execute_with_progress(
     .into_text())
 }
 
+/// Configuration access does not inherit environment secrets or PATH shims.
+fn configure_cli(
+    process: &mut Command,
+    grant: &super::user_config::Grant,
+    argv: &[String],
+    directory: &Path,
+    state: &ToolState,
+) {
+    process
+        .current_dir(directory)
+        .env_clear()
+        .env("HOME", &grant.home)
+        .env("XDG_CONFIG_HOME", grant.home.join(".config"))
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", state.private.path())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("NO_COLOR", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .arg(&grant.executable)
+        .args(&argv[1..]);
+    #[cfg(target_os = "linux")]
+    if let Some(bus) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
+        process.env("DBUS_SESSION_BUS_ADDRESS", bus);
+    }
+}
+
 /// One execution environment for host commands and their confined probes.
 fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolState) -> Command {
     let mut read_only = state.read_only.clone();
@@ -159,7 +193,15 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
     } else {
         read_only.push(git);
     }
+    if let Some(grant) = command.user_config {
+        read_only.push(grant.directory.clone());
+        read_only.push(grant.executable.clone());
+    }
     let mut process = launcher(command, directory, &read_only);
+    if let Some(grant) = command.user_config {
+        configure_cli(&mut process, grant, command.argv, directory, state);
+        return process;
+    }
     if command.git_write {
         // Never run a PATH shim, inherited Git overrides or repository hooks with
         // write access to metadata. Keep the operator's Git identity and signing policy.
@@ -264,7 +306,7 @@ fn secret(name: &str) -> bool {
 }
 
 /// Credential directories under the operator's home that exist.
-fn credential_directories() -> Vec<PathBuf> {
+fn credential_directories(command: &HostCommand<'_>) -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
     };
@@ -272,7 +314,12 @@ fn credential_directories() -> Vec<PathBuf> {
         .iter()
         .map(|directory| home.join(directory))
         .filter_map(|path| path.canonicalize().ok())
-        .filter(|path| path.is_dir())
+        .filter(|path| {
+            path.is_dir()
+                && command
+                    .user_config
+                    .is_none_or(|grant| grant.directory != *path)
+        })
         .collect()
 }
 
@@ -319,7 +366,7 @@ fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
     for directory in read_only {
         let _ = writeln!(profile, "(deny file-write* (subpath {}))", quote(directory));
     }
-    for directory in credential_directories() {
+    for directory in credential_directories(command) {
         let _ = writeln!(
             profile,
             "(deny file-read* file-write* (subpath {}))",
@@ -369,7 +416,7 @@ fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) 
             process.arg("--ro-bind").arg(path).arg(path);
         }
     }
-    for path in credential_directories() {
+    for path in credential_directories(command) {
         process.arg("--tmpfs").arg(path);
     }
     if !command.network {
@@ -404,6 +451,7 @@ mod tests {
             let command = HostCommand {
                 #[cfg(target_os = "macos")]
                 loopback: false,
+                user_config: None,
                 git_write: false,
                 workspace: &workspace,
                 directory: ".",
@@ -436,6 +484,7 @@ mod tests {
             directory: ".",
             argv: &argv,
             network: false,
+            user_config: None,
             git_write: false,
             loopback: false,
         };

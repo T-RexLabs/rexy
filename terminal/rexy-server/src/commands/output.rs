@@ -99,7 +99,7 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
     {
         Some((
             "authentication",
-            "Check configured services. Do not request or print credentials.",
+            "Check the login outside Rexy. For a direct installed CLI, request user_config=true and access=network if needed. Never print credentials.",
         ))
     } else if text.contains("could not resolve host")
         || text.contains("network is unreachable")

@@ -48,6 +48,7 @@ impl Probe<'_> {
         let command = HostCommand {
             #[cfg(target_os = "macos")]
             loopback: false,
+            user_config: None,
             git_write: false,
             workspace: self.workspace,
             directory: self.directory,
