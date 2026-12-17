@@ -6,6 +6,14 @@ use crate::{
 };
 use rusqlite::{params, OptionalExtension, Row};
 
+/// How the worker will handle the stored provider response.
+#[derive(Clone, Copy)]
+enum Handling {
+    Process,
+    Retry,
+    Superseded,
+}
+
 /// The latest durable model call and subsequent handling state.
 #[derive(Debug, Eq, PartialEq)]
 pub struct ModelTurn {
@@ -1005,19 +1013,67 @@ impl Store {
         now_ms: i64,
         duration_ms: Option<u32>,
     ) -> Result<i64, Error> {
+        let handling = if suppress_actions {
+            Handling::Retry
+        } else {
+            Handling::Process
+        };
+        self.store_response(
+            lease,
+            input_sequence,
+            payload,
+            handling,
+            now_ms,
+            duration_ms,
+        )
+    }
+
+    /// Retain the original reply for audit without publishing or retrying it.
+    /// The host has already arranged delivery of the superseding result.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease, a resolved turn, or a database failure.
+    pub fn record_superseded_reply(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        payload: &[u8],
+        now_ms: i64,
+        duration_ms: Option<u32>,
+    ) -> Result<i64, Error> {
+        self.store_response(
+            lease,
+            input_sequence,
+            payload,
+            Handling::Superseded,
+            now_ms,
+            duration_ms,
+        )
+    }
+
+    fn store_response(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        payload: &[u8],
+        handling: Handling,
+        now_ms: i64,
+        duration_ms: Option<u32>,
+    ) -> Result<i64, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
         let sequence = append_worker_record(&transaction, lease, "model_output", payload, now_ms)?;
         let changed = transaction.execute(
             "UPDATE model_turns SET output_sequence = ?3, handled = ?4, response_duration_ms = ?5,
-             followup = ?4, suppressed = ?4
+             followup = ?6, suppressed = ?4
              WHERE session_id = ?1 AND input_sequence = ?2 AND output_sequence IS NULL",
             params![
                 lease.session(),
                 input_sequence,
                 sequence,
-                suppress_actions,
-                duration_ms.filter(|ms| *ms > 0)
+                !matches!(handling, Handling::Process),
+                duration_ms.filter(|ms| *ms > 0),
+                matches!(handling, Handling::Retry)
             ],
         )?;
         if changed == 0 {

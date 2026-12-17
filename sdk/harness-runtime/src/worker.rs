@@ -1909,14 +1909,30 @@ impl Run<'_, '_> {
             && response.usage.output_tokens > request.max_output_tokens;
         let over_budget =
             !self.continuous && (used > u64::from(self.tokens_left) || exceeded_output);
-        self.store.record_model_response_with_duration(
-            &self.lease,
-            input,
-            &payload,
-            over_budget,
-            (self.clock)(),
-            duration_ms,
-        )?;
+        if !over_budget
+            && matches!(
+                response.content,
+                Content::Reply { .. } | Content::Waiting { .. }
+            )
+            && self.gateway.reply_guard(request) == gateway::ReplyGuard::Superseded
+        {
+            self.store.record_superseded_reply(
+                &self.lease,
+                input,
+                &payload,
+                (self.clock)(),
+                duration_ms,
+            )?;
+        } else {
+            self.store.record_model_response_with_duration(
+                &self.lease,
+                input,
+                &payload,
+                over_budget,
+                (self.clock)(),
+                duration_ms,
+            )?;
+        }
         if over_budget {
             return Ok(Step::Stop("provider_token_overrun"));
         }
@@ -2014,11 +2030,14 @@ impl Run<'_, '_> {
         request: &Request,
         timeout: Duration,
     ) -> Result<model::Response, model::Error> {
+        let publish = self.gateway.reply_guard(request) == gateway::ReplyGuard::Publish;
         if let Some(observer) = &mut self.on_draft {
             let session = self.lease.session();
             self.provider
                 .complete_with_progress(request, timeout, &mut |text| {
-                    observer(session, input, Some(text));
+                    if publish {
+                        observer(session, input, Some(text));
+                    }
                 })
         } else {
             self.provider.complete(request, timeout)

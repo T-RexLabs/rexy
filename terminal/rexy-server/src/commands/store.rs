@@ -140,12 +140,6 @@ impl Ledger {
                     params![id, git.to_string()],
                 )?;
             }
-            // Implicit host reviews must return the outcome to the waiting session.
-            // Direct execution already returns its result synchronously.
-            let resume = command.resume.unwrap_or_else(|| {
-                (crate::sandbox::on_host(policy) || super::probe_policy(policy).is_some())
-                    && command.preview == Some(false)
-            });
             // A background command always wakes the session when it settles.
             if command.background {
                 transaction.execute(
@@ -153,7 +147,7 @@ impl Ledger {
                     params![id, super::background::owner()],
                 )?;
             }
-            if command.background || (resume && !crate::sandbox::automatic(policy)) {
+            if command.resumes(policy) {
                 transaction.execute("INSERT INTO command_resumptions VALUES (?1)", [id])?;
             }
             Some(id)
@@ -165,6 +159,43 @@ impl Ledger {
         };
         transaction.commit()?;
         Ok(id)
+    }
+
+    /// Only the immediate response to this exact pending action can go stale.
+    /// A newer delivery, another tool or an optional preview keeps its reply.
+    pub(super) fn reply_guard(
+        &self,
+        request: &harness_runtime::model::Request,
+    ) -> harness_runtime::gateway::ReplyGuard {
+        use harness_runtime::gateway::ReplyGuard;
+        let Some(last) = request.messages.iter().rev().find(|m| m.sequence > 0) else {
+            return ReplyGuard::Publish;
+        };
+        let Some(action) = last
+            .action_id
+            .as_deref()
+            .filter(|_| last.kind == "tool_result" && !last.truncated)
+        else {
+            return ReplyGuard::Publish;
+        };
+        let Ok(result) = serde_json::from_str::<serde_json::Value>(&last.text) else {
+            return ReplyGuard::Publish;
+        };
+        if result["approval_required"] != true || result["resumes"] != true {
+            return ReplyGuard::Publish;
+        }
+        let Some(id) = result["command_id"].as_i64() else {
+            return ReplyGuard::Publish;
+        };
+        match self.connection.query_row(
+            "SELECT state = 'pending' FROM commands WHERE session = ?1 AND id = ?2 AND action = ?3",
+            params![request.session, id, action],
+            |row| row.get::<_, bool>(0),
+        ) {
+            Ok(true) => ReplyGuard::HoldDraft,
+            Ok(false) => ReplyGuard::Superseded,
+            Err(_) => ReplyGuard::Publish,
+        }
     }
 
     pub(super) fn dispatch_resumptions(&self) -> Result<(), crate::Failure> {

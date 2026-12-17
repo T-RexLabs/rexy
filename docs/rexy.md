@@ -1265,6 +1265,8 @@ When a host command waits, its review in F2 shows why Rexy asks and the allow ru
 
 An ordinary host command or isolated preflight that needs approval resumes the same session when it settles, unless the request sets `resume = false`. The agent can read the saved outcome after approval, rejection, or failure. Explicit previews still require `resume = true` to resume the session. Approving a host command covers that exact command under the current policy. Changing `network` changes the policy, so earlier pending approvals report **stale** and need a new request.
 
+While Rexy prepares a reply about a command that resumes automatically, it holds the draft until the reply is complete. If you have already decided that request, Rexy skips the outdated reply and continues from the saved command outcome. A pending request remains visible in F2.
+
 An earlier host request or a review without automatic resumption appears as optional while the worker is idle. Press F2 to review it. Rexy can withdraw a superseded pending request with `workspace.command_stop`. Withdrawal records cancellation without launching the command or waking the session.
 
 ## Command approvals

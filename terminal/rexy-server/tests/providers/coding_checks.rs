@@ -8,6 +8,26 @@ const INCOMPLETE: &str = "int limit(int value) { return value > LIMIT_MAX ? LIMI
 const FIXED: &str =
     "int limit(int value) { return value < 0 ? 0 : (value > LIMIT_MAX ? LIMIT_MAX : value); }";
 
+fn session_db(root: &std::path::Path) -> Result<rusqlite::Connection, Failure> {
+    let db = fs::read_dir(root.join("state"))?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("workspace-")
+                    .and_then(|name| name.strip_suffix(".sqlite3"))
+                    .is_some_and(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+            })
+        })
+        .ok_or("Missing session database")?;
+    let db = rusqlite::Connection::open_with_flags(
+        db.path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    Ok(db)
+}
+
 #[test]
 fn named_check_resumes_after_restart_and_repairs_a_grouped_patch() -> Result<(), Failure> {
     let Some(sandbox) = std::env::var_os("REXY_TEST_TASK_SANDBOX") else {
@@ -76,22 +96,7 @@ fn named_check_resumes_after_restart_and_repairs_a_grouped_patch() -> Result<(),
         fs::read_to_string(project.join("src/limit.c"))?,
         format!("#include \"limit.h\"\n{FIXED}\n")
     );
-    let db = fs::read_dir(root.path().join("state"))?
-        .filter_map(Result::ok)
-        .find(|entry| {
-            entry.file_name().to_str().is_some_and(|name| {
-                name.strip_prefix("workspace-")
-                    .and_then(|name| name.strip_suffix(".sqlite3"))
-                    .is_some_and(|digest| {
-                        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-            })
-        })
-        .ok_or("Missing session database")?;
-    let db = rusqlite::Connection::open_with_flags(
-        db.path(),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    let db = session_db(root.path())?;
     let wake_count: i64 = db.query_row(
         "SELECT count(*) FROM events WHERE session_id='shared' AND kind='related_finding'",
         [],
@@ -157,6 +162,88 @@ fn host_approval_resumes_after_restart() -> Result<(), Failure> {
     fixture
         .join()
         .map_err(|_| "Provider fixture worker failed")??;
+    Ok(())
+}
+
+/// Complete the command while the provider still holds the reply to its
+/// approval request. The completion must win even if the late text is valid.
+#[test]
+fn command_completion_supersedes_a_late_approval_reply() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replace(
+            "host = false",
+            r#"host = true, network = false, commands = {ask = {"false"}}"#,
+        ),
+    )?;
+    let (_server, mut call) = connect(root.path(), &project, &config, true)?;
+    call("initialize", json!({"version":VERSION}))?;
+    if call("permissions.list", Value::Null)?["host"] != true {
+        assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+        return Ok(());
+    }
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"Run the failing check"}),
+    )?;
+    let (connection, _, _) = read_provider_request(&listener)?;
+    send_tools(
+        connection,
+        &json!([{"name":"workspace.command","arguments":{"argv":["false"],"preview":false}}]),
+    )?;
+    let (late, _, body) = read_provider_request(&listener)?;
+    let review = result(&body, "workspace.command")?;
+    assert_eq!(review["approval_required"], true);
+    assert_eq!(review["resumes"], true);
+    let history = json!({"session":"shared","after":0});
+    let pending = &call("session.events", history.clone())?["commands"][0];
+    assert_eq!(pending["id"], review["command_id"]);
+    call(
+        "command.decide",
+        json!({"session":"shared","id":pending["id"],"snapshot":pending["snapshot"],"decision":"approve"}),
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while call("session.events", history.clone())?["commands"][0]["state"] != "failed" {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    send_reply(late, WAITING)?;
+    let (connection, _, body) = read_provider_request(&listener)?;
+    let context = model_projection(&body)?.to_string();
+    assert!(context.contains("command_completion"));
+    send_reply(connection, "The command failed.")?;
+    wait_for_reply(&mut call, "The command failed.")?;
+    let page = call("session.events", history)?;
+    assert!(
+        !page["events"]
+            .as_array()
+            .ok_or("events")?
+            .iter()
+            .any(|e| e["text"] == WAITING),
+        "stale approval in transcript"
+    );
+    assert!(
+        !context.contains(WAITING),
+        "stale approval in model context"
+    );
+    assert_eq!(page["commands"].as_array().map(Vec::len), Some(1));
+    // Keep the provider output and usage for audit, without replaying it.
+    let db = session_db(root.path())?;
+    let saved: Vec<u8> = db.query_row(
+        "SELECT p.bytes FROM model_turns t JOIN events e ON e.session_id=t.session_id AND e.sequence=t.output_sequence
+         JOIN payloads p ON p.digest=e.payload_digest WHERE t.session_id='shared' AND t.suppressed=1 AND t.handled=1 AND t.followup=0",
+        [],|row| row.get(0))?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved)?["content"]["text"],
+        WAITING
+    );
     Ok(())
 }
 

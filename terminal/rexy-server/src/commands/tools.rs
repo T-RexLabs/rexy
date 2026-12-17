@@ -173,7 +173,7 @@ impl Propose {
             )
             .map_err(|_| "command_storage")?
             .ok_or("command_request_limit")
-            .map(pending)
+            .map(|id| pending(id, args.resumes(&policy)))
     }
 
     fn stage_workspace(
@@ -567,7 +567,7 @@ impl Propose {
             }
         }
         .map_err(|_| "command_storage")?;
-        Ok(asking(id, verdict))
+        Ok(asking(id, verdict, args.resumes(policy)))
     }
 
     fn command_policy(
@@ -604,7 +604,7 @@ impl Propose {
                 automatic::result(&self.ledger, session, id)
                     .unwrap_or(Outcome::Unknown("command_storage"))
             }
-            Ok(Some(_)) => pending(id),
+            Ok(Some(command)) => pending(id, command.permission.is_some_and(|p| !p.optional)),
             Ok(None) => Outcome::Failed("command_unavailable"),
             Err(_) => Outcome::Unknown("command_storage"),
         }
@@ -723,15 +723,15 @@ impl TurnTool for Propose {
 
 /// A host command waiting for approval, with why it asks and the rules that
 /// would let commands like it run without asking.
-fn asking(id: i64, verdict: &Verdict) -> Outcome {
+fn asking(id: i64, verdict: &Verdict, resumes: bool) -> Outcome {
     Outcome::Succeeded(json!({
-        "command_id": id, "approval_required": true,
+        "command_id": id, "approval_required": true, "resumes": resumes,
         "reason": verdict.reason, "suggested_rules": verdict.suggestions,
     }))
 }
 
-fn pending(id: i64) -> Outcome {
-    Outcome::Succeeded(json!({ "command_id": id, "approval_required": true }))
+fn pending(id: i64, resumes: bool) -> Outcome {
+    Outcome::Succeeded(json!({ "command_id": id, "approval_required": true, "resumes": resumes }))
 }
 
 pub(super) struct ResultTool {

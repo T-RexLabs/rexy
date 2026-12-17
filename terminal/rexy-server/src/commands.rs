@@ -534,6 +534,8 @@ fn register(
     history: crate::workspace_history::History,
     settings: Settings,
 ) -> Result<(), crate::Failure> {
+    let reviews = Ledger::open(path)?;
+    gateway.set_reply_guard(move |request| reviews.reply_guard(request));
     let edits = crate::edits::Edits::open(path, workspace.clone())?;
     gateway.register_turn_tool(tools::Propose::new(
         Ledger::open(path)?.with_history(history),
@@ -610,6 +612,15 @@ fn root() -> String {
 }
 
 impl Arguments {
+    fn resumes(&self, policy: &str) -> bool {
+        self.background
+            || (!crate::sandbox::automatic(policy)
+                && self.resume.unwrap_or_else(|| {
+                    (crate::sandbox::on_host(policy) || probe_policy(policy).is_some())
+                        && self.preview == Some(false)
+                }))
+    }
+
     fn multiline(&self) -> bool {
         self.argv.iter().skip(1).any(|arg| arg.contains('\n'))
     }
