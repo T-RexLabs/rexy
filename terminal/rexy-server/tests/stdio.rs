@@ -2427,6 +2427,8 @@ printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
         let offer = get(&mut server, both.id)?.permission.ok_or("offer")?;
         assert!(offer.config_session_allowed && !offer.session_allowed);
         assert!(decide(&mut server, &both, CommandDecision::SessionApprove).is_err());
+        assert!(decide(&mut server, &both, CommandDecision::PrefixSessionApprove).is_err());
+        assert_eq!(get(&mut server, both.id)?.state, CommandState::Pending);
         decide(&mut server, &both, CommandDecision::ConfigSessionApprove)?;
         wait_state(&mut server, both.id, CommandState::Succeeded)?;
         let repeat = r#":exec {"argv":["rxother","status"],"access":"network","user_config":true,"preview":false}"#;
@@ -2455,6 +2457,130 @@ printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
         })?;
         let after = propose(&mut server, "cleared", repeat)?;
         decide(&mut server, &after, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    fn check_prefix_limits(server: &mut Server, repeat: &str) -> Result<()> {
+        for (id, request) in [
+            ("other", repeat.replace("view", "edit")),
+            ("offline", repeat.replace(r#""access":"network","#, "")),
+            (
+                "directory",
+                repeat.replace(r#""argv""#, r#""directory":"nested","argv""#),
+            ),
+            (
+                "preview",
+                repeat.replace(r#""resume":false"#, r#""preview":true,"resume":false"#),
+            ),
+            ("manual", repeat.replace('3', "manual")),
+            ("multiline", repeat.replace('3', r"line\nnext")),
+        ] {
+            let asked = propose(server, id, &request)?;
+            if matches!(id, "manual" | "multiline") {
+                assert!(decide(server, &asked, CommandDecision::PrefixSessionApprove).is_err());
+            }
+            decide(server, &asked, CommandDecision::Withdraw)?;
+        }
+        let before = server.history(SESSION, 0)?.commands.len();
+        let cursor = latest(server)?;
+        server.send(SESSION, "deny", &repeat.replace('3', "denied"))?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        assert_eq!(server.history(SESSION, 0)?.commands.len(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn cli_prefix_requires_consent_and_matching_resources() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        fs::create_dir_all(home.join(".local/bin"))?;
+        fs::create_dir_all(home.join(".rxcli"))?;
+        let program = home.join(".local/bin/rxcli");
+        fs::write(&program, "#!/bin/sh\necho \"$@\"")?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let config = root.path().join("operator.lua");
+        fs::write(
+            &config,
+            r#"return {permissions={commands={ask={"rxcli run view manual *"},deny={"rxcli run view denied *"}}}}"#,
+        )?;
+        let launch = || {
+            Server::start_configured(
+                root.path(),
+                "project",
+                0,
+                &["--config", config.to_str().ok_or("config")?],
+                |child| {
+                    child.env("HOME", &home);
+                },
+            )
+        };
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let first = r#":exec {"argv":["rxcli","run","view","1","--json"],"access":"network","user_config":true,"resume":false}"#;
+        let exact = propose(&mut server, "exact", first)?;
+        assert_eq!(
+            exact
+                .permission
+                .as_ref()
+                .and_then(|p| p.session_prefix.as_deref()),
+            Some("rxcli run view *")
+        );
+        decide(&mut server, &exact, CommandDecision::ConfigSessionApprove)?;
+        wait_state(&mut server, exact.id, CommandState::Succeeded)?;
+
+        let next = first.replace('1', "2").replace("--json", "--log");
+        let prefix = propose(&mut server, "prefix", &next)?;
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        server.call(&change(rexy_protocol::PermissionProfile::Restricted))?;
+        assert!(decide(&mut server, &prefix, CommandDecision::PrefixSessionApprove).is_err());
+        assert!(get(&mut server, prefix.id)?
+            .permission
+            .ok_or("permission")?
+            .session_prefix
+            .is_none());
+        server.call(&change(rexy_protocol::PermissionProfile::Standard))?;
+        decide(&mut server, &prefix, CommandDecision::PrefixSessionApprove)?;
+        wait_state(&mut server, prefix.id, CommandState::Succeeded)?;
+        drop(server);
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        let repeat = first.replace('1', "3");
+        let cursor = latest(&mut server)?;
+        server.send(SESSION, "repeat", &repeat)?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        let reused = get(&mut server, prefix.id + 1)?;
+        assert_eq!(reused.state, CommandState::Succeeded);
+        assert!(reused.policy.ends_with(" · session"));
+        assert_ne!(reused.snapshot, prefix.snapshot);
+        let grants = |clear| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: None,
+            clear,
+        };
+        assert!(server.call(&grants(false))?["session_grants"]
+            .to_string()
+            .contains("rxcli run view *"));
+
+        fs::create_dir_all(root.path().join("project/nested"))?;
+        check_prefix_limits(&mut server, &repeat)?;
+        fs::rename(home.join(".rxcli"), home.join("old"))?;
+        fs::create_dir(home.join(".rxcli"))?;
+        let replaced = propose(&mut server, "replaced", &repeat)?;
+        decide(&mut server, &replaced, CommandDecision::Withdraw)?;
+        fs::remove_dir(home.join(".rxcli"))?;
+        fs::rename(home.join("old"), home.join(".rxcli"))?;
+        assert_eq!(server.call(&grants(true))?["session_grants"], json!([]));
+        let cleared = propose(&mut server, "cleared", &repeat)?;
+        decide(&mut server, &cleared, CommandDecision::Withdraw)?;
         Ok(())
     }
 

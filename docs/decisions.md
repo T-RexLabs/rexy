@@ -413,3 +413,9 @@ An unconfigured mise shim hid an installed interpreter. A confined lookup before
 A verbose preflight closed the test process's pipe, and a shell workaround needed a decision the operator could not give. Review now binds the isolated request to its staged snapshot and guest policy. The macOS development guest drains both streams and retains bounded tails for command preflights. Task verification continues to collect evidence directly under its approved policy.
 
 The offline session decision keeps its original meaning. Clients must receive the separate configuration offer and send the corresponding decision. Older clients can still approve once. A task proposal can end a model turn while its goal remains queued. Command review can use the original bounded owner instructions only for that delivered, runnable task. A settled or cancelled task supplies no additional authority.
+
+### Session prefixes for configured commands
+
+Two log checks used different run IDs and flags. Exact approval required a second review. A failed cache write then led to a third request through a separate API command. Configured CLIs now receive a private XDG cache for the lifetime of the process group.
+
+F2 offers a separate prefix decision for a literal program and two plain words. Confirmation permits variable trailing arguments with the same executable identity, configuration directory, working directory and network scope. These arguments can change remote effects. The server checks each new invocation against operator rules and fixed risks. The server records prefix selection and approval in the same transaction. An earlier client, a one-time decision or an exact session grant cannot activate the prefix. Revocation removes the parent grant. The prefix alone supplies no authority.

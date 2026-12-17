@@ -113,7 +113,7 @@ pub(super) fn run_on_host(
         Admission::Configured(configured, scope) => {
             policy = sandbox::user_config::session_policy(scope);
             tools = Some(*configured);
-            "Exact command and configuration approved for this session"
+            "Command and configuration match a grant for this session"
         }
         Admission::Reviewed(reason) => {
             policy.push_str(" · independent review");

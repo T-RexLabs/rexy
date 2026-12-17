@@ -117,6 +117,9 @@ pub struct CommandPermission {
     /// Offer a separate decision that binds the displayed configuration and network scope.
     #[serde(default)]
     pub config_session_allowed: bool,
+    /// Optional CLI prefix with a separate session decision for variable arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_prefix: Option<String>,
     /// The review belongs to an earlier request or does not wake the worker.
     #[serde(default)]
     pub optional: bool,
@@ -163,6 +166,8 @@ pub enum CommandDecision {
     SessionApprove,
     /// Remember the reviewed CLI invocation and its resources for this session.
     ConfigSessionApprove,
+    /// Remember the offered CLI prefix and its resource scope for this session.
+    PrefixSessionApprove,
     /// Withdraw a pending request without starting a new turn.
     Withdraw,
     /// Reject the pending request.

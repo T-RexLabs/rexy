@@ -98,6 +98,23 @@ impl Tool {
 
 const PREFIX: &str = "Host v1 · user configuration · ";
 
+/// Only offer a literal program and two plain command words. Do not infer
+/// a wildcard for an entire program, a path, an option or a numeric ID.
+pub(crate) struct Prefix {
+    pub(crate) pattern: String,
+    pub(crate) binding: String,
+}
+
+fn prefix_words(argv: &[String]) -> Option<&[String]> {
+    let words = argv.get(..3)?;
+    let plain = |word: &String| {
+        word.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && word.len() <= 32
+            && word.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
+    };
+    words.iter().all(plain).then_some(words)
+}
+
 pub(crate) struct Grant {
     pub(super) executable: PathBuf,
     pub(super) directory: Option<PathBuf>,
@@ -111,6 +128,7 @@ pub(crate) struct Grant {
     pub(super) network: bool,
     pub(crate) policy: String,
     pub(crate) binding: String,
+    pub(crate) prefix: Option<Prefix>,
 }
 
 pub(crate) fn requested(command: &CommandSummary) -> bool {
@@ -131,6 +149,54 @@ fn scope(command: &CommandSummary) -> Option<&str> {
             .strip_prefix(super::HOST_AUTOMATIC_PREFIX)?
             .strip_prefix("user configuration · ")
     })
+}
+
+fn bindings(
+    policy: &str,
+    argv: &[String],
+    working: &str,
+    executable: &Path,
+    directory: Option<&Path>,
+) -> Result<(String, Option<Prefix>), &'static str> {
+    #[cfg(not(unix))]
+    let _ = (executable, directory);
+    #[cfg(not(unix))]
+    let identity: [u8; 0] = [];
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        let mut identity = Vec::new();
+        let file = executable
+            .metadata()
+            .map_err(|_| "command_installed_tool_unavailable")?;
+        for number in [file.dev(), file.ino(), file.size()] {
+            identity.extend(number.to_le_bytes());
+        }
+        if let Some(path) = &directory {
+            let config = path
+                .metadata()
+                .map_err(|_| "command_user_config_unavailable")?;
+            identity.extend(config.dev().to_le_bytes());
+            identity.extend(config.ino().to_le_bytes());
+        }
+        identity.extend(file.ctime().to_le_bytes());
+        identity.extend(file.ctime_nsec().to_le_bytes());
+        identity
+    };
+    // Preserve the exact digest format for requests from earlier clients.
+    // Derive both grants from the same observation of the installation.
+    let bind = |words: &[String]| {
+        let mut digest = Sha256::new();
+        digest.update(serde_json::json!([policy, words, working]).to_string());
+        digest.update(identity.as_slice());
+        format!("{:x}", digest.finalize())
+    };
+    let binding = bind(argv);
+    let prefix = prefix_words(argv).map(|words| Prefix {
+        pattern: format!("{} *", words.join(" ")),
+        binding: bind(words),
+    });
+    Ok((binding, prefix))
 }
 
 impl Grant {
@@ -203,27 +269,8 @@ impl Grant {
         }
         .ok_or("command_installed_tool_unavailable")?;
         let policy = tool.policy(directory.as_deref(), &executable, network)?;
-        let mut digest = Sha256::new();
-        digest.update(serde_json::json!([policy, argv, working]).to_string());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let file = executable
-                .metadata()
-                .map_err(|_| "command_installed_tool_unavailable")?;
-            for number in [file.dev(), file.ino(), file.size()] {
-                digest.update(number.to_le_bytes());
-            }
-            if let Some(path) = &directory {
-                let config = path
-                    .metadata()
-                    .map_err(|_| "command_user_config_unavailable")?;
-                digest.update(config.dev().to_le_bytes());
-                digest.update(config.ino().to_le_bytes());
-            }
-            digest.update(file.ctime().to_le_bytes());
-            digest.update(file.ctime_nsec().to_le_bytes());
-        }
+        let (binding, prefix) =
+            bindings(&policy, argv, working, &executable, directory.as_deref())?;
         Ok(Self {
             executable,
             directory,
@@ -236,7 +283,8 @@ impl Grant {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             network,
             policy,
-            binding: format!("{:x}", digest.finalize()),
+            binding,
+            prefix,
         })
     }
 

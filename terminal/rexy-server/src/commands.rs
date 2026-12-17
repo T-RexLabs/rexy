@@ -357,6 +357,7 @@ impl Commands {
                     if profile == rexy_protocol::PermissionProfile::Restricted {
                         permission.session_allowed = false;
                         permission.config_session_allowed = false;
+                        permission.session_prefix = None;
                     }
                     if let Some(message) = issue {
                         permission.reason = message.into();
@@ -429,7 +430,9 @@ impl Commands {
         if profile == rexy_protocol::PermissionProfile::Restricted
             && matches!(
                 decision,
-                CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove
+                CommandDecision::SessionApprove
+                    | CommandDecision::ConfigSessionApprove
+                    | CommandDecision::PrefixSessionApprove
             )
         {
             return Ok(Some("Session grants are disabled in Restricted."));

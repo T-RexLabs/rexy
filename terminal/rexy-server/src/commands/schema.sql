@@ -81,3 +81,12 @@ CREATE TABLE IF NOT EXISTS command_session_grants (
     command INTEGER PRIMARY KEY REFERENCES commands(id),
     granted INTEGER NOT NULL DEFAULT 0 CHECK(granted IN (0,1))
 ) STRICT;
+
+-- A prefix can be used only with its parent grant. An exact approval never
+-- activates it. Previously saved requests have no prefix offer.
+CREATE TABLE IF NOT EXISTS command_prefix_offers (
+    command INTEGER PRIMARY KEY REFERENCES command_session_grants(command) ON DELETE CASCADE,
+    pattern TEXT NOT NULL,
+    binding TEXT NOT NULL CHECK(length(binding) = 64),
+    selected INTEGER NOT NULL DEFAULT 0 CHECK(selected IN (0,1))
+) STRICT;

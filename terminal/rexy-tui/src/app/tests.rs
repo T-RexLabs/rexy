@@ -1564,6 +1564,7 @@ fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
     command.permission = Some(rexy_protocol::CommandPermission {
         optional: true,
         config_session_allowed: false,
+        session_prefix: None,
         session_allowed: false,
         reason: "Earlier request".into(),
         suggested_rules: Vec::new(),

@@ -85,6 +85,24 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect, activity: &Activity
     frame.render_widget(Paragraph::new(rows), area);
 }
 
+fn show_prefix(lines: &mut Vec<Line<'static>>, panel: &CommandPanel) {
+    if let Some(prefix) = panel.prefix() {
+        let pattern = clean(prefix);
+        if panel.confirming_prefix() {
+            lines.splice(0..0, [
+                Line::styled(format!("Allow {pattern} for this session?"), Style::new().add_modifier(Modifier::BOLD)),
+                Line::raw("Runs this command now. Future arguments and flags can change, including the target and any remote effects. The displayed directory, executable, configuration and network scope must match."),
+                Line::raw(""),
+            ]);
+        } else {
+            lines.insert(
+                1,
+                Line::raw(format!("P reviews session access for {pattern}")),
+            );
+        }
+    }
+}
+
 fn review(
     frame: &mut Frame,
     panel: &CommandPanel,
@@ -116,6 +134,7 @@ fn review(
             Style::new().add_modifier(Modifier::BOLD),
         ),
     ];
+    show_prefix(&mut lines, panel);
     if let Some(edit) = command.edit_id {
         lines.insert(2, Line::raw(format!("Staged edit #{edit} (F3)")));
     }

@@ -18,7 +18,8 @@ const COLUMNS: &str = "id, argv, directory, snapshot, policy, state, edit_id";
 /// The command columns followed by the permission check's reason and rules.
 const REVIEW: &str = "id, argv, directory, snapshot, policy, state, edit_id, reason, rules,
      EXISTS(SELECT 1 FROM command_session_grants WHERE command = id),
-     NOT EXISTS(SELECT 1 FROM command_resumptions WHERE command = id)
+     NOT EXISTS(SELECT 1 FROM command_resumptions WHERE command = id),
+     (SELECT pattern FROM command_prefix_offers WHERE command = id)
      FROM commands LEFT JOIN command_permissions ON command = id";
 
 impl Ledger {
@@ -269,16 +270,27 @@ impl Ledger {
         Ok(())
     }
 
-    pub(super) fn offer_session(&self, id: i64) -> rusqlite::Result<()> {
-        self.connection.execute(
+    pub(super) fn offer_session(
+        &mut self,
+        id: i64,
+        prefix: Option<&super::user_config::Prefix>,
+    ) -> rusqlite::Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
             "INSERT OR IGNORE INTO command_session_grants(command) VALUES (?1)",
             [id],
         )?;
-        Ok(())
+        if let Some(prefix) = prefix {
+            transaction.execute(
+                "INSERT OR IGNORE INTO command_prefix_offers(command, pattern, binding) VALUES (?1, ?2, ?3)",
+                params![id, prefix.pattern, prefix.binding],
+            )?;
+        }
+        transaction.commit()
     }
 
     pub(super) fn granted(&self, session: &str, args: &super::Arguments) -> rusqlite::Result<bool> {
-        self.granted_scope(session, args, super::HOST_SNAPSHOT)
+        self.granted_scope(session, args, super::HOST_SNAPSHOT, None)
     }
 
     pub(super) fn granted_scope(
@@ -286,12 +298,21 @@ impl Ledger {
         session: &str,
         args: &super::Arguments,
         binding: &str,
+        prefix: Option<&super::user_config::Prefix>,
     ) -> rusqlite::Result<bool> {
         let encoded = serde_json::json!(args.argv).to_string();
         self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM commands JOIN command_session_grants ON command = id
-             WHERE session = ?1 AND directory = ?2 AND argv = ?3 AND granted = 1 AND snapshot = ?4)",
-            params![session, args.directory, encoded, binding],
+            "SELECT EXISTS(SELECT 1 FROM commands JOIN command_session_grants g ON g.command = id
+             LEFT JOIN command_prefix_offers p ON p.command = id
+             WHERE session = ?1 AND directory = ?2 AND granted = 1
+               AND ((argv = ?3 AND snapshot = ?4) OR (p.selected = 1 AND p.binding = ?5)))",
+            params![
+                session,
+                args.directory,
+                encoded,
+                binding,
+                prefix.map(|p| &p.binding)
+            ],
             |row| row.get(0),
         )
     }
@@ -309,8 +330,11 @@ impl Ledger {
             )?;
         }
         let mut query = self.connection.prepare(
-            "SELECT DISTINCT directory, argv, snapshot, policy FROM commands JOIN command_session_grants ON command = id
-             WHERE session = ?1 AND granted = 1 ORDER BY directory, argv")?;
+            "SELECT DISTINCT directory, COALESCE(p.pattern, argv), snapshot, policy
+             FROM commands JOIN command_session_grants g ON g.command = id
+             LEFT JOIN command_prefix_offers p ON p.command = id AND p.selected = 1
+             WHERE session = ?1 AND granted = 1 ORDER BY directory, argv",
+        )?;
         let rows = query.query_map([session], |row| {
             let directory: String = row.get(0)?;
             let argv: String = row.get(1)?;
@@ -403,7 +427,9 @@ impl Ledger {
         // turn that choice into account or network authority.
         let remember = matches!(
             decision,
-            CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove
+            CommandDecision::SessionApprove
+                | CommandDecision::ConfigSessionApprove
+                | CommandDecision::PrefixSessionApprove
         );
         if remember
             && !transaction.query_row(
@@ -425,7 +451,7 @@ impl Ledger {
             return Ok(false);
         }
         let (sql, label) = match decision {
-            CommandDecision::Approve | CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove | CommandDecision::AlwaysApprove => (
+            CommandDecision::Approve | CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove | CommandDecision::PrefixSessionApprove | CommandDecision::AlwaysApprove => (
                 "UPDATE commands SET decision = ?4, state = 'approved', decided_at = ?6
                  WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending' AND policy IN (?5, ?7)", "approve",
             ),
@@ -446,6 +472,7 @@ impl Ledger {
             CommandDecision::Approve
             | CommandDecision::SessionApprove
             | CommandDecision::ConfigSessionApprove
+            | CommandDecision::PrefixSessionApprove
             | CommandDecision::AlwaysApprove => transaction.execute(
                 sql,
                 params![
@@ -466,6 +493,16 @@ impl Ledger {
                 transaction.execute(sql, params![session, id, snapshot, now])?
             }
         };
+        if changed != 0 && decision == CommandDecision::PrefixSessionApprove {
+            let selected = transaction.execute(
+                "UPDATE command_prefix_offers SET selected = 1 WHERE command = ?1",
+                [id],
+            )?;
+            if selected != 1 {
+                // Drop the transaction, including the provisional approval.
+                return Ok(false);
+            }
+        }
         if changed != 0 && remember {
             transaction.execute(
                 "UPDATE command_session_grants SET granted = 1 WHERE command = ?1",
@@ -775,6 +812,7 @@ fn reviewed(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
             session_allowed: command.snapshot == super::HOST_SNAPSHOT && row.get(9)?,
             config_session_allowed: super::user_config::requested(&command) && row.get(9)?,
             optional: row.get(10)?,
+            session_prefix: row.get(11)?,
             suggested_rules: rules
                 .map(|text| read_json(&text, 8))
                 .transpose()?
@@ -800,7 +838,7 @@ mod tests {
         let id = ledger
             .request("grant", "session", &args, snapshot, None, &policy)?
             .ok_or("command")?;
-        ledger.offer_session(id)?;
+        ledger.offer_session(id, None)?;
         assert!(ledger.decide(
             "session",
             id,

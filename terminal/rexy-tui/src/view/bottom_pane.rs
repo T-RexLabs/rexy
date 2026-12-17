@@ -340,6 +340,15 @@ pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
         {
             "R Reject   Esc Back · Approve in Work mode"
         }
+        Some(CommandState::Pending) if app.commands.confirming_prefix() => {
+            "Enter Approve prefix for session  Esc Back"
+        }
+        Some(CommandState::Pending) if app.commands.prefix().is_some() && width >= 62 => {
+            "A Once  S Exact  P Prefix  R Reject  X Withdraw  Esc Back"
+        }
+        Some(CommandState::Pending) if app.commands.prefix().is_some() => {
+            "A Once  S Exact  P Prefix  R No  X Withdraw"
+        }
         Some(CommandState::Pending) if session && saves_rule && width >= 66 => {
             "A Approve  S Session  W Always allow  R Reject  X Withdraw  Esc Back"
         }
