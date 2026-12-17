@@ -16,7 +16,11 @@ pub(super) struct Ledger {
 
 const COLUMNS: &str = "id, argv, directory, snapshot, policy, state, edit_id";
 /// The command columns followed by the permission check's reason and rules.
-const REVIEW: &str = "id, argv, directory, snapshot, policy, state, edit_id, reason, rules
+const REVIEW: &str = "id, argv, directory, snapshot, policy, state, edit_id, reason, rules,
+     EXISTS(SELECT 1 FROM command_session_grants WHERE command = id),
+     NOT EXISTS(SELECT 1 FROM command_resumptions WHERE command = id),
+     (SELECT pattern FROM command_prefix_offers WHERE command = id),
+     (SELECT program FROM command_tool_offers WHERE command = id)
      FROM commands LEFT JOIN command_permissions ON command = id";
 
 impl Ledger {
@@ -136,11 +140,6 @@ impl Ledger {
                     params![id, git.to_string()],
                 )?;
             }
-            // Implicit host reviews must return the outcome to the waiting session.
-            // Direct execution already returns its result synchronously.
-            let resume = command.resume.unwrap_or_else(|| {
-                crate::sandbox::on_host(policy) && command.preview == Some(false)
-            });
             // A background command always wakes the session when it settles.
             if command.background {
                 transaction.execute(
@@ -148,7 +147,7 @@ impl Ledger {
                     params![id, super::background::owner()],
                 )?;
             }
-            if command.background || (resume && !crate::sandbox::automatic(policy)) {
+            if command.resumes(policy) {
                 transaction.execute("INSERT INTO command_resumptions VALUES (?1)", [id])?;
             }
             Some(id)
@@ -160,6 +159,49 @@ impl Ledger {
         };
         transaction.commit()?;
         Ok(id)
+    }
+
+    /// Only the immediate response to this exact pending action can go stale.
+    /// An opt-out stops the wake-up, but a decision still invalidates a late
+    /// status reply. A newer delivery or another tool keeps its reply.
+    pub(super) fn reply_guard(
+        &self,
+        request: &harness_runtime::model::Request,
+    ) -> harness_runtime::gateway::ReplyGuard {
+        use harness_runtime::gateway::ReplyGuard;
+        let Some(last) = request.messages.iter().rev().find(|m| m.sequence > 0) else {
+            return ReplyGuard::Publish;
+        };
+        let Some(action) = last
+            .action_id
+            .as_deref()
+            .filter(|_| last.kind == "tool_result" && !last.truncated)
+        else {
+            return ReplyGuard::Publish;
+        };
+        let Ok(result) = serde_json::from_str::<serde_json::Value>(&last.text) else {
+            return ReplyGuard::Publish;
+        };
+        let foreground = result["foreground"] == true;
+        let resumes = result["resumes"] == true;
+        if result["approval_required"] != true || (!foreground && !resumes) {
+            return ReplyGuard::Publish;
+        }
+        let Some(id) = result["command_id"].as_i64() else {
+            return ReplyGuard::Publish;
+        };
+        match self.connection.query_row(
+            "SELECT state = 'pending' FROM commands WHERE session = ?1 AND id = ?2 AND action = ?3",
+            params![request.session, id, action],
+            |row| row.get::<_, bool>(0),
+        ) {
+            // Even a fast decision can precede its completion message.
+            // Do not race the durable wake-up with another model request.
+            Ok(_) if foreground && resumes => ReplyGuard::WaitForHost,
+            Ok(true) => ReplyGuard::HoldDraft,
+            Ok(false) => ReplyGuard::Superseded,
+            Err(_) => ReplyGuard::Publish,
+        }
     }
 
     pub(super) fn dispatch_resumptions(&self) -> Result<(), crate::Failure> {
@@ -266,6 +308,155 @@ impl Ledger {
         Ok(())
     }
 
+    pub(super) fn trusted(&self, binding: &str) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM command_tool_offers WHERE selected = 1 AND binding = ?1)",
+            [binding],
+            |row| row.get(0),
+        )
+    }
+
+    pub(super) fn trusted_tools(&self) -> rusqlite::Result<Vec<String>> {
+        let mut query = self.connection.prepare(
+            "SELECT DISTINCT program, policy FROM command_tool_offers JOIN commands ON command = id
+             WHERE selected = 1 ORDER BY program, policy",
+        )?;
+        let rows = query.query_map([], |row| {
+            let program: String = row.get(0)?;
+            let policy: String = row.get(1)?;
+            Ok(format!(
+                "{program} · {}",
+                policy.trim_end_matches(" · once")
+            ))
+        })?;
+        rows.collect()
+    }
+
+    pub(super) fn untrust(&self, program: &str) -> rusqlite::Result<bool> {
+        self.connection
+            .execute(
+                "DELETE FROM command_tool_offers WHERE selected = 1 AND program = ?1",
+                [program],
+            )
+            .map(|n| n > 0)
+    }
+
+    pub(super) fn offer_session(
+        &mut self,
+        id: i64,
+        prefix: Option<&super::user_config::Prefix>,
+        tool: Option<(&str, &str)>,
+    ) -> rusqlite::Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO command_session_grants(command) VALUES (?1)",
+            [id],
+        )?;
+        if let Some((program, binding)) = tool {
+            transaction.execute(
+                "INSERT OR IGNORE INTO command_tool_offers(command, program, binding) VALUES (?1, ?2, ?3)",
+                params![id, program, binding],
+            )?;
+        }
+        if let Some(prefix) = prefix {
+            transaction.execute(
+                "INSERT OR IGNORE INTO command_prefix_offers(command, pattern, binding) VALUES (?1, ?2, ?3)",
+                params![id, prefix.pattern, prefix.binding],
+            )?;
+        }
+        transaction.commit()
+    }
+
+    pub(super) fn granted(&self, session: &str, args: &super::Arguments) -> rusqlite::Result<bool> {
+        self.granted_scope(session, args, super::HOST_SNAPSHOT, None)
+    }
+
+    pub(super) fn granted_scope(
+        &self,
+        session: &str,
+        args: &super::Arguments,
+        binding: &str,
+        prefix: Option<&super::user_config::Prefix>,
+    ) -> rusqlite::Result<bool> {
+        let encoded = serde_json::json!(args.argv).to_string();
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM commands JOIN command_session_grants g ON g.command = id
+             LEFT JOIN command_prefix_offers p ON p.command = id
+             WHERE session = ?1 AND directory = ?2 AND granted = 1
+               AND ((argv = ?3 AND snapshot = ?4) OR (p.selected = 1 AND p.binding = ?5)))",
+            params![
+                session,
+                args.directory,
+                encoded,
+                binding,
+                prefix.map(|p| &p.binding)
+            ],
+            |row| row.get(0),
+        )
+    }
+
+    pub(super) fn session_grants(
+        &self,
+        session: &str,
+        clear: bool,
+    ) -> rusqlite::Result<Vec<String>> {
+        if clear {
+            self.connection.execute(
+                "DELETE FROM command_session_grants WHERE granted = 1 AND command IN
+                 (SELECT id FROM commands WHERE session = ?1)",
+                [session],
+            )?;
+        }
+        let mut query = self.connection.prepare(
+            "SELECT DISTINCT directory, COALESCE(p.pattern, argv), snapshot, policy
+             FROM commands JOIN command_session_grants g ON g.command = id
+             LEFT JOIN command_prefix_offers p ON p.command = id AND p.selected = 1
+             WHERE session = ?1 AND granted = 1 ORDER BY directory, argv",
+        )?;
+        let rows = query.query_map([session], |row| {
+            let directory: String = row.get(0)?;
+            let argv: String = row.get(1)?;
+            let scope = if row.get::<_, String>(2)? == super::HOST_SNAPSHOT {
+                "offline".into()
+            } else {
+                let policy: String = row.get(3)?;
+                policy.trim_end_matches(" · once").to_owned()
+            };
+            Ok(format!("{directory}  {argv}  · {scope}"))
+        })?;
+        rows.collect()
+    }
+
+    pub(super) fn earlier(&self, id: i64, arrival: i64) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT created_at < ?2 FROM commands WHERE id = ?1",
+            params![id, arrival],
+            |row| row.get(0),
+        )
+    }
+
+    /// Withdraw only a pending review. Removing its wake-up belongs to the same write.
+    pub(super) fn withdraw(
+        &mut self,
+        session: &str,
+        id: i64,
+        snapshot: &str,
+    ) -> rusqlite::Result<bool> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
+            "UPDATE commands SET state = 'cancelled', cancel_requested = 1, resolved_at = ?4
+             WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending'",
+            params![session, id, snapshot, crate::now_ms()],
+        )?;
+        if changed == 1 {
+            transaction.execute("DELETE FROM command_resumptions WHERE command = ?1", [id])?;
+        }
+        transaction.commit()?;
+        Ok(changed == 1)
+    }
+
     /// Allow rules saved with "always allow", oldest first.
     pub(super) fn saved_rules(&self) -> rusqlite::Result<Vec<String>> {
         let mut statement = self
@@ -296,6 +487,23 @@ impl Ledger {
         text.map(|text| read_json(&text, 0)).transpose()
     }
 
+    fn select_offer(
+        tx: &rusqlite::Transaction<'_>,
+        decision: CommandDecision,
+        id: i64,
+    ) -> rusqlite::Result<bool> {
+        let sql = match decision {
+            CommandDecision::PrefixSessionApprove => {
+                "UPDATE command_prefix_offers SET selected = 1 WHERE command = ?1"
+            }
+            CommandDecision::ToolWorkspaceApprove => {
+                "UPDATE command_tool_offers SET selected = 1 WHERE command = ?1"
+            }
+            _ => return Ok(true),
+        };
+        Ok(tx.execute(sql, [id])? == 1)
+    }
+
     /// Records the operator's decision. Approval needs the command's policy to
     /// be the current sandbox policy or `host_policy`, the current policy for
     /// reviewed host commands.
@@ -310,8 +518,35 @@ impl Ledger {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Old clients describe SessionApprove as offline. They must never
+        // turn that choice into account or network authority.
+        let remember = matches!(
+            decision,
+            CommandDecision::SessionApprove
+                | CommandDecision::ConfigSessionApprove
+                | CommandDecision::PrefixSessionApprove
+        );
+        if remember
+            && !transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM command_session_grants JOIN commands ON command = id
+                 WHERE id = ?1 AND (snapshot = ?2) = ?3)",
+                params![
+                    id,
+                    super::HOST_SNAPSHOT,
+                    decision == CommandDecision::SessionApprove
+                ],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(false);
+        }
+        if decision == CommandDecision::AlwaysApprove && !transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM command_permissions WHERE command = ?1 AND json_array_length(rules) > 0)",
+            [id], |row| row.get::<_,bool>(0))? {
+            return Ok(false);
+        }
         let (sql, label) = match decision {
-            CommandDecision::Approve | CommandDecision::AlwaysApprove => (
+            CommandDecision::Approve | CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove | CommandDecision::PrefixSessionApprove | CommandDecision::ToolWorkspaceApprove | CommandDecision::AlwaysApprove => (
                 "UPDATE commands SET decision = ?4, state = 'approved', decided_at = ?6
                  WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending' AND policy IN (?5, ?7)", "approve",
             ),
@@ -319,6 +554,7 @@ impl Ledger {
                 "UPDATE commands SET decision = ?4, state = 'rejected', decided_at = ?5, resolved_at = ?5
                  WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending'", "reject",
             ),
+            CommandDecision::Withdraw => return Ok(false),
             CommandDecision::Cancel => (
                 "UPDATE commands SET cancel_requested = 1,
                      state = CASE WHEN state = 'approved' THEN 'cancelled' ELSE state END,
@@ -328,7 +564,12 @@ impl Ledger {
         };
         let now = crate::now_ms();
         let changed = match decision {
-            CommandDecision::Approve | CommandDecision::AlwaysApprove => transaction.execute(
+            CommandDecision::Approve
+            | CommandDecision::SessionApprove
+            | CommandDecision::ConfigSessionApprove
+            | CommandDecision::PrefixSessionApprove
+            | CommandDecision::ToolWorkspaceApprove
+            | CommandDecision::AlwaysApprove => transaction.execute(
                 sql,
                 params![
                     session,
@@ -343,10 +584,21 @@ impl Ledger {
             CommandDecision::Reject => {
                 transaction.execute(sql, params![session, id, snapshot, label, now])?
             }
+            CommandDecision::Withdraw => return Ok(false),
             CommandDecision::Cancel => {
                 transaction.execute(sql, params![session, id, snapshot, now])?
             }
         };
+        if changed != 0 && !Self::select_offer(&transaction, decision, id)? {
+            // Dropping the transaction rolls back the provisional approval.
+            return Ok(false);
+        }
+        if changed != 0 && remember {
+            transaction.execute(
+                "UPDATE command_session_grants SET granted = 1 WHERE command = ?1",
+                [id],
+            )?;
+        }
         if changed != 0 && decision == CommandDecision::AlwaysApprove {
             transaction.execute(
                 "INSERT OR IGNORE INTO saved_command_rules
@@ -647,6 +899,11 @@ fn reviewed(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
         let rules: Option<String> = row.get(8)?;
         command.permission = Some(CommandPermission {
             reason,
+            session_allowed: command.snapshot == super::HOST_SNAPSHOT && row.get(9)?,
+            config_session_allowed: super::user_config::requested(&command) && row.get(9)?,
+            optional: row.get(10)?,
+            session_prefix: row.get(11)?,
+            workspace_tool: row.get(12)?,
             suggested_rules: rules
                 .map(|text| read_json(&text, 8))
                 .transpose()?
@@ -659,6 +916,66 @@ fn reviewed(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_grants_keep_argv_boundaries_directory_and_session() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(&root.path().join("commands.sqlite3"))?;
+        let snapshot = super::super::HOST_SNAPSHOT;
+        let policy = crate::sandbox::host_policy(false, false);
+        let mut args = super::super::Arguments::parse(&serde_json::json!({
+            "argv":["touch","a b"], "preview":false,
+        }))?;
+        let id = ledger
+            .request("grant", "session", &args, snapshot, None, &policy)?
+            .ok_or("command")?;
+        ledger.offer_session(id, None, None)?;
+        assert!(ledger.decide(
+            "session",
+            id,
+            snapshot,
+            CommandDecision::SessionApprove,
+            Some(&policy)
+        )?);
+        assert!(ledger.granted("session", &args)?);
+        assert!(!ledger.granted("fork", &args)?);
+        args.directory = "sub".into();
+        assert!(!ledger.granted("session", &args)?);
+        args.directory = ".".into();
+        args.argv = vec!["touch".into(), "a".into(), "b".into()];
+        assert!(!ledger.granted("session", &args)?);
+        Ok(())
+    }
+
+    #[test]
+    fn withdrawing_a_review_is_terminal_and_does_not_wake_the_worker() -> Result<(), crate::Failure>
+    {
+        let root = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(&root.path().join("commands.sqlite3"))?;
+        let policy = crate::sandbox::host_policy(false, false);
+        let snapshot = super::super::HOST_SNAPSHOT;
+        let args = super::super::Arguments::parse(&serde_json::json!({
+            "argv":["cargo","fmt","--all"], "preview":false,
+        }))?;
+        let id = ledger
+            .request("shadow", "session", &args, snapshot, None, &policy)?
+            .ok_or("command")?;
+        assert!(!ledger.withdraw("other", id, snapshot)?);
+        assert!(ledger.withdraw("session", id, snapshot)?);
+        let ledger = ledger.reopen()?;
+        assert_eq!(
+            ledger.get("session", id)?.ok_or("missing history")?.state,
+            CommandState::Cancelled
+        );
+        let remaining: i64 =
+            ledger
+                .connection
+                .query_row("SELECT count(*) FROM command_resumptions", [], |row| {
+                    row.get(0)
+                })?;
+        assert_eq!(remaining, 0);
+        Ok(())
+    }
 
     #[test]
     fn resumption_tracks_reviewed_commands_only() -> Result<(), crate::Failure> {
@@ -793,6 +1110,8 @@ mod tests {
             https_origin: None,
             resume: None,
             background: false,
+            user_config: false,
+            access: None,
         };
         let snap = "a".repeat(64);
         let id = ledger
@@ -921,6 +1240,8 @@ mod tests {
             https_origin: None,
             resume: None,
             background: false,
+            user_config: false,
+            access: None,
         };
         let snapshot = "a".repeat(64);
         let mut ids = Vec::new();
@@ -1047,6 +1368,8 @@ mod tests {
             https_origin: None,
             resume: None,
             background: false,
+            user_config: false,
+            access: None,
         };
         let snap = "a".repeat(64);
         let id = ledger

@@ -1,0 +1,22 @@
+entity Session;
+entity Command;
+
+type Facts = {
+    profile: String,
+    reviewer: String,
+    inspection: String,
+    preview: Bool,
+    configuration: Bool,
+    multiline: Bool,
+    service: Bool,
+    servicesEnabled: Bool,
+    network: Bool,
+    networkEnabled: Bool,
+    loopback: Bool,
+    loopbackSupported: Bool,
+    gitWrite: Bool
+};
+
+action Execute, RequestApproval, DelegateReview, UseSessionGrant,
+       UseToolTrust, EnableNetwork
+    appliesTo { principal: Session, resource: Command, context: Facts };

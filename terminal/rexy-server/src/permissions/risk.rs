@@ -69,8 +69,8 @@ fn program_concern(name: &str, arguments: &[String]) -> Option<String> {
     if DESTRUCTIVE.contains(&name) || name.starts_with("mkfs") {
         return Some(format!("{name} can destroy data"));
     }
-    if let Some(reason) = inline_code(name, arguments) {
-        return Some(reason);
+    if SHELLS.contains(&name) || name == "osascript" && has_any(arguments, &["-e"]) {
+        return Some(format!("{name} runs a script Rexy cannot see"));
     }
     let flagged = |short: char, long: &str| {
         options(arguments)
@@ -79,6 +79,9 @@ fn program_concern(name: &str, arguments: &[String]) -> Option<String> {
     match name {
         "rm" if flagged('r', "--recursive") || flagged('R', "--recursive") => {
             Some("rm deletes directories recursively".to_owned())
+        }
+        "rm" | "rmdir" | "unlink" | "truncate" | "kill" | "pkill" | "killall" => {
+            Some(format!("{name} can remove data or stop processes"))
         }
         "chmod" | "chown" | "chgrp" if flagged('R', "--recursive") => {
             Some(format!("{name} changes a whole directory tree"))
@@ -94,9 +97,113 @@ fn program_concern(name: &str, arguments: &[String]) -> Option<String> {
         "rg" if arguments.iter().any(|word| word.starts_with("--pre")) => {
             Some("rg --pre runs a command on every file".to_owned())
         }
+        "security" | "secret-tool" | "pass" | "ssh-add" | "git-credential" | "op" => {
+            Some(format!("{name} can access saved credentials"))
+        }
         "git" => git_concern(arguments),
+        _ if sensitive_effect(name, arguments) => Some(format!(
+            "{name} may change remote data, run another program or expose credentials"
+        )),
         _ => None,
     }
+}
+
+/// These are reasons to stop for review. Argument inspection cannot prove
+/// what arbitrary software does. The OS still enforces the resource limits.
+fn sensitive_effect(name: &str, arguments: &[String]) -> bool {
+    if READ_ONLY.contains(&name) {
+        return false;
+    }
+    if arguments.iter().any(|arg| arg.starts_with("update="))
+        || (has_any(arguments, &["update"]) && !has_any(arguments, &["--dry-run"]))
+    {
+        return true;
+    }
+    if (name == "curl" || arguments.iter().any(|arg| arg == "api"))
+        && (sensitive_http_options(name, arguments) || local_options(arguments))
+    {
+        return true;
+    }
+    arguments.iter().any(|arg| {
+        let word = arg.split('=').next().unwrap_or_default();
+        matches!(
+            word,
+            "publish"
+                | "unpublish"
+                | "deploy"
+                | "push"
+                | "delete"
+                | "remove"
+                | "destroy"
+                | "edit"
+                | "create"
+                | "merge"
+                | "upload"
+                | "apply"
+                | "close"
+                | "reopen"
+                | "comment"
+                | "approve"
+                | "review"
+                | "invite"
+                | "revoke"
+                | "rerun"
+                | "cancel"
+                | "dispatch"
+                | "transfer"
+                | "uninstall"
+                | "--export-secret-keys"
+                | "login"
+                | "logout"
+                | "token"
+                | "export-credentials"
+                | "--show-token"
+                | "--show-password"
+                | "--show-secrets"
+                | "--force"
+                | "--exec"
+                | "--wrapper"
+                | "--script-shell"
+                | "-toolexec"
+                | "--upload-file"
+        )
+    })
+}
+
+/// An explicit read method alone adds no authority. Keep inspecting every
+/// option, including repeated methods, uploads and request bodies.
+fn sensitive_http_options(name: &str, arguments: &[String]) -> bool {
+    let mut method_seen = false;
+    for (index, arg) in arguments.iter().enumerate() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+        let method = match flag {
+            "--method" | "--request" | "-X" => {
+                inline.or_else(|| arguments.get(index + 1).map(String::as_str))
+            }
+            _ if arg.starts_with("-X") => arg.strip_prefix("-X"),
+            _ => {
+                if matches!(
+                    flag,
+                    "--field" | "--raw-field" | "--input" | "--form" | "--json"
+                ) || flag.starts_with("--data")
+                    || ["-F", "-d", "-T"]
+                        .iter()
+                        .any(|prefix| flag.starts_with(prefix))
+                    || (name != "curl" && flag.starts_with("-f"))
+                {
+                    return true;
+                }
+                continue;
+            }
+        };
+        if method_seen || !matches!(method, Some("GET" | "HEAD")) {
+            return true;
+        }
+        method_seen = true;
+    }
+    false
 }
 
 /// Words before `--`, where options appear.
@@ -112,18 +219,26 @@ fn has_any(arguments: &[String], words: &[&str]) -> bool {
     arguments.iter().any(|word| words.contains(&word.as_str()))
 }
 
-/// Interpreters given code on the command line instead of a file.
-fn inline_code(name: &str, arguments: &[String]) -> Option<String> {
+fn local_options(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .any(|arg| arg == "--config" || arg.starts_with("--config="))
+        || (has_any(arguments, &["update"]) && has_any(arguments, &["--dry-run"]))
+}
+
+/// These commands can run under confinement but cannot acquire CLI grants.
+pub(super) fn profile_only(simple: &Simple) -> Option<String> {
+    let (program, arguments) = simple.argv.split_first()?;
+    let name = file_name(program);
+    if local_options(arguments) {
+        return Some(format!("{name} uses a configuration option or dry run"));
+    }
     let flags: &[&str] = match name {
         "node" | "bun" => &["-e", "--eval", "-p", "--print"],
         "ruby" | "perl" => &["-e", "-E"],
         "php" => &["-r"],
         "deno" => &["eval"],
-        "osascript" => &["-e"],
         _ if name.starts_with("python") => &["-c"],
-        _ if SHELLS.contains(&name) => {
-            return Some(format!("{name} runs a script Rexy cannot see"));
-        }
         _ => return None,
     };
     has_any(arguments, flags).then(|| format!("{name} runs code given on the command line"))
@@ -143,6 +258,9 @@ fn git_concern(arguments: &[String]) -> Option<String> {
     };
     let has = |words: &[&str]| rest.iter().any(|word| words.contains(word));
     let discards = match subcommand {
+        "credential" | "credential-store" | "credential-cache" | "credential-osxkeychain" => {
+            return Some("Git can access saved credentials".to_owned())
+        }
         "push" => return Some("git push changes a remote".to_owned()),
         "merge" | "rebase" | "pull" => return Some(format!("git {subcommand} integrates history")),
         "commit" if has(&["--amend"]) => true,
@@ -181,6 +299,31 @@ fn credential_concern(simple: &Simple) -> Option<String> {
     None
 }
 
+/// File names protected by both the command scanner and host launcher.
+#[must_use]
+pub fn protected_name(name: &std::ffi::OsStr) -> bool {
+    let lower = name.to_string_lossy().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        ".env"
+            | ".envrc"
+            | ".git-credentials"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | "credentials.json"
+            | "secrets.json"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "id_rsa"
+            | "id_ed25519"
+    ) || lower.starts_with(".env.")
+        || lower.starts_with(".env-")
+        || [".env", ".pem", ".key", ".p12", ".pfx"]
+            .iter()
+            .any(|suffix| lower.ends_with(suffix))
+}
+
 /// Direct references to protected data are never eligible for automatic or
 /// manual command approval. Workspace file tools enforce their own path policy.
 #[must_use]
@@ -196,26 +339,7 @@ pub fn protected_file(simple: &Simple) -> bool {
                 let Component::Normal(name) = component else {
                     return false;
                 };
-                let lower = name.to_string_lossy().to_ascii_lowercase();
-                matches!(
-                    lower.as_str(),
-                    ".env"
-                        | ".envrc"
-                        | ".git-credentials"
-                        | ".netrc"
-                        | ".npmrc"
-                        | ".pypirc"
-                        | "credentials.json"
-                        | "secrets.json"
-                        | "secrets.yaml"
-                        | "secrets.yml"
-                        | "id_rsa"
-                        | "id_ed25519"
-                ) || lower.starts_with(".env.")
-                    || lower.starts_with(".env-")
-                    || [".env", ".pem", ".key", ".p12", ".pfx"]
-                        .iter()
-                        .any(|suffix| lower.ends_with(suffix))
+                protected_name(name)
             })
         })
 }
@@ -405,6 +529,14 @@ mod tests {
     fn asks_for_high_risk_commands() {
         for words in [
             &["sudo", "ls"][..],
+            &["rm", "-f", "out.txt"],
+            &["example", "publish"],
+            &["git", "credential", "fill"],
+            &["security", "find-generic-password"],
+            &["example", "run", "rerun", "123"],
+            &["other", "api", "path", "-XDELETE"],
+            &["curl", "--data=body", "url"],
+            &["example", "pr", "edit", "5"],
             &["rm", "-rf", "build"],
             &["rm", "-Rf", "build"],
             &["/bin/rm", "--recursive", "x"],
@@ -419,8 +551,6 @@ mod tests {
             &["chmod", "-R", "777", "."],
             &["dd", "if=/dev/zero", "of=x"],
             &["mkfs.ext4", "/dev/sda"],
-            &["python3", "-c", "print(1)"],
-            &["node", "-e", "1"],
             &["bash", "script.sh"],
             &["xargs", "rm"],
             &["find", ".", "-name", "*.o", "-delete"],
@@ -435,9 +565,7 @@ mod tests {
     #[test]
     fn leaves_ordinary_commands_to_the_rules() {
         for words in [
-            &["rm", "-f", "out.txt"][..],
-            &["rm", "--", "-r"],
-            &["git", "clean", "-n"],
+            &["git", "clean", "-n"][..],
             &["git", "commit", "-c", "HEAD"],
             &["git", "branch", "-d", "merged"],
             &["cargo", "test"],

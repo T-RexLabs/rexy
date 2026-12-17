@@ -4,6 +4,7 @@
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 
@@ -72,6 +73,106 @@ def offline_check(fixture):
         ("applied",), ("applied",)
     ]
     print("Copied the reply to tmux, recalled a prompt without sending, and created and reversed a nested file through reviewed edits.")
+
+
+def history_check(fixture):
+    fixture.screen("Write a prompt")
+    for number in range(6):
+        if number:
+            fixture.submit("/new-session")
+            fixture.screen("Write a prompt")
+        fixture.submit(f"Session number {number}")
+        fixture.screen(f"Received: Session number {number}")
+        fixture.screen("Write a follow-up")
+    fixture.close()
+    fixture.client[fixture.client.index("--session") + 1] = "session-eeeeeeeeee"
+    fixture.start()
+    fixture.screen("Write a prompt")
+    fixture.tm("resize-window", "-x", "80", "-y", "17")
+    fixture.key("C-s")
+    screen = fixture.screen("F5  New session")
+    assert "› Session number 5" in screen and "1/6" in screen, screen
+    fixture.key("Enter")
+    fixture.screen("Received: Session number 5")
+    print("Cold-start session history opened at the newest conversation without the empty session.")
+
+
+def permissions_check(fixture):
+    fixture.screen("Write a prompt")
+    fixture.submit("/permissions")
+    fixture.screen("› Standard · active")
+    fixture.screen("Enter Apply")
+    fixture.key("Down")
+    screen = fixture.screen("› Trusted")
+    assert "Standard · active" in screen, screen
+    fixture.key("Escape")
+    fixture.wait_closed("Permissions ─")
+    fixture.submit("/permissions")
+    fixture.screen("› Standard · active")
+    fixture.key("Down")
+    fixture.key("Enter")
+    fixture.screen("› Trusted · active")
+    fixture.key("Escape")
+    fixture.wait_closed("Permissions ─")
+    fixture.close()
+    fixture.start()
+    fixture.screen("Write a prompt")
+    fixture.tm("resize-window", "-x", "42", "-y", "16")
+    fixture.submit("/permissions")
+    fixture.screen("› Trusted · active")
+    fixture.key("Up")
+    fixture.key("Up")
+    fixture.key("Enter")
+    fixture.screen("› Restricted · active")
+    fixture.key("Down")
+    fixture.key("Enter")
+    fixture.screen("› Standard · active")
+    print("Changed all three permission profiles in the dialog, cancelled a selection and verified persistence after restart.")
+
+
+def cli_grant_check(fixture, root):
+    home = root / "home"
+    tool = home / ".local/bin/rxfixture"
+    tool.parent.mkdir(parents=True)
+    tool.write_text('#!/bin/sh\ntest -r "$HOME/.rxfixture/login"\n')
+    tool.chmod(0o755)
+    (home / ".rxfixture").mkdir()
+    (home / ".rxfixture/login").write_text("fixture")
+    fixture.env["HOME"] = str(home)
+    (root / "sandboxed.lua").write_text("return {}\n")
+    fixture.client += ["--standalone"]
+    fixture.start()
+    fixture.screen("Write a prompt")
+    fixture.submit("! --user-config rxfixture run view 1")
+    fixture.wait(lambda: fixture.commands() == [(1, "pending")], "first request")
+    fixture.submit("/permissions")
+    fixture.screen("› Standard · active")
+    fixture.key("Down")
+    fixture.key("Enter")
+    fixture.screen("› Trusted · active")
+    fixture.key("Escape")
+    fixture.key("F2")
+    fixture.screen("› #1  Optional review")
+    fixture.key("Enter")
+    fixture.screen("T Trust tool")
+    fixture.key("t")
+    fixture.screen("Trust rxfixture in this workspace?")
+    fixture.key("Escape")
+    fixture.screen("T Trust tool")
+    assert fixture.commands() == [(1, "pending")]
+    fixture.key("t")
+    fixture.screen("Enter Trust in workspace")
+    fixture.key("Enter")
+    fixture.wait(lambda: fixture.commands() == [(1, "succeeded")], "approved command")
+    fixture.key("F2")
+    fixture.wait_closed("Review command")
+    fixture.submit("! --user-config rxfixture jobs list")
+    fixture.wait(lambda: (2, "succeeded") in fixture.commands(), "workspace grant")
+    fixture.submit("/permissions untrust rxfixture")
+    fixture.screen("Removed workspace trust for rxfixture")
+    fixture.submit("! --user-config rxfixture jobs list")
+    fixture.wait(lambda: (3, "pending") in fixture.commands(), "revocation")
+    print("Switched with a pending command, cancelled and confirmed tool trust, reused it and revoked it.")
 
 
 def steering_check(fixture):
@@ -143,12 +244,15 @@ def main():
     parser.add_argument("client", type=Path)
     parser.add_argument("server", type=Path)
     args = parser.parse_args()
-    for check in (offline_check, steering_check, trust_check):
+    checks = [history_check, permissions_check, offline_check, steering_check, trust_check]
+    if os.environ.get("REXY_TEST_HOST_CONFINEMENT"):
+        checks.append(cli_grant_check)
+    for check in checks:
         with tempfile.TemporaryDirectory(prefix="rexy-daily-") as directory:
             root = Path(directory)
             fixture = TERMINAL.Fixture(root, args.client.resolve(), args.server.resolve(), attached=False)
             try:
-                if check is not trust_check:
+                if check not in (trust_check, cli_grant_check):
                     fixture.client = [str(fixture.program), "--server", str(fixture.server), "--offline",
                                       "--standalone", "--workspace", str(fixture.project), "--state-dir",
                                       str(fixture.state), "--session", "daily", "--ui-config", str(root / "ui.lua")]

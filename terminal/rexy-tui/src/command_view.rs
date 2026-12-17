@@ -59,6 +59,16 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect, activity: &Activity
                 .argv
                 .first()
                 .map_or_else(String::new, |program| clean(program));
+            let label = if entry.state == CommandState::Pending
+                && entry
+                    .permission
+                    .as_ref()
+                    .is_some_and(|permission| permission.optional)
+            {
+                "Optional review"
+            } else {
+                entry.state.label()
+            };
             let color = status_color(entry.state, activity);
             let style = Style::new().fg(color);
             let style = if focused {
@@ -67,16 +77,52 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect, activity: &Activity
                 style
             };
             Line::styled(
-                format!(
-                    "{marker} #{}  {}  {executable}",
-                    entry.id,
-                    entry.state.label()
-                ),
+                format!("{marker} #{}  {}  {executable}", entry.id, label),
                 style,
             )
         })
         .collect();
     frame.render_widget(Paragraph::new(rows), area);
+}
+
+fn show_grants(lines: &mut Vec<Line<'static>>, panel: &CommandPanel) {
+    if panel.confirming_tool() {
+        if let Some(tool) = panel.tool() {
+            lines.splice(0..0, [
+                Line::styled(format!("Trust {} in this workspace?", clean(tool)), Style::new().add_modifier(Modifier::BOLD)),
+                Line::raw("Run now and allow other arguments and subcommands in any directory in this workspace, including future Trusted sessions."),
+                Line::raw("This tool and its children can use your credentials and may change remote data. The executable, read-only configuration directory and network scope below must match."),
+                Line::raw(format!("Revoke with /permissions untrust {}", clean(tool))),
+                Line::raw(""),
+            ]);
+        }
+    } else {
+        show_prefix(lines, panel);
+        if let Some(tool) = panel.tool().filter(|_| !panel.confirming_prefix()) {
+            lines.insert(
+                1,
+                Line::raw(format!("T reviews workspace trust for {}", clean(tool))),
+            );
+        }
+    }
+}
+
+fn show_prefix(lines: &mut Vec<Line<'static>>, panel: &CommandPanel) {
+    if let Some(prefix) = panel.prefix() {
+        let pattern = clean(prefix);
+        if panel.confirming_prefix() {
+            lines.splice(0..0, [
+                Line::styled(format!("Allow {pattern} for this session?"), Style::new().add_modifier(Modifier::BOLD)),
+                Line::raw("Runs this command now. Future arguments and flags can change, including the target and any remote effects. The displayed directory, executable, configuration and network scope must match."),
+                Line::raw(""),
+            ]);
+        } else {
+            lines.insert(
+                1,
+                Line::raw(format!("P reviews session access for {pattern}")),
+            );
+        }
+    }
 }
 
 fn review(
@@ -86,6 +132,15 @@ fn review(
     area: Rect,
     theme: &Theme,
 ) -> u16 {
+    let policy = if command
+        .permission
+        .as_ref()
+        .is_some_and(|p| p.config_session_allowed)
+    {
+        command.policy.trim_end_matches(" · once")
+    } else {
+        &command.policy
+    };
     let mut lines = vec![
         Line::styled(
             format!("#{}  {}", command.id, command.state.label()),
@@ -94,13 +149,14 @@ fn review(
                 .add_modifier(Modifier::BOLD),
         ),
         Line::raw(format!("Directory  {}", clean(&command.directory))),
-        Line::raw(clean(&command.policy)),
+        Line::raw(clean(policy)),
         Line::raw(""),
         Line::styled(
             "Arguments (JSON)",
             Style::new().add_modifier(Modifier::BOLD),
         ),
     ];
+    show_grants(&mut lines, panel);
     if let Some(edit) = command.edit_id {
         lines.insert(2, Line::raw(format!("Staged edit #{edit} (F3)")));
     }
@@ -115,6 +171,11 @@ fn review(
             Style::new().add_modifier(Modifier::BOLD),
         ));
         lines.push(Line::raw(clean(&permission.reason)));
+        if permission.config_session_allowed {
+            lines.push(Line::raw("A approves once. S also remembers the exact arguments, directory, executable, configuration and network scope for this session."));
+        } else if permission.session_allowed {
+            lines.push(Line::raw("S approves once and remembers this exact command and directory offline for this session."));
+        }
         if !permission.suggested_rules.is_empty() {
             lines.push(Line::raw(""));
             lines.push(Line::styled(

@@ -179,6 +179,7 @@ impl App {
                 text,
                 scroll,
                 shares: Vec::new(),
+                profile_cursor: None,
                 suggestion: Some(suggestion),
                 improvement_actions: crate::improvements::Actions::for_reply(request, value),
             });

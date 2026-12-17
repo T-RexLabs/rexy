@@ -46,13 +46,17 @@ struct Probe<'a> {
 impl Probe<'_> {
     fn run(&self, argv: &[String], stopping: &impl Fn() -> bool) -> Option<String> {
         let command = HostCommand {
+            #[cfg(target_os = "macos")]
+            loopback: false,
+            tools: None,
+            user_config: None,
             git_write: false,
             workspace: self.workspace,
             directory: self.directory,
             argv,
             network: false,
         };
-        let mut process = configured_process(&command, self.working, self.state);
+        let mut process = configured_process(&command, self.working, self.state).ok()?;
         process.env("MISE_SAFE", "1").env_remove("GOROOT");
         let output = super::capture_group_with_progress(
             process,
@@ -193,6 +197,79 @@ fn go_use(argv: &[String]) -> Use {
         }
     }
     usage
+}
+
+/// A mise shim with no selected version must not hide an installed tool.
+/// Keep the shim for pins, ambiguous probes and explicit paths. Only inspect
+/// the first PATH hit, and never retry a command after it has started.
+pub(super) fn unconfigured_shim(
+    command: &HostCommand<'_>,
+    directory: &Path,
+    state: &ToolState,
+    stopping: &impl Fn() -> bool,
+) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let program = command.argv.first()?;
+    if command.git_write
+        || command.user_config.is_some()
+        || !program
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        || program.starts_with('-')
+        || matches!(program.as_str(), "mise" | "go" | "gofmt")
+    {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    let mut candidates = std::env::split_paths(&path)
+        .map(|part| directory.join(part).join(program))
+        .filter(|file| {
+            file.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        });
+    let shim = candidates.next()?;
+    let binary = shim.canonicalize().ok()?;
+    if !shim.parent()?.ends_with("shims")
+        || !binary.ends_with("mise")
+        || binary.starts_with(command.workspace)
+    {
+        return None;
+    }
+    let probe = Probe {
+        workspace: command.workspace,
+        directory: command.directory,
+        working: directory,
+        state,
+    };
+    let tool = match program.as_str() {
+        "python3" | "pip" | "pip3" => "python",
+        "npm" | "npx" => "node",
+        other => other,
+    };
+    let list = probe.run(
+        &[
+            binary.to_str()?.to_owned(),
+            "ls".into(),
+            "--current".into(),
+            tool.into(),
+            "--json".into(),
+        ],
+        stopping,
+    )?;
+    if !serde_json::from_str::<Vec<Value>>(&list).ok()?.is_empty() {
+        return None;
+    }
+    let next = candidates.find(|p| p.canonicalize().is_ok_and(|path| path != binary))?;
+    let target = next.canonicalize().ok()?;
+    if next.starts_with(command.workspace)
+        || target.starts_with(command.workspace)
+        || !["/usr", "/bin", "/opt/homebrew"]
+            .iter()
+            .any(|root| target.starts_with(root) && next.starts_with(root))
+    {
+        return None;
+    }
+    next.to_str().map(str::to_owned)
 }
 
 /// Detect invalid configured installations before a command can silently run

@@ -221,6 +221,11 @@ fn serve_workspace(
     let worker_stop = stop.clone();
     let worker_readiness = readiness.clone();
     let host_commands = config.commands.host.is_some();
+    let (network_requests, services_only, reviewer) = config
+        .commands
+        .host
+        .as_ref()
+        .map_or((false, false, "profile"), commands::Host::capabilities);
     let watch = broker::Watch::new(&config.supervision);
     let report_ready = config.supervision.startup_report;
     let worker_activity = watch.activity();
@@ -243,6 +248,21 @@ fn serve_workspace(
                 let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
                 status["workspace_mode"] = serde_json::json!(mode);
+                let profile = crate::mode::profile(store, session).ok();
+                status["command"]["reviewer"] = reviewer.into();
+                status["command"]["services_only"] = services_only.into();
+                status["command"]["network_enabled"] = (network_requests
+                    && mode == Some(rexy_protocol::WorkspaceMode::Work)
+                    && profile == Some(rexy_protocol::PermissionProfile::Trusted))
+                .into();
+                status["command"]["permission_profile"] = serde_json::json!(profile);
+                status["command"]["network_requests"] = serde_json::json!(
+                    network_requests
+                        && mode == Some(rexy_protocol::WorkspaceMode::Work)
+                        && profile.is_some_and(
+                            |value| value != rexy_protocol::PermissionProfile::Restricted
+                        )
+                );
                 if mode != Some(rexy_protocol::WorkspaceMode::Work) {
                     status["command"]["available"] = false.into();
                     status["command"]["reason"] = "Commands require Work mode.".into();

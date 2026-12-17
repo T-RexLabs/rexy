@@ -48,7 +48,7 @@ The default install includes the terminal client, server, task checker and Lua r
 
 - **Resume work from saved history.** Rexy records messages, tool calls, and results in SQLite so you can reopen a session after a restart.
 - **[Filter data with Code Mode](docs/rexy.md#code-mode).** Ask Rexy to scan a log or follow references across files. A read-only Lua program can select the relevant lines locally so the model only needs the matches.
-- **Control changes to your workspace.** Use Read-only or Plan to inspect files without changing them. In Work mode, host commands can change your project. Check `/permissions` and review pending commands with `F2`. [Where commands run](docs/rexy.md#where-commands-run)
+- **Control changes to your workspace.** Use Read-only or Plan to inspect files without changing them. In Work mode, host commands can change your project. Standard runs eligible commands offline. Use [`/permissions`](docs/rexy.md#host-commands-and-permissions) for Restricted review or Trusted network access. Review pending commands and CLI grants with `F2`. [Where commands run](docs/rexy.md#where-commands-run)
 - **Check the result.** For work with a defined outcome, Rexy can use Bend to check what changed against approved rules. You can inspect the conditions, observations, and verdict. [Task verification](docs/rexy.md#verify-work-automatically)
 - **Train a portable profile.** Describe a task with an observable file outcome. Rexy compares guidance on fresh cases and lets you export a passing profile for another machine to test. [TUI training](docs/rexy.md#train-a-portable-profile)
 

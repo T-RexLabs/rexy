@@ -10,6 +10,7 @@ rexy-bend = { path = "../../verification/rexy-bend" }
 base64 = "=0.22.1"
 cap-fs-ext = "=4.0.3"
 cap-std = "=4.0.3"
+cedar-policy = { version = "=4.15.0", default-features = false }
 clap = { version = "4.5.28", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 harness-runtime = { path = "../../sdk/harness-runtime" }
 harness-store = { path = "../../sdk/harness-store" }

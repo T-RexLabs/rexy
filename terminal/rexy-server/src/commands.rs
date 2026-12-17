@@ -3,7 +3,10 @@
 mod automatic;
 mod background;
 mod output;
+mod profile;
+pub(crate) use profile::Reviewer;
 mod review;
+pub(crate) mod service;
 mod store;
 mod tools;
 
@@ -63,17 +66,36 @@ pub(crate) fn transcript_display(
 
 /// Parse argv once, before queue admission, using the executor's schema limits.
 pub(crate) fn operator_arguments(command: &str) -> Result<Vec<u8>, &'static str> {
-    let argv = shlex::split(command).ok_or("Unclosed quote or invalid escape")?;
-    let arguments = serde_json::json!({"argv": argv, "preview": false, "resume": false});
+    let words = shlex::split(command).ok_or("Unclosed quote or invalid escape")?;
+    let mut argv = words.as_slice();
+    let mut arguments = serde_json::json!({"preview": false, "resume": false});
+    while let Some((flag, rest)) = argv.split_first() {
+        match flag.as_str() {
+            "--user-config" => arguments["user_config"] = true.into(),
+            "--network" => arguments["access"] = "network".into(),
+            _ => break,
+        }
+        argv = rest;
+    }
+    arguments["argv"] = serde_json::json!(argv);
     Arguments::parse(&arguments)?;
     serde_json::to_vec(&arguments).map_err(|_| "invalid_command_arguments")
 }
 
-use crate::sandbox::POLICY;
+use crate::sandbox::{user_config, POLICY};
 const MAX_ARG_BYTES: usize = 1_600;
 /// Ordinary host commands have no snapshot. Git writes bind to the reviewed
 /// repository state instead. The ledger stores snapshots as 64 characters.
 const HOST_SNAPSHOT: &str = "hosthosthosthosthosthosthosthosthosthosthosthosthosthosthosthost";
+
+const REVIEW_PROBE: &str = "Reviewed preflight · ";
+
+fn probe_policy(policy: &str) -> Option<&str> {
+    policy.strip_prefix(REVIEW_PROBE).filter(|bound| {
+        *bound == crate::sandbox::AUTOMATIC_POLICY
+            || bound.starts_with(crate::sandbox::VERIFICATION_POLICY_PREFIX)
+    })
+}
 
 pub(crate) const PINS: [Capability<'static>; 3] = [
     Capability {
@@ -107,6 +129,7 @@ pub(crate) struct ProjectCheck {
 
 /// Scope recorded before automatic or human review of a live command.
 struct HostRun {
+    tools: Arc<user_config::Tools>,
     network: bool,
     snapshot: String,
 }
@@ -119,6 +142,7 @@ impl HostRun {
             HOST_SNAPSHOT.into()
         };
         Ok(Self {
+            tools: host.tools.clone(),
             network: host.network_for(&args.argv),
             snapshot,
         })
@@ -137,15 +161,38 @@ impl HostRun {
 #[derive(Clone)]
 pub(crate) struct Host {
     network: bool,
+    services_enabled: bool,
+    reviewer: Reviewer,
     rules: Arc<rexy_server::permissions::rules::Rules>,
+    services: Arc<service::Services>,
+    tools: Arc<user_config::Tools>,
 }
 
 impl Host {
-    pub(crate) fn new(network: bool, rules: rexy_server::permissions::rules::Rules) -> Self {
+    pub(crate) fn new(
+        network: bool,
+        services_enabled: bool,
+        reviewer: Reviewer,
+        rules: rexy_server::permissions::rules::Rules,
+        services: service::Services,
+        tools: user_config::Tools,
+    ) -> Self {
         Self {
             network,
+            services_enabled,
+            reviewer,
             rules: Arc::new(rules),
+            services: Arc::new(services),
+            tools: Arc::new(tools),
         }
+    }
+
+    pub(crate) fn capabilities(&self) -> (bool, bool, &'static str) {
+        (
+            self.network,
+            self.services_enabled && !self.network,
+            self.reviewer.name(),
+        )
     }
 
     fn network_for(&self, argv: &[String]) -> bool {
@@ -158,10 +205,29 @@ impl Host {
     }
 
     fn pending_policy(&self, command: &CommandSummary) -> String {
+        if user_config::requested(command) {
+            return user_config::Grant::reviewed(command, self.network, &self.tools)
+                .map(|grant| grant.policy)
+                .unwrap_or_default();
+        }
+        if is_service(&command.argv) {
+            return service::lookup(&self.services, &command.argv)
+                .filter(|service| self.services_enabled && service.binding() == command.snapshot)
+                .map(service::Service::policy)
+                .unwrap_or_default();
+        }
+        if command.snapshot == HOST_SNAPSHOT
+            && self.network
+            && (command.policy == OFFLINE_POLICY
+                || (cfg!(target_os = "macos") && command.policy == LOOPBACK_POLICY))
+        {
+            return command.policy.clone();
+        }
         if command.snapshot == HOST_SNAPSHOT {
             return self.reviewed_policy();
         }
         HostRun {
+            tools: self.tools.clone(),
             network: self.network_for(&command.argv),
             snapshot: command.snapshot.clone(),
         }
@@ -179,11 +245,16 @@ impl Host {
         };
         PermissionsInfo {
             host: true,
+            services: service::catalog(&self.services),
+            user_tools: user_config::trusted_tools(&self.tools),
+            services_only: self.services_enabled && !self.network,
+            reviewer: self.reviewer.name().into(),
             network: self.network,
             allow: texts(&self.rules.allow),
             ask: texts(&self.rules.ask),
             deny: texts(&self.rules.deny),
             saved,
+            ..PermissionsInfo::default()
         }
     }
 }
@@ -229,6 +300,32 @@ pub(crate) struct Commands {
     host: Option<Host>,
 }
 
+/// Changing the profile cannot upgrade a pending request or expand an old
+/// network grant into permission to use a signed-in account.
+fn approval_issue(
+    command: &CommandSummary,
+    profile: rexy_protocol::PermissionProfile,
+) -> Option<&'static str> {
+    if command.state != CommandState::Pending || !crate::sandbox::on_host(&command.policy) {
+        return None;
+    }
+    if command.snapshot != HOST_SNAPSHOT
+        && !is_service(&command.argv)
+        && !user_config::requested(command)
+        && rexy_server::permissions::git::write(&command.argv).is_none()
+    {
+        return Some("This review used a retired permission. Withdraw it with X and request user configuration access.");
+    }
+    if profile == rexy_protocol::PermissionProfile::Restricted
+        && command.policy != crate::sandbox::host_policy(false, false)
+        && command.policy != OFFLINE_POLICY
+        && rexy_server::permissions::git::write(&command.argv).is_none()
+    {
+        return Some("Restricted blocks this request. Withdraw it with X or switch profiles.");
+    }
+    None
+}
+
 impl Commands {
     pub(crate) fn open(
         database: &Path,
@@ -247,6 +344,48 @@ impl Commands {
 
     pub(crate) fn list(&self, session: &str) -> rusqlite::Result<Vec<CommandSummary>> {
         self.ledger.list(session)
+    }
+
+    pub(crate) fn display_list(
+        &self,
+        session: &str,
+        store: &harness_store::Store,
+    ) -> rusqlite::Result<Vec<CommandSummary>> {
+        let mut commands = self.list(session)?;
+        if commands
+            .iter()
+            .any(|command| command.state == CommandState::Pending)
+        {
+            let arrival = store
+                .latest_user_message(session)
+                .ok()
+                .flatten()
+                .and_then(|(sequence, _)| store.message_arrival(session, sequence).ok().flatten());
+            let profile = crate::mode::profile(store, session).unwrap_or_default();
+            for command in commands
+                .iter_mut()
+                .filter(|command| command.state == CommandState::Pending)
+            {
+                let issue = approval_issue(command, profile);
+                if let Some(permission) = &mut command.permission {
+                    if let Some(arrival) = arrival {
+                        permission.optional |= self.ledger.earlier(command.id, arrival)?;
+                    }
+                    if profile == rexy_protocol::PermissionProfile::Restricted {
+                        permission.session_allowed = false;
+                        permission.config_session_allowed = false;
+                        permission.session_prefix = None;
+                    }
+                    if profile != rexy_protocol::PermissionProfile::Trusted {
+                        permission.workspace_tool = None;
+                    }
+                    if let Some(message) = issue {
+                        permission.reason = message.into();
+                    }
+                }
+            }
+        }
+        Ok(commands)
     }
 
     pub(crate) fn pending_suggestion(&self) -> rusqlite::Result<Option<i64>> {
@@ -272,18 +411,59 @@ impl Commands {
     /// Host command permissions and the allow rules saved for this workspace.
     pub(crate) fn permissions(&self) -> rusqlite::Result<PermissionsInfo> {
         let saved = self.ledger.saved_rules()?;
-        Ok(match &self.host {
+        let mut info = match &self.host {
             Some(host) => host.info(saved),
             None => PermissionsInfo {
                 saved,
                 ..PermissionsInfo::default()
             },
-        })
+        };
+        info.trusted_tools = self.ledger.trusted_tools()?;
+        Ok(info)
+    }
+
+    pub(crate) fn untrust(&self, program: &str) -> rusqlite::Result<bool> {
+        self.ledger.untrust(program)
+    }
+
+    pub(crate) fn session_permissions(
+        &self,
+        session: &str,
+        profile: rexy_protocol::PermissionProfile,
+        clear: bool,
+    ) -> rusqlite::Result<PermissionsInfo> {
+        let mut info = self.permissions()?;
+        info.profile = Some(profile);
+        info.session_grants = self.ledger.session_grants(session, clear)?;
+        Ok(info)
     }
 
     /// Removes an allow rule saved with "always allow".
     pub(crate) fn forget_rule(&self, rule: &str) -> rusqlite::Result<bool> {
         self.ledger.forget_rule(rule)
+    }
+
+    pub(crate) fn approval_issue(
+        &self,
+        session: &str,
+        id: i64,
+        decision: CommandDecision,
+        profile: rexy_protocol::PermissionProfile,
+        workspace: &Path,
+    ) -> rusqlite::Result<Option<&'static str>> {
+        let Some(command) = self.ledger.get(session, id)? else {
+            return Ok(None);
+        };
+        if let Some(reason) = approval_issue(&command, profile) {
+            return Ok(Some(reason));
+        }
+        if command.state == CommandState::Pending && crate::sandbox::on_host(&command.policy) {
+            let Some(host) = &self.host else {
+                return Ok(Some("Host commands are disabled."));
+            };
+            return Ok(profile::recheck(&command, decision, profile, host, workspace).err());
+        }
+        Ok(None)
     }
 
     pub(crate) fn decide(
@@ -293,14 +473,19 @@ impl Commands {
         snapshot: &str,
         decision: CommandDecision,
     ) -> rusqlite::Result<bool> {
-        let host_policy = match &self.host {
-            Some(host) if snapshot != HOST_SNAPSHOT => self
-                .ledger
-                .get(session, id)?
-                .filter(|command| crate::sandbox::on_host(&command.policy))
-                .map(|command| host.pending_policy(&command)),
-            other => other.as_ref().map(Host::reviewed_policy),
-        };
+        if decision == CommandDecision::Withdraw {
+            return self.ledger.withdraw(session, id, snapshot);
+        }
+        let command = self.ledger.get(session, id)?;
+        let host_policy = command.as_ref().and_then(|command| {
+            if probe_policy(&command.policy).is_some() && self.readiness.can_offer_commands() {
+                return Some(command.policy.clone());
+            }
+            self.host
+                .as_ref()
+                .filter(|_| crate::sandbox::on_host(&command.policy))
+                .map(|host| host.pending_policy(command))
+        });
         if !self.readiness.can_offer_commands()
             && host_policy.is_none()
             && decision == CommandDecision::Approve
@@ -344,6 +529,8 @@ fn register(
     history: crate::workspace_history::History,
     settings: Settings,
 ) -> Result<(), crate::Failure> {
+    let reviews = Ledger::open(path)?;
+    gateway.set_reply_guard(move |request| reviews.reply_guard(request));
     let edits = crate::edits::Edits::open(path, workspace.clone())?;
     gateway.register_turn_tool(tools::Propose::new(
         Ledger::open(path)?.with_history(history),
@@ -378,9 +565,29 @@ pub(crate) fn register_worker(
     )
 }
 
-#[derive(Deserialize)]
+const OFFLINE_POLICY: &str = "Host v1 · workspace write · network off · local request";
+pub(crate) const AUTOMATIC_LOOPBACK: &str =
+    "Host v1 · allowed by rule · workspace write · TCP loopback only";
+pub(crate) const LOOPBACK_POLICY: &str = "Host v1 · workspace write · TCP loopback only";
+
+fn is_service(argv: &[String]) -> bool {
+    argv.first()
+        .is_some_and(|program| program == service::PROGRAM)
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AccessRequest {
+    Network,
+    Loopback,
+}
+
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    access: Option<AccessRequest>,
+    #[serde(default)]
+    user_config: bool,
     argv: Vec<String>,
     #[serde(default = "root")]
     directory: String,
@@ -402,17 +609,55 @@ fn root() -> String {
 }
 
 impl Arguments {
+    fn resumes(&self, policy: &str) -> bool {
+        self.background
+            || (!crate::sandbox::automatic(policy)
+                && self.resume.unwrap_or_else(|| {
+                    (crate::sandbox::on_host(policy) || probe_policy(policy).is_some())
+                        && self.preview == Some(false)
+                }))
+    }
+
+    fn multiline(&self) -> bool {
+        self.argv.iter().skip(1).any(|arg| arg.contains('\n'))
+    }
+
     fn parse(value: &serde_json::Value) -> Result<Self, &'static str> {
         let args: Self =
             serde_json::from_value(value.clone()).map_err(|_| "invalid_command_arguments")?;
+        let multiline = args.multiline();
+        if (args.user_config || multiline)
+            && (args.background
+                || args
+                    .argv
+                    .first()
+                    .is_none_or(|name| !rexy_server::permissions::direct_program(name))
+                || args.access == Some(AccessRequest::Loopback)
+                || is_service(&args.argv))
+        {
+            return Err("invalid_command_access");
+        }
+        let service = is_service(&args.argv);
+        if (service || args.user_config || multiline || args.access.is_some())
+            && (args.edit_id.is_some()
+                || args.verification
+                || !args.outputs.is_empty()
+                || args.external_input.is_some()
+                || args.https_origin.is_some()
+                || (service && (args.background || args.access.is_some() || args.directory != "."))
+                || rexy_server::permissions::git::write(&args.argv).is_some())
+        {
+            return Err("invalid_command_access");
+        }
         if args.argv.is_empty()
             || args.argv[0].trim().is_empty()
+            || args.argv[0].contains('\n')
             || args.argv.len() > 24
             || args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES
-            || args
-                .argv
-                .iter()
-                .any(|arg| arg.chars().any(crate::review_character_is_hidden))
+            || args.argv.iter().any(|arg| {
+                arg.chars()
+                    .any(|ch| ch != '\n' && crate::review_character_is_hidden(ch))
+            })
             || args
                 .directory
                 .chars()
@@ -524,7 +769,7 @@ fn run(
             let (state, output) = if crate::sandbox::on_host(&command.policy) {
                 execute_on_host(&ledger, &command, place, stop)
             } else {
-                execute(&ledger, &command, place.workspace, stop)
+                execute(&ledger, &command, place, stop, readiness)
             };
             ledger.finish(command.id, state, &output)?;
         } else {
@@ -537,10 +782,13 @@ fn run(
 fn execute(
     ledger: &Ledger,
     command: &CommandSummary,
-    workspace: &Workspace,
+    place: Place<'_>,
     stop: &AtomicBool,
+    readiness: &crate::sandbox::Readiness,
 ) -> (&'static str, CommandOutput) {
-    if command.policy != POLICY {
+    let workspace = place.workspace;
+    let probe = probe_policy(&command.policy);
+    if command.policy != POLICY && probe.is_none() {
         return (
             "stale",
             detail("The sandbox policy changed. Request a new approval."),
@@ -584,7 +832,30 @@ fn execute(
     if let Err(error) = ledger.observe_git(command.id, git.as_ref()) {
         eprintln!("Could not record command Git metadata: {error}");
     }
-    let run = crate::sandbox::run_approved(&snapshot, command, false, &stopping);
+    let mut reviewed;
+    let command = if let Some(policy) = probe {
+        let directory = workspace.path().join(&command.directory);
+        let placement = rexy_server::permissions::risk::Place {
+            workspace: workspace.path(),
+            directory: &directory,
+        };
+        if place.host.is_none_or(|host| {
+            rexy_server::permissions::check(&command.argv, &host.rules, placement).decision
+                == rexy_server::permissions::Decision::Deny
+        }) || readiness.wait_bound_probe(Some(policy), &stopping).is_err()
+        {
+            return (
+                "stale",
+                detail("The permissions or guest changed. Request a new check."),
+            );
+        }
+        reviewed = command.clone();
+        reviewed.policy = policy.into();
+        &reviewed
+    } else {
+        command
+    };
+    let run = run_staged(&snapshot, command, false, &stopping);
     match run {
         Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),
         Ok((CommandState::Succeeded, output)) => ("succeeded", output),
@@ -597,6 +868,35 @@ fn execute(
             )
         }
     }
+}
+
+/// Keep the tail of verbose preflight output in the development VM. This
+/// adapter is exclusive to workspace.command. The task evidence collector
+/// continues to use `run_approved` directly with its original output limits.
+fn run_staged(
+    snapshot: &crate::workspace::Snapshot,
+    command: &CommandSummary,
+    writable: bool,
+    stopping: &impl Fn() -> bool,
+) -> std::io::Result<(CommandState, CommandOutput)> {
+    #[cfg(target_os = "macos")]
+    if command
+        .policy
+        .starts_with(crate::sandbox::VERIFICATION_POLICY_PREFIX)
+    {
+        let mut bounded = command.clone();
+        bounded.argv.splice(
+            ..0,
+            [
+                "/usr/bin/python3".into(),
+                "-I".into(),
+                "-c".into(),
+                include_str!("commands/preflight.py").into(),
+            ],
+        );
+        return crate::sandbox::run_approved(snapshot, &bounded, writable, stopping);
+    }
+    crate::sandbox::run_approved(snapshot, command, writable, stopping)
 }
 
 /// Runs an approved host command in the live workspace, if the host policy
@@ -641,6 +941,15 @@ fn execute_on_host(
         }
         stop.load(Ordering::Relaxed) || cancelled.get()
     };
+    if is_service(&command.argv) {
+        if stopping() {
+            return stopped(cancelled.get());
+        }
+        return match service::lookup(&host.services, &command.argv) {
+            Some(operation) => operation.execute(&command.argv),
+            None => ("stale", detail("The service is no longer configured.")),
+        };
+    }
     let git = crate::workspace_history::git::observe(place.workspace.path(), &command.directory);
     if let Err(error) = ledger.observe_git(command.id, git.as_ref()) {
         eprintln!("Could not record command Git metadata: {error}");
@@ -648,7 +957,10 @@ fn execute_on_host(
     match crate::sandbox::run_on_host(
         place.workspace.path(),
         command,
-        host.network_for(&command.argv),
+        host.network_for(&command.argv)
+            && command.policy != OFFLINE_POLICY
+            && command.policy != LOOPBACK_POLICY,
+        Some(&host.tools),
         &stopping,
     ) {
         Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),
@@ -679,5 +991,74 @@ fn detail(detail: &str) -> CommandOutput {
         detail: detail.into(),
         stdout: String::new(),
         stderr: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn verbose_preflight_keeps_both_tails_and_the_child_exit_code() -> std::io::Result<()> {
+        let python = "/usr/bin/python3";
+        let result = std::process::Command::new(python)
+            .args(["-I", "-c", include_str!("commands/preflight.py"), python, "-I", "-c",
+                "import sys; print('x' * 90000, sys.argv[1]); print('y' * 90000, 'error', file=sys.stderr); sys.exit(7)",
+                "literal $argument"])
+            .output()?;
+        assert_eq!(result.status.code(), Some(7));
+        for stream in [&result.stdout, &result.stderr] {
+            assert_eq!(stream.len(), 16 * 1024);
+            assert!(stream.starts_with(b"[earlier output omitted]\n"));
+        }
+        assert!(result.stdout.ends_with(b"literal $argument\n"));
+        assert!(result.stderr.ends_with(b"error\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn operator_and_model_use_the_same_resource_requests() -> Result<(), crate::Failure> {
+        for line in [
+            "--user-config --network example list",
+            "--network --user-config example list",
+        ] {
+            let input: serde_json::Value = serde_json::from_slice(&operator_arguments(line)?)?;
+            let command = Arguments::parse(&input)?;
+            assert_eq!(command.argv, ["example", "list"]);
+            assert!(command.user_config && command.access == Some(AccessRequest::Network));
+        }
+        let plain: serde_json::Value =
+            serde_json::from_slice(&operator_arguments("example --network")?)?;
+        let command = Arguments::parse(&plain)?;
+        assert!(!command.user_config && command.access.is_none());
+        assert_eq!(command.argv, ["example", "--network"]);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_text_arguments_keep_line_breaks_and_reject_hidden_controls() {
+        assert!(Arguments::parse(&json!({"argv":["example","publish","first\nsecond"]})).is_ok());
+        for argument in ["first\rline", "a\u{202e}b", "a\u{001b}b"] {
+            assert!(Arguments::parse(&json!({"argv":["example",argument]})).is_err());
+        }
+        assert!(Arguments::parse(&json!({"argv":["sh","-c","date\nid"]})).is_err());
+        for program in ["./example", "env", "sudo", "python3", "bash", "bad\nname"] {
+            assert!(
+                Arguments::parse(&json!({"argv":[program,"test"],"user_config":true})).is_err()
+            );
+        }
+        for mut input in [
+            json!({"background":true}),
+            json!({"verification":true}),
+            json!({"access":"loopback"}),
+            json!({"edit_id":1}),
+        ] {
+            input["argv"] = json!(["example", "list"]);
+            input["user_config"] = true.into();
+            input["preview"] = false.into();
+            assert!(Arguments::parse(&input).is_err());
+        }
     }
 }

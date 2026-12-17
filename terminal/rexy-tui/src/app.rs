@@ -90,6 +90,7 @@ pub(crate) struct App {
     pub(crate) current_provider: Option<String>,
     pub(crate) access: Option<rexy_protocol::AccessRequest>,
     pub(crate) access_review: Option<(String, u16)>,
+    pub(crate) permission_profile: Option<rexy_protocol::PermissionProfile>,
     pub(crate) workspace_mode: Option<rexy_protocol::WorkspaceMode>,
     pub(crate) references: Option<references::Picker>,
     pub(crate) lua_dialog: Option<crate::lua_dialog::Dialog>,
@@ -132,6 +133,7 @@ enum Unanswered {
     SessionEdit,
     ModelCatalog,
     ModelSelect,
+    PermissionChange,
 }
 
 #[derive(Eq, PartialEq)]
@@ -151,6 +153,7 @@ pub(crate) struct ResultView {
     pub(crate) title: &'static str,
     pub(crate) text: String,
     pub(crate) scroll: u16,
+    pub(crate) profile_cursor: Option<usize>,
     pub(crate) shares: Vec<rexy_protocol::SessionShare>,
     pub(crate) suggestion: Option<crate::improvements::SuggestionReview>,
     pub(crate) improvement_actions: crate::improvements::Actions,
@@ -340,6 +343,7 @@ impl App {
             context_window_tokens: None,
             current_provider: None,
             workspace_mode: None,
+            permission_profile: None,
             access: None,
             access_review: None,
             references: None,

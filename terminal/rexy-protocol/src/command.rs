@@ -1,5 +1,40 @@
 use serde::{Deserialize, Serialize};
 
+/// How a session admits commands within the operator's policy.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionProfile {
+    /// Keep the original independent review policy.
+    #[default]
+    Restricted,
+    /// Run ordinary confined commands offline.
+    Standard,
+    /// Run confined commands with the configured network and trusted CLI grants.
+    Trusted,
+}
+
+impl PermissionProfile {
+    /// Stable preference value and slash command spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Restricted => "restricted",
+            Self::Standard => "standard",
+            Self::Trusted => "trusted",
+        }
+    }
+
+    /// Name displayed beside the workspace mode.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Restricted => "Restricted",
+            Self::Standard => "Standard",
+            Self::Trusted => "Trusted",
+        }
+    }
+}
+
 /// Current state of a command request.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +111,21 @@ pub struct CommandSummary {
 pub struct CommandPermission {
     /// Why the command needs approval.
     pub reason: String,
+    /// This exact invocation may be remembered for offline use.
+    #[serde(default)]
+    pub session_allowed: bool,
+    /// Offer a separate decision that binds the displayed configuration and network scope.
+    #[serde(default)]
+    pub config_session_allowed: bool,
+    /// Optional CLI prefix with a separate session decision for variable arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_prefix: Option<String>,
+    /// Installed CLI eligible for explicit workspace trust in Trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_tool: Option<String>,
+    /// The review belongs to an earlier request or does not wake the worker.
+    #[serde(default)]
+    pub optional: bool,
     /// Allow rules that would let commands like this one run without asking.
     #[serde(default)]
     pub suggested_rules: Vec<String>,
@@ -88,6 +138,12 @@ pub struct PermissionsInfo {
     pub host: bool,
     /// True when host commands may use the network.
     pub network: bool,
+    /// Only named services may request external access on the host.
+    #[serde(default)]
+    pub services_only: bool,
+    /// Operator override for unclassified command review.
+    #[serde(default)]
+    pub reviewer: String,
     /// Allow rules from configuration.
     pub allow: Vec<String>,
     /// Ask rules from configuration.
@@ -96,6 +152,21 @@ pub struct PermissionsInfo {
     pub deny: Vec<String>,
     /// Allow rules saved with "always allow" for this workspace.
     pub saved: Vec<String>,
+    /// Current session profile when requested.
+    #[serde(default)]
+    pub profile: Option<PermissionProfile>,
+    /// Exact approvals and their scopes in this session.
+    #[serde(default)]
+    pub session_grants: Vec<String>,
+    /// Workspace approvals, usable only in Trusted.
+    #[serde(default)]
+    pub trusted_tools: Vec<String>,
+    /// User configuration grants, usable only in Trusted.
+    #[serde(default)]
+    pub user_tools: Vec<String>,
+    /// Operator-configured service names and destinations.
+    #[serde(default)]
+    pub services: Vec<String>,
 }
 
 /// One operator decision about a command.
@@ -106,6 +177,16 @@ pub enum CommandDecision {
     Approve,
     /// Approve, and save the suggested allow rules for this workspace.
     AlwaysApprove,
+    /// Approve once and remember the exact command offline in this session.
+    SessionApprove,
+    /// Remember the reviewed CLI invocation and its resources for this session.
+    ConfigSessionApprove,
+    /// Remember the offered CLI prefix and its resource scope for this session.
+    PrefixSessionApprove,
+    /// Trust the offered CLI with the displayed resources in this workspace.
+    ToolWorkspaceApprove,
+    /// Withdraw a pending request without starting a new turn.
+    Withdraw,
     /// Reject the pending request.
     Reject,
     /// Cancel a queued or running command.

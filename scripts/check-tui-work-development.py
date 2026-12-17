@@ -91,6 +91,8 @@ def command_results(messages):
     results = []
     for message in messages:
         if message["kind"] == "tool_result":
+            if message["text"].startswith("[output cleared to save context: "):
+                continue
             value = json.loads(message["text"])
             if isinstance(value, dict) and "command_id" in value:
                 results.append(value)
@@ -181,6 +183,8 @@ class Provider(base.Provider):
             assert review["network"] is False, review
             argv = review["argv"]
             assert argv in self.server.reviewable, argv
+            if argv == ["mise", "run", "fmt"]:
+                assert review["request"] == CONFIRM and not review["steering"], review
             self.server.reviews.append(argv)
             return base.reply(json.dumps({"decision": "allow", "reason": "Requested local fixture check"}))
         if data["session"] == "task-rule-review":
@@ -251,7 +255,8 @@ class Provider(base.Provider):
         if stage == 1:
             assert all(r["state"] == "succeeded" for r in results[-3:]), results
             assert "go1.27.3 linux/" in results[-2]["output"]["stdout"], results[-2]
-            assert "Rust verification" in results[-2]["policy"], results
+            self.server.guest_policy = results[-2]["policy"]
+            assert "Rust verification" in self.server.guest_policy, results
             assert results[-1]["policy"] == results[-2]["policy"], results
             assert results[-1]["output"]["stdout"] == "Public fixture\n", results
             return base.calls(command("go", "run", ".", "-h", verification=True),
@@ -318,16 +323,16 @@ class Provider(base.Provider):
             assert local["state"] == "succeeded" and build["state"] == "succeeded", results[-2:]
             assert "--- PASS: TestLocalTCP" in local["output"]["stdout"], local
             assert "--- PASS: TestParser" in local["output"]["stdout"], local
-            assert local["policy"] == results[1]["policy"]
+            assert local["policy"] == self.server.guest_policy
             return base.calls(call("workspace.command_result", id=local["command_id"]))
         if stage == 11:
-            assert results[-1]["policy"] == results[1]["policy"], results[-1]
+            assert results[-1]["policy"] == self.server.guest_policy, results[-1]
             assert results[-1]["state"] == "succeeded", results[-1]
             return base.calls(command("touch", "forbidden", verification=True),
                               command("touch", "manual", verification=True))
         if stage == 12:
             assert "operator_command_denied" in json.dumps(messages)
-            assert "verification_preflight_requires_permission" in json.dumps(messages)
+            assert results[-1]["approval_required"] and "isolated check" in results[-1]["reason"], results[-1]
             return base.reply(DONE)
         raise AssertionError(f"Unexpected stage {stage}")
 
@@ -359,7 +364,7 @@ def run():
         config.write_text(
             f'return {{ conversation = {{provider="openai",model="research-fixture",'
             f'endpoint="http://127.0.0.1:{provider.server_port}/v1/chat/completions",'
-            'credential_env="REXY_TEST_PROVIDER_KEY"}, permissions = {commands = {deny = {"touch forbidden"}, ask = {"touch manual"}}} }\n'
+            'credential_env="REXY_TEST_PROVIDER_KEY"}, permissions = {reviewer = "automatic", commands = {deny = {"touch forbidden"}, ask = {"touch manual"}}} }\n'
         )
         fixture.env.update(REXY_TEST_PROVIDER_KEY="local-fixture", REXY_IMPROVEMENT_AUTOMATION="off",
                            REXY_MACOS_SANDBOX_DIR=str(ROOT / "target/debug/rexy-macos-sandbox"),
@@ -391,8 +396,10 @@ def run():
             assert not provider.errors, provider.errors
             rows = fixture.rows("*.sqlite3-commands", "SELECT argv, state, policy FROM commands ORDER BY id")
             print("Saved commands:", rows, flush=True)
-            assert len(rows) == 10, rows
-            assert all(state in ("succeeded", "failed") for _, state, _ in rows), rows
+            assert len(rows) == 11, rows
+            assert all(state in ("succeeded", "failed") for _, state, _ in rows[:-1]), rows
+            assert json.loads(rows[-1][0]) == ["touch", "manual"] and rows[-1][1] == "pending", rows
+            assert rows[-1][2] == "Reviewed preflight · " + rows[1][2], rows
             assert not (fixture.project / "forbidden").exists()
             assert not (fixture.project / "manual").exists()
             while True:

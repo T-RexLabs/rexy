@@ -127,7 +127,17 @@ pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static s
     if app.replaying {
         return ("Restoring history…".into(), "", "");
     }
-    if let Some(label) = app.command_approval_status() {
+    if let Some(mut label) = app.command_approval_status() {
+        let mut pending = app
+            .commands
+            .items
+            .iter()
+            .filter(|command| command.state == CommandState::Pending);
+        if let (Some(command), None) = (pending.next(), pending.next()) {
+            if let Some(name) = command.argv.first() {
+                let _ = write!(label, " · #{} {}", command.id, single_line(name));
+            }
+        }
         return (label.into(), "F2", "F2 Review commands");
     }
     match app.phase {

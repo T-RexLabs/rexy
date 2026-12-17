@@ -284,6 +284,114 @@ fn submit_hook_rewrites_or_holds_new_prompts() -> io::Result<()> {
 }
 
 #[test]
+fn empty_session_history_keeps_drafts_titles_tags_and_legacy_entries() -> io::Result<()> {
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("session-1234567890".into());
+    let catalog = || {
+        serde_json::from_value(serde_json::json!([
+            {"session":"newest","activity_ms":10,"tags":[]},
+            {"session":"named","title":"Keep","tags":[]},
+            {"session":"tagged","tags":["later"]},
+            {"session":"session-1234567890","tags":[]}
+        ]))
+    };
+    app.session_catalog(catalog()?, &connection)?;
+    let picker = app
+        .picker
+        .take()
+        .ok_or_else(|| io::Error::other("no picker"))?;
+    assert_eq!(picker.sessions.len(), 3);
+    assert_eq!(picker.position, 0);
+    app.composer = Composer::at_end("unsent".into());
+    app.session_catalog(catalog()?, &connection)?;
+    assert_eq!(
+        app.picker.take().map(|picker| picker.sessions.len()),
+        Some(4)
+    );
+    app.composer = Composer::default();
+    app.legacy_session_catalog(
+        serde_json::json!(["newest", "session-1234567890"]),
+        &connection,
+    )?;
+    assert_eq!(app.picker.map(|picker| picker.sessions.len()), Some(2));
+    Ok(())
+}
+
+#[test]
+fn permissions_complete_and_change_the_current_session_only() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/permissions ".into());
+    app.complete_arguments();
+    assert_eq!(
+        app.references.take().map(|options| options.entries.len()),
+        Some(3)
+    );
+    app.composer = Composer::at_end("/permissions tr".into());
+    app.complete_arguments();
+    assert_eq!(app.composer.text.trim(), "/permissions trusted");
+    assert!(calls.try_recv().is_err());
+    app.send(&connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::SessionPermissions {
+        session, profile: Some(rexy_protocol::PermissionProfile::Trusted), clear: false
+    }) if session=="main"));
+    Ok(())
+}
+
+#[test]
+fn permissions_picker_waits_for_confirmation_and_allows_retry() -> io::Result<()> {
+    use rexy_protocol::PermissionProfile::{Standard, Trusted};
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    let reply = |profile| {
+        serde_json::to_value(rexy_protocol::PermissionsInfo {
+            profile: Some(profile),
+            ..Default::default()
+        })
+    };
+    app.permissions("", &connection)?;
+    app.permissions_reply(
+        calls.try_recv().map_err(io::Error::other)?,
+        reply(Standard)?,
+    )?;
+    app.key(KeyCode::Down.into(), &connection)?;
+    app.key(KeyCode::PageDown.into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    let call = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(&call, Call::SessionPermissions {
+        session, profile: Some(Trusted), clear: false
+    } if session=="main"));
+    assert!(calls.try_recv().is_err());
+    assert_eq!(app.permission_profile, Some(Standard));
+    app.notice(
+        Notice::Rejected(
+            call,
+            rexy_protocol::RemoteError {
+                code: -32006,
+                message: "Finish the pending command.".into(),
+            },
+        ),
+        &connection,
+    )?;
+    assert_eq!(app.permission_profile, Some(Standard));
+    assert_eq!(app.error.as_deref(), Some("Finish the pending command."));
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.permissions_reply(calls.try_recv().map_err(io::Error::other)?, reply(Trusted)?)?;
+    assert_eq!(app.permission_profile, Some(Trusted));
+    assert!(app.result.is_none());
+    assert!(app.error.is_none());
+    Ok(())
+}
+
+#[test]
 fn shift_tab_cycles_modes_and_lua_can_remap_it() -> io::Result<()> {
     use rexy_protocol::WorkspaceMode;
     let (connection, calls) = Connection::test_requests();
@@ -1451,6 +1559,21 @@ fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
     assert!(
         summary.contains("Status: Waiting for command approval\n"),
         "{summary}"
+    );
+
+    command.permission = Some(rexy_protocol::CommandPermission {
+        optional: true,
+        config_session_allowed: false,
+        session_prefix: None,
+        workspace_tool: None,
+        session_allowed: false,
+        reason: "Earlier request".into(),
+        suggested_rules: Vec::new(),
+    });
+    app.commands.update(vec![command.clone()]);
+    assert_eq!(
+        app.command_approval_status().as_deref(),
+        Some("Ready · 1 optional command review")
     );
 
     app.phase = Phase::Running;

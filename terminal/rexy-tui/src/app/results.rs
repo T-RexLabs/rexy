@@ -1,7 +1,8 @@
 //! Result screens: the text result view and task-result details.
 
-use super::{App, ResultView, HISTORY_RESULTS_TITLE};
+use super::{App, ResultView, Unanswered, HISTORY_RESULTS_TITLE};
 use crate::connection::Connection;
+use crate::permissions::PROFILES;
 use crossterm::{event::KeyCode, event::KeyEvent};
 use rexy_protocol::{Call, ImprovementCall};
 use std::io;
@@ -11,6 +12,29 @@ impl App {
         let Some(result) = &mut self.result else {
             return Ok(());
         };
+        if let Some(cursor) = &mut result.profile_cursor {
+            match key.code {
+                KeyCode::Up => *cursor = cursor.saturating_sub(1),
+                KeyCode::Down => *cursor = (*cursor + 1).min(PROFILES.len() - 1),
+                KeyCode::Enter => {
+                    let profile = PROFILES[*cursor].0;
+                    if Some(profile) != self.permission_profile
+                        && !self.unanswered.contains(&Unanswered::PermissionChange)
+                        && self.permissions(profile.name(), connection)?
+                    {
+                        self.error = None;
+                        self.unanswered.insert(Unanswered::PermissionChange);
+                    }
+                    return Ok(());
+                }
+                KeyCode::F(2) => self.commands.open(),
+                KeyCode::Esc => self.result = self.return_result.take(),
+                KeyCode::PageUp => result.scroll = result.scroll.saturating_sub(8),
+                KeyCode::PageDown => result.scroll = result.scroll.saturating_add(8),
+                _ => {}
+            }
+            return Ok(());
+        }
         if result.title == HISTORY_RESULTS_TITLE && !self.history_findings.is_empty() {
             return self.history_result_key(key, connection);
         }
@@ -65,6 +89,7 @@ impl App {
             text,
             scroll: 0,
             shares: Vec::new(),
+            profile_cursor: None,
             suggestion: None,
             improvement_actions: crate::improvements::Actions::default(),
         });

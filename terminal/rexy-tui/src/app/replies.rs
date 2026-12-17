@@ -40,6 +40,12 @@ impl App {
                 activity_ms: None,
             })
             .collect();
+        // Legacy lists have no activity metadata to distinguish empty sessions.
+        if self.session.is_some() {
+            self.unanswered.remove(&Unanswered::List);
+            self.show_sessions(sessions);
+            return Ok(());
+        }
         self.session_catalog(sessions, connection)
     }
 
@@ -162,6 +168,7 @@ impl App {
                     text: "No transcripts shared with this workspace.".into(),
                     scroll: 0,
                     shares,
+                    profile_cursor: None,
                     suggestion: None,
                     improvement_actions: crate::improvements::Actions::default(),
                 });
@@ -194,7 +201,10 @@ impl App {
         arguments: &str,
         connection: &Connection,
     ) -> io::Result<bool> {
-        match crate::permissions::call(arguments) {
+        let Some(session) = self.session.as_deref() else {
+            return Ok(false);
+        };
+        match crate::permissions::call(session, arguments) {
             Ok(call) => {
                 connection.send(call)?;
                 Ok(true)
@@ -207,16 +217,47 @@ impl App {
     }
 
     pub(super) fn permissions_reply(&mut self, call: Call, result: Value) -> io::Result<()> {
+        if let Call::PermissionsUntrust { program } = call {
+            if result["changed"] == true {
+                self.status = Some(format!("Removed workspace trust for {program}."));
+            } else {
+                self.error = Some(format!(
+                    "No workspace trust for {program}. See /permissions."
+                ));
+            }
+            return Ok(());
+        }
         if let Call::PermissionsForget { rule } = call {
             if result["changed"] == true {
-                self.status = Some(format!("Rexy will ask again before running \"{rule}\"."));
+                self.status = Some(format!("Removed allow rule \"{rule}\"."));
             } else {
                 self.error = Some(format!("No saved rule \"{rule}\". See /permissions."));
             }
             return Ok(());
         }
         let info: rexy_protocol::PermissionsInfo = serde_json::from_value(result)?;
+        if let Call::SessionPermissions { session, .. } = call {
+            if self.session.as_ref() != Some(&session) {
+                return Ok(());
+            }
+            self.permission_profile = info.profile;
+            // A delayed save must not reopen a dismissed picker.
+            if self.unanswered.remove(&Unanswered::PermissionChange)
+                && self
+                    .result
+                    .as_ref()
+                    .and_then(|view| view.profile_cursor)
+                    .is_none()
+            {
+                return Ok(());
+            }
+        }
         self.show_result("Permissions", crate::permissions::text(&info));
+        if let Some(view) = &mut self.result {
+            view.profile_cursor = crate::permissions::PROFILES
+                .iter()
+                .position(|(profile, _)| Some(*profile) == info.profile);
+        }
         Ok(())
     }
 
@@ -305,6 +346,7 @@ impl App {
             info.sandbox = sandbox;
         }
         self.workspace_mode = page.mode;
+        self.permission_profile = page.permission_profile;
         self.access = page.access.take();
         if self
             .access_review

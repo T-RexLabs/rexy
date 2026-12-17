@@ -47,6 +47,19 @@ pub(super) struct Settings {
     hooks: crate::policy::Hooks,
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+enum Network {
+    Switch(bool),
+    Limited(Limit),
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Limit {
+    Services,
+}
+
 /// The `permissions` table: where commands run and which run without asking.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,9 +68,14 @@ struct Permissions {
     /// where Seatbelt or Bubblewrap can confine them.
     host: Option<bool>,
     /// Let host commands use the network. Defaults to true.
-    network: Option<bool>,
+    network: Option<Network>,
+    reviewer: Option<crate::commands::Reviewer>,
     #[serde(default)]
     commands: CommandRules,
+    #[serde(default)]
+    services: crate::commands::service::Services,
+    #[serde(default)]
+    tools: crate::sandbox::user_config::Tools,
 }
 
 #[derive(Default, Deserialize)]
@@ -75,13 +93,18 @@ impl Permissions {
     /// Adds a workspace's permissions, which may only make commands safer, so
     /// a cloned repository cannot approve its own commands.
     fn tighten(&mut self, workspace: Self) -> Result<(), Failure> {
-        if !workspace.commands.allow.is_empty()
+        if !workspace.tools.is_empty()
+            || !workspace.services.is_empty()
+            || !workspace.commands.allow.is_empty()
             || workspace.host == Some(true)
-            || workspace.network == Some(true)
+            || workspace.reviewer.is_some()
+            || workspace
+                .network
+                .is_some_and(|network| network != Network::Switch(false))
         {
             return Err(
                 "Workspace configuration can add ask and deny rules or turn host commands \
-                        and network off. Put allow rules and host = true or network = true in \
+                        and network off. Put tool grants, reviewer, allow rules and network access in \
                         your init.lua."
                     .into(),
             );
@@ -109,9 +132,15 @@ impl Permissions {
             ask: parse(self.commands.ask)?,
             deny: parse(self.commands.deny)?,
         };
+        crate::commands::service::validate(&self.services)?;
+        crate::sandbox::user_config::validate(&self.tools)?;
         Ok(Some(crate::commands::Host::new(
-            self.network.unwrap_or(true),
+            self.network.unwrap_or(Network::Switch(true)) == Network::Switch(true),
+            self.network != Some(Network::Switch(false)),
+            self.reviewer.unwrap_or_default(),
             rules,
+            self.services,
+            self.tools,
         )))
     }
 }
@@ -1508,11 +1537,26 @@ mod tests {
         );
         assert_eq!(host("return { permissions = { host = false } }")?, None);
         for loosening in [
+            "return { permissions = { tools = { example = { token_env = 'EXAMPLE_TOKEN' } } } }",
             "return { permissions = { commands = { allow = { 'curl *' } } } }",
             "return { permissions = { network = true } }",
+            "return { permissions = { network = 'services' } }",
+            "return { permissions = { reviewer = 'automatic' } }",
             "return { permissions = { host = true } }",
+            "return { permissions = { services = { example = { method = 'POST', url = 'https://example.invalid/' } } } }",
         ] {
             assert!(host(loosening).is_err(), "{loosening}");
+        }
+        for tool in [
+            "trust='network',token_env='EXAMPLE_TOKEN'",
+            "trust='offline',writable_copy=true,directory='/tmp/tool',config_env='TOOL_DIR'",
+            "trust='all'",
+        ] {
+            std::fs::write(
+                &user,
+                format!("return {{ permissions = {{ tools = {{ example = {{ {tool} }} }} }} }}"),
+            )?;
+            assert!(host("return {}").is_err(), "{tool}");
         }
         std::fs::write(
             &user,

@@ -1708,6 +1708,49 @@ mod native_commands {
     const SESSION: &str = "sandbox";
 
     #[test]
+    fn preflight_asks_in_the_guest_and_rechecks_the_snapshot() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("permissions.lua");
+        std::fs::write(&config, "return { permissions = { commands = { ask = { 'printf *' }, deny = { 'touch *' } } } }")?;
+        let mut server = Server::with_options(
+            root.path(),
+            0,
+            &["--config", config.to_str().ok_or("config")?],
+        )?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true
+            || !server.sandbox_info()?["commands_unavailable"].is_null()
+        {
+            assert!(std::env::var_os("REXY_REQUIRE_SANDBOX").is_none());
+            return Ok(());
+        }
+        let request = r#":exec {"argv":["printf","check"],"verification":true,"resume":false}"#;
+        let row = propose(&mut server, "first", request)?;
+        assert!(row.policy.starts_with("Reviewed preflight · "));
+        assert!(decide(&mut server, &row, CommandDecision::SessionApprove).is_err());
+        assert!(decide(&mut server, &row, CommandDecision::ConfigSessionApprove).is_err());
+        std::fs::write(root.path().join("project/change"), "after")?;
+        decide(&mut server, &row, CommandDecision::Approve)?;
+        wait_state(&mut server, row.id, CommandState::Stale)?;
+        let current = propose(&mut server, "second", request)?;
+        decide(&mut server, &current, CommandDecision::Approve)?;
+        wait_state(&mut server, current.id, CommandState::Succeeded)?;
+        assert_eq!(
+            output(&mut server, current.id)?.ok_or("output")?.stdout,
+            "check"
+        );
+        let cursor = latest(&mut server)?;
+        server.send(
+            SESSION,
+            "deny",
+            r#":exec {"argv":["touch","blocked"],"verification":true}"#,
+        )?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        assert_eq!(server.history(SESSION, 0)?.commands.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn approvals_reject_stale_requests_and_run_the_exact_command() -> Result<()> {
         let project = tempfile::tempdir()?;
         let mut server = Server::sandboxed(project.path(), 0)?;
@@ -1974,7 +2017,7 @@ mod native_commands {
         std::fs::write(
             &config,
             r#"return { permissions = { network = true, commands = {
-            allow = { "git add *", "git merge *", "git switch *", "git restore *", "bash *" } } } }"#,
+            ask = { "git commit *" }, allow = { "git add *", "git merge *", "git switch *", "git restore *", "bash *" } } } }"#,
         )?;
         let mut server = Server::with_options(
             root.path(),
@@ -2069,7 +2112,7 @@ mod native_commands {
         let config = root.path().join("host.lua");
         std::fs::write(
             &config,
-            r#"return { permissions = { network = false, commands = {
+            r#"return { permissions = { network = false, reviewer = "manual", commands = {
                 allow = { "touch allowed.txt" }, deny = { "rm *" } } } }"#,
         )?;
         let config = config
@@ -2163,6 +2206,833 @@ mod native_commands {
         let commands = exec(&mut server, "denied", &["rm", "notes.txt"])?;
         assert_eq!(commands.len(), before);
         assert!(project.join("notes.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn cedar_routes_inline_commands_and_preserves_operator_limits() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Restricted, Trusted};
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("host.lua");
+        std::fs::write(
+            &config,
+            r#"return {permissions = {commands = {
+            allow = {"python3 *"}, ask = {"python3 -c print(2)"}, deny = {"python3 -c print(3)"}
+        }}}"#,
+        )?;
+        let mut server = Server::with_options(
+            root.path(),
+            0,
+            &["--config", config.to_str().ok_or("config")?],
+        )?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        let python = &["python3", "-c", "print(1)"];
+        let rows = exec(&mut server, "standard", python)?;
+        assert_eq!(rows[0].state, CommandState::Succeeded, "{rows:?}");
+        assert!(rows[0].policy.contains("network off"));
+        server.call(&change(Restricted))?;
+        let restricted = propose(
+            &mut server,
+            "restricted",
+            r#":exec {"argv":["python3","-c","print(1)"]}"#,
+        )?;
+        server.call(&change(Trusted))?;
+        assert_eq!(
+            get(&mut server, restricted.id)?.state,
+            CommandState::Pending
+        );
+        decide(&mut server, &restricted, CommandDecision::Withdraw)?;
+        let rows = exec(&mut server, "trusted", python)?;
+        assert_eq!(rows[0].state, CommandState::Succeeded);
+        assert!(rows[0].policy.contains("network on"));
+        let manual = propose(
+            &mut server,
+            "manual",
+            r#":exec {"argv":["python3","-c","print(2)"]}"#,
+        )?;
+        assert!(!manual
+            .permission
+            .as_ref()
+            .is_some_and(|p| p.session_allowed));
+        decide(&mut server, &manual, CommandDecision::Withdraw)?;
+        let denied = exec(&mut server, "denied", &["python3", "-c", "print(3)"])?;
+        assert_eq!(denied.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn new_tools_run_in_confinement_without_a_command_allowlist() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Restricted, Trusted};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start(root.path(), 0)?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let project = root.path().join("project");
+        fs::create_dir_all(project.join(".git"))?;
+        let tool = project.join("new-tool");
+        fs::write(
+            &tool,
+            r"#!/bin/sh
+set -eu
+if (echo changed > .git/config) 2>/dev/null; then exit 13; fi
+echo ran >> log
+",
+        )?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755))?;
+        let first = exec(&mut server, "standard", &["./new-tool", "check"])?;
+        assert_eq!(first[0].state, CommandState::Succeeded, "{first:?}");
+        assert!(first[0].policy.contains("network off"));
+        assert!(!project.join(".git/config").exists());
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        server.call(&change(Restricted))?;
+        let pending = propose(
+            &mut server,
+            "restricted",
+            r#":exec {"argv":["./new-tool","check"]}"#,
+        )?;
+        server.call(&change(Trusted))?;
+        assert_eq!(get(&mut server, pending.id)?.state, CommandState::Pending);
+        decide(&mut server, &pending, CommandDecision::Withdraw)?;
+        let second = exec(&mut server, "trusted", &["./new-tool", "check"])?;
+        assert_eq!(second[0].state, CommandState::Succeeded);
+        assert!(second[0].policy.contains("network on"));
+        for (id, request) in [
+            (
+                "preview",
+                r#":exec {"argv":["./new-tool","check"],"preview":true}"#,
+            ),
+            ("delete", r#":exec {"argv":["rm","log"]}"#),
+            ("opaque", r#":exec {"argv":["bash","-c","echo $(date)"]}"#),
+            (
+                "remote",
+                r#":exec {"argv":["example","publish"],"access":"network"}"#,
+            ),
+        ] {
+            let cmd = propose(&mut server, id, request)?;
+            decide(&mut server, &cmd, CommandDecision::Withdraw)?;
+        }
+        assert_eq!(fs::read_to_string(project.join("log"))?, "ran\nran\n");
+        Ok(())
+    }
+
+    #[test]
+    fn permission_profiles_and_exact_grants_survive_reopening() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Restricted, Standard, Trusted};
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start(root.path(), 0)?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let policy = |profile, clear| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile,
+            clear,
+        };
+        assert_eq!(
+            server.history(SESSION, 0)?.permission_profile,
+            Some(Standard)
+        );
+        let list = exec(&mut server, "inventory", &["git", "remote", "-v"])?;
+        assert!(list[0].state.settled() && list[0].policy.contains("network off"));
+        assert!(list[0]
+            .permission
+            .as_ref()
+            .is_some_and(|p| p.reason.contains("confinement")));
+        server.call(&policy(Some(Restricted), false))?;
+        let review = propose(
+            &mut server,
+            "old",
+            r#":exec {"argv":["git","remote","-v"]}"#,
+        )?;
+        assert_eq!(
+            server.call(&policy(Some(Trusted), false))?["profile"],
+            "trusted"
+        );
+        assert_eq!(get(&mut server, review.id)?.state, CommandState::Pending);
+        server.call(&policy(Some(Restricted), false))?;
+        assert!(!review.permission.as_ref().ok_or("missing review")?.optional);
+        assert!(review.policy.contains("network off"));
+        let read = exec(&mut server, "new", &["ls"])?;
+        assert!(read[0].policy.contains("network off"));
+        assert!(
+            get(&mut server, review.id)?
+                .permission
+                .ok_or("missing reason")?
+                .optional
+        );
+        decide(&mut server, &review, CommandDecision::Withdraw)?;
+        assert!(decide(&mut server, &review, CommandDecision::Approve).is_err());
+        assert_eq!(get(&mut server, review.id)?.state, CommandState::Cancelled);
+
+        server.call(&policy(Some(Trusted), false))?;
+        drop(server);
+        let config = root.path().join("manual.lua");
+        std::fs::write(&config, r#"return {permissions={reviewer="manual"}}"#)?;
+        let reopen = || {
+            Server::with_options(
+                root.path(),
+                0,
+                &["--config", config.to_str().ok_or("config")?],
+            )
+        };
+        let mut server = reopen()?;
+        server.open(SESSION)?;
+        let first = propose(&mut server, "first", r#":exec {"argv":["touch","one"]}"#)?;
+        assert!(first.permission.as_ref().is_some_and(|p| p.session_allowed));
+        assert!(first.policy.contains("network off"));
+        approve_and_wait_for_reply(&mut server, &first, CommandDecision::SessionApprove)?;
+        drop(server);
+        let mut server = reopen()?;
+        server.open(SESSION)?;
+        assert_eq!(
+            server.history(SESSION, 0)?.permission_profile,
+            Some(Trusted)
+        );
+        let repeated = exec(&mut server, "repeat", &["touch", "one"])?;
+        assert_eq!(repeated[0].state, CommandState::Succeeded);
+        assert!(repeated[0].policy.contains("network off"));
+        let changed = propose(&mut server, "changed", r#":exec {"argv":["touch","two"]}"#)?;
+        decide(&mut server, &changed, CommandDecision::Withdraw)?;
+        server.open("separate")?;
+        assert_eq!(
+            server.call(&Call::SessionPermissions {
+                session: "separate".into(),
+                profile: None,
+                clear: false
+            })?["session_grants"],
+            json!([])
+        );
+        assert_eq!(
+            server.call(&policy(None, true))?["session_grants"],
+            json!([])
+        );
+        let again = propose(&mut server, "again", r#":exec {"argv":["touch","one"]}"#)?;
+        decide(&mut server, &again, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    #[test]
+    fn user_config_is_scoped_to_one_installed_command() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        let bin = home.join(".local/bin");
+        let config = home.join(".config/rxfixture");
+        fs::create_dir_all(&bin)?;
+        fs::create_dir_all(&config)?;
+        fs::create_dir_all(home.join(".aws"))?;
+        fs::write(home.join(".aws/private"), "hidden")?;
+        fs::write(config.join("profile"), "fixture")?;
+        let program = bin.join("rxfixture");
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+set -eu
+test -z "${REXY_TEST_TOKEN:-}"
+test ! -e "$HOME/.aws/private"
+mkdir -p "$XDG_CACHE_HOME/rxfixture"
+echo temporary > "$XDG_CACHE_HOME/rxfixture/log"
+printf '%s\n' "$XDG_CACHE_HOME"
+if (echo overwrite > "$XDG_CONFIG_HOME/rxfixture/profile") 2>/dev/null; then exit 4; fi
+if (touch .git/unapproved) 2>/dev/null; then exit 5; fi
+printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
+"#,
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let workspace = root.path().join("project");
+        fs::create_dir_all(workspace.join(".git"))?;
+        fs::write(workspace.join("rxfixture"), "#!/bin/sh\necho shadowed")?;
+        fs::set_permissions(
+            workspace.join("rxfixture"),
+            fs::Permissions::from_mode(0o755),
+        )?;
+        let settings = root.path().join("user.lua");
+        fs::write(
+            &settings,
+            r#"return {permissions={commands={allow={"rxfixture *"}}}}"#,
+        )?;
+        let launch = || {
+            Server::start_configured(
+                root.path(),
+                "project",
+                0,
+                &["--config", settings.to_str().ok_or("config")?],
+                |child| {
+                    child
+                        .env("HOME", &home)
+                        .env("REXY_TEST_TOKEN", "masked")
+                        .env("PATH", format!("{}:/usr/bin:/bin", workspace.display()));
+                },
+            )
+        };
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let request = r#":exec {"argv":["rxfixture","line one\nline two"],"user_config":true,"preview":false,"resume":false}"#;
+        let row = propose(&mut server, "one", request)?;
+        assert!(row.policy.contains("user configuration · network off"));
+        assert!(row.policy.contains(".local/bin/rxfixture"));
+        assert!(row.policy.contains(".config/rxfixture"));
+        assert!(decide(&mut server, &row, CommandDecision::SessionApprove).is_err());
+        assert!(decide(&mut server, &row, CommandDecision::AlwaysApprove).is_err());
+        drop(server);
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        decide(&mut server, &row, CommandDecision::Approve)?;
+        wait_state(&mut server, row.id, CommandState::Succeeded)?;
+        let result = output(&mut server, row.id)?.ok_or("missing output")?;
+        let (cache, text) = result.stdout.split_once('\n').ok_or("missing cache path")?;
+        let cache = Path::new(cache);
+        assert!(cache.is_absolute() && !cache.exists());
+        assert!(!home.join(".cache/rxfixture/log").exists());
+        assert_eq!(text, "fixture|line one\nline two");
+        assert_eq!(fs::read_to_string(config.join("profile"))?, "fixture");
+        let again = propose(&mut server, "again", request)?;
+        fs::rename(&program, bin.join("previous"))?;
+        fs::copy(bin.join("previous"), &program)?;
+        assert!(decide(&mut server, &again, CommandDecision::Approve).is_err());
+        decide(&mut server, &again, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    #[test]
+    fn configuration_and_network_are_independent_grants() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Restricted, Trusted};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        fs::create_dir_all(home.join(".local/bin"))?;
+        fs::create_dir_all(home.join(".rxother"))?;
+        let program = home.join(".local/bin/rxother");
+        fs::write(&program, "#!/bin/sh\necho other")?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let mut server = Server::start_configured(root.path(), "project", 0, &[], |child| {
+            child.env("HOME", &home);
+        })?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let network = propose(
+            &mut server,
+            "network",
+            r#":exec {"argv":["rxother","status"],"access":"network"}"#,
+        )?;
+        assert!(!network.policy.contains("user configuration"));
+        decide(&mut server, &network, CommandDecision::Withdraw)?;
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        server.call(&change(Trusted))?;
+        let both = propose(
+            &mut server,
+            "both",
+            r#":exec {"argv":["rxother","status"],"access":"network","user_config":true}"#,
+        )?;
+        assert!(both.policy.contains("user configuration · network on"));
+        assert!(both.policy.contains(".rxother"));
+        server.call(&change(Restricted))?;
+        assert!(decide(&mut server, &both, CommandDecision::Approve).is_err());
+        assert_eq!(get(&mut server, both.id)?.state, CommandState::Pending);
+        server.call(&change(rexy_protocol::PermissionProfile::Standard))?;
+        let offer = get(&mut server, both.id)?.permission.ok_or("offer")?;
+        assert!(offer.config_session_allowed && !offer.session_allowed);
+        assert!(decide(&mut server, &both, CommandDecision::SessionApprove).is_err());
+        assert!(decide(&mut server, &both, CommandDecision::PrefixSessionApprove).is_err());
+        assert_eq!(get(&mut server, both.id)?.state, CommandState::Pending);
+        decide(&mut server, &both, CommandDecision::ConfigSessionApprove)?;
+        wait_state(&mut server, both.id, CommandState::Succeeded)?;
+        let repeat = r#":exec {"argv":["rxother","status"],"access":"network","user_config":true,"preview":false}"#;
+        let cursor = latest(&mut server)?;
+        server.send(SESSION, "repeat", repeat)?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        let repeated = get(&mut server, both.id + 1)?;
+        assert_eq!(repeated.state, CommandState::Succeeded, "{repeated:?}");
+        assert_eq!(repeated.snapshot, both.snapshot);
+        let ordinary = exec(&mut server, "ordinary", &["rxother", "status"])?;
+        assert!(ordinary[0].policy.contains("network off"));
+        assert!(!ordinary[0].policy.contains("user configuration"));
+        for (message, request) in [
+            ("different", repeat.replace("status", "edit")),
+            ("offline", repeat.replace(r#""access":"network","#, "")),
+            ("preview", repeat.replace("false", "true")),
+        ] {
+            let other = propose(&mut server, message, &request)?;
+            decide(&mut server, &other, CommandDecision::Withdraw)?;
+        }
+        server.call(&Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: None,
+            clear: true,
+        })?;
+        let after = propose(&mut server, "cleared", repeat)?;
+        decide(&mut server, &after, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    fn check_prefix_limits(server: &mut Server, repeat: &str) -> Result<()> {
+        for (id, request) in [
+            ("other", repeat.replace("view", "edit")),
+            ("offline", repeat.replace(r#""access":"network","#, "")),
+            (
+                "directory",
+                repeat.replace(r#""argv""#, r#""directory":"nested","argv""#),
+            ),
+            (
+                "preview",
+                repeat.replace(r#""resume":false"#, r#""preview":true,"resume":false"#),
+            ),
+            ("manual", repeat.replace('3', "manual")),
+            ("multiline", repeat.replace('3', r"line\nnext")),
+        ] {
+            let asked = propose(server, id, &request)?;
+            if matches!(id, "manual" | "multiline") {
+                assert!(decide(server, &asked, CommandDecision::PrefixSessionApprove).is_err());
+            }
+            decide(server, &asked, CommandDecision::Withdraw)?;
+        }
+        let before = server.history(SESSION, 0)?.commands.len();
+        let cursor = latest(server)?;
+        server.send(SESSION, "deny", &repeat.replace('3', "denied"))?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        assert_eq!(server.history(SESSION, 0)?.commands.len(), before);
+        Ok(())
+    }
+
+    fn check_tool_execution(
+        server: &mut Server,
+        session: &str,
+        id: &str,
+        request: &str,
+        source: &str,
+    ) -> Result<()> {
+        let cursor = server.history(session, 0)?.through;
+        server.send(session, id, request)?;
+        server.until(session, cursor, |_, events| ended(events))?;
+        let row = &server.history(session, 0)?.commands[0];
+        assert_eq!(row.state, CommandState::Succeeded, "{row:?}");
+        assert!(row.policy.ends_with(source), "{row:?}");
+        Ok(())
+    }
+
+    fn check_tool_limits(server: &mut Server, next: &str, program: &std::path::Path) -> Result<()> {
+        check_tool_execution(server, "another", "other", next, " · workspace")?;
+        let get = next.replace(r#""jobs","view""#, r#""api","--method","GET","jobs""#);
+        check_tool_execution(server, "another", "get", &get, " · workspace")?;
+        check_tool_execution(
+            server,
+            SESSION,
+            "user",
+            &next.replace(r#""access":"network","#, ""),
+            " · user",
+        )?;
+        let ordinary = exec(
+            server,
+            "plain",
+            &[program.to_str().ok_or("program")?, "status"],
+        )?;
+        assert_eq!(ordinary[0].state, CommandState::Failed);
+        for (id, request) in [
+            ("manual", next.replace("jobs", "manual")),
+            ("write", next.replace("view", "edit")),
+            ("preview", next.replace("false", r#"false,"preview":true"#)),
+        ] {
+            let cmd = propose(server, id, &request)?;
+            if id != "preview" {
+                assert!(decide(server, &cmd, CommandDecision::ToolWorkspaceApprove).is_err());
+            }
+            decide(server, &cmd, CommandDecision::Withdraw)?;
+        }
+        let post = propose(server, "post", &get.replace("GET", "POST"))?;
+        assert!(post
+            .permission
+            .as_ref()
+            .is_some_and(|p| p.workspace_tool.is_none()));
+        decide(server, &post, CommandDecision::Withdraw)?;
+        let count = server.history(SESSION, 0)?.commands.len();
+        let cursor = latest(server)?;
+        server.send(SESSION, "deny", &next.replace("jobs", "denied"))?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        assert_eq!(server.history(SESSION, 0)?.commands.len(), count);
+        Ok(())
+    }
+
+    #[test]
+    fn tool_trust_is_explicit_scoped_and_revocable() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Standard, Trusted};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        fs::create_dir_all(home.join(".local/bin"))?;
+        fs::create_dir_all(home.join(".rxcli"))?;
+        fs::write(home.join(".rxcli/login"), "test")?;
+        let program = home.join(".local/bin/rxcli");
+        fs::write(&program, "#!/bin/sh\ntest -r \"$HOME/.rxcli/login\"")?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let config = root.path().join("operator.lua");
+        fs::write(
+            &config,
+            r#"return {permissions={tools={rxcli={trust="offline"}}, commands={ask={"rxcli manual *"},deny={"rxcli denied *"}}}}"#,
+        )?;
+        let launch = || {
+            Server::start_configured(
+                root.path(),
+                "project",
+                0,
+                &["--config", config.to_str().ok_or("config")?],
+                |child| {
+                    child.env("HOME", &home);
+                },
+            )
+        };
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let first = r#":exec {"argv":["rxcli","run","view"],"user_config":true,"access":"network","resume":false}"#;
+        let change = |session: &str, profile| Call::SessionPermissions {
+            session: session.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        let pending = propose(&mut server, "pending", first)?;
+        assert!(pending
+            .permission
+            .as_ref()
+            .ok_or("offer")?
+            .workspace_tool
+            .is_none());
+        let trust = CommandDecision::ToolWorkspaceApprove;
+        assert!(decide(&mut server, &pending, trust).is_err());
+        server.call(&change(SESSION, Trusted))?;
+        assert_eq!(
+            get(&mut server, pending.id)?
+                .permission
+                .ok_or("offer")?
+                .workspace_tool
+                .as_deref(),
+            Some("rxcli")
+        );
+        decide(&mut server, &pending, trust)?;
+        wait_state(&mut server, pending.id, CommandState::Succeeded)?;
+        drop(server);
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        let grants = server.call(&Call::Permissions)?;
+        assert!(grants["trusted_tools"].to_string().contains("rxcli"));
+        assert_eq!(grants["user_tools"], json!(["rxcli · network off"]));
+        let next = first.replace("run", "jobs");
+        server.open("another")?;
+        server.call(&change("another", Trusted))?;
+        check_tool_limits(&mut server, &next, &program)?;
+        server.call(&change(SESSION, Standard))?;
+        let standard = propose(&mut server, "standard", &next)?;
+        decide(&mut server, &standard, CommandDecision::Withdraw)?;
+        server.call(&change(SESSION, Trusted))?;
+        let revoke = Call::PermissionsUntrust {
+            program: "rxcli".into(),
+        };
+        assert_eq!(server.call(&revoke)?["changed"], true);
+        let revoked = propose(&mut server, "revoked", &next)?;
+        decide(&mut server, &revoked, trust)?;
+        wait_state(&mut server, revoked.id, CommandState::Succeeded)?;
+        fs::write(&program, "#!/bin/sh\nexit 0")?;
+        let replaced = propose(&mut server, "replacement", &next)?;
+        decide(&mut server, &replaced, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cli_prefix_requires_consent_and_matching_resources() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        fs::create_dir_all(home.join(".local/bin"))?;
+        fs::create_dir_all(home.join(".rxcli"))?;
+        let program = home.join(".local/bin/rxcli");
+        fs::write(&program, "#!/bin/sh\necho \"$@\"")?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let config = root.path().join("operator.lua");
+        fs::write(
+            &config,
+            r#"return {permissions={commands={ask={"rxcli run view manual *"},deny={"rxcli run view denied *"}}}}"#,
+        )?;
+        let launch = || {
+            Server::start_configured(
+                root.path(),
+                "project",
+                0,
+                &["--config", config.to_str().ok_or("config")?],
+                |child| {
+                    child.env("HOME", &home);
+                },
+            )
+        };
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let first = r#":exec {"argv":["rxcli","run","view","1","--json"],"access":"network","user_config":true,"resume":false}"#;
+        let exact = propose(&mut server, "exact", first)?;
+        assert_eq!(
+            exact
+                .permission
+                .as_ref()
+                .and_then(|p| p.session_prefix.as_deref()),
+            Some("rxcli run view *")
+        );
+        decide(&mut server, &exact, CommandDecision::ConfigSessionApprove)?;
+        wait_state(&mut server, exact.id, CommandState::Succeeded)?;
+
+        let next = first.replace('1', "2").replace("--json", "--log");
+        let prefix = propose(&mut server, "prefix", &next)?;
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        server.call(&change(rexy_protocol::PermissionProfile::Restricted))?;
+        assert!(decide(&mut server, &prefix, CommandDecision::PrefixSessionApprove).is_err());
+        assert!(get(&mut server, prefix.id)?
+            .permission
+            .ok_or("permission")?
+            .session_prefix
+            .is_none());
+        server.call(&change(rexy_protocol::PermissionProfile::Standard))?;
+        decide(&mut server, &prefix, CommandDecision::PrefixSessionApprove)?;
+        wait_state(&mut server, prefix.id, CommandState::Succeeded)?;
+        drop(server);
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        let repeat = first.replace('1', "3");
+        let cursor = latest(&mut server)?;
+        server.send(SESSION, "repeat", &repeat)?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        let reused = get(&mut server, prefix.id + 1)?;
+        assert_eq!(reused.state, CommandState::Succeeded);
+        assert!(reused.policy.ends_with(" · session"));
+        assert_ne!(reused.snapshot, prefix.snapshot);
+        let grants = |clear| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: None,
+            clear,
+        };
+        assert!(server.call(&grants(false))?["session_grants"]
+            .to_string()
+            .contains("rxcli run view *"));
+
+        fs::create_dir_all(root.path().join("project/nested"))?;
+        check_prefix_limits(&mut server, &repeat)?;
+        fs::rename(home.join(".rxcli"), home.join("old"))?;
+        fs::create_dir(home.join(".rxcli"))?;
+        let replaced = propose(&mut server, "replaced", &repeat)?;
+        decide(&mut server, &replaced, CommandDecision::Withdraw)?;
+        fs::remove_dir(home.join(".rxcli"))?;
+        fs::rename(home.join("old"), home.join(".rxcli"))?;
+        assert_eq!(server.call(&grants(true))?["session_grants"], json!([]));
+        let cleared = propose(&mut server, "cleared", &repeat)?;
+        decide(&mut server, &cleared, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    #[test]
+    fn operator_tool_resources_are_private_and_bound_to_one_review() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let program = root.path().join("custom-cli");
+        let settings = root.path().join("settings");
+        fs::create_dir_all(settings.join("nested"))?;
+        let profile = settings.join("nested/profile");
+        fs::write(&profile, "original")?;
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+set -eu
+test "$EXAMPLE_TOKEN" = fixture-only
+test -z "${OTHER_TOKEN:-}"
+if test "$1" = "copy"; then
+    test "$(cat "$EXAMPLE_DIR/nested/profile")" = original
+    echo temporary > "$EXAMPLE_DIR/nested/profile"
+    printf '%s\n' "$EXAMPLE_DIR"
+fi
+echo "$EXAMPLE_TOKEN"
+echo "$EXAMPLE_TOKEN" >&2
+"#,
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let config = root.path().join("operator.lua");
+        fs::write(
+            &config,
+            format!(
+                r"return {{permissions = {{tools = {{
+          example = {{ executable = '{}', directory = '{}', config_env = 'EXAMPLE_DIR', writable_copy = true, token_env = 'EXAMPLE_TOKEN' }},
+          justtoken = {{ executable = '{}', token_env = 'EXAMPLE_TOKEN' }}
+        }} }} }}",
+                program.display(),
+                settings.display(),
+                program.display()
+            ),
+        )?;
+        let mut server = Server::start_configured(
+            root.path(),
+            "project",
+            0,
+            &["--config", config.to_str().ok_or("config")?],
+            |child| {
+                child
+                    .env("EXAMPLE_TOKEN", "fixture-only")
+                    .env("OTHER_TOKEN", "not-for-cli");
+            },
+        )?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        for (name, action) in [("example", "copy"), ("justtoken", "status")] {
+            let request = format!(
+                ":exec {}",
+                json!({"argv":[name,action],"user_config":true,"resume":false})
+            );
+            let row = propose(&mut server, name, &request)?;
+            assert!(row.policy.contains("EXAMPLE_TOKEN") && !row.policy.contains("fixture-only"));
+            assert!(decide(&mut server, &row, CommandDecision::SessionApprove).is_err());
+            assert!(decide(&mut server, &row, CommandDecision::ConfigSessionApprove).is_err());
+            decide(&mut server, &row, CommandDecision::Approve)?;
+            wait_state(&mut server, row.id, CommandState::Succeeded)?;
+            let result = output(&mut server, row.id)?.ok_or("output")?;
+            assert_eq!(result.stderr, "[redacted]\n");
+            assert!(result.stdout.ends_with("[redacted]\n"));
+            if action == "copy" {
+                assert!(row.policy.contains("temporary writable copy"));
+                let scratch = Path::new(result.stdout.lines().next().ok_or("scratch")?);
+                assert!(scratch.is_absolute() && !scratch.exists());
+                assert_eq!(fs::read_to_string(&profile)?, "original");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn permission_requests_cannot_override_operator_limits_or_change_services() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("host.lua");
+        let settings = r#"return {permissions = {
+            commands = {ask={"cargo check *"},deny={"pnpm test *"}},
+            services = {draft = {url="https://example.invalid/pulls", method="POST", token_env="REXY_FIXTURE_TOKEN"}}
+        }}"#;
+        std::fs::write(&config, settings)?;
+        let launch = || {
+            Server::with_options(
+                root.path(),
+                0,
+                &["--config", config.to_str().ok_or("config")?],
+            )
+        };
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let denied = exec(&mut server, "deny", &["pnpm", "test"])?;
+        assert!(denied.is_empty());
+        let manual = propose(&mut server, "rule", r#":exec {"argv":["cargo","check"]}"#)?;
+        assert!(decide(&mut server, &manual, CommandDecision::SessionApprove).is_err());
+        decide(&mut server, &manual, CommandDecision::Withdraw)?;
+        let network = propose(
+            &mut server,
+            "network",
+            r#":exec {"argv":["git","--version"],"access":"network"}"#,
+        )?;
+        assert!(network.policy.contains("network on"));
+        assert!(decide(&mut server, &network, CommandDecision::SessionApprove).is_err());
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        server.call(&change(rexy_protocol::PermissionProfile::Restricted))?;
+        assert!(decide(&mut server, &network, CommandDecision::Approve).is_err());
+        assert_eq!(get(&mut server, network.id)?.state, CommandState::Pending);
+        decide(&mut server, &network, CommandDecision::Withdraw)?;
+        server.call(&change(rexy_protocol::PermissionProfile::Standard))?;
+        let service = propose(
+            &mut server,
+            "service",
+            r#":exec {"argv":["rexy-service","draft","{}"]}"#,
+        )?;
+        assert!(service
+            .policy
+            .contains("POST https://example.invalid/pulls"));
+        assert!(!service.policy.contains("TOKEN"));
+        assert!(decide(&mut server, &service, CommandDecision::SessionApprove).is_err());
+        drop(server);
+        std::fs::write(&config, settings.replace("/pulls", "/issues"))?;
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        assert!(decide(&mut server, &service, CommandDecision::Approve).is_err());
+        decide(&mut server, &service, CommandDecision::Withdraw)?;
+        drop(server);
+        std::fs::write(
+            &config,
+            settings.replace(
+                "permissions = {",
+                r#"permissions = { network = "services","#,
+            ),
+        )?;
+        let mut server = launch()?;
+        server.open(SESSION)?;
+        let limits = server.call(&change(rexy_protocol::PermissionProfile::Trusted))?;
+        assert_eq!(limits["network"], false);
+        assert_eq!(limits["services_only"], true);
+        let cursor = latest(&mut server)?;
+        server.send(
+            SESSION,
+            "blocked",
+            r#":exec {"argv":["git","--version"],"access":"network"}"#,
+        )?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        assert!(server
+            .history(SESSION, 0)?
+            .commands
+            .iter()
+            .all(|cmd| cmd.state != CommandState::Pending));
+        let limited = propose(
+            &mut server,
+            "limited",
+            r#":exec {"argv":["rexy-service","draft","{}"]}"#,
+        )?;
+        decide(&mut server, &limited, CommandDecision::Withdraw)?;
         Ok(())
     }
 

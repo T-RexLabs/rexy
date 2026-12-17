@@ -1,4 +1,8 @@
-use super::{automatic, output, review, Arguments, Host, Ledger, Settings, PINS};
+use super::{
+    automatic, output,
+    profile::{self, Route},
+    review, Arguments, Host, Ledger, Settings, PINS,
+};
 use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
 use rexy_server::permissions::{self, risk::Place, rules::Pattern, Decision, Verdict};
@@ -8,6 +12,17 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+enum SessionOffer {
+    None,
+    Exact,
+    Config(Option<super::user_config::Prefix>, String),
+}
+
+enum Preflight {
+    Run(Option<String>),
+    Review(String),
+}
 
 pub(super) struct Propose {
     ledger: Ledger,
@@ -78,39 +93,34 @@ impl Propose {
         let args = self.arguments(arguments)?;
         let work = crate::mode::writable(context.store(), context.session);
         self.admit(&args, work)?;
-        let review_reason = self.verification_permission(context, &args)?;
+        let permission = self.verification_permission(context, &args)?;
         if let Some(host) = self.host_route(&args, work) {
             return self.on_host(context, &args, &host);
         }
         let automatic = args.preview == Some(false);
         let policy = self.command_policy(context, automatic, args.verification)?;
-        let started = Instant::now();
-        let next = Cell::new(started);
-        let paused = Cell::new(false);
-        let snapshot = self
-            .workspace
-            .stage(&|| {
-                let now = Instant::now();
-                if now >= next.get() {
-                    next.set(now + Duration::from_millis(25));
-                    paused.set(context.pause_requested());
-                }
-                paused.get()
-                    || crate::now_ms() >= context.deadline_ms
-                    || started.elapsed() >= Duration::from_secs(20)
-            })
-            .map_err(|error| {
-                eprintln!("Rexy staging: {error}");
-                match error.kind() {
-                    std::io::ErrorKind::FileTooLarge => "workspace_staging_limit",
-                    std::io::ErrorKind::Interrupted => "workspace_staging_interrupted",
-                    std::io::ErrorKind::StorageFull => "workspace_staging_storage_full",
-                    _ => "workspace_staging_failed",
-                }
-            })?;
-        if args.directory != "." && !snapshot.path().join(&args.directory).is_dir() {
-            return Err("command_directory_unavailable");
-        }
+        let snapshot = self.stage_workspace(context, &args)?;
+        let review_reason = match permission {
+            Preflight::Run(reason) => reason,
+            Preflight::Review(reason) => {
+                let policy = format!("{}{policy}", super::REVIEW_PROBE);
+                let verdict = Verdict {
+                    decision: Decision::Ask,
+                    reason: format!("Review this isolated check. {reason}"),
+                    suggestions: Vec::new(),
+                    review_eligible: false,
+                    confined_only: false,
+                };
+                return self.ask(
+                    context,
+                    &args,
+                    snapshot.stamp(),
+                    &policy,
+                    &verdict,
+                    SessionOffer::None,
+                );
+            }
+        };
         if automatic {
             if args.edit_id.is_some() {
                 return Err("command_preview_required");
@@ -164,7 +174,42 @@ impl Propose {
             )
             .map_err(|_| "command_storage")?
             .ok_or("command_request_limit")
-            .map(pending)
+            .map(|id| pending(id, args.resumes(&policy)))
+    }
+
+    fn stage_workspace(
+        &self,
+        context: &TurnContext<'_>,
+        args: &Arguments,
+    ) -> Result<crate::workspace::Snapshot, &'static str> {
+        let started = Instant::now();
+        let next = Cell::new(started);
+        let paused = Cell::new(false);
+        let snapshot = self
+            .workspace
+            .stage(&|| {
+                let now = Instant::now();
+                if now >= next.get() {
+                    next.set(now + Duration::from_millis(25));
+                    paused.set(context.pause_requested());
+                }
+                paused.get()
+                    || crate::now_ms() >= context.deadline_ms
+                    || started.elapsed() >= Duration::from_secs(20)
+            })
+            .map_err(|error| {
+                eprintln!("Rexy staging: {error}");
+                match error.kind() {
+                    std::io::ErrorKind::FileTooLarge => "workspace_staging_limit",
+                    std::io::ErrorKind::Interrupted => "workspace_staging_interrupted",
+                    std::io::ErrorKind::StorageFull => "workspace_staging_storage_full",
+                    _ => "workspace_staging_failed",
+                }
+            })?;
+        if args.directory != "." && !snapshot.path().join(&args.directory).is_dir() {
+            return Err("command_directory_unavailable");
+        }
+        Ok(snapshot)
     }
 
     /// Allow rules saved with "always allow". A saved rule that no longer
@@ -183,6 +228,14 @@ impl Propose {
     fn admit(&self, args: &Arguments, work: bool) -> Result<(), &'static str> {
         if !work {
             return Err("workspace_command_requires_work");
+        }
+        if (args.access.is_some()
+            || super::is_service(&args.argv)
+            || args.user_config
+            || args.multiline())
+            && self.settings.host.is_none()
+        {
+            return Err("host_access_unavailable");
         }
         if args.background && self.settings.host.is_none() {
             return Err("workspace_background_requires_host");
@@ -222,38 +275,53 @@ impl Propose {
         Ok(permissions::check(&args.argv, &rules, place))
     }
 
+    fn policy(
+        context: &TurnContext<'_>,
+        args: &Arguments,
+        host: &Host,
+        verdict: &Verdict,
+    ) -> Result<(rexy_protocol::PermissionProfile, profile::Plan), &'static str> {
+        let profile = crate::mode::profile(context.store(), context.session)
+            .map_err(|_| "command_profile_unavailable")?;
+        Ok((profile, profile::plan(profile, host, args, verdict)?))
+    }
+
     /// A verification preflight is not an alternate way around a host veto.
     fn verification_permission(
         &self,
         context: &TurnContext<'_>,
         args: &Arguments,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<Preflight, &'static str> {
         if !args.verification {
-            return Ok(None);
+            return Ok(Preflight::Run(None));
         }
         let Some(host) = &self.settings.host else {
-            return Ok(None);
+            return Ok(Preflight::Run(None));
         };
         let verdict = self.host_verdict(args, host)?;
-        match verdict.decision {
-            Decision::Allow => return Ok(None),
-            Decision::Deny => return Err("operator_command_denied"),
-            Decision::Ask => {}
+        let (_, plan) = Self::policy(context, args, host, &verdict)?;
+        match plan.route {
+            Route::Rule => return Ok(Preflight::Run(None)),
+            Route::Confined => {
+                return Ok(Preflight::Run(Some(
+                    "Confined verification preflight".into(),
+                )))
+            }
+            Route::Ask | Route::Resources => return Ok(Preflight::Review(verdict.reason)),
+            Route::Review => {}
         }
-        if verdict.review_eligible {
-            if let Some(models) = &self.settings.reviewer {
-                let reviewed = review::decide(models, context, args);
-                if context.pause_requested() || crate::now_ms() >= context.deadline_ms {
-                    return Err("command_review_interrupted");
-                }
-                match reviewed.decision {
-                    review::Decision::Allow => return Ok(Some(reviewed.reason)),
-                    review::Decision::Deny => return Err("operator_command_denied"),
-                    review::Decision::Ask => {}
-                }
+        if let Some(models) = &self.settings.reviewer {
+            let reviewed = review::decide(models, context, args);
+            if context.pause_requested() || crate::now_ms() >= context.deadline_ms {
+                return Err("command_review_interrupted");
+            }
+            match reviewed.decision {
+                review::Decision::Allow => return Ok(Preflight::Run(Some(reviewed.reason))),
+                review::Decision::Deny => return Err("operator_command_denied"),
+                review::Decision::Ask => return Ok(Preflight::Review(reviewed.reason)),
             }
         }
-        Err("verification_preflight_requires_permission")
+        Ok(Preflight::Review(verdict.reason))
     }
 
     /// Checks the command against the operator's permissions, then runs it,
@@ -265,11 +333,33 @@ impl Propose {
         host: &Host,
     ) -> Result<Outcome, &'static str> {
         let mut verdict = self.host_verdict(args, host)?;
-        if verdict.decision == Decision::Deny {
-            return Err("operator_command_denied");
-        }
+        let (profile, plan) = Self::policy(context, args, host, &verdict)?;
+        let route = plan.route;
         let mut run = super::HostRun::prepare(self.workspace.path(), args, host)?;
-        if verdict.review_eligible && args.preview != Some(true) {
+        if route == Route::Resources {
+            return self.request_resources(context, args, host, run, verdict, &plan);
+        }
+        let reusable = plan.session
+            && !args.background
+            && permissions::git::write(&args.argv).is_none()
+            && permissions::suggest(&args.argv).is_some();
+        let mut reason = if reusable
+            && args.access.is_none()
+            && args.preview != Some(true)
+            && self
+                .ledger
+                .granted(context.session, args)
+                .map_err(|_| "command_storage")?
+        {
+            Some(automatic::Admission::Offline(
+                "Exact offline command approved for this session",
+            ))
+        } else if route == Route::Confined {
+            Some(automatic::Admission::Confined)
+        } else {
+            None
+        };
+        if reason.is_none() && route == Route::Review {
             if let Some(models) = &self.settings.reviewer {
                 let reviewed = review::decide(models, context, args);
                 if context.pause_requested() || crate::now_ms() >= context.deadline_ms {
@@ -277,22 +367,7 @@ impl Propose {
                 }
                 match reviewed.decision {
                     review::Decision::Allow => {
-                        // Independent review cannot grant network access. A user
-                        // allow rule or explicit approval retains the host's policy.
-                        run.network = false;
-                        return automatic::run_on_host(
-                            &mut self.ledger,
-                            context,
-                            args,
-                            &run,
-                            self.workspace.path(),
-                            &self.access,
-                            Some(&reviewed.reason),
-                        )
-                        .map_err(|error| {
-                            eprintln!("Rexy host command: {error}");
-                            "host_command_unavailable"
-                        });
+                        reason = Some(super::automatic::Admission::Reviewed(reviewed.reason));
                     }
                     review::Decision::Deny => {
                         return Ok(Outcome::Succeeded(json!({
@@ -307,45 +382,195 @@ impl Propose {
                 }
             }
         }
-        match verdict.decision {
-            Decision::Deny => Err("operator_command_denied"),
-            Decision::Allow if args.preview != Some(true) => {
-                let workspace = self.workspace.path();
-                automatic::run_on_host(
-                    &mut self.ledger,
-                    context,
-                    args,
-                    &run,
-                    workspace,
-                    &self.access,
-                    None,
-                )
-                .map_err(|error| {
-                    eprintln!("Rexy host command: {error}");
-                    "host_command_unavailable"
-                })
+        if reason.is_some() || route == Route::Rule {
+            if matches!(
+                reason,
+                Some(automatic::Admission::Offline(_) | automatic::Admission::Reviewed(_))
+            ) || !plan.network
+            {
+                run.network = false;
             }
-            _ => {
-                let git =
-                    crate::workspace_history::git::observe(self.workspace.path(), &args.directory);
-                let id = self
-                    .ledger
-                    .request(
-                        context.action_id,
-                        context.session,
-                        args,
-                        &run.snapshot,
-                        git.as_ref(),
-                        &run.policy(false),
-                    )
-                    .map_err(|_| "command_storage")?
-                    .ok_or("command_request_limit")?;
-                self.ledger
-                    .note_permission(id, &verdict.reason, &verdict.suggestions)
-                    .map_err(|_| "command_storage")?;
-                Ok(asking(id, &verdict))
+            return automatic::run_on_host(
+                &mut self.ledger,
+                context,
+                args,
+                &run,
+                self.workspace.path(),
+                &self.access,
+                reason.as_ref(),
+            )
+            .map_err(|_| "host_command_unavailable");
+        }
+        // An exact session offer covers offline commands only, including the
+        // first invocation in a Trusted session with manual review enabled.
+        let policy = if run.network
+            && run.snapshot == super::HOST_SNAPSHOT
+            && (reusable || profile != rexy_protocol::PermissionProfile::Trusted)
+        {
+            super::OFFLINE_POLICY.to_owned()
+        } else {
+            run.policy(false)
+        };
+        let offer = if reusable {
+            SessionOffer::Exact
+        } else {
+            SessionOffer::None
+        };
+        self.ask(context, args, &run.snapshot, &policy, &verdict, offer)
+    }
+
+    fn grant_source(
+        &self,
+        session: &str,
+        args: &Arguments,
+        grant: &super::user_config::Grant,
+        plan: &profile::Plan,
+    ) -> Result<Option<super::user_config::Source>, &'static str> {
+        use super::user_config::Source;
+        if plan.session
+            && self
+                .ledger
+                .granted_scope(session, args, &grant.binding, grant.prefix.as_ref())
+                .map_err(|_| "command_storage")?
+        {
+            return Ok(Some(Source::Session));
+        }
+        if plan.tool {
+            if grant.user_trusted {
+                return Ok(Some(Source::User));
+            }
+            if self
+                .ledger
+                .trusted(&grant.tool_binding)
+                .map_err(|_| "command_storage")?
+            {
+                return Ok(Some(Source::Workspace));
             }
         }
+        Ok(None)
+    }
+
+    /// General command rules alone cannot grant resources.
+    fn request_resources(
+        &mut self,
+        context: &TurnContext<'_>,
+        args: &Arguments,
+        host: &Host,
+        mut run: super::HostRun,
+        mut verdict: Verdict,
+        plan: &profile::Plan,
+    ) -> Result<Outcome, &'static str> {
+        let original = (!verdict.review_eligible && verdict.decision == Decision::Ask)
+            .then(|| verdict.reason.clone());
+        verdict.suggestions.clear();
+        let mut offer = SessionOffer::None;
+        let policy = if args.user_config {
+            let grant = crate::sandbox::user_config::Grant::resolve(
+                &args.argv,
+                &args.directory,
+                args.access == Some(super::AccessRequest::Network),
+                &host.tools,
+            )?;
+            if !grant.outside(self.workspace.path()) {
+                return Err("command_user_config_refused");
+            }
+            run.snapshot.clone_from(&grant.binding);
+            let reusable = plan.session
+                && original.is_none()
+                && !args.multiline()
+                && grant.token_env.is_none()
+                && !grant.writable_copy;
+            if reusable {
+                if let Some(source) = self.grant_source(context.session, args, &grant, plan)? {
+                    run.network = args.access == Some(super::AccessRequest::Network);
+                    let admission = automatic::Admission::Configured(grant.policy, source);
+                    return automatic::run_on_host(
+                        &mut self.ledger,
+                        context,
+                        args,
+                        &run,
+                        self.workspace.path(),
+                        &self.access,
+                        Some(&admission),
+                    )
+                    .map_err(|_| "host_command_unavailable");
+                }
+                offer = SessionOffer::Config(grant.prefix, grant.tool_binding);
+            }
+            let network = if args.access.is_some() {
+                " Network destinations are unrestricted."
+            } else {
+                ""
+            };
+            verdict.reason = format!("This command and its children can use your credentials.{network} Output is saved and shared with the model. Reject requests that print secrets.");
+            grant.policy
+        } else if super::is_service(&args.argv) {
+            let operation = super::service::lookup(&host.services, &args.argv)
+                .ok_or("command_service_unavailable")?;
+            run.snapshot = operation.binding();
+            verdict.reason =
+                "Review this service operation and its exact arguments. It may change remote data."
+                    .into();
+            operation.policy()
+        } else if args.access == Some(super::AccessRequest::Loopback) {
+            if !cfg!(target_os = "macos") {
+                return Err("command_loopback_unavailable");
+            }
+            verdict.reason = "Allow this command to use local TCP ports on this machine.".into();
+            super::LOOPBACK_POLICY.to_owned()
+        } else if args.access == Some(super::AccessRequest::Network) {
+            verdict.reason = "Allow network access for this invocation and its child processes. Destinations are unrestricted.".into();
+            run.policy(false)
+        } else {
+            verdict.reason = "Review the full multiline argument shown as JSON.".into();
+            if host.network {
+                super::OFFLINE_POLICY.to_owned()
+            } else {
+                run.policy(false)
+            }
+        };
+        if let Some(reason) = original {
+            verdict.reason = format!("{reason}. {}", verdict.reason);
+        }
+        self.ask(context, args, &run.snapshot, &policy, &verdict, offer)
+    }
+
+    fn ask(
+        &mut self,
+        context: &TurnContext<'_>,
+        args: &Arguments,
+        snapshot: &str,
+        policy: &str,
+        verdict: &Verdict,
+        offer: SessionOffer,
+    ) -> Result<Outcome, &'static str> {
+        let git = crate::workspace_history::git::observe(self.workspace.path(), &args.directory);
+        let id = self
+            .ledger
+            .request(
+                context.action_id,
+                context.session,
+                args,
+                snapshot,
+                git.as_ref(),
+                policy,
+            )
+            .map_err(|_| "command_storage")?
+            .ok_or("command_request_limit")?;
+        self.ledger
+            .note_permission(id, &verdict.reason, &verdict.suggestions)
+            .map_err(|_| "command_storage")?;
+        match offer {
+            SessionOffer::None => Ok(()),
+            SessionOffer::Exact => self.ledger.offer_session(id, None, None),
+            SessionOffer::Config(prefix, binding) => {
+                self.ledger
+                    .offer_session(id, prefix.as_ref(), Some((&args.argv[0], &binding)))
+            }
+        }
+        .map_err(|_| "command_storage")?;
+        let foreground = args.preview == Some(false) && !args.background;
+        Ok(asking(id, verdict, args.resumes(policy), foreground))
     }
 
     fn command_policy(
@@ -382,7 +607,7 @@ impl Propose {
                 automatic::result(&self.ledger, session, id)
                     .unwrap_or(Outcome::Unknown("command_storage"))
             }
-            Ok(Some(_)) => pending(id),
+            Ok(Some(command)) => pending(id, command.permission.is_some_and(|p| !p.optional)),
             Ok(None) => Outcome::Failed("command_unavailable"),
             Err(_) => Outcome::Unknown("command_storage"),
         }
@@ -404,7 +629,7 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Read-only commands and those the operator allows run now; eligible other commands receive automatic review and, if allowed, run with network off. Manual approval uses the network policy shown to the operator, which can be network on. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Use preview=false for normal execution. Standard runs eligible commands offline under host confinement. Restricted requires review of unclassified commands. Trusted can use the configured network. Operator rules and review settings still apply. Outside Restricted request access=network when needed, or access=loopback for local TCP on macOS. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. The operator can configure paths, a temporary writable copy or a token for the program. Request user_config for these too. Session grants cover exact commands or approved prefixes. Trusted can also use explicitly trusted tools in this workspace or user configuration. Never assume a different operation is covered. Never print tokens or export credentials. Pass multiline text as a single literal argument. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. If you complete the task another way, withdraw the superseded pending request with workspace.command_stop before replying. Omit resume for ordinary commands so an approval delivers the saved outcome. Set resume=false only when the user explicitly wants no continuation. A command_completion finding supersedes the earlier approval request for that id. Its state is the actual outcome: succeeded means the command ran successfully, rejected means it did not run. Use workspace.command_result only for more detail. Never repeat a completed command to check its status. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with no host or external network access. Provisioned guests can run private loopback tests. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools, Cargo cache and build target. Leave CARGO_HOME and CARGO_TARGET_DIR unchanged; do not redirect builds to /tmp. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
@@ -421,12 +646,34 @@ impl TurnTool for Propose {
                 "preview":{"type":"boolean"},
                 "verification":{"type":"boolean","description":"With preview=false, run in the independent task-verification sandbox on a filtered snapshot, with no host or external network access. A provisioned development guest supports private loopback tests. Does not publish changes or grant permission. Use for independent project checks and local TCP tests."},
                 "background":{"type":"boolean","description":"With preview=false, start the command and return at once with state running. Read progress with workspace.command_result, stop it with workspace.command_stop. The session is woken when it settles. Host commands only, with the usual 10 minute limit; not with verification, edit_id, outputs, external_input or https_origin."},
-                "resume":{"type":"boolean","description":"Resume this session with the saved outcome if review is required. Defaults to true for an ordinary host command that needs approval, and false for explicit previews. Direct execution returns its result immediately."},
+                "resume":{"type":"boolean","description":"Omit for normal execution. After review, ordinary host commands resume with the saved outcome. Set true to resume after an explicit preview. Set false only for an explicit opt-out. Direct execution returns its result immediately."},
                 "outputs":{"type":"array","maxItems":8,"items":{"type":"string"}},
                 "external_input":{"type":"string"},
                 "edit_id":{"type":"integer","minimum":1,"description":"Edit to apply only to the staged copy before running."}
             }
         });
+        if self.settings.host.is_some() {
+            schema["properties"]["user_config"] = json!({"type":"boolean","description":"Request the installed program’s configured resources or read-only ~/.config/PROGRAM or ~/.PROGRAM. Requires a matching grant or operator approval in Standard or Trusted. No shells, wrappers, staged inputs, background commands or Git writes. Combine with access=network for a signed-in remote operation."});
+        }
+        if self.settings.host.as_ref().is_some_and(|host| host.network) {
+            let scopes = if cfg!(target_os = "macos") {
+                vec!["network", "loopback"]
+            } else {
+                vec!["network"]
+            };
+            schema["properties"]["access"] = json!({"enum":scopes,"description":"Network allows all destinations. Standard asks for network access. Loopback always asks. Incompatible with verification and staged inputs."});
+        }
+        if let Some(host) = self
+            .settings
+            .host
+            .as_ref()
+            .filter(|host| host.services_enabled)
+        {
+            if !host.services.is_empty() {
+                let catalog = super::service::catalog(&host.services).join("; ");
+                schema["properties"]["argv"]["description"] = json!(format!("For operator-configured services use [\"rexy-service\", NAME] for GET or add one JSON object encoded as a string for POST. Always asks. No access flag or credentials. {catalog}"));
+            }
+        }
         if !self.settings.checks.is_empty() {
             schema["required"] = json!(["preview"]);
             schema["oneOf"] = json!([{"required":["argv"]},{"required":["check"]}]);
@@ -479,15 +726,15 @@ impl TurnTool for Propose {
 
 /// A host command waiting for approval, with why it asks and the rules that
 /// would let commands like it run without asking.
-fn asking(id: i64, verdict: &Verdict) -> Outcome {
+fn asking(id: i64, verdict: &Verdict, resumes: bool, foreground: bool) -> Outcome {
     Outcome::Succeeded(json!({
-        "command_id": id, "approval_required": true,
-        "reason": verdict.reason, "suggested_rules": verdict.suggestions,
+        "command_id": id, "approval_required": true, "resumes": resumes,
+        "reason": verdict.reason, "suggested_rules": verdict.suggestions, "foreground": foreground,
     }))
 }
 
-fn pending(id: i64) -> Outcome {
-    Outcome::Succeeded(json!({ "command_id": id, "approval_required": true }))
+fn pending(id: i64, resumes: bool) -> Outcome {
+    Outcome::Succeeded(json!({ "command_id": id, "approval_required": true, "resumes": resumes }))
 }
 
 pub(super) struct ResultTool {
@@ -579,12 +826,24 @@ impl StopTool {
         Self { ledger }
     }
 
-    fn stop(&self, session: &str, id: i64) -> Result<Value, &'static str> {
+    fn stop(&mut self, session: &str, id: i64) -> Result<Value, &'static str> {
         let command = self
             .ledger
             .get(session, id)
             .map_err(|_| "command_storage")?
             .ok_or("command_unavailable")?;
+        if command.state == rexy_protocol::CommandState::Pending
+            && !crate::sandbox::automatic(&command.policy)
+        {
+            let withdrawn = self
+                .ledger
+                .withdraw(session, id, &command.snapshot)
+                .map_err(|_| "command_storage")?;
+            if !withdrawn {
+                return Err("command_state_changed");
+            }
+            return Ok(json!({"command_id":id, "state":"cancelled", "withdrawn":true}));
+        }
         if !self
             .ledger
             .is_background(id)
@@ -622,7 +881,7 @@ impl TurnTool for StopTool {
     }
 
     fn description(&self) -> &'static str {
-        "Stop a background command of this session that is running. The stop is recorded and the command is terminated with its whole process group; the result reports the state it reached, normally cancelled, and workspace.command_result keeps the output it produced. A command that already settled is reported unchanged with stop_requested=false."
+        "Withdraw a pending command in this session when superseded, or stop a running background command. The stop is recorded and the command is terminated with its whole process group; the result reports the state it reached, normally cancelled, and workspace.command_result keeps the output it produced. A command that already settled is reported unchanged with stop_requested=false."
     }
 
     fn argument_schema(&self) -> Value {
@@ -636,7 +895,14 @@ impl TurnTool for StopTool {
         stop_id(arguments).map(|_| ())
     }
 
+    fn available_for(&self, store: &harness_store::Store, session: &str) -> bool {
+        crate::mode::writable(store, session)
+    }
+
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        if !crate::mode::writable(context.store(), context.session) {
+            return Outcome::Failed("workspace_command_requires_work");
+        }
         match stop_id(arguments).and_then(|id| self.stop(context.session, id)) {
             Ok(result) => Outcome::Succeeded(result),
             Err(error) => Outcome::Failed(error),

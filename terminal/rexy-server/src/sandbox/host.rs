@@ -29,8 +29,26 @@ const OUTPUT_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_RUNTIME: Duration = Duration::from_secs(600);
 /// Environment variable names that hold secrets contain one of these.
 const SECRET_NAMES: [&str; 4] = ["KEY", "SECRET", "TOKEN", "PASSWORD"];
-/// Home directories that hold credentials, hidden from host commands.
-const CREDENTIAL_DIRECTORIES: [&str; 5] = [".ssh", ".aws", ".gnupg", ".config/gh", ".kube"];
+/// Home paths that hold credentials, hidden from host commands.
+const CREDENTIAL_PATHS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".config/gh",
+    ".kube",
+    ".docker",
+    ".config/gcloud",
+    ".config/rexy",
+    ".codex",
+    ".azure",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".cargo/credentials.toml",
+    ".local/state/rexy",
+    "Library/Application Support/rexy",
+];
 
 #[cfg(target_os = "macos")]
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -45,8 +63,14 @@ pub(crate) struct HostCommand<'a> {
     /// Workspace-relative directory to start in.
     pub(crate) directory: &'a str,
     pub(crate) argv: &'a [String],
+    /// Operator-configured paths to mask even for ordinary commands.
+    pub(crate) tools: Option<&'a super::user_config::Tools>,
+    /// One reviewed configuration directory and its installed executable.
+    pub(crate) user_config: Option<&'a super::user_config::Grant>,
     /// Whether the command may use the network.
     pub(crate) network: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) loopback: bool,
     /// Set only after matching an authorized command and repository binding.
     pub(crate) git_write: bool,
 }
@@ -63,6 +87,10 @@ pub(crate) fn unavailable() -> Option<&'static str> {
             "echo ok > probe".to_owned(),
         ];
         let command = HostCommand {
+            #[cfg(target_os = "macos")]
+            loopback: false,
+            tools: None,
+            user_config: None,
             git_write: false,
             workspace: &workspace,
             directory: ".",
@@ -113,18 +141,35 @@ pub(super) fn execute_with_progress(
     // Keep tool state out of the operator's home. The installed toolchains
     // remain readable, but a command cannot change their installation.
     let tool_state = ToolState::new(&directory)?;
-    let resolved = match toolchains::resolve(&command, &directory, &tool_state, stopping) {
-        Ok(resolved) => resolved,
-        Err(reason) => {
-            return Ok(RunOutput {
-                termination: Termination::Prerequisite,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: reason,
-            })
+    let resolved = if command.user_config.is_some() {
+        None
+    } else {
+        match toolchains::resolve(&command, &directory, &tool_state, stopping) {
+            Ok(resolved) => resolved,
+            Err(reason) => {
+                return Ok(RunOutput {
+                    termination: Termination::Prerequisite,
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: reason,
+                })
+            }
         }
     };
-    let mut process = configured_process(&command, &directory, &tool_state);
+    let mut adjusted;
+    let command = if let Some(program) =
+        toolchains::unconfigured_shim(&command, &directory, &tool_state, stopping)
+    {
+        adjusted = command.argv.to_vec();
+        adjusted[0] = program;
+        HostCommand {
+            argv: &adjusted,
+            ..command
+        }
+    } else {
+        command
+    };
+    let mut process = configured_process(&command, &directory, &tool_state)?;
     if let Some(bin) = resolved {
         // Use an actual validated project installation, not a mise shim that
         // silently falls through to another system version.
@@ -134,18 +179,65 @@ pub(super) fn execute_with_progress(
                 .map_err(io::Error::other)?;
         process.env("PATH", path).env_remove("GOROOT");
     }
-    Ok(capture_group_with_progress(
+    let token = if let Some(grant) = command.user_config {
+        tool_state.configure(&mut process, grant)?
+    } else {
+        None
+    };
+    let report = |stdout: &str, stderr: &str| {
+        if token.is_none() {
+            progress(stdout, stderr);
+        }
+    };
+    let mut output = capture_group_with_progress(
         process,
         timeout.min(MAX_RUNTIME),
         OUTPUT_BYTES,
         stopping,
-        progress,
+        &report,
     )?
-    .into_text())
+    .into_text();
+    if let Some(token) = token {
+        output.stdout = output.stdout.replace(&token, "[redacted]");
+        output.stderr = output.stderr.replace(&token, "[redacted]");
+    }
+    Ok(output)
+}
+
+/// Configuration access does not inherit environment secrets or PATH shims.
+fn configure_cli(
+    process: &mut Command,
+    grant: &super::user_config::Grant,
+    argv: &[String],
+    directory: &Path,
+    state: &ToolState,
+) {
+    process
+        .current_dir(directory)
+        .env_clear()
+        .env("HOME", &grant.home)
+        .env("XDG_CONFIG_HOME", grant.home.join(".config"))
+        .env("XDG_CACHE_HOME", state.private.path().join("cache"))
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", state.private.path())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("NO_COLOR", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .arg(&grant.executable)
+        .args(&argv[1..]);
+    #[cfg(target_os = "linux")]
+    if let Some(bus) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
+        process.env("DBUS_SESSION_BUS_ADDRESS", bus);
+    }
 }
 
 /// One execution environment for host commands and their confined probes.
-fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolState) -> Command {
+fn configured_process(
+    command: &HostCommand<'_>,
+    directory: &Path,
+    state: &ToolState,
+) -> io::Result<Command> {
     let mut read_only = state.read_only.clone();
     let git = command.workspace.join(".git");
     if command.git_write {
@@ -155,7 +247,16 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
     } else {
         read_only.push(git);
     }
-    let mut process = launcher(command, directory, &read_only);
+    if let Some(grant) = command.user_config {
+        read_only.extend(grant.directory.iter().cloned());
+        read_only.push(grant.executable.clone());
+    }
+    let hidden = credential_paths(command, directory)?;
+    let mut process = launcher(command, directory, &read_only, &hidden);
+    if let Some(grant) = command.user_config {
+        configure_cli(&mut process, grant, command.argv, directory, state);
+        return Ok(process);
+    }
     if command.git_write {
         // Never run a PATH shim, inherited Git overrides or repository hooks with
         // write access to metadata. Keep the operator's Git identity and signing policy.
@@ -204,7 +305,7 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
                 "push.autoSetupRemote=false",
             ])
             .args(&command.argv[1..]);
-        return process;
+        return Ok(process);
     }
     process.args(command.argv);
     let state = state.private.path();
@@ -215,14 +316,43 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
         .env("MISE_STATE_DIR", state.join("mise-state"))
         .env("MISE_CACHE_DIR", state.join("mise-cache"))
         .env("GOCACHE", state.join("go-cache"))
+        .env("GH_CONFIG_DIR", state.join("gh"))
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("npm_config_cache", state.join("npm-cache"))
+        .env("PIP_CACHE_DIR", state.join("pip-cache"))
+        .env("UV_CACHE_DIR", state.join("uv-cache"))
+        .env("DOTNET_CLI_HOME", state.join("dotnet"))
+        .env("NUGET_HTTP_CACHE_PATH", state.join("nuget-http"))
+        .env_remove("SSH_AUTH_SOCK")
         .env("MISE_AUTO_INSTALL", "false")
         .env("MISE_NOT_FOUND_SYSTEM_FALLBACK", "false")
         .env("GOTOOLCHAIN", "local");
-    process
+    Ok(process)
 }
 
 pub(crate) fn toolchain_inventory(workspace: &Path) -> serde_json::Value {
-    toolchains::inventory(workspace)
+    use std::os::unix::fs::PermissionsExt;
+    let mut inventory = toolchains::inventory(workspace);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let tools = [
+        "git", "gh", "cargo", "rustc", "rustfmt", "go", "dotnet", "node", "npm", "pnpm", "python3",
+        "make", "docker", "kubectl", "aws",
+    ];
+    let found = tools
+        .into_iter()
+        .filter(|name| {
+            std::env::split_paths(&path)
+                .filter(|dir| dir.is_absolute())
+                .any(|dir| {
+                    dir.join(name)
+                        .metadata()
+                        .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+                })
+        })
+        .collect::<Vec<_>>();
+    inventory["path_candidates"] = serde_json::json!(found);
+    inventory
 }
 
 fn secret(name: &str) -> bool {
@@ -230,17 +360,44 @@ fn secret(name: &str) -> bool {
     SECRET_NAMES.iter().any(|part| name.contains(part))
 }
 
-/// Credential directories under the operator's home that exist.
-fn credential_directories() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
-    CREDENTIAL_DIRECTORIES
+/// Hide credentials even when code opens the file indirectly. Inspect the
+/// workspace root and the resolved working directory without walking the tree.
+fn credential_paths(command: &HostCommand<'_>, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let home = std::env::home_dir().ok_or_else(|| io::Error::other("Missing home directory"))?;
+    let mut paths: Vec<_> = CREDENTIAL_PATHS
         .iter()
         .map(|directory| home.join(directory))
+        .chain(
+            command
+                .tools
+                .into_iter()
+                .flat_map(|tools| super::user_config::private_paths(tools, &home)),
+        )
         .filter_map(|path| path.canonicalize().ok())
-        .filter(|path| path.is_dir())
-        .collect()
+        .filter(|path| {
+            (path.is_dir() || path.is_file())
+                && command.user_config.is_none_or(|grant| {
+                    grant.writable_copy || grant.directory.as_ref() != Some(path)
+                })
+        })
+        .collect();
+    for root in [command.workspace, directory] {
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if !rexy_server::permissions::risk::protected_name(&entry.file_name()) {
+                continue;
+            }
+            if entry.file_type()?.is_file() {
+                paths.push(entry.path());
+            }
+        }
+        if directory == command.workspace {
+            break;
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// Temporary directories host commands may write, canonicalized.
@@ -258,9 +415,17 @@ fn temporary_directories() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn launcher(command: &HostCommand<'_>, _directory: &Path, read_only: &[PathBuf]) -> Command {
+fn launcher(
+    command: &HostCommand<'_>,
+    _directory: &Path,
+    read_only: &[PathBuf],
+    hidden: &[PathBuf],
+) -> Command {
     let mut process = Command::new(SANDBOX_EXEC);
-    process.arg("-p").arg(profile(command, read_only)).arg("--");
+    process
+        .arg("-p")
+        .arg(profile(command, read_only, hidden))
+        .arg("--");
     process
 }
 
@@ -268,7 +433,7 @@ fn launcher(command: &HostCommand<'_>, _directory: &Path, read_only: &[PathBuf])
 /// workspace and temporary directories, Git metadata writes, credential reads,
 /// and, when off, the network.
 #[cfg(target_os = "macos")]
-fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
+fn profile(command: &HostCommand<'_>, read_only: &[PathBuf], hidden: &[PathBuf]) -> String {
     use std::fmt::Write as _;
     let quote = |path: &Path| format!("{:?}", path.to_string_lossy());
     let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
@@ -286,21 +451,35 @@ fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
     for directory in read_only {
         let _ = writeln!(profile, "(deny file-write* (subpath {}))", quote(directory));
     }
-    for directory in credential_directories() {
+    for directory in hidden {
         let _ = writeln!(
             profile,
             "(deny file-read* file-write* (subpath {}))",
-            quote(&directory)
+            quote(directory)
         );
     }
     if !command.network {
         profile.push_str("(deny network*)\n(allow network* (remote unix-socket))\n");
+        if command.loopback {
+            profile.push_str(
+                r#"
+(allow network-outbound (remote tcp "localhost:*"))
+(allow network-bind (local tcp "localhost:*"))
+(allow network-inbound (local tcp "localhost:*"))
+"#,
+            );
+        }
     }
     profile
 }
 
 #[cfg(target_os = "linux")]
-fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) -> Command {
+fn launcher(
+    command: &HostCommand<'_>,
+    directory: &Path,
+    read_only: &[PathBuf],
+    hidden: &[PathBuf],
+) -> Command {
     let mut process = Command::new(BWRAP);
     process.args([
         "--die-with-parent",
@@ -327,8 +506,12 @@ fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) 
             process.arg("--ro-bind").arg(path).arg(path);
         }
     }
-    for path in credential_directories() {
-        process.arg("--tmpfs").arg(path);
+    for path in hidden {
+        if path.is_dir() {
+            process.arg("--tmpfs").arg(path);
+        } else {
+            process.args(["--ro-bind", "/dev/null"]).arg(path);
+        }
     }
     if !command.network {
         process.args(["--unshare-user", "--unshare-net"]);
@@ -360,6 +543,10 @@ mod tests {
             let workspace = self.workspace.path().canonicalize()?;
             let argv = ["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()];
             let command = HostCommand {
+                #[cfg(target_os = "macos")]
+                loopback: false,
+                tools: None,
+                user_config: None,
                 git_write: false,
                 workspace: &workspace,
                 directory: ".",
@@ -376,6 +563,57 @@ mod tests {
         let required = std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_some();
         assert!(!required || unavailable().is_none(), "{:?}", unavailable());
         unavailable().is_none()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn loopback_is_an_explicit_grant() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let workspace = tempfile::tempdir()?;
+        let argv = ["/usr/bin/python3".into(), "-c".into(),
+            "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); c=socket.create_connection(s.getsockname()); print('connected')".into()];
+        let mut command = HostCommand {
+            workspace: workspace.path(),
+            directory: ".",
+            argv: &argv,
+            network: false,
+            tools: None,
+            user_config: None,
+            git_write: false,
+            loopback: false,
+        };
+        let run = |cmd: &HostCommand<'_>| execute(cmd, Duration::from_secs(8), &|| false);
+        assert!(!run(&command)?.is_success());
+        command.loopback = true;
+        let output = run(&command)?;
+        assert!(output.is_success(), "{output:?}");
+        assert_eq!(output.stdout.trim(), "connected");
+        Ok(())
+    }
+
+    #[test]
+    fn cli_state_is_private_and_removed_after_exit() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let output = run.shell(r#"
+            set -eu
+            test "$GH_CONFIG_DIR" != "$HOME/.config/gh"
+            for path in "$GH_CONFIG_DIR" "$npm_config_cache" "$PIP_CACHE_DIR" "$UV_CACHE_DIR" "$DOTNET_CLI_HOME" "$NUGET_HTTP_CACHE_PATH"; do
+                mkdir -p "$path"
+                echo fixture > "$path/state"
+                echo "$path"
+            done
+        "#, false)?;
+        assert!(output.is_success(), "{output:?}");
+        assert_eq!(output.stdout.lines().count(), 6);
+        for path in output.stdout.lines() {
+            assert!(!Path::new(path).exists());
+        }
+        Ok(())
     }
 
     #[test]
@@ -400,6 +638,26 @@ mod tests {
         let output = run.shell("echo x > .git/config", false)?;
         assert!(!output.is_success(), "{output:?}");
         assert!(!run.workspace.path().join(".git/config").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn indirect_workspace_secret_reads_are_confined() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let secret = run.workspace.path().join(".env");
+        std::fs::write(&secret, "private fixture")?;
+        for network in [false, true] {
+            let output = run.shell(
+                "name=.env; cat \"$name\"; echo changed > \"$name\"",
+                network,
+            )?;
+            assert!(!output.is_success());
+            assert!(output.stdout.is_empty());
+            assert_eq!(std::fs::read_to_string(&secret)?, "private fixture");
+        }
         Ok(())
     }
 

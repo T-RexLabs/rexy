@@ -390,10 +390,10 @@ fn clients_share_a_broker_and_recover_after_it_restarts() -> Result<()> {
     assert_eq!(reconnected.history()?, expected);
     #[cfg(unix)]
     {
-        let signaled = Command::new("/bin/kill")
-            .args(["-TERM", &broker.child.id().to_string()])
-            .status()?;
-        assert!(signaled.success());
+        use rustix::process::{kill_process, Pid, Signal};
+
+        let pid = Pid::from_raw(i32::try_from(broker.child.id())?).ok_or("invalid broker PID")?;
+        kill_process(pid, Signal::TERM)?;
         assert!(broker.wait_for_exit()?.success());
         assert!(!socket.exists());
         assert!(reconnected.call(Call::List).is_err());

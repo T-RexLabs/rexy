@@ -387,3 +387,57 @@ would disable the allocator guard, so both sides reject it.
 The SDK and Terminal share one Cargo workspace so an execution change and its local protocol and presentation can be reviewed together. Independent release tags let a Rust host pin its own revision. The Platform host owns its application state, HTTP surface, grants, workflow contracts and release process in a separate repository. It consumes the same SDK and optional workspace checker through pinned Git dependencies.
 
 The split changes source ownership only. Each host continues to choose its contracts, observations and tools. Existing evidence and certificates retain their original identities. Preserve the previous executable and state backup when upgrading a host. Restore the matching pair if an upgrade cannot read old state. The original source remains in Git history.
+
+## Session command permissions
+
+A workspace permission rule previously had to cover repeated development commands across sessions, or each invocation needed another decision. A command could pass review and then fail when a tool opened protected user state. A pending review also continued to look like a blocker after later work had finished.
+
+Keep command policy in the terminal server. Session preferences select Restricted, Standard or Trusted. Existing sessions without a preference retain Restricted. The server sets Standard on new sessions. The workspace mode and the operator's explicit rules remain authoritative. Routine local commands run under host confinement with networking disabled. The verifier still uses its own snapshot and toolchain. An unavailable guest prerequisite does not change the required evidence.
+
+A session grant references an immutable command in the workspace ledger. An additive SQLite table records eligibility and approval. The ledger commits a grant with the approval and removes a wake-up with withdrawal. An earlier review remains inspectable until explicitly resolved. Protocol 7 adds an optional profile in event pages, optional permission metadata, a session policy method and review decisions. The original workspace rule methods remain available.
+
+Use private tool state for local commands. Require separate approval for host network requests. For authenticated operations, bind a named service to its method, fixed endpoint, credential source and result fields. The server reads a bearer token at dispatch and never includes it in command arguments. A changed binding invalidates pending approval. This limits the destination and avoids placing a token in a project process. An interrupted remote request has an unknown outcome and must be reconciled before retry.
+
+A pending command has no execution authority. Changing a profile leaves the request pending and retains the reviewed scope. The server checks the current profile before accepting approval. Active turns and already authorized commands keep their execution boundary. Changing a profile cannot turn an old network request into account access.
+
+A private CLI configuration let a version check pass but could not establish account access. A GitHub adapter handled two operations and left the same problem for other CLIs. The server now treats user configuration and network access as separate resources for a direct command. The model cannot select an arbitrary file or supply the executable path. The server binds a one-time decision to the arguments, working directory, installed executable, configuration directory and network scope. A changed installation or directory identity makes the approval stale. Older service approvals cannot authorize a general command.
+
+The host runner executes the original argument vector under the existing OS sandbox. The same process group, cancellation, timeout, temporary state and output limits apply. The selected configuration directory stays read-only. The process and its children can use saved credentials, and output enters the command ledger. The review makes this risk explicit. Named services remain available for operations that require fixed endpoints and filtered fields.
+
+### Repeated commands and isolated checks
+
+A successful account operation did not help a later status check. F2 now offers a session grant for eligible direct CLI requests. Reuse requires the exact reviewed binding, including network scope. A general allow rule cannot supply this authority. Older pending requests keep their original choices. A change to an argument still requires review. Only the operator can map a CLI to a custom installation, configuration directory or token name. Token use and disposable writable copies always require a separate decision. Changes in a temporary copy must not replace the operator's login.
+
+An unconfigured mise shim hid an installed interpreter. A confined lookup before launch can select the next system executable when no version is selected. Retrying after a failure could duplicate side effects.
+
+A verbose preflight closed the test process's pipe, and a shell workaround needed a decision the operator could not give. Review now binds the isolated request to its staged snapshot and guest policy. The macOS development guest drains both streams and retains bounded tails for command preflights. Task verification continues to collect evidence directly under its approved policy.
+
+The offline session decision keeps its original meaning. Clients must receive the separate configuration offer and send the corresponding decision. Older clients can still approve once. A task proposal can end a model turn while its goal remains queued. Command review can use the original bounded owner instructions only for that delivered, runnable task. A settled or cancelled task supplies no additional authority.
+
+### Session prefixes for configured commands
+
+Two log checks used different run IDs and flags. Exact approval required a second review. A failed cache write then led to a third request through a separate API command. Configured CLIs now receive a private XDG cache for the lifetime of the process group.
+
+F2 offers a separate prefix decision for a literal program and two plain words. Confirmation permits variable trailing arguments with the same executable identity, configuration directory, working directory and network scope. These arguments can change remote effects. The server checks each new invocation against operator rules and fixed risks. The server records prefix selection and approval in the same transaction. An earlier client, a one-time decision or an exact session grant cannot activate the prefix. Revocation removes the parent grant. The prefix alone supplies no authority.
+
+### Confined commands and explicit tool trust
+
+A new executable named `./new-tool check` waited for approval because it had no allow rule. A list of familiar tool names could not cover project scripts. Standard now runs eligible commands offline under the host sandbox. Trusted follows the operator network setting. Restricted keeps independent review. The same decision controls the preflight of an isolated check. The verifier still uses its own snapshot and policy.
+
+The native macOS counterexample now writes a workspace log and fails to write `.git/config`. Restricted leaves the same request pending without a reviewer. An explicit preview, file removal and a recognized publish request still wait. Command analysis cannot identify all effects of project code. Host confinement permits reads outside the workspace and access to local Unix sockets.
+
+A separate confirmation grants one installed CLI access to a read-only configuration directory across working directories and future Trusted sessions in this workspace. The server stores approval and grant selection in one transaction. Each use checks current rules, installation identity, directory identity and network scope. A new decision is required after replacement. User configuration can explicitly trust a program by name across workspaces. Only the operator can set that policy. Session, workspace and user grants have separate revocation controls.
+
+### Explicit read methods and replies during approval
+
+A live model retrieved the same job log with `gh api PATH` and `gh api --method GET PATH`. The latter requested approval despite matching workspace trust. The scanner now checks the method value for API commands and curl. A single GET or HEAD keeps the ordinary policy. Other flags and operator rules still apply. The original counterexample now reuses the grant. A POST to the same target still waits for review.
+
+In a second counterexample the operator decided a command while the provider was composing its approval request. The client received an obsolete request followed by the command result. Rexy now checks the session, action and command ID of the latest resumable approval. The runtime holds that draft and checks again before recording a reply or a waiting message. A decision supersedes that response. The store saves the raw response and its usage with the existing suppression flag and closes that turn without a retry. The command ledger retains responsibility for delivering the outcome. A pending request still shows its reply. A newer delivery or a tool call proceeds normally.
+
+## Authorize terminal commands with embedded Cedar policies
+
+A command previously passed through separate profile, reviewer and resource checks. The same operation could acquire different permissions depending on the path through those checks. The terminal server now derives facts from the scanner, the operator settings and the requested resources. It validates the embedded policy set against its schema once per process. Cedar controls direct execution, eligibility to ask or delegate review, automatic network access and eligibility to use session and tool grants. A denial of execution alone never authorizes escalation. Any evaluation error blocks admission.
+
+The server checks ownership and Work mode before authorization. The policy sees only the current session and command with server-derived attributes. The workspace ledger still checks the exact executable, configuration, working directory and network bindings required for each type of grant. The operator must select an offered scope. Rexy checks the current policy again at approval and the recorded binding before launch. The operating system enforces confinement. Command inspection cannot establish what arbitrary project code does.
+
+Embedding Cedar adds a dependency and increases binary size. It keeps authorization local and lets the same rules govern interactive and agent requests. The Lua settings, protocol version, saved decisions, session grants and verification contracts keep their existing formats. A blocking approval now ends the current activation before the next provider call. The existing durable completion message wakes the session. Older tool results retain their previous reply handling.

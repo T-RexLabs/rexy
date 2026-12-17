@@ -1902,6 +1902,19 @@ fn remaining(deadline: i64, max_seconds: u64) -> Result<Duration, &'static str> 
     Ok(Duration::from_millis(remaining).min(Duration::from_secs(max_seconds)))
 }
 
+/// Task admission settles the proposal turn before the work itself is done.
+/// Only the delivered, runnable task for this source can extend its review context.
+pub(crate) fn active_source(
+    store: &Store,
+    session: &str,
+    sequence: i64,
+) -> Result<bool, harness_store::Error> {
+    let Some(id) = store.goal_for_key(ACTOR, &task_key(session, sequence))? else {
+        return Ok(false);
+    };
+    Ok(store.goal_brief_delivered(id)? && store.runnable_goals(session)?.contains(&id))
+}
+
 fn task_key(session: &str, sequence: i64) -> String {
     format!("task:{session}:{sequence}")
 }

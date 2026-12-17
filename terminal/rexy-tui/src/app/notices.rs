@@ -126,6 +126,12 @@ impl App {
             Call::SharedRead { .. } if self.result.is_none() => {
                 self.result = self.return_result.take();
             }
+            Call::SessionPermissions { session, .. } => {
+                if self.session.as_ref() != Some(&session) {
+                    return;
+                }
+                self.unanswered.remove(&Unanswered::PermissionChange);
+            }
             Call::CommandDecide { .. } => self.commands.deciding = false,
             Call::EditDecide { .. } => self.edits.deciding = false,
             Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {
@@ -185,7 +191,10 @@ impl App {
                 let entries: Vec<rexy_protocol::Extension> = serde_json::from_value(result)?;
                 self.extension_catalog(&entries);
             }
-            call @ (Call::Permissions | Call::PermissionsForget { .. }) => {
+            call @ (Call::Permissions
+            | Call::SessionPermissions { .. }
+            | Call::PermissionsUntrust { .. }
+            | Call::PermissionsForget { .. }) => {
                 self.permissions_reply(call, result)?;
             }
             Call::References { prefix } => {

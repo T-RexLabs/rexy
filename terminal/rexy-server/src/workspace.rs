@@ -30,6 +30,9 @@ const MAX_PATH_BYTES: usize = 512;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_SEARCH_BYTES: usize = 8 * MAX_FILE_BYTES;
 const MAX_SCAN_ENTRIES: usize = 4_096;
+// An exact lookup compares one name at a time without collecting or sorting
+// entries. A file can be beyond the broad search page in filesystem order.
+const MAX_LOOKUP_ENTRIES: usize = 65_536;
 const MAX_LIST_ITEMS: usize = 500;
 const MAX_REFERENCE_ITEMS: usize = 40;
 pub(crate) const MAX_READ_LINES: usize = 2_000;
@@ -821,10 +824,16 @@ fn split_file(path: &str) -> Result<(&str, &str), Error> {
 // Use the name returned by the filesystem. This prevents alternate spellings
 // on case- and normalization-insensitive volumes from bypassing exclusions.
 fn require_visible_name(parent: &Dir, name: &str, stop: &impl Fn() -> bool) -> Result<(), Error> {
+    if stop() {
+        return Err(Error::Interrupted);
+    }
+    parent
+        .symlink_metadata(name)
+        .map_err(|_| Error::Unavailable)?;
     for entry in parent
         .entries()
         .map_err(|_| Error::Unavailable)?
-        .take(MAX_SCAN_ENTRIES)
+        .take(MAX_LOOKUP_ENTRIES)
     {
         if stop() {
             return Err(Error::Interrupted);

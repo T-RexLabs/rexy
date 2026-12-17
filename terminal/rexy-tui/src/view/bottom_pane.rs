@@ -232,6 +232,17 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
     } else if app.show_workspace {
         "Esc Back"
     } else if let Some(result) = &app.result {
+        if result.profile_cursor.is_some() {
+            return Cow::Borrowed(
+                if app.commands.items.iter().any(|row| !row.state.settled()) {
+                    "F2 Commands  ↑↓ Move  Enter Apply  Esc Back"
+                } else if width < 54 {
+                    "↑↓ Move  Enter Apply  Esc Back"
+                } else {
+                    "↑↓ Move  Enter Apply  PgUp/PgDn Scroll  Esc Back"
+                },
+            );
+        }
         let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
         if let Some(suggestion) = &result.suggestion {
             if suggestion.can_draft {
@@ -316,6 +327,11 @@ pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
             .as_ref()
             .is_some_and(|permission| !permission.suggested_rules.is_empty())
     });
+    let session = app
+        .commands
+        .selected()
+        .and_then(|command| command.permission.as_ref())
+        .is_some_and(|p| p.session_allowed || p.config_session_allowed);
     match state {
         Some(CommandState::Pending)
             if app
@@ -324,11 +340,44 @@ pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
         {
             "R Reject   Esc Back · Approve in Work mode"
         }
+        Some(CommandState::Pending) if app.commands.confirming_prefix() => {
+            "Enter Approve prefix for session  Esc Back"
+        }
+        Some(CommandState::Pending) if app.commands.confirming_tool() => {
+            "Enter Trust in workspace  Esc Back"
+        }
+        Some(CommandState::Pending) if app.commands.tool().is_some() => {
+            match (app.commands.prefix().is_some(), width >= 70) {
+                (true, true) => {
+                    "A Once  S Exact  P Prefix  T Trust tool  R Reject  X Withdraw  Esc Back"
+                }
+                (false, true) => "A Once  S Exact  T Trust tool  R Reject  X Withdraw  Esc Back",
+                (true, false) => "A Once S Exact P Prefix T Trust R No X Withdraw",
+                (false, false) => "A Once S Exact T Trust R No X Withdraw",
+            }
+        }
+        Some(CommandState::Pending) if app.commands.prefix().is_some() && width >= 62 => {
+            "A Once  S Exact  P Prefix  R Reject  X Withdraw  Esc Back"
+        }
+        Some(CommandState::Pending) if app.commands.prefix().is_some() => {
+            "A Once  S Exact  P Prefix  R No  X Withdraw"
+        }
+        Some(CommandState::Pending) if session && saves_rule && width >= 66 => {
+            "A Approve  S Session  W Always allow  R Reject  X Withdraw  Esc Back"
+        }
+        Some(CommandState::Pending) if session && saves_rule => {
+            "A Once  S Session  W Always  R No  X Withdraw"
+        }
+        Some(CommandState::Pending) if session => {
+            "A Approve  S Session  R Reject  X Withdraw  Esc Back"
+        }
         Some(CommandState::Pending) if saves_rule && width >= 72 => {
             "A Approve   W Always allow   R Reject   ↑↓ Scroll   Esc Back"
         }
         Some(CommandState::Pending) if saves_rule => "A Approve  W Always  R Reject  Esc Back",
-        Some(CommandState::Pending) if width >= 52 => "A Approve   R Reject   ↑↓ Scroll   Esc Back",
+        Some(CommandState::Pending) if width >= 52 => {
+            "A Approve   R Reject   X Withdraw   Esc Back"
+        }
         Some(CommandState::Pending) => "A Approve  R Reject  ↑↓  Esc Back",
         Some(CommandState::Approved | CommandState::Running) => "X Cancel   ↑↓ Scroll   Esc Back",
         _ => "↑↓ Scroll   Esc Back",
@@ -470,6 +519,13 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool, bor
     let mode = app
         .workspace_mode
         .map_or("", rexy_protocol::WorkspaceMode::label);
+    let label = match (app.workspace_mode, app.permission_profile) {
+        (Some(rexy_protocol::WorkspaceMode::Work), Some(profile)) if width >= 48 => {
+            format!("{mode} · {}", profile.label())
+        }
+        _ => mode.to_owned(),
+    };
+    let mode = label.as_str();
     let mode = if app.ui.theme.components.composer.frame == ComposerFrame::Rail {
         Cow::Borrowed(mode)
     } else {

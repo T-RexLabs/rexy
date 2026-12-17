@@ -71,15 +71,20 @@ fn review_input(
     args: &Arguments,
 ) -> Option<serde_json::Value> {
     let settled = store.settled_model_source(session).ok()?;
+    let after = if crate::tasks::active_source(store, session, settled).ok()? {
+        store.settled_model_source_before(session, settled).ok()?
+    } else {
+        settled
+    };
     let instructions = store
-        .bounded_owner_messages(session, settled, input_sequence, 8, 4096)
+        .bounded_owner_messages(session, after, input_sequence, 8, 4096)
         .ok()??;
     let (request, steering) = instructions.split_first()?;
     let mut recent: Vec<_> = messages
         .iter()
         .rev()
         .filter(|message| {
-            message.sequence > settled
+            message.sequence > after
                 && matches!(message.kind.as_str(), "tool_intent" | "tool_result")
         })
         .take(10)

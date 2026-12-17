@@ -168,11 +168,28 @@ pub enum Error {
 
 type HostStatus<'a> = dyn Fn(&Store, &str) -> Value + 'a;
 
+/// Publication of a reply immediately following an asynchronous tool request.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReplyGuard {
+    /// Stream drafts and publish normally.
+    #[default]
+    Publish,
+    /// Wait for a complete response before displaying it.
+    HoldDraft,
+    /// End this activation before a new provider call. The host owns the wake-up.
+    WaitForHost,
+    /// The host already resolved this request. Discard a late reply.
+    Superseded,
+}
+
+type ReplyPolicy<'a> = dyn Fn(&crate::model::Request) -> ReplyGuard + 'a;
+
 /// Coordinates registered tool adapters and their durable dispatch records.
 #[derive(Default)]
 pub struct Gateway<'a> {
     tools: Vec<Box<dyn Tool + 'a>>,
     turn_tools: Vec<Box<dyn TurnTool + 'a>>,
+    reply_guard: Option<Box<ReplyPolicy<'a>>>,
     host_status: Option<Box<HostStatus<'a>>>,
     turn_policy: Option<Box<turn::TurnPolicy<'a>>>,
 }
@@ -182,6 +199,19 @@ impl<'a> Gateway<'a> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Check host state before streaming and before saving a terminal reply.
+    /// Tool calls and other actions are always processed normally.
+    pub fn set_reply_guard(&mut self, policy: impl Fn(&crate::model::Request) -> ReplyGuard + 'a) {
+        self.reply_guard = Some(Box::new(policy));
+    }
+
+    pub(crate) fn reply_guard(&self, request: &crate::model::Request) -> ReplyGuard {
+        self.reply_guard
+            .as_ref()
+            .map(|policy| policy(request))
+            .unwrap_or_default()
     }
 
     /// Supplies trusted host status to the model's work state for this gateway.

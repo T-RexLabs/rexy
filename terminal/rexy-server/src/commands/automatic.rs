@@ -58,7 +58,7 @@ pub(super) fn run(
         access.stopping() || cancelled.get() || crate::now_ms() >= context.deadline_ms
     };
     let (state, mut output) =
-        match sandbox::run_approved(snapshot, &command, !args.outputs.is_empty(), &stopping) {
+        match super::run_staged(snapshot, &command, !args.outputs.is_empty(), &stopping) {
             Ok((CommandState::Succeeded, output)) if !stopping() => ("succeeded", output),
             Ok((CommandState::Cancelled | CommandState::Succeeded, _)) => (
                 "cancelled",
@@ -90,6 +90,13 @@ pub(super) fn run(
     result(ledger, context.session, id)
 }
 
+pub(super) enum Admission {
+    Configured(String, sandbox::user_config::Source),
+    Confined,
+    Offline(&'static str),
+    Reviewed(String),
+}
+
 /// Runs a host command that the operator's permissions allow, and records it.
 pub(super) fn run_on_host(
     ledger: &mut Ledger,
@@ -98,12 +105,35 @@ pub(super) fn run_on_host(
     host: &super::HostRun,
     workspace: &std::path::Path,
     access: &Arc<crate::access::Access>,
-    review: Option<&str>,
+    admission: Option<&Admission>,
 ) -> Result<Outcome, crate::Failure> {
     let git = crate::workspace_history::git::observe(workspace, &args.directory);
     let mut policy = host.policy(true);
-    if review.is_some() {
-        policy.push_str(" · independent review");
+    let review = admission.map(|source| match source {
+        Admission::Configured(scope, source) => {
+            use sandbox::user_config::Source;
+            policy = sandbox::user_config::automatic_policy(scope, *source);
+            match *source {
+                Source::Workspace => "Installed tool matches workspace trust",
+                Source::User => "Installed tool matches the operator configuration",
+                Source::Session => "Command and configuration match a grant for this session",
+            }
+        }
+        Admission::Confined => {
+            policy.push_str(" · confined");
+            "The session profile allows this command under host confinement"
+        }
+        Admission::Reviewed(reason) => {
+            policy.push_str(" · independent review");
+            reason.as_str()
+        }
+        Admission::Offline(reason) => {
+            policy.push_str(" · offline permission");
+            *reason
+        }
+    });
+    if args.access == Some(super::AccessRequest::Loopback) {
+        super::AUTOMATIC_LOOPBACK.clone_into(&mut policy);
     }
     let id = ledger
         .request(
@@ -125,6 +155,7 @@ pub(super) fn run_on_host(
         let launch = background::Launch {
             workspace: workspace.to_path_buf(),
             network: host.network,
+            tools: host.tools.clone(),
             access: access.clone(),
         };
         background::start(ledger, command, launch)?;
@@ -140,7 +171,13 @@ pub(super) fn run_on_host(
         }
         access.stopping() || cancelled.get() || crate::now_ms() >= context.deadline_ms
     };
-    let (state, output) = match sandbox::run_on_host(workspace, &command, host.network, &stopping) {
+    let (state, output) = match sandbox::run_on_host(
+        workspace,
+        &command,
+        host.network,
+        Some(&host.tools),
+        &stopping,
+    ) {
         Ok((CommandState::Succeeded, output)) => ("succeeded", output),
         Ok((CommandState::Cancelled, output)) => ("cancelled", output),
         Ok((CommandState::Stale, output)) => ("stale", output),

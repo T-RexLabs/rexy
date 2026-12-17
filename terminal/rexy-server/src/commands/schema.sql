@@ -75,3 +75,27 @@ CREATE TABLE IF NOT EXISTS command_background (
     command INTEGER PRIMARY KEY REFERENCES commands(id),
     owner TEXT NOT NULL
 ) STRICT;
+
+-- Only commands explicitly marked reusable by admission may receive a grant.
+CREATE TABLE IF NOT EXISTS command_session_grants (
+    command INTEGER PRIMARY KEY REFERENCES commands(id),
+    granted INTEGER NOT NULL DEFAULT 0 CHECK(granted IN (0,1))
+) STRICT;
+
+-- A prefix can be used only with its parent grant. An exact approval never
+-- activates it. Previously saved requests have no prefix offer.
+CREATE TABLE IF NOT EXISTS command_prefix_offers (
+    command INTEGER PRIMARY KEY REFERENCES command_session_grants(command) ON DELETE CASCADE,
+    pattern TEXT NOT NULL,
+    binding TEXT NOT NULL CHECK(length(binding) = 64),
+    selected INTEGER NOT NULL DEFAULT 0 CHECK(selected IN (0,1))
+) STRICT;
+
+-- Explicit approval is separate from session grants and survives session clear.
+CREATE TABLE IF NOT EXISTS command_tool_offers (
+    command INTEGER PRIMARY KEY REFERENCES commands(id),
+    program TEXT NOT NULL,
+    binding TEXT NOT NULL CHECK(length(binding) = 64),
+    selected INTEGER NOT NULL DEFAULT 0 CHECK(selected IN (0,1))
+) STRICT;
+CREATE INDEX IF NOT EXISTS trusted_tool_binding ON command_tool_offers(binding) WHERE selected = 1;
