@@ -1728,6 +1728,7 @@ mod native_commands {
         let row = propose(&mut server, "first", request)?;
         assert!(row.policy.starts_with("Reviewed preflight · "));
         assert!(decide(&mut server, &row, CommandDecision::SessionApprove).is_err());
+        assert!(decide(&mut server, &row, CommandDecision::ConfigSessionApprove).is_err());
         std::fs::write(root.path().join("project/change"), "after")?;
         decide(&mut server, &row, CommandDecision::Approve)?;
         wait_state(&mut server, row.id, CommandState::Stale)?;
@@ -2420,7 +2421,116 @@ printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
         server.call(&change(Restricted))?;
         assert!(decide(&mut server, &both, CommandDecision::Approve).is_err());
         assert_eq!(get(&mut server, both.id)?.state, CommandState::Pending);
-        decide(&mut server, &both, CommandDecision::Withdraw)?;
+        server.call(&change(rexy_protocol::PermissionProfile::Standard))?;
+        let offer = get(&mut server, both.id)?.permission.ok_or("offer")?;
+        assert!(offer.config_session_allowed && !offer.session_allowed);
+        assert!(decide(&mut server, &both, CommandDecision::SessionApprove).is_err());
+        decide(&mut server, &both, CommandDecision::ConfigSessionApprove)?;
+        wait_state(&mut server, both.id, CommandState::Succeeded)?;
+        let repeat = r#":exec {"argv":["rxother","status"],"access":"network","user_config":true,"preview":false}"#;
+        let cursor = latest(&mut server)?;
+        server.send(SESSION, "repeat", repeat)?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        let repeated = get(&mut server, both.id + 1)?;
+        assert_eq!(repeated.state, CommandState::Succeeded, "{repeated:?}");
+        assert_eq!(repeated.snapshot, both.snapshot);
+        for (message, request) in [
+            ("different", repeat.replace("status", "edit")),
+            ("offline", repeat.replace(r#""access":"network","#, "")),
+            ("preview", repeat.replace("false", "true")),
+            (
+                "ordinary",
+                r#":exec {"argv":["rxother","status"]}"#.to_owned(),
+            ),
+        ] {
+            let other = propose(&mut server, message, &request)?;
+            decide(&mut server, &other, CommandDecision::Withdraw)?;
+        }
+        server.call(&Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: None,
+            clear: true,
+        })?;
+        let after = propose(&mut server, "cleared", repeat)?;
+        decide(&mut server, &after, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    #[test]
+    fn operator_tool_resources_are_private_and_bound_to_one_review() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let program = root.path().join("custom-cli");
+        let settings = root.path().join("settings");
+        fs::create_dir_all(settings.join("nested"))?;
+        let profile = settings.join("nested/profile");
+        fs::write(&profile, "original")?;
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+set -eu
+test "$EXAMPLE_TOKEN" = fixture-only
+test -z "${OTHER_TOKEN:-}"
+if test "$1" = "copy"; then
+    test "$(cat "$EXAMPLE_DIR/nested/profile")" = original
+    echo temporary > "$EXAMPLE_DIR/nested/profile"
+    printf '%s\n' "$EXAMPLE_DIR"
+fi
+echo "$EXAMPLE_TOKEN"
+echo "$EXAMPLE_TOKEN" >&2
+"#,
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let config = root.path().join("operator.lua");
+        fs::write(
+            &config,
+            format!(
+                r"return {{permissions = {{tools = {{
+          example = {{ executable = '{}', directory = '{}', config_env = 'EXAMPLE_DIR', writable_copy = true, token_env = 'EXAMPLE_TOKEN' }},
+          justtoken = {{ executable = '{}', token_env = 'EXAMPLE_TOKEN' }}
+        }} }} }}",
+                program.display(),
+                settings.display(),
+                program.display()
+            ),
+        )?;
+        let mut server = Server::start_configured(
+            root.path(),
+            "project",
+            0,
+            &["--config", config.to_str().ok_or("config")?],
+            |child| {
+                child
+                    .env("EXAMPLE_TOKEN", "fixture-only")
+                    .env("OTHER_TOKEN", "not-for-cli");
+            },
+        )?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        for (name, action) in [("example", "copy"), ("justtoken", "status")] {
+            let request = format!(
+                ":exec {}",
+                json!({"argv":[name,action],"user_config":true,"resume":false})
+            );
+            let row = propose(&mut server, name, &request)?;
+            assert!(row.policy.contains("EXAMPLE_TOKEN") && !row.policy.contains("fixture-only"));
+            assert!(decide(&mut server, &row, CommandDecision::SessionApprove).is_err());
+            assert!(decide(&mut server, &row, CommandDecision::ConfigSessionApprove).is_err());
+            decide(&mut server, &row, CommandDecision::Approve)?;
+            wait_state(&mut server, row.id, CommandState::Succeeded)?;
+            let result = output(&mut server, row.id)?.ok_or("output")?;
+            assert_eq!(result.stderr, "[redacted]\n");
+            assert!(result.stdout.ends_with("[redacted]\n"));
+            if action == "copy" {
+                assert!(row.policy.contains("temporary writable copy"));
+                let scratch = Path::new(result.stdout.lines().next().ok_or("scratch")?);
+                assert!(scratch.is_absolute() && !scratch.exists());
+                assert_eq!(fs::read_to_string(&profile)?, "original");
+            }
+        }
         Ok(())
     }
 

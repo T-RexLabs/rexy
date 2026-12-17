@@ -221,9 +221,10 @@ pub(crate) fn run_on_host(
     workspace: &std::path::Path,
     command: &rexy_protocol::CommandSummary,
     network: bool,
+    tools: Option<&user_config::Tools>,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
-    run_on_host_with_progress(workspace, command, network, stopping, &|_, _| ())
+    run_on_host_with_progress(workspace, command, network, tools, stopping, &|_, _| ())
 }
 
 /// Runs a command on the host and reports the stdout and stderr kept so far
@@ -239,6 +240,7 @@ pub(crate) fn run_on_host_with_progress(
     workspace: &std::path::Path,
     command: &rexy_protocol::CommandSummary,
     network: bool,
+    tools: Option<&user_config::Tools>,
     stopping: &impl Fn() -> bool,
     progress: &impl Fn(&str, &str),
 ) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
@@ -262,7 +264,8 @@ pub(crate) fn run_on_host_with_progress(
             }
         }
         let grant = if user_config::requested(command) {
-            let Some(grant) = user_config::Grant::reviewed(command, network)
+            let Some(grant) = tools
+                .and_then(|tools| user_config::Grant::reviewed(command, network, tools))
                 .filter(|grant| grant.outside(workspace))
             else {
                 return Ok((
@@ -300,7 +303,7 @@ pub(crate) fn run_on_host_with_progress(
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (workspace, command, network, stopping, progress);
+        let _ = (workspace, command, network, tools, stopping, progress);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Host commands are unavailable on this platform",

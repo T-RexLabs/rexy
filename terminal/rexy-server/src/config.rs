@@ -406,7 +406,7 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
             };
         };
         if let Some(object) = arguments.as_object_mut() {
-            object.insert("preview".into(), json!(false));
+            object.entry("preview").or_insert(json!(false));
         }
         ("workspace.command", arguments)
     } else if let Some(argv) = text.strip_prefix(":run ") {

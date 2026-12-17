@@ -60,6 +60,8 @@ struct Permissions {
     commands: CommandRules,
     #[serde(default)]
     services: crate::commands::service::Services,
+    #[serde(default)]
+    tools: crate::sandbox::user_config::Tools,
 }
 
 #[derive(Default, Deserialize)]
@@ -77,7 +79,8 @@ impl Permissions {
     /// Adds a workspace's permissions, which may only make commands safer, so
     /// a cloned repository cannot approve its own commands.
     fn tighten(&mut self, workspace: Self) -> Result<(), Failure> {
-        if !workspace.services.is_empty()
+        if !workspace.tools.is_empty()
+            || !workspace.services.is_empty()
             || !workspace.commands.allow.is_empty()
             || workspace.host == Some(true)
             || workspace.network == Some(true)
@@ -113,10 +116,12 @@ impl Permissions {
             deny: parse(self.commands.deny)?,
         };
         crate::commands::service::validate(&self.services)?;
+        crate::sandbox::user_config::validate(&self.tools)?;
         Ok(Some(crate::commands::Host::new(
             self.network.unwrap_or(true),
             rules,
             self.services,
+            self.tools,
         )))
     }
 }
@@ -1513,6 +1518,7 @@ mod tests {
         );
         assert_eq!(host("return { permissions = { host = false } }")?, None);
         for loosening in [
+            "return { permissions = { tools = { example = { token_env = 'EXAMPLE_TOKEN' } } } }",
             "return { permissions = { commands = { allow = { 'curl *' } } } }",
             "return { permissions = { network = true } }",
             "return { permissions = { host = true } }",

@@ -160,6 +160,7 @@ pub(crate) struct Host {
     network: bool,
     rules: Arc<rexy_server::permissions::rules::Rules>,
     services: Arc<service::Services>,
+    tools: Arc<user_config::Tools>,
 }
 
 impl Host {
@@ -167,11 +168,13 @@ impl Host {
         network: bool,
         rules: rexy_server::permissions::rules::Rules,
         services: service::Services,
+        tools: user_config::Tools,
     ) -> Self {
         Self {
             network,
             rules: Arc::new(rules),
             services: Arc::new(services),
+            tools: Arc::new(tools),
         }
     }
 
@@ -190,7 +193,7 @@ impl Host {
 
     fn pending_policy(&self, command: &CommandSummary) -> String {
         if user_config::requested(command) {
-            return user_config::Grant::reviewed(command, self.network)
+            return user_config::Grant::reviewed(command, self.network, &self.tools)
                 .map(|grant| grant.policy)
                 .unwrap_or_default();
         }
@@ -353,6 +356,7 @@ impl Commands {
                     }
                     if profile == rexy_protocol::PermissionProfile::Restricted {
                         permission.session_allowed = false;
+                        permission.config_session_allowed = false;
                     }
                     if let Some(message) = issue {
                         permission.reason = message.into();
@@ -423,7 +427,10 @@ impl Commands {
             return Ok(None);
         };
         if profile == rexy_protocol::PermissionProfile::Restricted
-            && decision == CommandDecision::SessionApprove
+            && matches!(
+                decision,
+                CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove
+            )
         {
             return Ok(Some("Session grants are disabled in Restricted."));
         }
@@ -911,6 +918,7 @@ fn execute_on_host(
         host.network_for(&command.argv)
             && command.policy != OFFLINE_POLICY
             && command.policy != LOOPBACK_POLICY,
+        Some(&host.tools),
         &stopping,
     ) {
         Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),

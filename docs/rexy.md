@@ -1120,7 +1120,7 @@ The network setting defaults to on. In Trusted, read-only commands, allow rules 
 
 ### Additional access
 
-When a command needs a resource, Rexy can request access for that invocation. Check the full command, directory and policy in F2. An access request overrides no deny rule and cannot be saved as a session or workspace grant.
+When a command needs a resource, Rexy can request access for that invocation. Check the full command, directory and policy in F2. Deny rules always apply. You can remember an eligible CLI configuration request for the session. Other additional access always requires a separate approval.
 
 | Request | Scope |
 | --- | --- |
@@ -1131,7 +1131,7 @@ When a command needs a resource, Rexy can request access for that invocation. Ch
 
 ### User configuration for a command
 
-In Standard and Trusted, an installed CLI can request read-only access to its own configuration for one invocation. Rexy runs the original command and arguments under host confinement. It keeps the network off for this request unless you request network access too.
+In Standard and Trusted, an installed CLI can request access to its own configuration. Access is read-only by default. Rexy runs the original command and arguments under host confinement. It keeps the network off for this request unless you request network access too.
 
 | Command | Requested access |
 | --- | --- |
@@ -1141,11 +1141,35 @@ In Standard and Trusted, an installed CLI can request read-only access to its ow
 
 The agent uses `user_config: true` on `workspace.command`. It can add `access: "network"` to the same request. The network setting limits network requests. Direct foreground commands can pass a multiline argument as a single string. F2 displays the arguments as JSON, with escaped line breaks.
 
-Review the resolved executable, directory, arguments and network scope in F2. Approve with A or reject with R. A rule or saved grant cannot approve configuration access. Restricted disables it. An earlier network-only request cannot acquire a configuration grant. Withdraw it with X and request the command again.
+Review the resolved executable, directory, arguments and network scope in F2. Approve with A or reject with R. When F2 offers S, you can remember that exact invocation for this session. The executable, arguments, working directory, configuration directory and network scope must match. A change to the executable or replacement of the directory invalidates the grant. An ordinary allow rule cannot grant configuration access. Restricted disables it. An earlier network-only request cannot acquire a configuration grant. Withdraw it with X and request the command again.
 
 **Review the command and its output risk.** The CLI and its child processes can use the saved login, run project code and modify the workspace. With network access they can contact any destination. Rexy saves command output and can share it with the model. Reject requests that print credentials. Use a named service when you need a fixed destination and filtered results.
 
-Rexy checks `~/.config/PROGRAM` first and then `~/.PROGRAM`. It accepts an existing directory outside the workspace without symlinks. It finds installed executables in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `~/.local/bin`. It checks the reviewed targets again before execution. Arbitrary paths, shell wrappers, background tasks, verification runs and Git writes cannot use this grant. The command starts with a minimal environment. Logins that require environment tokens, nonstandard paths or writing to the configuration directory can still fail.
+Rexy checks `~/.config/PROGRAM` first and then `~/.PROGRAM`. It accepts an existing directory outside the workspace without symlinks. It finds installed executables in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `~/.local/bin`. It checks the reviewed targets again before execution. The agent cannot supply paths or environment variable names for this grant. Shell wrappers, background tasks, verification runs and Git writes cannot use it. The command starts with a minimal environment.
+
+#### Configure an installed tool
+
+Use `permissions.tools` in your own `init.lua` for a custom installation, a configuration directory, a token, or a writable copy. The workspace cannot set these options. Use the actual program name as the table key. Omit settings you do not need.
+
+```lua
+return {
+  permissions = {
+    tools = {
+      example = {
+        executable = "/opt/example/bin/example",
+        directory = "/Users/me/Library/Application Support/example",
+        config_env = "EXAMPLE_CONFIG_DIR",
+        writable_copy = true,
+      },
+      another = { token_env = "ANOTHER_TOKEN" },
+    },
+  },
+}
+```
+
+Use absolute paths. Set `directory` and `config_env` together. The CLI must accept the directory through that variable. Its name must end in `_DIR`, `_HOME` or `_CONFIG`. With `writable_copy`, the CLI can update a temporary copy. Rexy discards the changes after the command. The source must have at most 256 entries and 8 MiB of data, with no links or special files. Renew persistent logins outside Rexy.
+
+Use only the name of a `*_TOKEN` or `*_API_KEY` variable in the server environment. A token request without a directory uses a temporary home. The CLI and its children receive the value. Rexy replaces exact occurrences in saved output with `[redacted]`. Partial or transformed values can still appear. Token requests, writable copies, multiline arguments and explicit ask rules require a new decision each time.
 
 ### Named services
 
@@ -1215,13 +1239,13 @@ A rule is a list of words. `*` as a word matches any remaining arguments, includ
 
 A workspace's `.rexy/config.lua` can add `ask` and `deny` rules and set `network = false` or `host = false`. It cannot add `allow` rules or turn the network or host commands on, so a cloned repository cannot approve its own commands. Set `host = false` in `init.lua` to keep every command in the native sandbox. Requests that review a pending edit, publish outputs, mount an external input, or use an HTTPS grant always use the native sandbox.
 
-Ordinary host commands use disposable directories for mise, the Go build cache, GitHub CLI configuration, npm, pip, uv, .NET CLI state and the NuGet HTTP cache. Rexy removes `SSH_AUTH_SOCK` from the ordinary command environment. The private GitHub CLI configuration lets version checks run without opening the operator's configuration. Each command can read the operator’s existing mise trust and ignore records. The confinement rules protect those records from writes. Rexy disables mise auto-install and Go automatic toolchain downloads in these confined commands. It advertises a bounded inventory of observed mise Go installations, including missing or incomplete ones, separate from guest inventory. For analyzable bare Go and mise run/exec commands with a configured Go, a confined safe-mode probe validates the selected executable and standard-library layout before execution. An incomplete or unresolved installation produces a host prerequisite diagnostic instead of running a different Go. Safe mode is for inspection only; actual mise tasks still follow the project trust policy. The inventory is an observation for the broker lifetime; the selected toolchain is checked again before each applicable command. They can use already installed tools without writing the operator's shared state or caches. Rexy does not change mise's project trust policy or grant permission to install tools. These directories are removed when the command stops. On macOS, automatically reviewed host commands cannot open TCP sockets, including loopback sockets. Use the provisioned independent development guest for private TCP tests or request one-time host loopback access.
+Ordinary host commands use disposable directories for mise, the Go build cache, GitHub CLI configuration, npm, pip, uv, .NET CLI state and the NuGet HTTP cache. Rexy removes `SSH_AUTH_SOCK` from the ordinary command environment. The private GitHub CLI configuration lets version checks run without opening the operator's configuration. Each command can read the operator’s existing mise trust and ignore records. The confinement rules protect those records from writes. Rexy disables mise auto-install and Go automatic toolchain downloads in these confined commands. For a direct command whose first PATH entry is a mise shim, Rexy can use the next system installation if a confined query confirms that no version is selected. An uncertain result leaves the shim in place. Go uses its own checks. It advertises a bounded inventory of observed mise Go installations, including missing or incomplete ones, separate from guest inventory. For analyzable bare Go and mise run/exec commands with a configured Go, a confined safe-mode probe validates the selected executable and standard-library layout before execution. An incomplete or unresolved installation produces a host prerequisite diagnostic instead of running a different Go. Safe mode is for inspection only; actual mise tasks still follow the project trust policy. The inventory is an observation for the broker lifetime; the selected toolchain is checked again before each applicable command. They can use already installed tools without writing the operator's shared state or caches. Rexy does not change mise's project trust policy or grant permission to install tools. These directories are removed when the command stops. On macOS, automatically reviewed host commands cannot open TCP sockets, including loopback sockets. Use the provisioned independent development guest for private TCP tests or request one-time host loopback access.
 
-The independent task verifier uses a filtered snapshot and its own toolchain. A successful host command does not establish that the same tool exists in the verifier. The model can set `verification=true` and `preview=false` on `workspace.command` to test a command in the verifier environment before proposing a task rule. This option cannot publish files, request external inputs or network access, or override operator permission rules. A preflight does not constitute a verification verdict.
+The independent task verifier uses a filtered snapshot and its own toolchain. A successful host command does not establish that the same tool exists in the verifier. The model can set `verification=true` and `preview=false` on `workspace.command` to test a command in the verifier environment before proposing a task rule. This option cannot publish files, request external inputs or network access, or override operator permission rules. When a preflight needs operator approval, F2 shows the isolated check. A changed workspace invalidates approval. An explicit denial still blocks execution. On macOS, development guest preflights keep up to 32 KiB in total. Each stream gets half of that space and can use any space left by the other stream. A marker indicates when Rexy omitted earlier output. The command retains its exit status. A preflight does not constitute a verification verdict.
 
 When a host command waits, its review in F2 shows why Rexy asks and the allow rules it suggests, such as `cargo build *`. Press A to approve once, or W to approve and save the suggested rules for this workspace so matching commands run without asking. Rexy does not suggest broad rules for shells, interpreters, or mise command forwarding. A reviewer decision does not save an allow rule. High-risk commands still ask. Enter `/permissions` to see where commands run, the network setting, your configured rules, and the rules saved here. `/permissions forget cargo build *` removes a saved rule.
 
-An ordinary host command that needs approval resumes the same session when it settles, unless the request sets `resume = false`. The agent can read the saved outcome after approval, rejection, or failure. Explicit previews still require `resume = true` to resume the session. Approving a host command covers that exact command under the current policy. Changing `network` changes the policy, so earlier pending approvals report **stale** and need a new request.
+An ordinary host command or isolated preflight that needs approval resumes the same session when it settles, unless the request sets `resume = false`. The agent can read the saved outcome after approval, rejection, or failure. Explicit previews still require `resume = true` to resume the session. Approving a host command covers that exact command under the current policy. Changing `network` changes the policy, so earlier pending approvals report **stale** and need a new request.
 
 An earlier host request or a review without automatic resumption appears as optional while the worker is idle. Press F2 to review it. Rexy can withdraw a superseded pending request with `workspace.command_stop`. Withdrawal records cancellation without launching the command or waking the session.
 
@@ -1231,7 +1255,7 @@ Press F2, select a pending command and press Enter. Read the directory, argument
 
 ![Review of cargo test counts_partial_pages with workspace writes allowed and network access off](screenshots/rexy-command.png)
 
-Press A to approve once or R to reject. Press X to withdraw a pending request without resuming the session, or to cancel an approved or running command. When S is offered, it approves the displayed invocation and remembers the exact arguments and directory for offline reuse in this session. The grant survives reopening. Use `/permissions clear` to revoke session grants. Explicit ask and deny rules take precedence. When W is available, check the suggested rule first. In this example, `cargo test *` covers more commands than the single test shown.
+Press A to approve once or R to reject. Press X to withdraw a pending request without resuming the session, or to cancel an approved or running command. When S is offered, it approves the displayed invocation and remembers the exact arguments and directory for reuse in this session. Ordinary commands repeat offline. For a user configuration request, S also remembers the displayed configuration and network scope. The grant survives reopening. Use `/permissions clear` to revoke session grants. Explicit ask and deny rules take precedence. When W is available, check the suggested rule first. In this example, `cargo test *` covers more commands than the single test shown.
 
 An ordinary approval permits one execution. A sandboxed command runs against the reviewed snapshot; if workspace contents change before launch, the request reports **Workspace changed**. A request that was pending when the server stopped is available on restart. An interrupted execution needs a new request.
 

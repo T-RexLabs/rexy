@@ -278,11 +278,20 @@ impl Ledger {
     }
 
     pub(super) fn granted(&self, session: &str, args: &super::Arguments) -> rusqlite::Result<bool> {
+        self.granted_scope(session, args, super::HOST_SNAPSHOT)
+    }
+
+    pub(super) fn granted_scope(
+        &self,
+        session: &str,
+        args: &super::Arguments,
+        binding: &str,
+    ) -> rusqlite::Result<bool> {
         let encoded = serde_json::json!(args.argv).to_string();
         self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM commands JOIN command_session_grants ON command = id
-             WHERE session = ?1 AND directory = ?2 AND argv = ?3 AND granted = 1)",
-            params![session, args.directory, encoded],
+             WHERE session = ?1 AND directory = ?2 AND argv = ?3 AND granted = 1 AND snapshot = ?4)",
+            params![session, args.directory, encoded, binding],
             |row| row.get(0),
         )
     }
@@ -300,12 +309,18 @@ impl Ledger {
             )?;
         }
         let mut query = self.connection.prepare(
-            "SELECT DISTINCT directory, argv FROM commands JOIN command_session_grants ON command = id
+            "SELECT DISTINCT directory, argv, snapshot, policy FROM commands JOIN command_session_grants ON command = id
              WHERE session = ?1 AND granted = 1 ORDER BY directory, argv")?;
         let rows = query.query_map([session], |row| {
             let directory: String = row.get(0)?;
             let argv: String = row.get(1)?;
-            Ok(format!("{directory}  {argv}"))
+            let scope = if row.get::<_, String>(2)? == super::HOST_SNAPSHOT {
+                "offline".into()
+            } else {
+                let policy: String = row.get(3)?;
+                policy.trim_end_matches(" · once").to_owned()
+            };
+            Ok(format!("{directory}  {argv}  · {scope}"))
         })?;
         rows.collect()
     }
@@ -384,10 +399,21 @@ impl Ledger {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if decision == CommandDecision::SessionApprove
+        // Old clients describe SessionApprove as offline. They must never
+        // turn that choice into account or network authority.
+        let remember = matches!(
+            decision,
+            CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove
+        );
+        if remember
             && !transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM command_session_grants WHERE command = ?1)",
-                [id],
+                "SELECT EXISTS(SELECT 1 FROM command_session_grants JOIN commands ON command = id
+                 WHERE id = ?1 AND (snapshot = ?2) = ?3)",
+                params![
+                    id,
+                    super::HOST_SNAPSHOT,
+                    decision == CommandDecision::SessionApprove
+                ],
                 |row| row.get::<_, bool>(0),
             )?
         {
@@ -399,7 +425,7 @@ impl Ledger {
             return Ok(false);
         }
         let (sql, label) = match decision {
-            CommandDecision::Approve | CommandDecision::SessionApprove | CommandDecision::AlwaysApprove => (
+            CommandDecision::Approve | CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove | CommandDecision::AlwaysApprove => (
                 "UPDATE commands SET decision = ?4, state = 'approved', decided_at = ?6
                  WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending' AND policy IN (?5, ?7)", "approve",
             ),
@@ -419,6 +445,7 @@ impl Ledger {
         let changed = match decision {
             CommandDecision::Approve
             | CommandDecision::SessionApprove
+            | CommandDecision::ConfigSessionApprove
             | CommandDecision::AlwaysApprove => transaction.execute(
                 sql,
                 params![
@@ -439,7 +466,7 @@ impl Ledger {
                 transaction.execute(sql, params![session, id, snapshot, now])?
             }
         };
-        if changed != 0 && decision == CommandDecision::SessionApprove {
+        if changed != 0 && remember {
             transaction.execute(
                 "UPDATE command_session_grants SET granted = 1 WHERE command = ?1",
                 [id],
@@ -745,7 +772,8 @@ fn reviewed(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
         let rules: Option<String> = row.get(8)?;
         command.permission = Some(CommandPermission {
             reason,
-            session_allowed: row.get(9)?,
+            session_allowed: command.snapshot == super::HOST_SNAPSHOT && row.get(9)?,
+            config_session_allowed: super::user_config::requested(&command) && row.get(9)?,
             optional: row.get(10)?,
             suggested_rules: rules
                 .map(|text| read_json(&text, 8))

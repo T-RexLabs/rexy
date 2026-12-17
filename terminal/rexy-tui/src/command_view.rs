@@ -92,6 +92,15 @@ fn review(
     area: Rect,
     theme: &Theme,
 ) -> u16 {
+    let policy = if command
+        .permission
+        .as_ref()
+        .is_some_and(|p| p.config_session_allowed)
+    {
+        command.policy.trim_end_matches(" · once")
+    } else {
+        &command.policy
+    };
     let mut lines = vec![
         Line::styled(
             format!("#{}  {}", command.id, command.state.label()),
@@ -100,7 +109,7 @@ fn review(
                 .add_modifier(Modifier::BOLD),
         ),
         Line::raw(format!("Directory  {}", clean(&command.directory))),
-        Line::raw(clean(&command.policy)),
+        Line::raw(clean(policy)),
         Line::raw(""),
         Line::styled(
             "Arguments (JSON)",
@@ -121,7 +130,9 @@ fn review(
             Style::new().add_modifier(Modifier::BOLD),
         ));
         lines.push(Line::raw(clean(&permission.reason)));
-        if permission.session_allowed {
+        if permission.config_session_allowed {
+            lines.push(Line::raw("A approves once. S also remembers the exact arguments, directory, executable, configuration and network scope for this session."));
+        } else if permission.session_allowed {
             lines.push(Line::raw("S approves once and remembers this exact command and directory offline for this session."));
         }
         if !permission.suggested_rules.is_empty() {

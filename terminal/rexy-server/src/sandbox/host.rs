@@ -158,14 +158,29 @@ pub(super) fn execute_with_progress(
                 .map_err(io::Error::other)?;
         process.env("PATH", path).env_remove("GOROOT");
     }
-    Ok(capture_group_with_progress(
+    let token = if let Some(grant) = command.user_config {
+        tool_state.configure(&mut process, grant)?
+    } else {
+        None
+    };
+    let report = |stdout: &str, stderr: &str| {
+        if token.is_none() {
+            progress(stdout, stderr);
+        }
+    };
+    let mut output = capture_group_with_progress(
         process,
         timeout.min(MAX_RUNTIME),
         OUTPUT_BYTES,
         stopping,
-        progress,
+        &report,
     )?
-    .into_text())
+    .into_text();
+    if let Some(token) = token {
+        output.stdout = output.stdout.replace(&token, "[redacted]");
+        output.stderr = output.stderr.replace(&token, "[redacted]");
+    }
+    Ok(output)
 }
 
 /// Configuration access does not inherit environment secrets or PATH shims.
@@ -207,7 +222,7 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
         read_only.push(git);
     }
     if let Some(grant) = command.user_config {
-        read_only.push(grant.directory.clone());
+        read_only.extend(grant.directory.iter().cloned());
         read_only.push(grant.executable.clone());
     }
     let mut process = launcher(command, directory, &read_only);
@@ -329,9 +344,9 @@ fn credential_directories(command: &HostCommand<'_>) -> Vec<PathBuf> {
         .filter_map(|path| path.canonicalize().ok())
         .filter(|path| {
             path.is_dir()
-                && command
-                    .user_config
-                    .is_none_or(|grant| grant.directory != *path)
+                && command.user_config.is_none_or(|grant| {
+                    grant.writable_copy || grant.directory.as_ref() != Some(path)
+                })
         })
         .collect()
 }

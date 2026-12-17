@@ -90,7 +90,8 @@ pub(super) fn run(
     result(ledger, context.session, id)
 }
 
-pub(super) enum Admission {
+pub(super) enum Admission<'a> {
+    Configured(&'a sandbox::user_config::Tools, String),
     Offline(&'static str),
     Reviewed(String),
 }
@@ -103,11 +104,17 @@ pub(super) fn run_on_host(
     host: &super::HostRun,
     workspace: &std::path::Path,
     access: &Arc<crate::access::Access>,
-    admission: Option<&Admission>,
+    admission: Option<&Admission<'_>>,
 ) -> Result<Outcome, crate::Failure> {
     let git = crate::workspace_history::git::observe(workspace, &args.directory);
     let mut policy = host.policy(true);
+    let mut tools = None;
     let review = admission.map(|source| match source {
+        Admission::Configured(configured, scope) => {
+            policy = sandbox::user_config::session_policy(scope);
+            tools = Some(*configured);
+            "Exact command and configuration approved for this session"
+        }
         Admission::Reviewed(reason) => {
             policy.push_str(" · independent review");
             reason.as_str()
@@ -152,16 +159,17 @@ pub(super) fn run_on_host(
         }
         access.stopping() || cancelled.get() || crate::now_ms() >= context.deadline_ms
     };
-    let (state, output) = match sandbox::run_on_host(workspace, &command, host.network, &stopping) {
-        Ok((CommandState::Succeeded, output)) => ("succeeded", output),
-        Ok((CommandState::Cancelled, output)) => ("cancelled", output),
-        Ok((CommandState::Stale, output)) => ("stale", output),
-        Ok((_, output)) => ("failed", output),
-        Err(error) => {
-            eprintln!("Rexy host command: {error}");
-            ("failed", detail("The host command could not start."))
-        }
-    };
+    let (state, output) =
+        match sandbox::run_on_host(workspace, &command, host.network, tools, &stopping) {
+            Ok((CommandState::Succeeded, output)) => ("succeeded", output),
+            Ok((CommandState::Cancelled, output)) => ("cancelled", output),
+            Ok((CommandState::Stale, output)) => ("stale", output),
+            Ok((_, output)) => ("failed", output),
+            Err(error) => {
+                eprintln!("Rexy host command: {error}");
+                ("failed", detail("The host command could not start."))
+            }
+        };
     ledger.finish(id, state, &output)?;
     result(ledger, context.session, id)
 }

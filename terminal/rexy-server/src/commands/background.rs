@@ -99,6 +99,7 @@ fn run(mut ledger: Ledger, command: &CommandSummary, launch: &Launch) {
         &launch.workspace,
         command,
         launch.network,
+        None,
         &stopping,
         &progress,
     );

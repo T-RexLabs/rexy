@@ -114,6 +114,9 @@ pub struct CommandPermission {
     /// This exact invocation may be remembered for offline use.
     #[serde(default)]
     pub session_allowed: bool,
+    /// Offer a separate decision that binds the displayed configuration and network scope.
+    #[serde(default)]
+    pub config_session_allowed: bool,
     /// The review belongs to an earlier request or does not wake the worker.
     #[serde(default)]
     pub optional: bool,
@@ -140,7 +143,7 @@ pub struct PermissionsInfo {
     /// Current session profile when requested.
     #[serde(default)]
     pub profile: Option<PermissionProfile>,
-    /// Exact offline approvals in this session.
+    /// Exact approvals and their scopes in this session.
     #[serde(default)]
     pub session_grants: Vec<String>,
     /// Operator-configured service names and destinations.
@@ -158,6 +161,8 @@ pub enum CommandDecision {
     AlwaysApprove,
     /// Approve once and remember the exact command offline in this session.
     SessionApprove,
+    /// Remember the reviewed CLI invocation and its resources for this session.
+    ConfigSessionApprove,
     /// Withdraw a pending request without starting a new turn.
     Withdraw,
     /// Reject the pending request.

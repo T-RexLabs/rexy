@@ -350,7 +350,7 @@ impl Propose {
             {
                 return Err("command_access_disabled");
             }
-            return self.ask_once(context, args, host, run, verdict);
+            return self.request_resources(context, args, host, run, verdict);
         }
 
         let preview = args.preview == Some(true);
@@ -411,9 +411,9 @@ impl Propose {
         self.ask(context, args, &run.snapshot, &policy, &verdict, reusable)
     }
 
-    /// Bind one review to the requested resources. Rules and session
-    /// approvals can never authorize this path.
-    fn ask_once(
+    /// Only an explicit session decision for the same configuration binding
+    /// can cover a repeat. General command rules alone cannot grant resources.
+    fn request_resources(
         &mut self,
         context: &TurnContext<'_>,
         args: &Arguments,
@@ -424,22 +424,48 @@ impl Propose {
         let original = (!verdict.review_eligible && verdict.decision == Decision::Ask)
             .then(|| verdict.reason.clone());
         verdict.suggestions.clear();
+        let mut reusable = false;
         let policy = if args.user_config {
             let grant = crate::sandbox::user_config::Grant::resolve(
                 &args.argv,
                 &args.directory,
                 args.access == Some(super::AccessRequest::Network),
+                &host.tools,
             )?;
             if !grant.outside(self.workspace.path()) {
                 return Err("command_user_config_refused");
             }
             run.snapshot = grant.binding;
+            reusable = original.is_none()
+                && !args.multiline()
+                && grant.token_env.is_none()
+                && !grant.writable_copy;
+            if reusable
+                && args.preview != Some(true)
+                && self
+                    .ledger
+                    .granted_scope(context.session, args, &run.snapshot)
+                    .map_err(|_| "command_storage")?
+            {
+                run.network = args.access == Some(super::AccessRequest::Network);
+                let admission = automatic::Admission::Configured(&host.tools, grant.policy);
+                return automatic::run_on_host(
+                    &mut self.ledger,
+                    context,
+                    args,
+                    &run,
+                    self.workspace.path(),
+                    &self.access,
+                    Some(&admission),
+                )
+                .map_err(|_| "host_command_unavailable");
+            }
             let network = if args.access.is_some() {
                 " Network destinations are unrestricted."
             } else {
                 ""
             };
-            verdict.reason = format!("This command and its children can use your saved login once.{network} Output is saved and shared with the model. Reject requests that print secrets.");
+            verdict.reason = format!("This command and its children can use your credentials.{network} Output is saved and shared with the model. Reject requests that print secrets.");
             grant.policy
         } else if super::is_service(&args.argv) {
             let operation = super::service::lookup(&host.services, &args.argv)
@@ -469,7 +495,7 @@ impl Propose {
         if let Some(reason) = original {
             verdict.reason = format!("{reason}. {}", verdict.reason);
         }
-        self.ask(context, args, &run.snapshot, &policy, &verdict, false)
+        self.ask(context, args, &run.snapshot, &policy, &verdict, reusable)
     }
 
     fn ask(
@@ -561,7 +587,7 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Read-only commands and those the operator allows run now; eligible other commands receive automatic review and, if allowed, run with network off. Restricted and Standard run ordinary host commands offline. Outside Restricted, for a required network operation request access=network, or access=loopback for local TCP on macOS. This always requires operator review. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. User configuration grants are read-only and always require one review. Never print tokens or export credentials. Pass multiline text as a single literal argument. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. If you complete the task another way, withdraw the superseded pending request with workspace.command_stop before replying. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Read-only commands and those the operator allows run now; eligible other commands receive automatic review and, if allowed, run with network off. Restricted and Standard run ordinary host commands offline. Outside Restricted, for a required network operation request access=network, or access=loopback for local TCP on macOS. This requires operator approval. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. The operator can configure paths, a temporary writable copy or a token for the program. Request user_config for these too. An exact reviewed session grant may cover a repeated invocation. Never print tokens or export credentials. Pass multiline text as a single literal argument. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. If you complete the task another way, withdraw the superseded pending request with workspace.command_stop before replying. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with no host or external network access. Provisioned guests can run private loopback tests. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools, Cargo cache and build target. Leave CARGO_HOME and CARGO_TARGET_DIR unchanged; do not redirect builds to /tmp. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
@@ -585,7 +611,7 @@ impl TurnTool for Propose {
             }
         });
         if self.settings.host.is_some() {
-            schema["properties"]["user_config"] = json!({"type":"boolean","description":"Request one-time read access to the direct program's ~/.config/PROGRAM or ~/.PROGRAM. Requires review in Standard or Trusted. No shells, wrappers, staged inputs, background commands or Git writes. Combine with access=network for a signed-in remote operation."});
+            schema["properties"]["user_config"] = json!({"type":"boolean","description":"Request the installed program’s configured resources or read-only ~/.config/PROGRAM or ~/.PROGRAM. Requires operator approval in Standard or Trusted. No shells, wrappers, staged inputs, background commands or Git writes. Combine with access=network for a signed-in remote operation."});
         }
         if let Some(host) = self.settings.host.as_ref().filter(|host| host.network) {
             let scopes = if cfg!(target_os = "macos") {
@@ -593,7 +619,7 @@ impl TurnTool for Propose {
             } else {
                 vec!["network"]
             };
-            schema["properties"]["access"] = json!({"enum":scopes,"description":"Explicit one-time host access. Always asks. network allows all destinations. Incompatible with verification and staged inputs."});
+            schema["properties"]["access"] = json!({"enum":scopes,"description":"Explicit host access requires approval. network allows all destinations. Incompatible with verification and staged inputs."});
             if !host.services.is_empty() {
                 let catalog = super::service::catalog(&host.services).join("; ");
                 schema["properties"]["argv"]["description"] = json!(format!("For operator-configured services use [\"rexy-service\", NAME] for GET or add one JSON object encoded as a string for POST. Always asks. No access flag or credentials. {catalog}"));

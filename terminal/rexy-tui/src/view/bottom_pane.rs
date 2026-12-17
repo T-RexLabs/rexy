@@ -331,7 +331,7 @@ pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
         .commands
         .selected()
         .and_then(|command| command.permission.as_ref())
-        .is_some_and(|permission| permission.session_allowed);
+        .is_some_and(|p| p.session_allowed || p.config_session_allowed);
     match state {
         Some(CommandState::Pending)
             if app

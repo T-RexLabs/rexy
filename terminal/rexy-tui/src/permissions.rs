@@ -73,16 +73,16 @@ pub(crate) fn text(info: &PermissionsInfo) -> String {
             Some(PermissionProfile::Standard | PermissionProfile::Trusted)
         ) {
             lines.push(if info.network {
-                "User configuration · ask each time · ! --user-config [--network] COMMAND".into()
+                "User configuration · review in F2 · ! --user-config [--network] COMMAND".into()
             } else {
-                "User configuration · ask each time · ! --user-config COMMAND".into()
+                "User configuration · review in F2 · ! --user-config COMMAND".into()
             });
         }
     } else {
         lines.push("Commands run in the native sandbox, not on this machine.".to_owned());
     }
     for (heading, rules) in [
-        ("Session grants · offline", &info.session_grants),
+        ("Session grants", &info.session_grants),
         (
             if info.profile == Some(PermissionProfile::Restricted) || !info.network {
                 "Services · disabled"

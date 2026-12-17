@@ -581,6 +581,7 @@ impl Server {
             decision,
             rexy_protocol::CommandDecision::Approve
                 | rexy_protocol::CommandDecision::SessionApprove
+                | rexy_protocol::CommandDecision::ConfigSessionApprove
                 | rexy_protocol::CommandDecision::AlwaysApprove
         ) {
             if !crate::mode::writable(&self.store, session) {

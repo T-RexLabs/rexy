@@ -106,13 +106,14 @@ impl CommandPanel {
                 };
                 let decision = match (command.state, key) {
                     (CommandState::Pending, KeyCode::Char('a' | 'A')) => CommandDecision::Approve,
-                    (CommandState::Pending, KeyCode::Char('s' | 'S'))
-                        if command
-                            .permission
-                            .as_ref()
-                            .is_some_and(|permission| permission.session_allowed) =>
-                    {
-                        CommandDecision::SessionApprove
+                    (CommandState::Pending, KeyCode::Char('s' | 'S')) => {
+                        match &command.permission {
+                            Some(p) if p.config_session_allowed => {
+                                CommandDecision::ConfigSessionApprove
+                            }
+                            Some(p) if p.session_allowed => CommandDecision::SessionApprove,
+                            _ => return Action::None,
+                        }
                     }
                     (CommandState::Pending, KeyCode::Char('x' | 'X')) => CommandDecision::Withdraw,
                     (CommandState::Pending, KeyCode::Char('w' | 'W'))
@@ -260,6 +261,7 @@ mod tests {
         let plain = command(1, CommandState::Pending);
         let mut suggested = command(2, CommandState::Pending);
         suggested.permission = Some(rexy_protocol::CommandPermission {
+            config_session_allowed: false,
             session_allowed: true,
             optional: false,
             reason: "no allow rule covers touch x".into(),
