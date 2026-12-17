@@ -135,6 +135,19 @@ pub(super) fn execute_with_progress(
             }
         }
     };
+    let mut adjusted;
+    let command = if let Some(program) =
+        toolchains::unconfigured_shim(&command, &directory, &tool_state, stopping)
+    {
+        adjusted = command.argv.to_vec();
+        adjusted[0] = program;
+        HostCommand {
+            argv: &adjusted,
+            ..command
+        }
+    } else {
+        command
+    };
     let mut process = configured_process(&command, &directory, &tool_state);
     if let Some(bin) = resolved {
         // Use an actual validated project installation, not a mise shim that

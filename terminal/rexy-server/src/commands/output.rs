@@ -86,9 +86,12 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
             "unknown_outcome",
             "Check remote state before considering a new request.",
         ))
+    } else if text.contains("exceeded its output limit") {
+        Some(("output_limit", "Use the tool’s quiet mode. Keep the original exit status. Check for partial effects before retrying."))
     } else if output.exit_code == Some(127)
         || text.contains("command not found")
         || text.contains("host_go_")
+        || text.contains("no version is set for shim")
     {
         Some(("missing_tool", "Check tools in the selected environment. A host check cannot replace independent verification."))
     } else if text.contains("authentication")
