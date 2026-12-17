@@ -3,11 +3,11 @@ use harness_store::{Lease, Message, Store};
 
 fn history() -> Result<(Store, Lease), crate::Failure> {
     let mut store = Store::open(":memory:")?;
-    store.open_session("main", "owner")?;
+    store.open_session("main", crate::app::ACTOR)?;
     store.enqueue_owned(
         &Message {
             session: "main",
-            actor: "owner",
+            actor: crate::app::ACTOR,
             id: "prior",
             payload: b"Publish the release.",
         },
@@ -27,7 +27,7 @@ fn deliver(store: &mut Store, lease: &Lease, id: &str, text: &str) -> Result<i64
     store.enqueue_owned(
         &Message {
             session: "main",
-            actor: "owner",
+            actor: crate::app::ACTOR,
             id,
             payload: text.as_bytes(),
         },
@@ -115,5 +115,44 @@ fn review_preserves_explicit_test_restriction() -> Result<(), crate::Failure> {
         review_input(&store, "main", latest + 1, &[], &focused_test()?).ok_or("missing input")?;
     assert_eq!(input["steering"], json!([restriction]));
     assert_eq!(input["network"], false);
+    Ok(())
+}
+
+#[test]
+fn active_task_keeps_owner_limits_only_until_cancellation() -> Result<(), crate::Failure> {
+    use harness_store::{ContractPin, GoalKind, Submission};
+    let (mut store, lease) = history()?;
+    deliver(&mut store, &lease, "work", "Run tests locally.")?;
+    let source = deliver(&mut store, &lease, "limit", "Only the focused tests.")?;
+    let turn = store.begin_model_turn(&lease, source, b"{}", 7)?;
+    store.record_model_response(&lease, turn, b"{}", false, 8)?;
+    store.finish_model_turn(&lease, turn, false, 9)?;
+    let task = store.submit_with_brief(
+        &lease,
+        &Submission {
+            actor: crate::app::ACTOR,
+            session: "main",
+            source: "rexy-task",
+            idempotency_key: &format!("task:main:{source}"),
+            kind: GoalKind::new("workspace-task"),
+            contract: ContractPin {
+                id: "workspace-task",
+                digest: "fixture",
+            },
+            payload: b"{}",
+        },
+        b"{}",
+        10,
+    )?;
+    let review =
+        |store: &Store| review_input(store, "main", source + 10, &[], &focused_test().ok()?);
+    assert!(review(&store).is_none());
+    store.import_inbox(&lease, 11)?;
+    let input = review(&store).ok_or("missing task instruction")?;
+    assert_eq!(input["request"], "Run tests locally.");
+    assert_eq!(input["steering"], json!(["Only the focused tests."]));
+    assert!(!input.to_string().contains("Publish the release"));
+    store.request_cancellation(task.goal_id, crate::app::ACTOR, 12)?;
+    assert!(review(&store).is_none());
     Ok(())
 }

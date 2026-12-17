@@ -354,11 +354,21 @@ impl Store {
     ///
     /// Returns an error if storage cannot read the model turns.
     pub fn settled_model_source(&self, session: &str) -> Result<i64, Error> {
+        self.settled_model_source_before(session, i64::MAX)
+    }
+
+    /// Returns the settled boundary preceding a particular instruction.
+    /// This lets a caller recover the full owner request for an active task.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the model turns.
+    pub fn settled_model_source_before(&self, session: &str, before: i64) -> Result<i64, Error> {
         Ok(self.connection.query_row(
             "SELECT COALESCE((SELECT source_through FROM model_turns WHERE session_id = ?1
-             AND handled = 1 AND followup = 0 ORDER BY input_sequence DESC LIMIT 1),
+             AND handled = 1 AND followup = 0 AND input_sequence < ?2 ORDER BY input_sequence DESC LIMIT 1),
              (SELECT through_sequence FROM conversation_forks WHERE session_id = ?1), 0)",
-            [session],
+            params![session, before],
             |row| row.get(0),
         )?)
     }
