@@ -537,11 +537,17 @@ impl Server {
                 .list(session)
                 .map_err(|error| command_error(&error))?
                 .iter()
-                .any(|command| !command.state.settled())
+                .any(|command| {
+                    matches!(
+                        command.state,
+                        rexy_protocol::CommandState::Approved
+                            | rexy_protocol::CommandState::Running
+                    )
+                })
             {
                 return Err(rpc_error(
                     -32006,
-                    "Finish or withdraw outstanding commands before changing profiles.",
+                    "Finish or stop running commands before changing profiles.",
                 ));
             }
             crate::mode::set_profile(&mut self.store, session, profile).map_err(
@@ -576,12 +582,22 @@ impl Server {
             rexy_protocol::CommandDecision::Approve
                 | rexy_protocol::CommandDecision::SessionApprove
                 | rexy_protocol::CommandDecision::AlwaysApprove
-        ) && !crate::mode::writable(&self.store, session)
-        {
-            return Err(rpc_error(
-                -32006,
-                "Switch to Work mode to approve a command.",
-            ));
+        ) {
+            if !crate::mode::writable(&self.store, session) {
+                return Err(rpc_error(
+                    -32006,
+                    "Switch to Work mode to approve a command.",
+                ));
+            }
+            let profile =
+                crate::mode::profile(&self.store, session).map_err(|error| store_error(&error))?;
+            if let Some(message) = self
+                .commands
+                .approval_issue(session, id, decision, profile)
+                .map_err(|error| command_error(&error))?
+            {
+                return Err(rpc_error(-32006, message));
+            }
         }
         let accepted = self
             .commands

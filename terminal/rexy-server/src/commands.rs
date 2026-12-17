@@ -2,6 +2,7 @@
 
 mod automatic;
 mod background;
+mod github;
 mod output;
 mod profile;
 mod review;
@@ -170,6 +171,14 @@ impl Host {
     }
 
     fn pending_policy(&self, command: &CommandSummary) -> String {
+        if let Some(operation) = github::Operation::parse(&command.argv) {
+            // A legacy network-only approval never authorizes account access.
+            return if self.network && command.snapshot == operation.binding() {
+                operation.policy()
+            } else {
+                String::new()
+            };
+        }
         if is_service(&command.argv) {
             return service::lookup(&self.services, &command.argv)
                 .filter(|service| self.network && service.binding() == command.snapshot)
@@ -256,6 +265,30 @@ pub(crate) struct Commands {
     host: Option<Host>,
 }
 
+/// Changing the profile cannot upgrade a pending request or expand an old
+/// network grant into permission to use a signed-in account.
+fn approval_issue(
+    command: &CommandSummary,
+    profile: rexy_protocol::PermissionProfile,
+) -> Option<&'static str> {
+    if command.state != CommandState::Pending || !crate::sandbox::on_host(&command.policy) {
+        return None;
+    }
+    if github::Operation::parse(&command.argv).is_some_and(|op| command.snapshot != op.binding()) {
+        return Some(
+            "This request predates GitHub account access. Withdraw it with X and request it again.",
+        );
+    }
+    if profile == rexy_protocol::PermissionProfile::Restricted
+        && command.policy != crate::sandbox::host_policy(false, false)
+        && command.policy != OFFLINE_POLICY
+        && rexy_server::permissions::git::write(&command.argv).is_none()
+    {
+        return Some("Restricted blocks this request. Withdraw it with X or switch profiles.");
+    }
+    None
+}
+
 impl Commands {
     pub(crate) fn open(
         database: &Path,
@@ -291,13 +324,21 @@ impl Commands {
                 .ok()
                 .flatten()
                 .and_then(|(sequence, _)| store.message_arrival(session, sequence).ok().flatten());
-            if let Some(arrival) = arrival {
-                for command in commands
-                    .iter_mut()
-                    .filter(|command| command.state == CommandState::Pending)
-                {
-                    if let Some(permission) = &mut command.permission {
+            let profile = crate::mode::profile(store, session).unwrap_or_default();
+            for command in commands
+                .iter_mut()
+                .filter(|command| command.state == CommandState::Pending)
+            {
+                let issue = approval_issue(command, profile);
+                if let Some(permission) = &mut command.permission {
+                    if let Some(arrival) = arrival {
                         permission.optional |= self.ledger.earlier(command.id, arrival)?;
+                    }
+                    if profile == rexy_protocol::PermissionProfile::Restricted {
+                        permission.session_allowed = false;
+                    }
+                    if let Some(message) = issue {
+                        permission.reason = message.into();
                     }
                 }
             }
@@ -352,6 +393,24 @@ impl Commands {
     /// Removes an allow rule saved with "always allow".
     pub(crate) fn forget_rule(&self, rule: &str) -> rusqlite::Result<bool> {
         self.ledger.forget_rule(rule)
+    }
+
+    pub(crate) fn approval_issue(
+        &self,
+        session: &str,
+        id: i64,
+        decision: CommandDecision,
+        profile: rexy_protocol::PermissionProfile,
+    ) -> rusqlite::Result<Option<&'static str>> {
+        let Some(command) = self.ledger.get(session, id)? else {
+            return Ok(None);
+        };
+        if profile == rexy_protocol::PermissionProfile::Restricted
+            && decision == CommandDecision::SessionApprove
+        {
+            return Ok(Some("Session grants are disabled in Restricted."));
+        }
+        Ok(approval_issue(&command, profile))
     }
 
     pub(crate) fn decide(
@@ -492,8 +551,16 @@ impl Arguments {
     fn parse(value: &serde_json::Value) -> Result<Self, &'static str> {
         let args: Self =
             serde_json::from_value(value.clone()).map_err(|_| "invalid_command_arguments")?;
+        let github = github::Operation::parse(&args.argv);
+        if github.is_some()
+            && (args.access == Some(AccessRequest::Loopback)
+                || args.background
+                || args.directory != ".")
+        {
+            return Err("invalid_command_access");
+        }
         let service = is_service(&args.argv);
-        if (service || args.access.is_some())
+        if (service || github.is_some() || args.access.is_some())
             && (args.edit_id.is_some()
                 || args.verification
                 || !args.outputs.is_empty()
@@ -508,10 +575,11 @@ impl Arguments {
             || args.argv[0].trim().is_empty()
             || args.argv.len() > 24
             || args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES
-            || args
-                .argv
-                .iter()
-                .any(|arg| arg.chars().any(crate::review_character_is_hidden))
+            || args.argv.iter().any(|arg| {
+                arg.chars().any(|ch| {
+                    crate::review_character_is_hidden(ch) && !(ch == '\n' && github.is_some())
+                })
+            })
             || args
                 .directory
                 .chars()
@@ -740,6 +808,12 @@ fn execute_on_host(
         }
         stop.load(Ordering::Relaxed) || cancelled.get()
     };
+    if let Some(operation) = github::Operation::parse(&command.argv) {
+        if stopping() {
+            return stopped(cancelled.get());
+        }
+        return operation.execute(place.workspace.path(), &stopping);
+    }
     if is_service(&command.argv) {
         if stopping() {
             return stopped(cancelled.get());

@@ -1112,7 +1112,7 @@ Open `/permissions` and use ↑ or ↓ to select a profile. Press Enter to apply
 | `/permissions standard` | Run routine development commands offline. Ask for network access when needed. New sessions use this profile. |
 | `/permissions trusted` | Also run selected local tasks and formatters offline. Configured rules and manual approvals can use the host network setting. |
 
-Finish or pause the turn and settle outstanding commands before changing profiles. Press F2 in the dialog to review outstanding commands. Press F2 again to return. A session saved before profiles existed opens in Restricted. A fork starts without session grants and drops Trusted to Standard. A more permissive profile cannot enable commands in Plan or Read-only, undo a deny rule or enable a disabled host backend.
+You can change profiles while commands wait for approval. A switch leaves each pending request in place with its original scope. It cannot run, reject or expand the request. Restricted blocks earlier requests for host network access, account access and session grants. Use F2 to review pending requests and X to withdraw one. Press F2 again to return. Finish or pause an active turn and let approved or running commands settle before switching. A session saved before profiles existed opens in Restricted. A fork starts without session grants and drops Trusted to Standard. A more permissive profile cannot enable commands in Plan or Read-only, undo a deny rule or enable a disabled host backend.
 
 Standard covers direct commands such as `cargo test`, `cargo fmt -p NAME`, `pnpm test`, `npm run build`, `go test ./...`, `dotnet build`, `git remote -v` and `gh --version`. Trusted adds commands such as `cargo fmt --all`, `make check`, `just test` and `pnpm run dev`. These commands can execute project code and modify the live workspace. Use Restricted when you want independent review of unclassified commands. Use `permissions.host = false` for isolated copies only.
 
@@ -1128,6 +1128,21 @@ When a command needs a resource, Rexy can request access for that invocation. Ch
 | `access = "network"` | Any network destination for this command and its child processes. Requires one approval. |
 | `external_input` | An approved read-only copy of an external file or directory in the isolated guest. |
 | `https_origin` on supported Linux hosts | An approved HTTPS origin through the existing isolated relay. |
+
+### GitHub CLI login
+
+In Standard and Trusted, two direct commands can request one-time use of your saved GitHub.com login. Run these from the workspace root. Each request requires approval in F2, even if a rule allows `gh`. Review the account operation, repository and arguments before approval.
+
+| Command | Account operation |
+| --- | --- |
+| `gh auth status --hostname github.com` | Read the active login name with `GET /user`. You can omit `--hostname github.com`. |
+| `gh pr create --repo OWNER/REPO --head BRANCH --base BASE --title TITLE --body BODY --draft` | Create one draft pull request from an existing remote branch. Omit `--draft` to open it for review. The body can contain line breaks. |
+
+Rexy constructs a fixed `gh api` request outside the project. It uses a system installation in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin` and the saved login under `~/.config/gh`. It ignores environment tokens, alternate configuration directories and workspace executables. It returns only the account name or pull request URL. It never pushes a branch. If the result is uncertain, check the repository before trying again.
+
+Other commands still use private CLI state. Network access alone cannot use the saved login. Withdraw an older network-only request with X and request the account operation again. Host and network access must both be enabled.
+
+### Named services
 
 For a specific remote operation, configure a named service in your user `init.lua`. This example permits Rexy to request a POST to one repository's pull request endpoint. Every request needs a separate review. Inspect the JSON body, including the draft flag, branch names and text. A service name does not constrain the JSON body.
 
@@ -1146,7 +1161,7 @@ return {
 }
 ```
 
-Replace the owner and repository. Supply a narrowly scoped token in the server environment and restart the server to load the settings. Keep the token out of command arguments and project files. Rexy does not import a CLI login. A workspace cannot register a service.
+Replace the owner and repository. Supply a narrowly scoped token in the server environment and restart the server to load the settings. Keep the token out of command arguments and project files. Named services do not import a CLI login. A workspace cannot register a service.
 
 The command tool accepts `["rexy-service", "pulls", "{\"title\":\"Fix pagination\",\"head\":\"fix/page\",\"base\":\"main\",\"draft\":true}"]`. For GET, omit the body. The server sends the request to the fixed HTTPS URL. It does not launch a program or follow redirects. An optional `*_TOKEN` variable supplies a bearer token. Only the HTTP status or selected scalar JSON fields return to the session. Use public result fields. If the remote outcome is unknown, check remote state before requesting another operation.
 

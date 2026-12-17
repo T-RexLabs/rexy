@@ -294,6 +294,77 @@ pub(crate) fn host_unavailable() -> Option<&'static str> {
     Some("Host commands need Seatbelt on macOS or Bubblewrap on Linux.")
 }
 
+/// Execute only the server-built API operation. The workspace cannot supply
+/// a binary, shell, working directory, pager, proxy, plugin or credential.
+pub(crate) fn github_request(
+    workspace: &std::path::Path,
+    args: &[String],
+    stopping: &impl Fn() -> bool,
+) -> io::Result<Option<String>> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::{
+            path::{Path, PathBuf},
+            process::Command,
+            time::Duration,
+        };
+        let binary = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
+            .iter()
+            .find_map(|path| Path::new(path).canonicalize().ok())
+            .filter(|path| {
+                path.is_file()
+                    && !path.starts_with(workspace)
+                    && ["/opt/homebrew", "/usr/local", "/usr/bin"]
+                        .iter()
+                        .any(|root| path.starts_with(root))
+            })
+            .ok_or_else(|| io::Error::other("No system GitHub CLI"))?;
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| io::Error::other("No user home"))?;
+        let config = home.join(".config/gh").canonicalize()?;
+        if config.starts_with(workspace) {
+            return Err(io::Error::other("GitHub configuration inside workspace"));
+        }
+        let mut command = Command::new(binary);
+        command
+            .current_dir("/")
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GH_CONFIG_DIR", config)
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("NO_COLOR", "1")
+            .args(args);
+        #[cfg(target_os = "linux")]
+        if let Some(bus) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
+            command.env("DBUS_SESSION_BUS_ADDRESS", bus);
+        }
+        // Never forward CLI diagnostics or account metadata to the model.
+        let result = process::capture_group_with_progress(
+            command,
+            Duration::from_secs(30),
+            4096,
+            stopping,
+            &|_, _| {},
+        );
+        Ok(result
+            .ok()
+            .filter(|out| {
+                out.termination == output::Termination::Exited && out.exit_code == Some(0)
+            })
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|text| text.trim().to_owned()))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (workspace, args, stopping);
+        Err(io::Error::other("GitHub account operations unavailable"))
+    }
+}
+
 /// The ledger state and saved output for a finished run.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn settle(

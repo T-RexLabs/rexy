@@ -2197,7 +2197,12 @@ mod native_commands {
             "old",
             r#":exec {"argv":["git","remote","-v"]}"#,
         )?;
-        assert!(server.call(&policy(Some(Trusted), false)).is_err());
+        assert_eq!(
+            server.call(&policy(Some(Trusted), false))?["profile"],
+            "trusted"
+        );
+        assert_eq!(get(&mut server, review.id)?.state, CommandState::Pending);
+        server.call(&policy(Some(Restricted), false))?;
         assert!(!review.permission.as_ref().ok_or("missing review")?.optional);
         assert!(review.policy.contains("network off"));
         let read = exec(&mut server, "new", &["ls"])?;
@@ -2247,6 +2252,68 @@ mod native_commands {
     }
 
     #[test]
+    fn github_account_requests_need_a_fresh_one_time_review() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start(root.path(), 0)?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let status = propose(
+            &mut server,
+            "login",
+            r#":exec {"argv":["gh","auth","status","--hostname","github.com"],"access":"network","preview":false}"#,
+        )?;
+        assert!(status
+            .policy
+            .contains("GitHub CLI login · api.github.com · GET /user"));
+        assert!(decide(&mut server, &status, CommandDecision::SessionApprove).is_err());
+        assert!(decide(&mut server, &status, CommandDecision::AlwaysApprove).is_err());
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        server.call(&change(rexy_protocol::PermissionProfile::Restricted))?;
+        assert!(decide(&mut server, &status, CommandDecision::Approve).is_err());
+        assert_eq!(get(&mut server, status.id)?.state, CommandState::Pending);
+        decide(&mut server, &status, CommandDecision::Withdraw)?;
+        server.call(&change(rexy_protocol::PermissionProfile::Trusted))?;
+        let argv = [
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            "org/project",
+            "--head",
+            "fix",
+            "--base",
+            "main",
+            "--draft",
+            "--title",
+            "Keep context",
+            "--body",
+            "first line\nsecond line",
+        ];
+        let draft = propose(
+            &mut server,
+            "draft",
+            &format!(
+                ":exec {}",
+                json!({"argv":argv,"preview":false,"access":"network"})
+            ),
+        )?;
+        assert!(draft.policy.contains("POST /repos/org/project/pulls"));
+        assert_eq!(draft.argv, argv);
+        let permission = draft.permission.as_ref().ok_or("missing review")?;
+        assert!(!permission.session_allowed && permission.suggested_rules.is_empty());
+        assert!(permission.reason.contains("draft pull request"));
+        decide(&mut server, &draft, CommandDecision::Withdraw)?;
+        Ok(())
+    }
+
+    #[test]
     fn permission_requests_cannot_override_operator_limits_or_change_services() -> Result<()> {
         let root = tempfile::tempdir()?;
         let config = root.path().join("host.lua");
@@ -2280,7 +2347,16 @@ mod native_commands {
         )?;
         assert!(network.policy.contains("network on"));
         assert!(decide(&mut server, &network, CommandDecision::SessionApprove).is_err());
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        server.call(&change(rexy_protocol::PermissionProfile::Restricted))?;
+        assert!(decide(&mut server, &network, CommandDecision::Approve).is_err());
+        assert_eq!(get(&mut server, network.id)?.state, CommandState::Pending);
         decide(&mut server, &network, CommandDecision::Withdraw)?;
+        server.call(&change(rexy_protocol::PermissionProfile::Standard))?;
         let service = propose(
             &mut server,
             "service",
