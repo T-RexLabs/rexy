@@ -87,6 +87,15 @@ const MAX_ARG_BYTES: usize = 1_600;
 /// repository state instead. The ledger stores snapshots as 64 characters.
 const HOST_SNAPSHOT: &str = "hosthosthosthosthosthosthosthosthosthosthosthosthosthosthosthost";
 
+const REVIEW_PROBE: &str = "Reviewed preflight · ";
+
+fn probe_policy(policy: &str) -> Option<&str> {
+    policy.strip_prefix(REVIEW_PROBE).filter(|bound| {
+        *bound == crate::sandbox::AUTOMATIC_POLICY
+            || bound.starts_with(crate::sandbox::VERIFICATION_POLICY_PREFIX)
+    })
+}
+
 pub(crate) const PINS: [Capability<'static>; 3] = [
     Capability {
         name: "workspace.command",
@@ -431,14 +440,16 @@ impl Commands {
         if decision == CommandDecision::Withdraw {
             return self.ledger.withdraw(session, id, snapshot);
         }
-        let host_policy = match &self.host {
-            Some(host) => self
-                .ledger
-                .get(session, id)?
-                .filter(|command| crate::sandbox::on_host(&command.policy))
-                .map(|command| host.pending_policy(&command)),
-            None => None,
-        };
+        let command = self.ledger.get(session, id)?;
+        let host_policy = command.as_ref().and_then(|command| {
+            if probe_policy(&command.policy).is_some() && self.readiness.can_offer_commands() {
+                return Some(command.policy.clone());
+            }
+            self.host
+                .as_ref()
+                .filter(|_| crate::sandbox::on_host(&command.policy))
+                .map(|host| host.pending_policy(command))
+        });
         if !self.readiness.can_offer_commands()
             && host_policy.is_none()
             && decision == CommandDecision::Approve
@@ -709,7 +720,7 @@ fn run(
             let (state, output) = if crate::sandbox::on_host(&command.policy) {
                 execute_on_host(&ledger, &command, place, stop)
             } else {
-                execute(&ledger, &command, place.workspace, stop)
+                execute(&ledger, &command, place, stop, readiness)
             };
             ledger.finish(command.id, state, &output)?;
         } else {
@@ -722,10 +733,13 @@ fn run(
 fn execute(
     ledger: &Ledger,
     command: &CommandSummary,
-    workspace: &Workspace,
+    place: Place<'_>,
     stop: &AtomicBool,
+    readiness: &crate::sandbox::Readiness,
 ) -> (&'static str, CommandOutput) {
-    if command.policy != POLICY {
+    let workspace = place.workspace;
+    let probe = probe_policy(&command.policy);
+    if command.policy != POLICY && probe.is_none() {
         return (
             "stale",
             detail("The sandbox policy changed. Request a new approval."),
@@ -769,7 +783,30 @@ fn execute(
     if let Err(error) = ledger.observe_git(command.id, git.as_ref()) {
         eprintln!("Could not record command Git metadata: {error}");
     }
-    let run = crate::sandbox::run_approved(&snapshot, command, false, &stopping);
+    let mut reviewed;
+    let command = if let Some(policy) = probe {
+        let directory = workspace.path().join(&command.directory);
+        let placement = rexy_server::permissions::risk::Place {
+            workspace: workspace.path(),
+            directory: &directory,
+        };
+        if place.host.is_none_or(|host| {
+            rexy_server::permissions::check(&command.argv, &host.rules, placement).decision
+                == rexy_server::permissions::Decision::Deny
+        }) || readiness.wait_bound_probe(Some(policy), &stopping).is_err()
+        {
+            return (
+                "stale",
+                detail("The permissions or guest changed. Request a new check."),
+            );
+        }
+        reviewed = command.clone();
+        reviewed.policy = policy.into();
+        &reviewed
+    } else {
+        command
+    };
+    let run = run_staged(&snapshot, command, false, &stopping);
     match run {
         Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),
         Ok((CommandState::Succeeded, output)) => ("succeeded", output),
@@ -782,6 +819,35 @@ fn execute(
             )
         }
     }
+}
+
+/// Keep the tail of verbose preflight output in the development VM. This
+/// adapter is exclusive to workspace.command. The task evidence collector
+/// continues to use `run_approved` directly with its original output limits.
+fn run_staged(
+    snapshot: &crate::workspace::Snapshot,
+    command: &CommandSummary,
+    writable: bool,
+    stopping: &impl Fn() -> bool,
+) -> std::io::Result<(CommandState, CommandOutput)> {
+    #[cfg(target_os = "macos")]
+    if command
+        .policy
+        .starts_with(crate::sandbox::VERIFICATION_POLICY_PREFIX)
+    {
+        let mut bounded = command.clone();
+        bounded.argv.splice(
+            ..0,
+            [
+                "/usr/bin/python3".into(),
+                "-I".into(),
+                "-c".into(),
+                include_str!("commands/preflight.py").into(),
+            ],
+        );
+        return crate::sandbox::run_approved(snapshot, &bounded, writable, stopping);
+    }
+    crate::sandbox::run_approved(snapshot, command, writable, stopping)
 }
 
 /// Runs an approved host command in the live workspace, if the host policy
@@ -882,6 +948,25 @@ fn detail(detail: &str) -> CommandOutput {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn verbose_preflight_keeps_both_tails_and_the_child_exit_code() -> std::io::Result<()> {
+        let python = "/usr/bin/python3";
+        let result = std::process::Command::new(python)
+            .args(["-I", "-c", include_str!("commands/preflight.py"), python, "-I", "-c",
+                "import sys; print('x' * 90000, sys.argv[1]); print('y' * 90000, 'error', file=sys.stderr); sys.exit(7)",
+                "literal $argument"])
+            .output()?;
+        assert_eq!(result.status.code(), Some(7));
+        for stream in [&result.stdout, &result.stderr] {
+            assert_eq!(stream.len(), 16 * 1024);
+            assert!(stream.starts_with(b"[earlier output omitted]\n"));
+        }
+        assert!(result.stdout.ends_with(b"literal $argument\n"));
+        assert!(result.stderr.ends_with(b"error\n"));
+        Ok(())
+    }
 
     #[test]
     fn operator_and_model_use_the_same_resource_requests() -> Result<(), crate::Failure> {

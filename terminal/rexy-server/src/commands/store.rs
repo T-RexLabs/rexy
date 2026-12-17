@@ -141,7 +141,8 @@ impl Ledger {
             // Implicit host reviews must return the outcome to the waiting session.
             // Direct execution already returns its result synchronously.
             let resume = command.resume.unwrap_or_else(|| {
-                crate::sandbox::on_host(policy) && command.preview == Some(false)
+                (crate::sandbox::on_host(policy) || super::probe_policy(policy).is_some())
+                    && command.preview == Some(false)
             });
             // A background command always wakes the session when it settles.
             if command.background {

@@ -9,6 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+enum Preflight {
+    Run(Option<String>),
+    Review(String),
+}
+
 pub(super) struct Propose {
     ledger: Ledger,
     workspace: Arc<Workspace>,
@@ -78,39 +83,26 @@ impl Propose {
         let args = self.arguments(arguments)?;
         let work = crate::mode::writable(context.store(), context.session);
         self.admit(&args, work)?;
-        let review_reason = self.verification_permission(context, &args)?;
+        let permission = self.verification_permission(context, &args)?;
         if let Some(host) = self.host_route(&args, work) {
             return self.on_host(context, &args, &host);
         }
         let automatic = args.preview == Some(false);
         let policy = self.command_policy(context, automatic, args.verification)?;
-        let started = Instant::now();
-        let next = Cell::new(started);
-        let paused = Cell::new(false);
-        let snapshot = self
-            .workspace
-            .stage(&|| {
-                let now = Instant::now();
-                if now >= next.get() {
-                    next.set(now + Duration::from_millis(25));
-                    paused.set(context.pause_requested());
-                }
-                paused.get()
-                    || crate::now_ms() >= context.deadline_ms
-                    || started.elapsed() >= Duration::from_secs(20)
-            })
-            .map_err(|error| {
-                eprintln!("Rexy staging: {error}");
-                match error.kind() {
-                    std::io::ErrorKind::FileTooLarge => "workspace_staging_limit",
-                    std::io::ErrorKind::Interrupted => "workspace_staging_interrupted",
-                    std::io::ErrorKind::StorageFull => "workspace_staging_storage_full",
-                    _ => "workspace_staging_failed",
-                }
-            })?;
-        if args.directory != "." && !snapshot.path().join(&args.directory).is_dir() {
-            return Err("command_directory_unavailable");
-        }
+        let snapshot = self.stage_workspace(context, &args)?;
+        let review_reason = match permission {
+            Preflight::Run(reason) => reason,
+            Preflight::Review(reason) => {
+                let policy = format!("{}{policy}", super::REVIEW_PROBE);
+                let verdict = Verdict {
+                    decision: Decision::Ask,
+                    reason: format!("Review this isolated check. {reason}"),
+                    suggestions: Vec::new(),
+                    review_eligible: false,
+                };
+                return self.ask(context, &args, snapshot.stamp(), &policy, &verdict, false);
+            }
+        };
         if automatic {
             if args.edit_id.is_some() {
                 return Err("command_preview_required");
@@ -165,6 +157,41 @@ impl Propose {
             .map_err(|_| "command_storage")?
             .ok_or("command_request_limit")
             .map(pending)
+    }
+
+    fn stage_workspace(
+        &self,
+        context: &TurnContext<'_>,
+        args: &Arguments,
+    ) -> Result<crate::workspace::Snapshot, &'static str> {
+        let started = Instant::now();
+        let next = Cell::new(started);
+        let paused = Cell::new(false);
+        let snapshot = self
+            .workspace
+            .stage(&|| {
+                let now = Instant::now();
+                if now >= next.get() {
+                    next.set(now + Duration::from_millis(25));
+                    paused.set(context.pause_requested());
+                }
+                paused.get()
+                    || crate::now_ms() >= context.deadline_ms
+                    || started.elapsed() >= Duration::from_secs(20)
+            })
+            .map_err(|error| {
+                eprintln!("Rexy staging: {error}");
+                match error.kind() {
+                    std::io::ErrorKind::FileTooLarge => "workspace_staging_limit",
+                    std::io::ErrorKind::Interrupted => "workspace_staging_interrupted",
+                    std::io::ErrorKind::StorageFull => "workspace_staging_storage_full",
+                    _ => "workspace_staging_failed",
+                }
+            })?;
+        if args.directory != "." && !snapshot.path().join(&args.directory).is_dir() {
+            return Err("command_directory_unavailable");
+        }
+        Ok(snapshot)
     }
 
     /// Allow rules saved with "always allow". A saved rule that no longer
@@ -269,21 +296,21 @@ impl Propose {
         &self,
         context: &TurnContext<'_>,
         args: &Arguments,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<Preflight, &'static str> {
         if !args.verification {
-            return Ok(None);
+            return Ok(Preflight::Run(None));
         }
         let Some(host) = &self.settings.host else {
-            return Ok(None);
+            return Ok(Preflight::Run(None));
         };
         let verdict = self.host_verdict(args, host)?;
         match verdict.decision {
-            Decision::Allow => return Ok(None),
+            Decision::Allow => return Ok(Preflight::Run(None)),
             Decision::Deny => return Err("operator_command_denied"),
             Decision::Ask => {}
         }
         if let Some(reason) = self.offline_permission(context, args, &verdict)? {
-            return Ok(Some(reason.to_owned()));
+            return Ok(Preflight::Run(Some(reason.to_owned())));
         }
         if verdict.review_eligible {
             if let Some(models) = &self.settings.reviewer {
@@ -292,13 +319,13 @@ impl Propose {
                     return Err("command_review_interrupted");
                 }
                 match reviewed.decision {
-                    review::Decision::Allow => return Ok(Some(reviewed.reason)),
+                    review::Decision::Allow => return Ok(Preflight::Run(Some(reviewed.reason))),
                     review::Decision::Deny => return Err("operator_command_denied"),
-                    review::Decision::Ask => {}
+                    review::Decision::Ask => return Ok(Preflight::Review(reviewed.reason)),
                 }
             }
         }
-        Err("verification_preflight_requires_permission")
+        Ok(Preflight::Review(verdict.reason))
     }
 
     /// Checks the command against the operator's permissions, then runs it,

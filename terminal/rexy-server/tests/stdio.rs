@@ -1708,6 +1708,48 @@ mod native_commands {
     const SESSION: &str = "sandbox";
 
     #[test]
+    fn preflight_asks_in_the_guest_and_rechecks_the_snapshot() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("permissions.lua");
+        std::fs::write(&config, "return { permissions = { commands = { ask = { 'printf *' }, deny = { 'touch *' } } } }")?;
+        let mut server = Server::with_options(
+            root.path(),
+            0,
+            &["--config", config.to_str().ok_or("config")?],
+        )?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true
+            || !server.sandbox_info()?["commands_unavailable"].is_null()
+        {
+            assert!(std::env::var_os("REXY_REQUIRE_SANDBOX").is_none());
+            return Ok(());
+        }
+        let request = r#":exec {"argv":["printf","check"],"verification":true,"resume":false}"#;
+        let row = propose(&mut server, "first", request)?;
+        assert!(row.policy.starts_with("Reviewed preflight · "));
+        assert!(decide(&mut server, &row, CommandDecision::SessionApprove).is_err());
+        std::fs::write(root.path().join("project/change"), "after")?;
+        decide(&mut server, &row, CommandDecision::Approve)?;
+        wait_state(&mut server, row.id, CommandState::Stale)?;
+        let current = propose(&mut server, "second", request)?;
+        decide(&mut server, &current, CommandDecision::Approve)?;
+        wait_state(&mut server, current.id, CommandState::Succeeded)?;
+        assert_eq!(
+            output(&mut server, current.id)?.ok_or("output")?.stdout,
+            "check"
+        );
+        let cursor = latest(&mut server)?;
+        server.send(
+            SESSION,
+            "deny",
+            r#":exec {"argv":["touch","blocked"],"verification":true}"#,
+        )?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        assert_eq!(server.history(SESSION, 0)?.commands.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn approvals_reject_stale_requests_and_run_the_exact_command() -> Result<()> {
         let project = tempfile::tempdir()?;
         let mut server = Server::sandboxed(project.path(), 0)?;

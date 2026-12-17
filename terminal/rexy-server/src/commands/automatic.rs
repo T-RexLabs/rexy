@@ -58,7 +58,7 @@ pub(super) fn run(
         access.stopping() || cancelled.get() || crate::now_ms() >= context.deadline_ms
     };
     let (state, mut output) =
-        match sandbox::run_approved(snapshot, &command, !args.outputs.is_empty(), &stopping) {
+        match super::run_staged(snapshot, &command, !args.outputs.is_empty(), &stopping) {
             Ok((CommandState::Succeeded, output)) if !stopping() => ("succeeded", output),
             Ok((CommandState::Cancelled | CommandState::Succeeded, _)) => (
                 "cancelled",
