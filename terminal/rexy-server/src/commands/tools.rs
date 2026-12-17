@@ -1,4 +1,8 @@
-use super::{automatic, output, review, Arguments, Host, Ledger, Settings, PINS};
+use super::{
+    automatic, output,
+    profile::{self, Route},
+    review, Arguments, Host, Ledger, Settings, PINS,
+};
 use crate::workspace::Workspace;
 use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
 use rexy_server::permissions::{self, risk::Place, rules::Pattern, Decision, Verdict};
@@ -12,7 +16,7 @@ use std::{
 enum SessionOffer {
     None,
     Exact,
-    Config(Option<super::user_config::Prefix>),
+    Config(Option<super::user_config::Prefix>, String),
 }
 
 enum Preflight {
@@ -270,38 +274,15 @@ impl Propose {
         Ok(permissions::check(&args.argv, &rules, place))
     }
 
-    /// Only unclassified invocations can use the offline fast path. Explicit
-    /// ask, preview, denials, Git writes and opaque scripts retain their gates.
-    fn offline_permission(
-        &self,
+    fn policy(
         context: &TurnContext<'_>,
         args: &Arguments,
+        host: &Host,
         verdict: &Verdict,
-    ) -> Result<Option<&'static str>, &'static str> {
-        if !verdict.review_eligible
-            || args.preview == Some(true)
-            || permissions::git::write(&args.argv).is_some()
-        {
-            return Ok(None);
-        }
+    ) -> Result<(rexy_protocol::PermissionProfile, Route), &'static str> {
         let profile = crate::mode::profile(context.store(), context.session)
             .map_err(|_| "command_profile_unavailable")?;
-        if super::profile::routine(profile, &args.argv) {
-            return Ok(Some(
-                "Routine development command under the session profile",
-            ));
-        }
-        if !args.verification
-            && !args.background
-            && profile != rexy_protocol::PermissionProfile::Restricted
-            && self
-                .ledger
-                .granted(context.session, args)
-                .map_err(|_| "command_storage")?
-        {
-            return Ok(Some("Exact offline command approved for this session"));
-        }
-        Ok(None)
+        Ok((profile, profile::route(profile, host, args, verdict)?))
     }
 
     /// A verification preflight is not an alternate way around a host veto.
@@ -317,25 +298,26 @@ impl Propose {
             return Ok(Preflight::Run(None));
         };
         let verdict = self.host_verdict(args, host)?;
-        match verdict.decision {
-            Decision::Allow => return Ok(Preflight::Run(None)),
-            Decision::Deny => return Err("operator_command_denied"),
-            Decision::Ask => {}
+        let (_, route) = Self::policy(context, args, host, &verdict)?;
+        match route {
+            Route::Rule => return Ok(Preflight::Run(None)),
+            Route::Confined => {
+                return Ok(Preflight::Run(Some(
+                    "Confined verification preflight".into(),
+                )))
+            }
+            Route::Ask | Route::Resources => return Ok(Preflight::Review(verdict.reason)),
+            Route::Review => {}
         }
-        if let Some(reason) = self.offline_permission(context, args, &verdict)? {
-            return Ok(Preflight::Run(Some(reason.to_owned())));
-        }
-        if verdict.review_eligible {
-            if let Some(models) = &self.settings.reviewer {
-                let reviewed = review::decide(models, context, args);
-                if context.pause_requested() || crate::now_ms() >= context.deadline_ms {
-                    return Err("command_review_interrupted");
-                }
-                match reviewed.decision {
-                    review::Decision::Allow => return Ok(Preflight::Run(Some(reviewed.reason))),
-                    review::Decision::Deny => return Err("operator_command_denied"),
-                    review::Decision::Ask => return Ok(Preflight::Review(reviewed.reason)),
-                }
+        if let Some(models) = &self.settings.reviewer {
+            let reviewed = review::decide(models, context, args);
+            if context.pause_requested() || crate::now_ms() >= context.deadline_ms {
+                return Err("command_review_interrupted");
+            }
+            match reviewed.decision {
+                review::Decision::Allow => return Ok(Preflight::Run(Some(reviewed.reason))),
+                review::Decision::Deny => return Err("operator_command_denied"),
+                review::Decision::Ask => return Ok(Preflight::Review(reviewed.reason)),
             }
         }
         Ok(Preflight::Review(verdict.reason))
@@ -350,27 +332,33 @@ impl Propose {
         host: &Host,
     ) -> Result<Outcome, &'static str> {
         let mut verdict = self.host_verdict(args, host)?;
-        if verdict.decision == Decision::Deny {
-            return Err("operator_command_denied");
-        }
+        let (profile, route) = Self::policy(context, args, host, &verdict)?;
         let mut run = super::HostRun::prepare(self.workspace.path(), args, host)?;
-        let profile = crate::mode::profile(context.store(), context.session)
-            .map_err(|_| "command_profile_unavailable")?;
-        let additional = args.user_config || super::is_service(&args.argv) || args.access.is_some();
-        if additional || args.multiline() {
-            if (!host.network && (args.access.is_some() || super::is_service(&args.argv)))
-                || (additional && profile == rexy_protocol::PermissionProfile::Restricted)
-            {
-                return Err("command_access_disabled");
-            }
-            return self.request_resources(context, args, host, run, verdict);
+        if route == Route::Resources {
+            return self.request_resources(context, args, host, run, verdict, profile);
         }
-
-        let preview = args.preview == Some(true);
-        let mut reason = self
-            .offline_permission(context, args, &verdict)?
-            .map(super::automatic::Admission::Offline);
-        if reason.is_none() && verdict.review_eligible && !preview {
+        let reusable = profile != rexy_protocol::PermissionProfile::Restricted
+            && verdict.review_eligible
+            && !args.background
+            && permissions::git::write(&args.argv).is_none()
+            && permissions::suggest(&args.argv).is_some();
+        let mut reason = if reusable
+            && args.access.is_none()
+            && args.preview != Some(true)
+            && self
+                .ledger
+                .granted(context.session, args)
+                .map_err(|_| "command_storage")?
+        {
+            Some(automatic::Admission::Offline(
+                "Exact offline command approved for this session",
+            ))
+        } else if route == Route::Confined {
+            Some(automatic::Admission::Confined)
+        } else {
+            None
+        };
+        if reason.is_none() && route == Route::Review {
             if let Some(models) = &self.settings.reviewer {
                 let reviewed = review::decide(models, context, args);
                 if context.pause_requested() || crate::now_ms() >= context.deadline_ms {
@@ -393,8 +381,12 @@ impl Propose {
                 }
             }
         }
-        if reason.is_some() || (verdict.decision == Decision::Allow && !preview) {
-            if reason.is_some() || profile != rexy_protocol::PermissionProfile::Trusted {
+        if reason.is_some() || route == Route::Rule {
+            if matches!(
+                reason,
+                Some(automatic::Admission::Offline(_) | automatic::Admission::Reviewed(_))
+            ) || profile != rexy_protocol::PermissionProfile::Trusted
+            {
                 run.network = false;
             }
             return automatic::run_on_host(
@@ -408,11 +400,6 @@ impl Propose {
             )
             .map_err(|_| "host_command_unavailable");
         }
-        let reusable = profile != rexy_protocol::PermissionProfile::Restricted
-            && verdict.review_eligible
-            && !args.background
-            && permissions::git::write(&args.argv).is_none()
-            && permissions::suggest(&args.argv).is_some();
         let policy = if run.network
             && run.snapshot == super::HOST_SNAPSHOT
             && profile != rexy_protocol::PermissionProfile::Trusted
@@ -429,8 +416,40 @@ impl Propose {
         self.ask(context, args, &run.snapshot, &policy, &verdict, offer)
     }
 
-    /// Only an explicit session decision for the same configuration binding
-    /// can cover a repeat. General command rules alone cannot grant resources.
+    fn grant_source(
+        &self,
+        session: &str,
+        args: &Arguments,
+        grant: &super::user_config::Grant,
+        profile: rexy_protocol::PermissionProfile,
+    ) -> Result<Option<super::user_config::Source>, &'static str> {
+        use super::user_config::Source;
+        if args.preview == Some(true) {
+            return Ok(None);
+        }
+        if self
+            .ledger
+            .granted_scope(session, args, &grant.binding, grant.prefix.as_ref())
+            .map_err(|_| "command_storage")?
+        {
+            return Ok(Some(Source::Session));
+        }
+        if profile == rexy_protocol::PermissionProfile::Trusted {
+            if grant.user_trusted {
+                return Ok(Some(Source::User));
+            }
+            if self
+                .ledger
+                .trusted(&grant.tool_binding)
+                .map_err(|_| "command_storage")?
+            {
+                return Ok(Some(Source::Workspace));
+            }
+        }
+        Ok(None)
+    }
+
+    /// General command rules alone cannot grant resources.
     fn request_resources(
         &mut self,
         context: &TurnContext<'_>,
@@ -438,6 +457,7 @@ impl Propose {
         host: &Host,
         mut run: super::HostRun,
         mut verdict: Verdict,
+        profile: rexy_protocol::PermissionProfile,
     ) -> Result<Outcome, &'static str> {
         let original = (!verdict.review_eligible && verdict.decision == Decision::Ask)
             .then(|| verdict.reason.clone());
@@ -453,33 +473,27 @@ impl Propose {
             if !grant.outside(self.workspace.path()) {
                 return Err("command_user_config_refused");
             }
-            run.snapshot = grant.binding;
+            run.snapshot.clone_from(&grant.binding);
             let reusable = original.is_none()
                 && !args.multiline()
                 && grant.token_env.is_none()
                 && !grant.writable_copy;
-            if reusable
-                && args.preview != Some(true)
-                && self
-                    .ledger
-                    .granted_scope(context.session, args, &run.snapshot, grant.prefix.as_ref())
-                    .map_err(|_| "command_storage")?
-            {
-                run.network = args.access == Some(super::AccessRequest::Network);
-                let admission = automatic::Admission::Configured(&host.tools, grant.policy);
-                return automatic::run_on_host(
-                    &mut self.ledger,
-                    context,
-                    args,
-                    &run,
-                    self.workspace.path(),
-                    &self.access,
-                    Some(&admission),
-                )
-                .map_err(|_| "host_command_unavailable");
-            }
             if reusable {
-                offer = SessionOffer::Config(grant.prefix);
+                if let Some(source) = self.grant_source(context.session, args, &grant, profile)? {
+                    run.network = args.access == Some(super::AccessRequest::Network);
+                    let admission = automatic::Admission::Configured(grant.policy, source);
+                    return automatic::run_on_host(
+                        &mut self.ledger,
+                        context,
+                        args,
+                        &run,
+                        self.workspace.path(),
+                        &self.access,
+                        Some(&admission),
+                    )
+                    .map_err(|_| "host_command_unavailable");
+                }
+                offer = SessionOffer::Config(grant.prefix, grant.tool_binding);
             }
             let network = if args.access.is_some() {
                 " Network destinations are unrestricted."
@@ -546,8 +560,11 @@ impl Propose {
             .map_err(|_| "command_storage")?;
         match offer {
             SessionOffer::None => Ok(()),
-            SessionOffer::Exact => self.ledger.offer_session(id, None),
-            SessionOffer::Config(prefix) => self.ledger.offer_session(id, prefix.as_ref()),
+            SessionOffer::Exact => self.ledger.offer_session(id, None, None),
+            SessionOffer::Config(prefix, binding) => {
+                self.ledger
+                    .offer_session(id, prefix.as_ref(), Some((&args.argv[0], &binding)))
+            }
         }
         .map_err(|_| "command_storage")?;
         Ok(asking(id, verdict))
@@ -609,7 +626,7 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Read-only commands and those the operator allows run now; eligible other commands receive automatic review and, if allowed, run with network off. Restricted and Standard run ordinary host commands offline. Outside Restricted, for a required network operation request access=network, or access=loopback for local TCP on macOS. This requires operator approval. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. The operator can configure paths, a temporary writable copy or a token for the program. Request user_config for these too. A session grant may cover the exact command or an explicitly approved prefix. Never assume a different operation is covered. Never print tokens or export credentials. Pass multiline text as a single literal argument. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. If you complete the task another way, withdraw the superseded pending request with workspace.command_stop before replying. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Use preview=false for normal execution. Standard runs eligible commands offline under host confinement. Restricted requires review of unclassified commands. Trusted can use the configured network. Operator rules and review settings still apply. Outside Restricted request access=network when needed, or access=loopback for local TCP on macOS. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. The operator can configure paths, a temporary writable copy or a token for the program. Request user_config for these too. Session grants cover exact commands or approved prefixes. Trusted can also use explicitly trusted tools in this workspace or user configuration. Never assume a different operation is covered. Never print tokens or export credentials. Pass multiline text as a single literal argument. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. If you complete the task another way, withdraw the superseded pending request with workspace.command_stop before replying. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with no host or external network access. Provisioned guests can run private loopback tests. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools, Cargo cache and build target. Leave CARGO_HOME and CARGO_TARGET_DIR unchanged; do not redirect builds to /tmp. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
@@ -633,15 +650,22 @@ impl TurnTool for Propose {
             }
         });
         if self.settings.host.is_some() {
-            schema["properties"]["user_config"] = json!({"type":"boolean","description":"Request the installed program’s configured resources or read-only ~/.config/PROGRAM or ~/.PROGRAM. Requires operator approval in Standard or Trusted. No shells, wrappers, staged inputs, background commands or Git writes. Combine with access=network for a signed-in remote operation."});
+            schema["properties"]["user_config"] = json!({"type":"boolean","description":"Request the installed program’s configured resources or read-only ~/.config/PROGRAM or ~/.PROGRAM. Requires a matching grant or operator approval in Standard or Trusted. No shells, wrappers, staged inputs, background commands or Git writes. Combine with access=network for a signed-in remote operation."});
         }
-        if let Some(host) = self.settings.host.as_ref().filter(|host| host.network) {
+        if self.settings.host.as_ref().is_some_and(|host| host.network) {
             let scopes = if cfg!(target_os = "macos") {
                 vec!["network", "loopback"]
             } else {
                 vec!["network"]
             };
-            schema["properties"]["access"] = json!({"enum":scopes,"description":"Explicit host access requires approval. network allows all destinations. Incompatible with verification and staged inputs."});
+            schema["properties"]["access"] = json!({"enum":scopes,"description":"Network allows all destinations. Standard asks for network access. Loopback always asks. Incompatible with verification and staged inputs."});
+        }
+        if let Some(host) = self
+            .settings
+            .host
+            .as_ref()
+            .filter(|host| host.services_enabled)
+        {
             if !host.services.is_empty() {
                 let catalog = super::service::catalog(&host.services).join("; ");
                 schema["properties"]["argv"]["description"] = json!(format!("For operator-configured services use [\"rexy-service\", NAME] for GET or add one JSON object encoded as a string for POST. Always asks. No access flag or credentials. {catalog}"));

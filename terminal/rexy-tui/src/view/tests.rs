@@ -1953,6 +1953,7 @@ fn host_command_review_explains_why_it_asks() -> io::Result<()> {
         permission: Some(rexy_protocol::CommandPermission {
             config_session_allowed: false,
             session_prefix: None,
+            workspace_tool: None,
             session_allowed: true,
             optional: false,
             reason: "no allow rule covers touch build.log".into(),

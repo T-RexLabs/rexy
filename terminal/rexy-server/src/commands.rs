@@ -4,6 +4,7 @@ mod automatic;
 mod background;
 mod output;
 mod profile;
+pub(crate) use profile::Reviewer;
 mod review;
 pub(crate) mod service;
 mod store;
@@ -128,6 +129,7 @@ pub(crate) struct ProjectCheck {
 
 /// Scope recorded before automatic or human review of a live command.
 struct HostRun {
+    tools: Arc<user_config::Tools>,
     network: bool,
     snapshot: String,
 }
@@ -140,6 +142,7 @@ impl HostRun {
             HOST_SNAPSHOT.into()
         };
         Ok(Self {
+            tools: host.tools.clone(),
             network: host.network_for(&args.argv),
             snapshot,
         })
@@ -158,6 +161,8 @@ impl HostRun {
 #[derive(Clone)]
 pub(crate) struct Host {
     network: bool,
+    services_enabled: bool,
+    reviewer: Reviewer,
     rules: Arc<rexy_server::permissions::rules::Rules>,
     services: Arc<service::Services>,
     tools: Arc<user_config::Tools>,
@@ -166,20 +171,28 @@ pub(crate) struct Host {
 impl Host {
     pub(crate) fn new(
         network: bool,
+        services_enabled: bool,
+        reviewer: Reviewer,
         rules: rexy_server::permissions::rules::Rules,
         services: service::Services,
         tools: user_config::Tools,
     ) -> Self {
         Self {
             network,
+            services_enabled,
+            reviewer,
             rules: Arc::new(rules),
             services: Arc::new(services),
             tools: Arc::new(tools),
         }
     }
 
-    pub(crate) fn network_enabled(&self) -> bool {
-        self.network
+    pub(crate) fn capabilities(&self) -> (bool, bool, &'static str) {
+        (
+            self.network,
+            self.services_enabled && !self.network,
+            self.reviewer.name(),
+        )
     }
 
     fn network_for(&self, argv: &[String]) -> bool {
@@ -199,7 +212,7 @@ impl Host {
         }
         if is_service(&command.argv) {
             return service::lookup(&self.services, &command.argv)
-                .filter(|service| self.network && service.binding() == command.snapshot)
+                .filter(|service| self.services_enabled && service.binding() == command.snapshot)
                 .map(service::Service::policy)
                 .unwrap_or_default();
         }
@@ -214,6 +227,7 @@ impl Host {
             return self.reviewed_policy();
         }
         HostRun {
+            tools: self.tools.clone(),
             network: self.network_for(&command.argv),
             snapshot: command.snapshot.clone(),
         }
@@ -232,6 +246,9 @@ impl Host {
         PermissionsInfo {
             host: true,
             services: service::catalog(&self.services),
+            user_tools: user_config::trusted_tools(&self.tools),
+            services_only: self.services_enabled && !self.network,
+            reviewer: self.reviewer.name().into(),
             network: self.network,
             allow: texts(&self.rules.allow),
             ask: texts(&self.rules.ask),
@@ -359,6 +376,9 @@ impl Commands {
                         permission.config_session_allowed = false;
                         permission.session_prefix = None;
                     }
+                    if profile != rexy_protocol::PermissionProfile::Trusted {
+                        permission.workspace_tool = None;
+                    }
                     if let Some(message) = issue {
                         permission.reason = message.into();
                     }
@@ -391,13 +411,19 @@ impl Commands {
     /// Host command permissions and the allow rules saved for this workspace.
     pub(crate) fn permissions(&self) -> rusqlite::Result<PermissionsInfo> {
         let saved = self.ledger.saved_rules()?;
-        Ok(match &self.host {
+        let mut info = match &self.host {
             Some(host) => host.info(saved),
             None => PermissionsInfo {
                 saved,
                 ..PermissionsInfo::default()
             },
-        })
+        };
+        info.trusted_tools = self.ledger.trusted_tools()?;
+        Ok(info)
+    }
+
+    pub(crate) fn untrust(&self, program: &str) -> rusqlite::Result<bool> {
+        self.ledger.untrust(program)
     }
 
     pub(crate) fn session_permissions(
@@ -427,6 +453,11 @@ impl Commands {
         let Some(command) = self.ledger.get(session, id)? else {
             return Ok(None);
         };
+        if decision == CommandDecision::ToolWorkspaceApprove
+            && profile != rexy_protocol::PermissionProfile::Trusted
+        {
+            return Ok(Some("Workspace tool grants require Trusted."));
+        }
         if profile == rexy_protocol::PermissionProfile::Restricted
             && matches!(
                 decision,

@@ -286,6 +286,7 @@ pub(crate) fn run_on_host_with_progress(
         };
         let host = host::HostCommand {
             user_config: grant.as_ref(),
+            tools,
             #[cfg(target_os = "macos")]
             loopback: command.policy == crate::commands::LOOPBACK_POLICY,
             git_write: access.is_some(),

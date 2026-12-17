@@ -15,12 +15,33 @@ pub(crate) type Tools = BTreeMap<String, Tool>;
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Tool {
+    trust: Option<Trust>,
     executable: Option<PathBuf>,
     directory: Option<PathBuf>,
     config_env: Option<String>,
     token_env: Option<String>,
     #[serde(default)]
     writable_copy: bool,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Trust {
+    Offline,
+    Network,
+}
+
+pub(crate) fn trusted_tools(tools: &Tools) -> Vec<String> {
+    tools
+        .iter()
+        .filter_map(|(name, tool)| {
+            let scope = match tool.trust? {
+                Trust::Offline => "off",
+                Trust::Network => "on",
+            };
+            Some(format!("{name} · network {scope}"))
+        })
+        .collect()
 }
 
 pub(crate) fn validate(tools: &Tools) -> Result<(), crate::Failure> {
@@ -32,6 +53,12 @@ pub(crate) fn validate(tools: &Tools) -> Result<(), crate::Failure> {
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
     };
     for (name, tool) in tools {
+        if tool.trust.is_some() && (tool.writable_copy || tool.token_env.is_some()) {
+            return Err(
+                "Persistent tool trust requires read-only configuration without a token variable"
+                    .into(),
+            );
+        }
         if !rexy_server::permissions::direct_program(name)
             || tool
                 .executable
@@ -129,17 +156,31 @@ pub(crate) struct Grant {
     pub(crate) policy: String,
     pub(crate) binding: String,
     pub(crate) prefix: Option<Prefix>,
+    pub(crate) tool_binding: String,
+    pub(crate) user_trusted: bool,
 }
 
 pub(crate) fn requested(command: &CommandSummary) -> bool {
     scope(command).is_some()
 }
 
-pub(crate) fn session_policy(policy: &str) -> String {
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Session,
+    Workspace,
+    User,
+}
+
+pub(crate) fn automatic_policy(policy: &str, source: Source) -> String {
+    let source = match source {
+        Source::Session => "session",
+        Source::Workspace => "workspace",
+        Source::User => "user",
+    };
     let details = policy
         .trim_start_matches(super::HOST_PREFIX)
         .trim_end_matches(" · once");
-    format!("{}{details} · session", super::HOST_AUTOMATIC_PREFIX)
+    format!("{}{details} · {source}", super::HOST_AUTOMATIC_PREFIX)
 }
 
 fn scope(command: &CommandSummary) -> Option<&str> {
@@ -157,7 +198,7 @@ fn bindings(
     working: &str,
     executable: &Path,
     directory: Option<&Path>,
-) -> Result<(String, Option<Prefix>), &'static str> {
+) -> Result<(String, Option<Prefix>, String), &'static str> {
     #[cfg(not(unix))]
     let _ = (executable, directory);
     #[cfg(not(unix))]
@@ -184,7 +225,7 @@ fn bindings(
         identity
     };
     // Preserve the exact digest format for requests from earlier clients.
-    // Derive both grants from the same observation of the installation.
+    // Derive all scopes from the same observation of the installation.
     let bind = |words: &[String]| {
         let mut digest = Sha256::new();
         digest.update(serde_json::json!([policy, words, working]).to_string());
@@ -196,7 +237,60 @@ fn bindings(
         pattern: format!("{} *", words.join(" ")),
         binding: bind(words),
     });
-    Ok((binding, prefix))
+    let mut tool = Sha256::new();
+    tool.update(serde_json::json!(["workspace-tool-v1", policy, argv.first()]).to_string());
+    tool.update(identity.as_slice());
+    Ok((binding, prefix, format!("{:x}", tool.finalize())))
+}
+
+fn requested_program(argv: &[String]) -> Result<&str, &'static str> {
+    let program = argv.first().ok_or("command_executable_unavailable")?;
+    if !rexy_server::permissions::direct_program(program)
+        || (argv.get(1).is_some_and(|group| group == "auth")
+            && argv.iter().skip(2).any(|word| word == "-t"))
+        || matches!(
+            program.as_str(),
+            "git"
+                | "ssh"
+                | "gpg"
+                | "gnupg"
+                | "mise"
+                | "config"
+                | "local"
+                | "cache"
+                | "rexy"
+                | "codex"
+        )
+        || argv.iter().skip(1).any(|arg| {
+            matches!(
+                arg.split('=').next().unwrap_or_default(),
+                "token"
+                    | "--show-token"
+                    | "--with-token"
+                    | "--show-secrets"
+                    | "export-credentials"
+                    | "--show-password"
+                    | "--show-secret"
+            )
+        })
+    {
+        return Err("command_user_config_refused");
+    }
+    Ok(program)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn private_paths(tools: &Tools, home: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for (name, tool) in tools {
+        if let Some(directory) = &tool.directory {
+            paths.push(directory.clone());
+        } else if tool.token_env.is_none() {
+            paths.push(home.join(".config").join(name));
+            paths.push(home.join(format!(".{name}")));
+        }
+    }
+    paths
 }
 
 impl Grant {
@@ -206,29 +300,7 @@ impl Grant {
         network: bool,
         tools: &Tools,
     ) -> Result<Self, &'static str> {
-        let program = argv.first().ok_or("command_executable_unavailable")?;
-        if !rexy_server::permissions::direct_program(program)
-            || (argv.get(1).is_some_and(|group| group == "auth")
-                && argv.iter().skip(2).any(|word| word == "-t"))
-            || matches!(
-                program.as_str(),
-                "git" | "ssh" | "gpg" | "gnupg" | "mise" | "config" | "local" | "cache"
-            )
-            || argv.iter().skip(1).any(|arg| {
-                matches!(
-                    arg.split('=').next().unwrap_or_default(),
-                    "token"
-                        | "--show-token"
-                        | "--with-token"
-                        | "--show-secrets"
-                        | "export-credentials"
-                        | "--show-password"
-                        | "--show-secret"
-                )
-            })
-        {
-            return Err("command_user_config_refused");
-        }
+        let program = requested_program(argv)?;
         let home = std::env::home_dir()
             .and_then(|path| path.canonicalize().ok())
             .filter(|path| path.is_absolute() && path.parent().is_some())
@@ -242,9 +314,15 @@ impl Grant {
             if !path.is_dir()
                 || home.starts_with(&path)
                 || path == home.join(".config")
-                || [".ssh", ".gnupg", ".config/rexy"]
-                    .iter()
-                    .any(|key| path.starts_with(home.join(key)))
+                || [
+                    ".ssh",
+                    ".gnupg",
+                    ".config/rexy",
+                    ".codex",
+                    ".local/state/rexy",
+                ]
+                .iter()
+                .any(|key| path.starts_with(home.join(key)))
             {
                 return Err("command_user_config_refused");
             }
@@ -269,7 +347,7 @@ impl Grant {
         }
         .ok_or("command_installed_tool_unavailable")?;
         let policy = tool.policy(directory.as_deref(), &executable, network)?;
-        let (binding, prefix) =
+        let (binding, prefix, tool_binding) =
             bindings(&policy, argv, working, &executable, directory.as_deref())?;
         Ok(Self {
             executable,
@@ -285,6 +363,13 @@ impl Grant {
             policy,
             binding,
             prefix,
+            tool_binding,
+            user_trusted: tool.trust
+                == Some(if network {
+                    Trust::Network
+                } else {
+                    Trust::Offline
+                }),
         })
     }
 
@@ -305,8 +390,10 @@ impl Grant {
             return None;
         }
         let grant = Self::resolve(&command.argv, &command.directory, network, tools).ok()?;
-        let matches =
-            grant.policy == command.policy || session_policy(&grant.policy) == command.policy;
+        let matches = grant.policy == command.policy
+            || [Source::Session, Source::Workspace, Source::User]
+                .into_iter()
+                .any(|source| automatic_policy(&grant.policy, source) == command.policy);
         (matches && grant.binding == command.snapshot).then_some(grant)
     }
 }

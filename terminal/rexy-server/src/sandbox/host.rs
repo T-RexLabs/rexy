@@ -29,8 +29,26 @@ const OUTPUT_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_RUNTIME: Duration = Duration::from_secs(600);
 /// Environment variable names that hold secrets contain one of these.
 const SECRET_NAMES: [&str; 4] = ["KEY", "SECRET", "TOKEN", "PASSWORD"];
-/// Home directories that hold credentials, hidden from host commands.
-const CREDENTIAL_DIRECTORIES: [&str; 5] = [".ssh", ".aws", ".gnupg", ".config/gh", ".kube"];
+/// Home paths that hold credentials, hidden from host commands.
+const CREDENTIAL_PATHS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".config/gh",
+    ".kube",
+    ".docker",
+    ".config/gcloud",
+    ".config/rexy",
+    ".codex",
+    ".azure",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".cargo/credentials.toml",
+    ".local/state/rexy",
+    "Library/Application Support/rexy",
+];
 
 #[cfg(target_os = "macos")]
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -45,6 +63,8 @@ pub(crate) struct HostCommand<'a> {
     /// Workspace-relative directory to start in.
     pub(crate) directory: &'a str,
     pub(crate) argv: &'a [String],
+    /// Operator-configured paths to mask even for ordinary commands.
+    pub(crate) tools: Option<&'a super::user_config::Tools>,
     /// One reviewed configuration directory and its installed executable.
     pub(crate) user_config: Option<&'a super::user_config::Grant>,
     /// Whether the command may use the network.
@@ -69,6 +89,7 @@ pub(crate) fn unavailable() -> Option<&'static str> {
         let command = HostCommand {
             #[cfg(target_os = "macos")]
             loopback: false,
+            tools: None,
             user_config: None,
             git_write: false,
             workspace: &workspace,
@@ -334,22 +355,31 @@ fn secret(name: &str) -> bool {
     SECRET_NAMES.iter().any(|part| name.contains(part))
 }
 
-/// Credential directories under the operator's home that exist.
-fn credential_directories(command: &HostCommand<'_>) -> Vec<PathBuf> {
+/// Credential paths under the operator's home that exist.
+fn credential_paths(command: &HostCommand<'_>) -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
     };
-    CREDENTIAL_DIRECTORIES
+    let mut paths: Vec<_> = CREDENTIAL_PATHS
         .iter()
         .map(|directory| home.join(directory))
+        .chain(
+            command
+                .tools
+                .into_iter()
+                .flat_map(|tools| super::user_config::private_paths(tools, &home)),
+        )
         .filter_map(|path| path.canonicalize().ok())
         .filter(|path| {
-            path.is_dir()
+            (path.is_dir() || path.is_file())
                 && command.user_config.is_none_or(|grant| {
                     grant.writable_copy || grant.directory.as_ref() != Some(path)
                 })
         })
-        .collect()
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// Temporary directories host commands may write, canonicalized.
@@ -395,7 +425,7 @@ fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
     for directory in read_only {
         let _ = writeln!(profile, "(deny file-write* (subpath {}))", quote(directory));
     }
-    for directory in credential_directories(command) {
+    for directory in credential_paths(command) {
         let _ = writeln!(
             profile,
             "(deny file-read* file-write* (subpath {}))",
@@ -445,8 +475,12 @@ fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) 
             process.arg("--ro-bind").arg(path).arg(path);
         }
     }
-    for path in credential_directories(command) {
-        process.arg("--tmpfs").arg(path);
+    for path in credential_paths(command) {
+        if path.is_dir() {
+            process.arg("--tmpfs").arg(path);
+        } else {
+            process.args(["--ro-bind", "/dev/null"]).arg(path);
+        }
     }
     if !command.network {
         process.args(["--unshare-user", "--unshare-net"]);
@@ -480,6 +514,7 @@ mod tests {
             let command = HostCommand {
                 #[cfg(target_os = "macos")]
                 loopback: false,
+                tools: None,
                 user_config: None,
                 git_write: false,
                 workspace: &workspace,
@@ -513,6 +548,7 @@ mod tests {
             directory: ".",
             argv: &argv,
             network: false,
+            tools: None,
             user_config: None,
             git_write: false,
             loopback: false,

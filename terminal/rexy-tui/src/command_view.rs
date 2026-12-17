@@ -85,6 +85,28 @@ fn list(frame: &mut Frame, panel: &CommandPanel, area: Rect, activity: &Activity
     frame.render_widget(Paragraph::new(rows), area);
 }
 
+fn show_grants(lines: &mut Vec<Line<'static>>, panel: &CommandPanel) {
+    if panel.confirming_tool() {
+        if let Some(tool) = panel.tool() {
+            lines.splice(0..0, [
+                Line::styled(format!("Trust {} in this workspace?", clean(tool)), Style::new().add_modifier(Modifier::BOLD)),
+                Line::raw("Run now and allow other arguments and subcommands in any directory in this workspace, including future Trusted sessions."),
+                Line::raw("This tool and its children can use your credentials and may change remote data. The executable, read-only configuration directory and network scope below must match."),
+                Line::raw(format!("Revoke with /permissions untrust {}", clean(tool))),
+                Line::raw(""),
+            ]);
+        }
+    } else {
+        show_prefix(lines, panel);
+        if let Some(tool) = panel.tool().filter(|_| !panel.confirming_prefix()) {
+            lines.insert(
+                1,
+                Line::raw(format!("T reviews workspace trust for {}", clean(tool))),
+            );
+        }
+    }
+}
+
 fn show_prefix(lines: &mut Vec<Line<'static>>, panel: &CommandPanel) {
     if let Some(prefix) = panel.prefix() {
         let pattern = clean(prefix);
@@ -134,7 +156,7 @@ fn review(
             Style::new().add_modifier(Modifier::BOLD),
         ),
     ];
-    show_prefix(&mut lines, panel);
+    show_grants(&mut lines, panel);
     if let Some(edit) = command.edit_id {
         lines.insert(2, Line::raw(format!("Staged edit #{edit} (F3)")));
     }

@@ -90,8 +90,9 @@ pub(super) fn run(
     result(ledger, context.session, id)
 }
 
-pub(super) enum Admission<'a> {
-    Configured(&'a sandbox::user_config::Tools, String),
+pub(super) enum Admission {
+    Configured(String, sandbox::user_config::Source),
+    Confined,
     Offline(&'static str),
     Reviewed(String),
 }
@@ -104,16 +105,23 @@ pub(super) fn run_on_host(
     host: &super::HostRun,
     workspace: &std::path::Path,
     access: &Arc<crate::access::Access>,
-    admission: Option<&Admission<'_>>,
+    admission: Option<&Admission>,
 ) -> Result<Outcome, crate::Failure> {
     let git = crate::workspace_history::git::observe(workspace, &args.directory);
     let mut policy = host.policy(true);
-    let mut tools = None;
     let review = admission.map(|source| match source {
-        Admission::Configured(configured, scope) => {
-            policy = sandbox::user_config::session_policy(scope);
-            tools = Some(*configured);
-            "Command and configuration match a grant for this session"
+        Admission::Configured(scope, source) => {
+            use sandbox::user_config::Source;
+            policy = sandbox::user_config::automatic_policy(scope, *source);
+            match *source {
+                Source::Workspace => "Installed tool matches workspace trust",
+                Source::User => "Installed tool matches the operator configuration",
+                Source::Session => "Command and configuration match a grant for this session",
+            }
+        }
+        Admission::Confined => {
+            policy.push_str(" · confined");
+            "The session profile allows this command under host confinement"
         }
         Admission::Reviewed(reason) => {
             policy.push_str(" · independent review");
@@ -144,6 +152,7 @@ pub(super) fn run_on_host(
         let launch = background::Launch {
             workspace: workspace.to_path_buf(),
             network: host.network,
+            tools: host.tools.clone(),
             access: access.clone(),
         };
         background::start(ledger, command, launch)?;
@@ -159,17 +168,22 @@ pub(super) fn run_on_host(
         }
         access.stopping() || cancelled.get() || crate::now_ms() >= context.deadline_ms
     };
-    let (state, output) =
-        match sandbox::run_on_host(workspace, &command, host.network, tools, &stopping) {
-            Ok((CommandState::Succeeded, output)) => ("succeeded", output),
-            Ok((CommandState::Cancelled, output)) => ("cancelled", output),
-            Ok((CommandState::Stale, output)) => ("stale", output),
-            Ok((_, output)) => ("failed", output),
-            Err(error) => {
-                eprintln!("Rexy host command: {error}");
-                ("failed", detail("The host command could not start."))
-            }
-        };
+    let (state, output) = match sandbox::run_on_host(
+        workspace,
+        &command,
+        host.network,
+        Some(&host.tools),
+        &stopping,
+    ) {
+        Ok((CommandState::Succeeded, output)) => ("succeeded", output),
+        Ok((CommandState::Cancelled, output)) => ("cancelled", output),
+        Ok((CommandState::Stale, output)) => ("stale", output),
+        Ok((_, output)) => ("failed", output),
+        Err(error) => {
+            eprintln!("Rexy host command: {error}");
+            ("failed", detail("The host command could not start."))
+        }
+    };
     ledger.finish(id, state, &output)?;
     result(ledger, context.session, id)
 }

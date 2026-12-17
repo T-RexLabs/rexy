@@ -7,9 +7,9 @@ pub enum PermissionProfile {
     /// Keep the original independent review policy.
     #[default]
     Restricted,
-    /// Run routine development checks offline.
+    /// Run ordinary confined commands offline.
     Standard,
-    /// Also run scoped formatters and local project tasks offline.
+    /// Run confined commands with the configured network and trusted CLI grants.
     Trusted,
 }
 
@@ -120,6 +120,9 @@ pub struct CommandPermission {
     /// Optional CLI prefix with a separate session decision for variable arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_prefix: Option<String>,
+    /// Installed CLI eligible for explicit workspace trust in Trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_tool: Option<String>,
     /// The review belongs to an earlier request or does not wake the worker.
     #[serde(default)]
     pub optional: bool,
@@ -135,6 +138,12 @@ pub struct PermissionsInfo {
     pub host: bool,
     /// True when host commands may use the network.
     pub network: bool,
+    /// Only named services may request external access on the host.
+    #[serde(default)]
+    pub services_only: bool,
+    /// Operator override for unclassified command review.
+    #[serde(default)]
+    pub reviewer: String,
     /// Allow rules from configuration.
     pub allow: Vec<String>,
     /// Ask rules from configuration.
@@ -149,6 +158,12 @@ pub struct PermissionsInfo {
     /// Exact approvals and their scopes in this session.
     #[serde(default)]
     pub session_grants: Vec<String>,
+    /// Workspace approvals, usable only in Trusted.
+    #[serde(default)]
+    pub trusted_tools: Vec<String>,
+    /// User configuration grants, usable only in Trusted.
+    #[serde(default)]
+    pub user_tools: Vec<String>,
     /// Operator-configured service names and destinations.
     #[serde(default)]
     pub services: Vec<String>,
@@ -168,6 +183,8 @@ pub enum CommandDecision {
     ConfigSessionApprove,
     /// Remember the offered CLI prefix and its resource scope for this session.
     PrefixSessionApprove,
+    /// Trust the offered CLI with the displayed resources in this workspace.
+    ToolWorkspaceApprove,
     /// Withdraw a pending request without starting a new turn.
     Withdraw,
     /// Reject the pending request.

@@ -90,3 +90,12 @@ CREATE TABLE IF NOT EXISTS command_prefix_offers (
     binding TEXT NOT NULL CHECK(length(binding) = 64),
     selected INTEGER NOT NULL DEFAULT 0 CHECK(selected IN (0,1))
 ) STRICT;
+
+-- Explicit approval is separate from session grants and survives session clear.
+CREATE TABLE IF NOT EXISTS command_tool_offers (
+    command INTEGER PRIMARY KEY REFERENCES commands(id),
+    program TEXT NOT NULL,
+    binding TEXT NOT NULL CHECK(length(binding) = 64),
+    selected INTEGER NOT NULL DEFAULT 0 CHECK(selected IN (0,1))
+) STRICT;
+CREATE INDEX IF NOT EXISTS trusted_tool_binding ON command_tool_offers(binding) WHERE selected = 1;

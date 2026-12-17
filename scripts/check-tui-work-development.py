@@ -364,7 +364,7 @@ def run():
         config.write_text(
             f'return {{ conversation = {{provider="openai",model="research-fixture",'
             f'endpoint="http://127.0.0.1:{provider.server_port}/v1/chat/completions",'
-            'credential_env="REXY_TEST_PROVIDER_KEY"}, permissions = {commands = {deny = {"touch forbidden"}, ask = {"touch manual"}}} }\n'
+            'credential_env="REXY_TEST_PROVIDER_KEY"}, permissions = {reviewer = "automatic", commands = {deny = {"touch forbidden"}, ask = {"touch manual"}}} }\n'
         )
         fixture.env.update(REXY_TEST_PROVIDER_KEY="local-fixture", REXY_IMPROVEMENT_AUTOMATION="off",
                            REXY_MACOS_SANDBOX_DIR=str(ROOT / "target/debug/rexy-macos-sandbox"),

@@ -419,3 +419,11 @@ The offline session decision keeps its original meaning. Clients must receive th
 Two log checks used different run IDs and flags. Exact approval required a second review. A failed cache write then led to a third request through a separate API command. Configured CLIs now receive a private XDG cache for the lifetime of the process group.
 
 F2 offers a separate prefix decision for a literal program and two plain words. Confirmation permits variable trailing arguments with the same executable identity, configuration directory, working directory and network scope. These arguments can change remote effects. The server checks each new invocation against operator rules and fixed risks. The server records prefix selection and approval in the same transaction. An earlier client, a one-time decision or an exact session grant cannot activate the prefix. Revocation removes the parent grant. The prefix alone supplies no authority.
+
+### Confined commands and explicit tool trust
+
+A new executable named `./new-tool check` waited for approval because it had no allow rule. A list of familiar tool names could not cover project scripts. Standard now runs eligible commands offline under the host sandbox. Trusted follows the operator network setting. Restricted keeps independent review. The same decision controls the preflight of an isolated check. The verifier still uses its own snapshot and policy.
+
+The native macOS counterexample now writes a workspace log and fails to write `.git/config`. Restricted leaves the same request pending without a reviewer. An explicit preview, file removal and a recognized publish request still wait. Command analysis cannot identify all effects of project code. Host confinement permits reads outside the workspace and access to local Unix sockets.
+
+A separate confirmation grants one installed CLI access to a read-only configuration directory across working directories and future Trusted sessions in this workspace. The server stores approval and grant selection in one transaction. Each use checks current rules, installation identity, directory identity and network scope. A new decision is required after replacement. User configuration can explicitly trust a program by name across workspaces. Only the operator can set that policy. Session, workspace and user grants have separate revocation controls.

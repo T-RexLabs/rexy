@@ -28,6 +28,7 @@ pub(super) fn owner() -> &'static str {
 pub(super) struct Launch {
     pub(super) workspace: PathBuf,
     pub(super) network: bool,
+    pub(super) tools: Arc<super::user_config::Tools>,
     pub(super) access: Arc<crate::access::Access>,
 }
 
@@ -99,7 +100,7 @@ fn run(mut ledger: Ledger, command: &CommandSummary, launch: &Launch) {
         &launch.workspace,
         command,
         launch.network,
-        None,
+        Some(&launch.tools),
         &stopping,
         &progress,
     );
@@ -184,6 +185,7 @@ mod tests {
             Launch {
                 workspace: self.workspace.clone(),
                 network: false,
+                tools: Arc::default(),
                 access: Arc::new(crate::access::Access::new(
                     Arc::default(),
                     self.workspace.clone(),

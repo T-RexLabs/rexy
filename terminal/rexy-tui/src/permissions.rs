@@ -3,7 +3,8 @@
 use rexy_protocol::{Call, PermissionProfile, PermissionsInfo};
 
 /// Usage shown when the arguments are not understood.
-const USAGE: &str = "Use /permissions [restricted|standard|trusted|clear|forget RULE].";
+const USAGE: &str =
+    "Use /permissions [restricted|standard|trusted|clear|untrust TOOL|forget RULE].";
 
 /// The server call for `/permissions` with these arguments.
 pub(crate) fn call(session: &str, arguments: &str) -> Result<Call, String> {
@@ -22,6 +23,11 @@ pub(crate) fn call(session: &str, arguments: &str) -> Result<Call, String> {
         });
     }
     match arguments.split_once(char::is_whitespace) {
+        Some(("untrust", program)) if program.split_whitespace().count() == 1 => {
+            Ok(Call::PermissionsUntrust {
+                program: program.trim().into(),
+            })
+        }
         Some(("forget", rule)) if !rule.trim().is_empty() => Ok(Call::PermissionsForget {
             rule: rule.split_whitespace().collect::<Vec<_>>().join(" "),
         }),
@@ -34,13 +40,10 @@ pub(crate) const PROFILES: [(PermissionProfile, &str); 3] = [
         PermissionProfile::Restricted,
         "Review unclassified commands",
     ),
-    (
-        PermissionProfile::Standard,
-        "Run routine local checks offline",
-    ),
+    (PermissionProfile::Standard, "Run confined commands offline"),
     (
         PermissionProfile::Trusted,
-        "Also run local tasks and formatters",
+        "Use configured network and trusted tools",
     ),
 ];
 
@@ -63,11 +66,14 @@ pub(crate) fn text(info: &PermissionsInfo) -> String {
             (false, _) => "off",
             (true, Some(PermissionProfile::Restricted)) => "off except reviewed remote Git writes",
             (true, Some(PermissionProfile::Standard)) => "by request",
-            (true, _) => "on for rules and manual approvals",
+            (true, _) => "on for ordinary commands",
         };
         lines.push(format!(
             "Commands run on this machine in the workspace · network {network}"
         ));
+        if !info.reviewer.is_empty() {
+            lines.push(format!("Command review · {}", info.reviewer));
+        }
         if matches!(
             info.profile,
             Some(PermissionProfile::Standard | PermissionProfile::Trusted)
@@ -84,7 +90,17 @@ pub(crate) fn text(info: &PermissionsInfo) -> String {
     for (heading, rules) in [
         ("Session grants", &info.session_grants),
         (
-            if info.profile == Some(PermissionProfile::Restricted) || !info.network {
+            "Workspace tools · Trusted only · /permissions untrust TOOL",
+            &info.trusted_tools,
+        ),
+        (
+            "User tools · Trusted only · edit init.lua",
+            &info.user_tools,
+        ),
+        (
+            if info.profile == Some(PermissionProfile::Restricted)
+                || (!info.network && !info.services_only)
+            {
                 "Services · disabled"
             } else {
                 "Services · ask each time"

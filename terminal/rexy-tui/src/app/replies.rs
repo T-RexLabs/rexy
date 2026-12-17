@@ -217,9 +217,19 @@ impl App {
     }
 
     pub(super) fn permissions_reply(&mut self, call: Call, result: Value) -> io::Result<()> {
+        if let Call::PermissionsUntrust { program } = call {
+            if result["changed"] == true {
+                self.status = Some(format!("Removed workspace trust for {program}."));
+            } else {
+                self.error = Some(format!(
+                    "No workspace trust for {program}. See /permissions."
+                ));
+            }
+            return Ok(());
+        }
         if let Call::PermissionsForget { rule } = call {
             if result["changed"] == true {
-                self.status = Some(format!("Rexy will ask again before running \"{rule}\"."));
+                self.status = Some(format!("Removed allow rule \"{rule}\"."));
             } else {
                 self.error = Some(format!("No saved rule \"{rule}\". See /permissions."));
             }

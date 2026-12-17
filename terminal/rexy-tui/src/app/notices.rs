@@ -193,6 +193,7 @@ impl App {
             }
             call @ (Call::Permissions
             | Call::SessionPermissions { .. }
+            | Call::PermissionsUntrust { .. }
             | Call::PermissionsForget { .. }) => {
                 self.permissions_reply(call, result)?;
             }

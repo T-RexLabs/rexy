@@ -1108,24 +1108,26 @@ Open `/permissions` and use ↑ or ↓ to select a profile. Press Enter to apply
 
 | Command | Behavior in Work |
 | --- | --- |
-| `/permissions restricted` | Run ordinary commands offline with the original review policy. Skip the routine development shortcuts and session grants. Explicit access requests and named services are disabled. |
-| `/permissions standard` | Run routine development commands offline. Ask for network access when needed. New sessions use this profile. |
-| `/permissions trusted` | Also run selected local tasks and formatters offline. Configured rules and manual approvals can use the host network setting. |
+| `/permissions restricted` | Run ordinary commands offline. Review unclassified commands. Disable extra access requests, named services and session or tool grants. |
+| `/permissions standard` | Run eligible commands offline under host confinement. Request approval for network access. New sessions use this profile. |
+| `/permissions trusted` | Run eligible commands with the configured network setting. Use explicitly trusted CLI configurations on request. |
 
 You can change profiles while commands wait for approval. A switch leaves each pending request in place with its original scope. It cannot run, reject or expand the request. Restricted blocks earlier requests for host network access, account access and session grants. Use F2 to review pending requests and X to withdraw one. Press F2 again to return. Finish or pause an active turn and let approved or running commands settle before switching. A session saved before profiles existed opens in Restricted. A fork starts without session grants and drops Trusted to Standard. A more permissive profile cannot enable commands in Plan or Read-only, undo a deny rule or enable a disabled host backend.
 
-Standard covers direct commands such as `cargo test`, `cargo fmt -p NAME`, `pnpm test`, `npm run build`, `go test ./...`, `dotnet build`, `git remote -v` and `gh --version`. Trusted adds commands such as `cargo fmt --all`, `make check`, `just test` and `pnpm run dev`. These commands can execute project code and modify the live workspace. Use Restricted when you want independent review of unclassified commands. Use `permissions.host = false` for isolated copies only.
+In Standard and Trusted, Rexy can run an unfamiliar command such as `./project-tool check` without a rule for that tool. Both profiles can also run `cargo fmt --all`, `make check` and `pnpm run dev`. These commands can execute project code and modify the live workspace. Fixed risks and explicit ask and deny rules still take precedence. Choose Restricted for an unfamiliar project. Use `permissions.host = false` for isolated copies only.
 
-The network setting defaults to on. In Trusted, read-only commands, allow rules and manual approvals retain that setting. Restricted and Standard run ordinary host commands offline even with an allow rule. Remote Git writes still need a separate review. Set `permissions.network = false` to turn off host network access across all profiles. Offline host commands can still use local Unix sockets.
+The operator network setting defaults to `true`. In Trusted, ordinary commands and their children can then contact any destination. Restricted and Standard run ordinary commands offline even with an allow rule. Remote Git writes require review. Set `permissions.network = false` to block host network requests and named services in all profiles. Set `permissions.network = "services"` to keep ordinary commands offline and allow reviewed requests to [named services](#named-services) only. Offline host commands can still use local Unix sockets.
+
+Set `permissions.reviewer` in your user `init.lua` to change how Rexy handles unclassified commands. The default `"profile"` follows the selected profile. Use `"manual"` to ask the operator or `"automatic"` to request independent model review in all profiles. A missing or uncertain reviewer sends the request to the operator. Existing explicit grants and allow rules still apply.
 
 ### Additional access
 
-When a command needs a resource, Rexy can request access for that invocation. Check the full command, directory and policy in F2. Deny rules always apply. You can remember an eligible CLI configuration request for the session. Other additional access always requires a separate approval.
+When a command needs a resource, Rexy can request access for that invocation. Check the full command, directory and policy in F2. Deny rules always apply.
 
 | Request | Scope |
 | --- | --- |
 | `access = "loopback"` on macOS | TCP connections on this computer, including local services. Requires one approval. |
-| `access = "network"` | Any network destination for this command and its child processes. Requires one approval. |
+| `access = "network"` | Any destination for this command and its children. Standard requires approval. Trusted can run eligible requests directly. A saved login needs a separate grant. |
 | `external_input` | An approved read-only copy of an external file or directory in the isolated guest. |
 | `https_origin` on supported Linux hosts | An approved HTTPS origin through the existing isolated relay. |
 
@@ -1147,6 +1149,12 @@ When F2 offers P, press it to review a session prefix. For example, `gh run view
 
 Both session choices require the same executable, working directory, configuration directory and network scope. A change to the executable or replacement of the directory invalidates the grant. An ordinary allow rule cannot grant configuration access. Restricted disables it. An earlier network-only request cannot acquire a configuration grant. Withdraw it with X and request the command again.
 
+In Trusted, press T in F2 to review workspace trust for an eligible CLI. Press Enter to approve the displayed command and remember the tool. Press Esc to go back. Switching to Trusted while a command waits can make T available. The switch itself leaves the command pending.
+
+Workspace trust covers **other subcommands, arguments and working directories** in this workspace, including future Trusted sessions. Rexy checks the installed executable, read-only configuration directory and network scope each time. For example, after approving `gh run view` with T, `gh api` can read logs with the same access. A recognized remote change such as `gh pr edit` still asks. Flags or project code can cause side effects that Rexy cannot identify. Choose S or P for a narrower grant.
+
+Open `/permissions` to see saved grants. Use `/permissions untrust gh` to remove workspace trust for that program in all network scopes. Use `/permissions clear` for session grants. Each command leaves the other scopes intact. Remove user grants in your `init.lua`.
+
 **Review the command and its output risk.** The CLI and its child processes can use the saved login, run project code and modify the workspace. With network access they can contact any destination. Rexy saves command output and can share it with the model. Reject requests that print credentials. Use a named service when you need a fixed destination and filtered results.
 
 Rexy checks `~/.config/PROGRAM` first and then `~/.PROGRAM`. It accepts an existing directory outside the workspace without symlinks. It finds installed executables in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `~/.local/bin`. It checks the reviewed targets again before execution. The agent cannot supply paths or environment variable names for this grant. Shell wrappers, background tasks, verification runs and Git writes cannot use it. The command starts with a minimal environment. Rexy sets `XDG_CACHE_HOME` to a private cache for that invocation. Tools that honor this setting can write cache files without write access to your home directory. Rexy removes the cache when the command ends.
@@ -1166,10 +1174,13 @@ return {
         writable_copy = true,
       },
       another = { token_env = "ANOTHER_TOKEN" },
+      reports = { trust = "offline" },
     },
   },
 }
 ```
+
+For all workspaces, `trust = "offline"` permits read-only configuration requests without the network. `trust = "network"` permits requests with explicit network access. Each setting matches only that scope and requires Trusted. The operator selects an installed program by name. A replacement installation can use the user setting. Token variables and writable copies cannot have persistent trust.
 
 Use absolute paths. Set `directory` and `config_env` together. The CLI must accept the directory through that variable. Its name must end in `_DIR`, `_HOME` or `_CONFIG`. With `writable_copy`, the CLI can update a temporary copy. Rexy discards the changes after the command. The source must have at most 256 entries and 8 MiB of data, with no links or special files. Renew persistent logins outside Rexy.
 
@@ -1200,7 +1211,7 @@ The command tool accepts `["rexy-service", "pulls", "{\"title\":\"Fix pagination
 
 Rexy reports possible missing tools, network errors, access errors and authentication failures as diagnostic hints. They cannot authorize a retry. The host inventory lists executable candidates on PATH. It does not establish a working installation or account access. A check in the verification guest stays in that guest. A separate host run cannot replace evidence from the verifier.
 
-On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only except for [direct Git writes](#make-git-changes). By default Rexy hides `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, and `~/.kube`. It removes environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD`. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
+On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only except for [direct Git writes](#make-git-changes). Rexy masks known credential paths such as `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `~/.netrc` and configured tool directories. Host commands can still read other files outside the workspace. It removes environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD`. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
 
 ### Background commands
 
@@ -1219,8 +1230,8 @@ Rexy applies these checks before it runs a host command.
 3. High-risk commands wait for approval even when an allow rule matches: `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `python -c`, `eval`, `xargs`, `find -exec`, redirects outside the workspace, and other credential access. Direct protected file arguments are refused before review.
 4. Read-only commands such as `ls`, `cat`, `rg`, `git status`, and `git diff` run without a rule. The exact inventory queries `mise --version`, `dotnet --list-sdks`, `dotnet --list-runtimes`, and `go version` also run without a rule. The profile and permission rules apply to other invocations of mise and dotnet.
 5. A command whose every part matches an allow rule runs now.
-6. For remaining eligible direct commands, the session profile can authorize an offline development command. An exact session grant can authorize a matching foreground host command offline. Explicit previews still ask.
-7. An unresolved, analyzable command in Work mode goes to an independent model review using the session's configured connection. The reviewer receives the exact command, working directory and bounded conversation context; it cannot run tools. A positive decision authorizes that invocation only, with network access disabled. A refusal does not run the command. An uncertain, unavailable, or invalid review falls back to human approval. Explicit ask and deny rules, fixed risks, protected path restrictions and explicit previews never become automatically approved by the reviewer.
+6. An exact session grant can authorize a matching foreground host command offline. Explicit previews still ask. For other eligible commands, the profile and reviewer setting determine whether Rexy runs the command or requests review.
+7. When the policy selects independent review, Rexy uses the session's configured connection. The reviewer receives the exact command, working directory and bounded conversation context; it cannot run tools. A positive decision authorizes that invocation only, with network access disabled. A refusal does not run the command. An uncertain, unavailable, or invalid review falls back to human approval. Explicit ask and deny rules, fixed risks, protected path restrictions and explicit previews never become automatically approved by the reviewer.
 
 Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. It checks both mise and an explicitly forwarded command in `mise exec -- COMMAND`. A script that uses `$(...)`, backticks, subshells, `if`, loops, or here-documents waits for approval. Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
 
@@ -1229,7 +1240,8 @@ Configure host commands in `init.lua`:
 ```lua
 return {
   permissions = {
-    network = true, -- set false to block network access for host commands
+    network = true, -- true, false or "services"
+    reviewer = "profile", -- "profile", "manual" or "automatic"
     commands = {
       allow = { "cargo test *", "cargo build *", "npm run test:*" },
       ask = { "npm publish *" },
@@ -1259,7 +1271,7 @@ Press F2, select a pending command and press Enter. Read the directory, argument
 
 ![Review of cargo test counts_partial_pages with workspace writes allowed and network access off](screenshots/rexy-command.png)
 
-Press A to approve once or R to reject. Press X to withdraw a pending request without resuming the session, or to cancel an approved or running command. When S is offered, it approves the displayed invocation and remembers the exact arguments and directory for reuse in this session. Ordinary commands repeat offline. For a user configuration request, S also remembers the displayed configuration and network scope. P offers a separate confirmation for a displayed command prefix when available. Both grants survive reopening. Use `/permissions clear` to revoke session grants. Explicit ask and deny rules take precedence. When W is available, check the suggested rule first. In this example, `cargo test *` covers more commands than the single test shown.
+Press A to approve once or R to reject. Press X to withdraw a pending request without resuming the session, or to cancel an approved or running command. When S is offered, it approves the displayed invocation and remembers the exact arguments and directory for reuse in this session. Ordinary commands repeat offline. For a user configuration request, S also remembers the displayed configuration and network scope. P offers a separate confirmation for a displayed command prefix when available. Both grants survive reopening. T offers [workspace trust](#user-configuration-for-a-command) in Trusted. Use `/permissions clear` to revoke session grants. Explicit ask and deny rules take precedence. When W is available, check the suggested rule first. In this example, `cargo test *` covers more commands than the single test shown.
 
 An ordinary approval permits one execution. A sandboxed command runs against the reviewed snapshot; if workspace contents change before launch, the request reports **Workspace changed**. A request that was pending when the server stopped is available on restart. An interrupted execution needs a new request.
 

@@ -343,6 +343,19 @@ pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
         Some(CommandState::Pending) if app.commands.confirming_prefix() => {
             "Enter Approve prefix for session  Esc Back"
         }
+        Some(CommandState::Pending) if app.commands.confirming_tool() => {
+            "Enter Trust in workspace  Esc Back"
+        }
+        Some(CommandState::Pending) if app.commands.tool().is_some() => {
+            match (app.commands.prefix().is_some(), width >= 70) {
+                (true, true) => {
+                    "A Once  S Exact  P Prefix  T Trust tool  R Reject  X Withdraw  Esc Back"
+                }
+                (false, true) => "A Once  S Exact  T Trust tool  R Reject  X Withdraw  Esc Back",
+                (true, false) => "A Once S Exact P Prefix T Trust R No X Withdraw",
+                (false, false) => "A Once S Exact T Trust R No X Withdraw",
+            }
+        }
         Some(CommandState::Pending) if app.commands.prefix().is_some() && width >= 62 => {
             "A Once  S Exact  P Prefix  R Reject  X Withdraw  Esc Back"
         }

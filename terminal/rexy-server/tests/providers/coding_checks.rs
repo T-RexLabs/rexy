@@ -197,7 +197,7 @@ fn independent_command_review_allows_refuses_and_escalates_without_overriding_ru
     let config = root.path().join("user.lua");
     fs::write(&config, settings("openai", "chat/completions", listener.local_addr()?.port()).replace(
         "host = false",
-        r#"host = true, commands = { ask = { "touch manual.txt" }, deny = { "touch forbidden.txt" } }"#,
+        r#"host = true, reviewer = "automatic", commands = { ask = { "touch manual.txt" }, deny = { "touch forbidden.txt" } }"#,
     ))?;
     let (_server, mut call) = connect(root.path(), &project, &config, true)?;
     call("initialize", json!({"version": VERSION}))?;

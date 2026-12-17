@@ -255,6 +255,12 @@ pub enum Call {
         #[serde(default)]
         clear: bool,
     },
+    /// Revoke workspace trust for this program in all network scopes.
+    #[serde(rename = "permissions.untrust")]
+    PermissionsUntrust {
+        /// Bare executable name.
+        program: String,
+    },
     /// Removes an allow rule saved with "always allow".
     #[serde(rename = "permissions.forget")]
     PermissionsForget {

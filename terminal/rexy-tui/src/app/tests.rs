@@ -1565,6 +1565,7 @@ fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
         optional: true,
         config_session_allowed: false,
         session_prefix: None,
+        workspace_tool: None,
         session_allowed: false,
         reason: "Earlier request".into(),
         suggested_rules: Vec::new(),

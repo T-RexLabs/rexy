@@ -80,6 +80,9 @@ fn program_concern(name: &str, arguments: &[String]) -> Option<String> {
         "rm" if flagged('r', "--recursive") || flagged('R', "--recursive") => {
             Some("rm deletes directories recursively".to_owned())
         }
+        "rm" | "rmdir" | "unlink" | "truncate" | "kill" | "pkill" | "killall" => {
+            Some(format!("{name} can remove data or stop processes"))
+        }
         "chmod" | "chown" | "chgrp" if flagged('R', "--recursive") => {
             Some(format!("{name} changes a whole directory tree"))
         }
@@ -94,9 +97,83 @@ fn program_concern(name: &str, arguments: &[String]) -> Option<String> {
         "rg" if arguments.iter().any(|word| word.starts_with("--pre")) => {
             Some("rg --pre runs a command on every file".to_owned())
         }
+        "security" | "secret-tool" | "pass" | "ssh-add" | "git-credential" | "op" => {
+            Some(format!("{name} can access saved credentials"))
+        }
         "git" => git_concern(arguments),
+        _ if sensitive_effect(name, arguments) => Some(format!(
+            "{name} may change remote data, run another program or expose credentials"
+        )),
         _ => None,
     }
+}
+
+/// These are reasons to stop for review. Argument inspection cannot prove
+/// what arbitrary software does. The OS still enforces the resource limits.
+fn sensitive_effect(name: &str, arguments: &[String]) -> bool {
+    if READ_ONLY.contains(&name) {
+        return false;
+    }
+    let api = name == "curl" || arguments.iter().any(|arg| arg == "api");
+    arguments.iter().any(|arg| {
+        let word = arg.split('=').next().unwrap_or_default();
+        matches!(
+            word,
+            "publish"
+                | "unpublish"
+                | "deploy"
+                | "push"
+                | "delete"
+                | "remove"
+                | "destroy"
+                | "edit"
+                | "create"
+                | "merge"
+                | "update"
+                | "upload"
+                | "apply"
+                | "close"
+                | "reopen"
+                | "comment"
+                | "approve"
+                | "review"
+                | "invite"
+                | "revoke"
+                | "rerun"
+                | "cancel"
+                | "dispatch"
+                | "transfer"
+                | "uninstall"
+                | "--export-secret-keys"
+                | "login"
+                | "logout"
+                | "token"
+                | "export-credentials"
+                | "--show-token"
+                | "--show-password"
+                | "--show-secrets"
+                | "--force"
+                | "--exec"
+                | "--wrapper"
+                | "--script-shell"
+                | "-toolexec"
+                | "--config"
+                | "--upload-file"
+        ) || (api
+            && (matches!(
+                word,
+                "--method"
+                    | "--request"
+                    | "--field"
+                    | "--raw-field"
+                    | "--input"
+                    | "--form"
+                    | "--json"
+            ) || word.starts_with("--data")
+                || ["-X", "-F", "-f", "-d", "-T"]
+                    .iter()
+                    .any(|flag| word.starts_with(flag) && !(name == "curl" && *flag == "-f"))))
+    })
 }
 
 /// Words before `--`, where options appear.
@@ -143,6 +220,9 @@ fn git_concern(arguments: &[String]) -> Option<String> {
     };
     let has = |words: &[&str]| rest.iter().any(|word| words.contains(word));
     let discards = match subcommand {
+        "credential" | "credential-store" | "credential-cache" | "credential-osxkeychain" => {
+            return Some("Git can access saved credentials".to_owned())
+        }
         "push" => return Some("git push changes a remote".to_owned()),
         "merge" | "rebase" | "pull" => return Some(format!("git {subcommand} integrates history")),
         "commit" if has(&["--amend"]) => true,
@@ -405,6 +485,14 @@ mod tests {
     fn asks_for_high_risk_commands() {
         for words in [
             &["sudo", "ls"][..],
+            &["rm", "-f", "out.txt"],
+            &["example", "publish"],
+            &["git", "credential", "fill"],
+            &["security", "find-generic-password"],
+            &["example", "run", "rerun", "123"],
+            &["other", "api", "path", "-XDELETE"],
+            &["curl", "--data=body", "url"],
+            &["example", "pr", "edit", "5"],
             &["rm", "-rf", "build"],
             &["rm", "-Rf", "build"],
             &["/bin/rm", "--recursive", "x"],
@@ -435,9 +523,7 @@ mod tests {
     #[test]
     fn leaves_ordinary_commands_to_the_rules() {
         for words in [
-            &["rm", "-f", "out.txt"][..],
-            &["rm", "--", "-r"],
-            &["git", "clean", "-n"],
+            &["git", "clean", "-n"][..],
             &["git", "commit", "-c", "HEAD"],
             &["git", "branch", "-d", "merged"],
             &["cargo", "test"],

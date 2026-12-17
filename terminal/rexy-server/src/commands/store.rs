@@ -19,7 +19,8 @@ const COLUMNS: &str = "id, argv, directory, snapshot, policy, state, edit_id";
 const REVIEW: &str = "id, argv, directory, snapshot, policy, state, edit_id, reason, rules,
      EXISTS(SELECT 1 FROM command_session_grants WHERE command = id),
      NOT EXISTS(SELECT 1 FROM command_resumptions WHERE command = id),
-     (SELECT pattern FROM command_prefix_offers WHERE command = id)
+     (SELECT pattern FROM command_prefix_offers WHERE command = id),
+     (SELECT program FROM command_tool_offers WHERE command = id)
      FROM commands LEFT JOIN command_permissions ON command = id";
 
 impl Ledger {
@@ -270,16 +271,56 @@ impl Ledger {
         Ok(())
     }
 
+    pub(super) fn trusted(&self, binding: &str) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM command_tool_offers WHERE selected = 1 AND binding = ?1)",
+            [binding],
+            |row| row.get(0),
+        )
+    }
+
+    pub(super) fn trusted_tools(&self) -> rusqlite::Result<Vec<String>> {
+        let mut query = self.connection.prepare(
+            "SELECT DISTINCT program, policy FROM command_tool_offers JOIN commands ON command = id
+             WHERE selected = 1 ORDER BY program, policy",
+        )?;
+        let rows = query.query_map([], |row| {
+            let program: String = row.get(0)?;
+            let policy: String = row.get(1)?;
+            Ok(format!(
+                "{program} · {}",
+                policy.trim_end_matches(" · once")
+            ))
+        })?;
+        rows.collect()
+    }
+
+    pub(super) fn untrust(&self, program: &str) -> rusqlite::Result<bool> {
+        self.connection
+            .execute(
+                "DELETE FROM command_tool_offers WHERE selected = 1 AND program = ?1",
+                [program],
+            )
+            .map(|n| n > 0)
+    }
+
     pub(super) fn offer_session(
         &mut self,
         id: i64,
         prefix: Option<&super::user_config::Prefix>,
+        tool: Option<(&str, &str)>,
     ) -> rusqlite::Result<()> {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT OR IGNORE INTO command_session_grants(command) VALUES (?1)",
             [id],
         )?;
+        if let Some((program, binding)) = tool {
+            transaction.execute(
+                "INSERT OR IGNORE INTO command_tool_offers(command, program, binding) VALUES (?1, ?2, ?3)",
+                params![id, program, binding],
+            )?;
+        }
         if let Some(prefix) = prefix {
             transaction.execute(
                 "INSERT OR IGNORE INTO command_prefix_offers(command, pattern, binding) VALUES (?1, ?2, ?3)",
@@ -409,6 +450,23 @@ impl Ledger {
         text.map(|text| read_json(&text, 0)).transpose()
     }
 
+    fn select_offer(
+        tx: &rusqlite::Transaction<'_>,
+        decision: CommandDecision,
+        id: i64,
+    ) -> rusqlite::Result<bool> {
+        let sql = match decision {
+            CommandDecision::PrefixSessionApprove => {
+                "UPDATE command_prefix_offers SET selected = 1 WHERE command = ?1"
+            }
+            CommandDecision::ToolWorkspaceApprove => {
+                "UPDATE command_tool_offers SET selected = 1 WHERE command = ?1"
+            }
+            _ => return Ok(true),
+        };
+        Ok(tx.execute(sql, [id])? == 1)
+    }
+
     /// Records the operator's decision. Approval needs the command's policy to
     /// be the current sandbox policy or `host_policy`, the current policy for
     /// reviewed host commands.
@@ -451,7 +509,7 @@ impl Ledger {
             return Ok(false);
         }
         let (sql, label) = match decision {
-            CommandDecision::Approve | CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove | CommandDecision::PrefixSessionApprove | CommandDecision::AlwaysApprove => (
+            CommandDecision::Approve | CommandDecision::SessionApprove | CommandDecision::ConfigSessionApprove | CommandDecision::PrefixSessionApprove | CommandDecision::ToolWorkspaceApprove | CommandDecision::AlwaysApprove => (
                 "UPDATE commands SET decision = ?4, state = 'approved', decided_at = ?6
                  WHERE session = ?1 AND id = ?2 AND snapshot = ?3 AND state = 'pending' AND policy IN (?5, ?7)", "approve",
             ),
@@ -473,6 +531,7 @@ impl Ledger {
             | CommandDecision::SessionApprove
             | CommandDecision::ConfigSessionApprove
             | CommandDecision::PrefixSessionApprove
+            | CommandDecision::ToolWorkspaceApprove
             | CommandDecision::AlwaysApprove => transaction.execute(
                 sql,
                 params![
@@ -493,15 +552,9 @@ impl Ledger {
                 transaction.execute(sql, params![session, id, snapshot, now])?
             }
         };
-        if changed != 0 && decision == CommandDecision::PrefixSessionApprove {
-            let selected = transaction.execute(
-                "UPDATE command_prefix_offers SET selected = 1 WHERE command = ?1",
-                [id],
-            )?;
-            if selected != 1 {
-                // Drop the transaction, including the provisional approval.
-                return Ok(false);
-            }
+        if changed != 0 && !Self::select_offer(&transaction, decision, id)? {
+            // Dropping the transaction rolls back the provisional approval.
+            return Ok(false);
         }
         if changed != 0 && remember {
             transaction.execute(
@@ -813,6 +866,7 @@ fn reviewed(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
             config_session_allowed: super::user_config::requested(&command) && row.get(9)?,
             optional: row.get(10)?,
             session_prefix: row.get(11)?,
+            workspace_tool: row.get(12)?,
             suggested_rules: rules
                 .map(|text| read_json(&text, 8))
                 .transpose()?
@@ -838,7 +892,7 @@ mod tests {
         let id = ledger
             .request("grant", "session", &args, snapshot, None, &policy)?
             .ok_or("command")?;
-        ledger.offer_session(id, None)?;
+        ledger.offer_session(id, None, None)?;
         assert!(ledger.decide(
             "session",
             id,
