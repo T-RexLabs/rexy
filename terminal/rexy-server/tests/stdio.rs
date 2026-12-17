@@ -2313,6 +2313,9 @@ mod native_commands {
 set -eu
 test -z "${REXY_TEST_TOKEN:-}"
 test ! -e "$HOME/.aws/private"
+mkdir -p "$XDG_CACHE_HOME/rxfixture"
+echo temporary > "$XDG_CACHE_HOME/rxfixture/log"
+printf '%s\n' "$XDG_CACHE_HOME"
 if (echo overwrite > "$XDG_CONFIG_HOME/rxfixture/profile") 2>/dev/null; then exit 4; fi
 if (touch .git/unapproved) 2>/dev/null; then exit 5; fi
 printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
@@ -2363,13 +2366,12 @@ printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
         server.open(SESSION)?;
         decide(&mut server, &row, CommandDecision::Approve)?;
         wait_state(&mut server, row.id, CommandState::Succeeded)?;
-        assert_eq!(
-            server.call(&Call::CommandOutput {
-                session: SESSION.into(),
-                id: row.id
-            })?["stdout"],
-            "fixture|line one\nline two"
-        );
+        let result = output(&mut server, row.id)?.ok_or("missing output")?;
+        let (cache, text) = result.stdout.split_once('\n').ok_or("missing cache path")?;
+        let cache = Path::new(cache);
+        assert!(cache.is_absolute() && !cache.exists());
+        assert!(!home.join(".cache/rxfixture/log").exists());
+        assert_eq!(text, "fixture|line one\nline two");
         assert_eq!(fs::read_to_string(config.join("profile"))?, "fixture");
         let again = propose(&mut server, "again", request)?;
         fs::rename(&program, bin.join("previous"))?;

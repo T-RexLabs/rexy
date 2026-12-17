@@ -196,6 +196,7 @@ fn configure_cli(
         .env_clear()
         .env("HOME", &grant.home)
         .env("XDG_CONFIG_HOME", grant.home.join(".config"))
+        .env("XDG_CACHE_HOME", state.private.path().join("cache"))
         .env("PATH", "/usr/bin:/bin")
         .env("TMPDIR", state.private.path())
         .env("GIT_TERMINAL_PROMPT", "0")
