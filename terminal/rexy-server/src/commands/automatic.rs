@@ -132,6 +132,9 @@ pub(super) fn run_on_host(
             *reason
         }
     });
+    if args.access == Some(super::AccessRequest::Loopback) {
+        super::AUTOMATIC_LOOPBACK.clone_into(&mut policy);
+    }
     let id = ledger
         .request(
             context.action_id,

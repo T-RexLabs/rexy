@@ -164,6 +164,10 @@ pub(crate) fn requested(command: &CommandSummary) -> bool {
     scope(command).is_some()
 }
 
+pub(crate) fn requests_network(command: &CommandSummary) -> bool {
+    scope(command).is_some_and(|s| s.starts_with("network on ·"))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Session,

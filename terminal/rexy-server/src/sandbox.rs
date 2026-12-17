@@ -288,7 +288,10 @@ pub(crate) fn run_on_host_with_progress(
             user_config: grant.as_ref(),
             tools,
             #[cfg(target_os = "macos")]
-            loopback: command.policy == crate::commands::LOOPBACK_POLICY,
+            loopback: matches!(
+                command.policy.as_str(),
+                crate::commands::LOOPBACK_POLICY | crate::commands::AUTOMATIC_LOOPBACK
+            ),
             git_write: access.is_some(),
             workspace,
             directory: &command.directory,

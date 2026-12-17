@@ -176,7 +176,9 @@ pub enum ReplyGuard {
     Publish,
     /// Wait for a complete response before displaying it.
     HoldDraft,
-    /// A durable host result will resume this request. Discard a late reply.
+    /// End this activation before a new provider call. The host owns the wake-up.
+    WaitForHost,
+    /// The host already resolved this request. Discard a late reply.
     Superseded,
 }
 

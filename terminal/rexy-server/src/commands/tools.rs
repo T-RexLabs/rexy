@@ -109,6 +109,7 @@ impl Propose {
                     reason: format!("Review this isolated check. {reason}"),
                     suggestions: Vec::new(),
                     review_eligible: false,
+                    confined_only: false,
                 };
                 return self.ask(
                     context,
@@ -279,10 +280,10 @@ impl Propose {
         args: &Arguments,
         host: &Host,
         verdict: &Verdict,
-    ) -> Result<(rexy_protocol::PermissionProfile, Route), &'static str> {
+    ) -> Result<(rexy_protocol::PermissionProfile, profile::Plan), &'static str> {
         let profile = crate::mode::profile(context.store(), context.session)
             .map_err(|_| "command_profile_unavailable")?;
-        Ok((profile, profile::route(profile, host, args, verdict)?))
+        Ok((profile, profile::plan(profile, host, args, verdict)?))
     }
 
     /// A verification preflight is not an alternate way around a host veto.
@@ -298,8 +299,8 @@ impl Propose {
             return Ok(Preflight::Run(None));
         };
         let verdict = self.host_verdict(args, host)?;
-        let (_, route) = Self::policy(context, args, host, &verdict)?;
-        match route {
+        let (_, plan) = Self::policy(context, args, host, &verdict)?;
+        match plan.route {
             Route::Rule => return Ok(Preflight::Run(None)),
             Route::Confined => {
                 return Ok(Preflight::Run(Some(
@@ -332,13 +333,13 @@ impl Propose {
         host: &Host,
     ) -> Result<Outcome, &'static str> {
         let mut verdict = self.host_verdict(args, host)?;
-        let (profile, route) = Self::policy(context, args, host, &verdict)?;
+        let (profile, plan) = Self::policy(context, args, host, &verdict)?;
+        let route = plan.route;
         let mut run = super::HostRun::prepare(self.workspace.path(), args, host)?;
         if route == Route::Resources {
-            return self.request_resources(context, args, host, run, verdict, profile);
+            return self.request_resources(context, args, host, run, verdict, &plan);
         }
-        let reusable = profile != rexy_protocol::PermissionProfile::Restricted
-            && verdict.review_eligible
+        let reusable = plan.session
             && !args.background
             && permissions::git::write(&args.argv).is_none()
             && permissions::suggest(&args.argv).is_some();
@@ -385,7 +386,7 @@ impl Propose {
             if matches!(
                 reason,
                 Some(automatic::Admission::Offline(_) | automatic::Admission::Reviewed(_))
-            ) || profile != rexy_protocol::PermissionProfile::Trusted
+            ) || !plan.network
             {
                 run.network = false;
             }
@@ -400,9 +401,11 @@ impl Propose {
             )
             .map_err(|_| "host_command_unavailable");
         }
+        // An exact session offer covers offline commands only, including the
+        // first invocation in a Trusted session with manual review enabled.
         let policy = if run.network
             && run.snapshot == super::HOST_SNAPSHOT
-            && profile != rexy_protocol::PermissionProfile::Trusted
+            && (reusable || profile != rexy_protocol::PermissionProfile::Trusted)
         {
             super::OFFLINE_POLICY.to_owned()
         } else {
@@ -421,20 +424,18 @@ impl Propose {
         session: &str,
         args: &Arguments,
         grant: &super::user_config::Grant,
-        profile: rexy_protocol::PermissionProfile,
+        plan: &profile::Plan,
     ) -> Result<Option<super::user_config::Source>, &'static str> {
         use super::user_config::Source;
-        if args.preview == Some(true) {
-            return Ok(None);
-        }
-        if self
-            .ledger
-            .granted_scope(session, args, &grant.binding, grant.prefix.as_ref())
-            .map_err(|_| "command_storage")?
+        if plan.session
+            && self
+                .ledger
+                .granted_scope(session, args, &grant.binding, grant.prefix.as_ref())
+                .map_err(|_| "command_storage")?
         {
             return Ok(Some(Source::Session));
         }
-        if profile == rexy_protocol::PermissionProfile::Trusted {
+        if plan.tool {
             if grant.user_trusted {
                 return Ok(Some(Source::User));
             }
@@ -457,7 +458,7 @@ impl Propose {
         host: &Host,
         mut run: super::HostRun,
         mut verdict: Verdict,
-        profile: rexy_protocol::PermissionProfile,
+        plan: &profile::Plan,
     ) -> Result<Outcome, &'static str> {
         let original = (!verdict.review_eligible && verdict.decision == Decision::Ask)
             .then(|| verdict.reason.clone());
@@ -474,12 +475,13 @@ impl Propose {
                 return Err("command_user_config_refused");
             }
             run.snapshot.clone_from(&grant.binding);
-            let reusable = original.is_none()
+            let reusable = plan.session
+                && original.is_none()
                 && !args.multiline()
                 && grant.token_env.is_none()
                 && !grant.writable_copy;
             if reusable {
-                if let Some(source) = self.grant_source(context.session, args, &grant, profile)? {
+                if let Some(source) = self.grant_source(context.session, args, &grant, plan)? {
                     run.network = args.access == Some(super::AccessRequest::Network);
                     let admission = automatic::Admission::Configured(grant.policy, source);
                     return automatic::run_on_host(
@@ -567,7 +569,8 @@ impl Propose {
             }
         }
         .map_err(|_| "command_storage")?;
-        Ok(asking(id, verdict, args.resumes(policy)))
+        let foreground = args.preview == Some(false) && !args.background;
+        Ok(asking(id, verdict, args.resumes(policy), foreground))
     }
 
     fn command_policy(
@@ -626,7 +629,7 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Use preview=false for normal execution. Standard runs eligible commands offline under host confinement. Restricted requires review of unclassified commands. Trusted can use the configured network. Operator rules and review settings still apply. Outside Restricted request access=network when needed, or access=loopback for local TCP on macOS. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. The operator can configure paths, a temporary writable copy or a token for the program. Request user_config for these too. Session grants cover exact commands or approved prefixes. Trusted can also use explicitly trusted tools in this workspace or user configuration. Never assume a different operation is covered. Never print tokens or export credentials. Pass multiline text as a single literal argument. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. If you complete the task another way, withdraw the superseded pending request with workspace.command_stop before replying. An ordinary command that waits for approval resumes this session with its saved outcome unless resume=false. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Pass an argv array; use [\"bash\", \"-c\", \"...\"] for pipes and &&. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect staged changes first. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Use preview=false for normal execution. Standard runs eligible commands offline under host confinement. Restricted requires review of unclassified commands. Trusted can use the configured network. Operator rules and review settings still apply. Outside Restricted request access=network when needed, or access=loopback for local TCP on macOS. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. The operator can configure paths, a temporary writable copy or a token for the program. Request user_config for these too. Session grants cover exact commands or approved prefixes. Trusted can also use explicitly trusted tools in this workspace or user configuration. Never assume a different operation is covered. Never print tokens or export credentials. Pass multiline text as a single literal argument. Use the detected host toolchain inventory and disposable tool state where provided. This does not grant installation or project-trust permission. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. If you complete the task another way, withdraw the superseded pending request with workspace.command_stop before replying. Omit resume for ordinary commands so an approval delivers the saved outcome. Set resume=false only when the user explicitly wants no continuation. A command_completion finding supersedes the earlier approval request for that id. Its state is the actual outcome: succeeded means the command ran successfully, rejected means it did not run. Use workspace.command_result only for more detail. Never repeat a completed command to check its status. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with no host or external network access. Provisioned guests can run private loopback tests. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools, Cargo cache and build target. Leave CARGO_HOME and CARGO_TARGET_DIR unchanged; do not redirect builds to /tmp. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
@@ -643,7 +646,7 @@ impl TurnTool for Propose {
                 "preview":{"type":"boolean"},
                 "verification":{"type":"boolean","description":"With preview=false, run in the independent task-verification sandbox on a filtered snapshot, with no host or external network access. A provisioned development guest supports private loopback tests. Does not publish changes or grant permission. Use for independent project checks and local TCP tests."},
                 "background":{"type":"boolean","description":"With preview=false, start the command and return at once with state running. Read progress with workspace.command_result, stop it with workspace.command_stop. The session is woken when it settles. Host commands only, with the usual 10 minute limit; not with verification, edit_id, outputs, external_input or https_origin."},
-                "resume":{"type":"boolean","description":"Resume this session with the saved outcome if review is required. Defaults to true for an ordinary host command that needs approval, and false for explicit previews. Direct execution returns its result immediately."},
+                "resume":{"type":"boolean","description":"Omit for normal execution. After review, ordinary host commands resume with the saved outcome. Set true to resume after an explicit preview. Set false only for an explicit opt-out. Direct execution returns its result immediately."},
                 "outputs":{"type":"array","maxItems":8,"items":{"type":"string"}},
                 "external_input":{"type":"string"},
                 "edit_id":{"type":"integer","minimum":1,"description":"Edit to apply only to the staged copy before running."}
@@ -723,10 +726,10 @@ impl TurnTool for Propose {
 
 /// A host command waiting for approval, with why it asks and the rules that
 /// would let commands like it run without asking.
-fn asking(id: i64, verdict: &Verdict, resumes: bool) -> Outcome {
+fn asking(id: i64, verdict: &Verdict, resumes: bool, foreground: bool) -> Outcome {
     Outcome::Succeeded(json!({
         "command_id": id, "approval_required": true, "resumes": resumes,
-        "reason": verdict.reason, "suggested_rules": verdict.suggestions,
+        "reason": verdict.reason, "suggested_rules": verdict.suggestions, "foreground": foreground,
     }))
 }
 

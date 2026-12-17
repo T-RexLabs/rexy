@@ -47,6 +47,8 @@ pub struct Verdict {
     pub suggestions: Vec<String>,
     /// True only for unclassified commands, never for a fixed risk or operator ask.
     pub review_eligible: bool,
+    /// Profile-only execution cannot receive a reusable grant.
+    pub confined_only: bool,
 }
 
 impl Verdict {
@@ -56,6 +58,7 @@ impl Verdict {
             reason: reason.into(),
             suggestions: Vec::new(),
             review_eligible: false,
+            confined_only: false,
         }
     }
 }
@@ -66,7 +69,15 @@ const MAX_SUGGESTIONS: usize = 5;
 /// Decides what happens to `argv` run from `place` under `rules`.
 #[must_use]
 pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
+    let mut substitution = false;
     let mut commands = match scan::scan(argv) {
+        Scan::Opaque("command substitution") if rules.deny.is_empty() && rules.ask.is_empty() => {
+            let Some(inner) = scan::printed_read(argv) else {
+                return Verdict::new(Decision::Ask, "Rexy cannot analyze command substitution");
+            };
+            substitution = true;
+            vec![vec![inner]]
+        }
         Scan::Opaque(construct) => {
             return Verdict::new(Decision::Ask, format!("Rexy cannot analyze {construct}"))
         }
@@ -106,6 +117,16 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
     if git::write(argv).is_some_and(|access| access != git::Write::Local) {
         return Verdict::new(Decision::Ask, "This Git operation needs operator approval");
     }
+    let confined = if substitution {
+        Some("A command substitution supplies the displayed value".to_owned())
+    } else {
+        simples.iter().find_map(|simple| risk::profile_only(simple))
+    };
+    if let Some(reason) = confined {
+        let mut verdict = Verdict::new(Decision::Ask, reason);
+        verdict.confined_only = true;
+        return verdict;
+    }
     let unruled: Vec<&Simple> = simples
         .into_iter()
         .filter(|simple| rules.allowed(simple).is_none() && !risk::read_only(simple))
@@ -127,6 +148,7 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
         reason: format!("no allow rule covers {}", show(first)),
         suggestions,
         review_eligible: true,
+        confined_only: false,
     }
 }
 

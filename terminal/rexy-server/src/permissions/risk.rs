@@ -69,8 +69,8 @@ fn program_concern(name: &str, arguments: &[String]) -> Option<String> {
     if DESTRUCTIVE.contains(&name) || name.starts_with("mkfs") {
         return Some(format!("{name} can destroy data"));
     }
-    if let Some(reason) = inline_code(name, arguments) {
-        return Some(reason);
+    if SHELLS.contains(&name) || name == "osascript" && has_any(arguments, &["-e"]) {
+        return Some(format!("{name} runs a script Rexy cannot see"));
     }
     let flagged = |short: char, long: &str| {
         options(arguments)
@@ -114,8 +114,13 @@ fn sensitive_effect(name: &str, arguments: &[String]) -> bool {
     if READ_ONLY.contains(&name) {
         return false;
     }
+    if arguments.iter().any(|arg| arg.starts_with("update="))
+        || (has_any(arguments, &["update"]) && !has_any(arguments, &["--dry-run"]))
+    {
+        return true;
+    }
     if (name == "curl" || arguments.iter().any(|arg| arg == "api"))
-        && sensitive_http_options(name, arguments)
+        && (sensitive_http_options(name, arguments) || local_options(arguments))
     {
         return true;
     }
@@ -133,7 +138,6 @@ fn sensitive_effect(name: &str, arguments: &[String]) -> bool {
                 | "edit"
                 | "create"
                 | "merge"
-                | "update"
                 | "upload"
                 | "apply"
                 | "close"
@@ -161,7 +165,6 @@ fn sensitive_effect(name: &str, arguments: &[String]) -> bool {
                 | "--wrapper"
                 | "--script-shell"
                 | "-toolexec"
-                | "--config"
                 | "--upload-file"
         )
     })
@@ -216,18 +219,26 @@ fn has_any(arguments: &[String], words: &[&str]) -> bool {
     arguments.iter().any(|word| words.contains(&word.as_str()))
 }
 
-/// Interpreters given code on the command line instead of a file.
-fn inline_code(name: &str, arguments: &[String]) -> Option<String> {
+fn local_options(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .any(|arg| arg == "--config" || arg.starts_with("--config="))
+        || (has_any(arguments, &["update"]) && has_any(arguments, &["--dry-run"]))
+}
+
+/// These commands can run under confinement but cannot acquire CLI grants.
+pub(super) fn profile_only(simple: &Simple) -> Option<String> {
+    let (program, arguments) = simple.argv.split_first()?;
+    let name = file_name(program);
+    if local_options(arguments) {
+        return Some(format!("{name} uses a configuration option or dry run"));
+    }
     let flags: &[&str] = match name {
         "node" | "bun" => &["-e", "--eval", "-p", "--print"],
         "ruby" | "perl" => &["-e", "-E"],
         "php" => &["-r"],
         "deno" => &["eval"],
-        "osascript" => &["-e"],
         _ if name.starts_with("python") => &["-c"],
-        _ if SHELLS.contains(&name) => {
-            return Some(format!("{name} runs a script Rexy cannot see"));
-        }
         _ => return None,
     };
     has_any(arguments, flags).then(|| format!("{name} runs code given on the command line"))
@@ -288,6 +299,31 @@ fn credential_concern(simple: &Simple) -> Option<String> {
     None
 }
 
+/// File names protected by both the command scanner and host launcher.
+#[must_use]
+pub fn protected_name(name: &std::ffi::OsStr) -> bool {
+    let lower = name.to_string_lossy().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        ".env"
+            | ".envrc"
+            | ".git-credentials"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | "credentials.json"
+            | "secrets.json"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "id_rsa"
+            | "id_ed25519"
+    ) || lower.starts_with(".env.")
+        || lower.starts_with(".env-")
+        || [".env", ".pem", ".key", ".p12", ".pfx"]
+            .iter()
+            .any(|suffix| lower.ends_with(suffix))
+}
+
 /// Direct references to protected data are never eligible for automatic or
 /// manual command approval. Workspace file tools enforce their own path policy.
 #[must_use]
@@ -303,26 +339,7 @@ pub fn protected_file(simple: &Simple) -> bool {
                 let Component::Normal(name) = component else {
                     return false;
                 };
-                let lower = name.to_string_lossy().to_ascii_lowercase();
-                matches!(
-                    lower.as_str(),
-                    ".env"
-                        | ".envrc"
-                        | ".git-credentials"
-                        | ".netrc"
-                        | ".npmrc"
-                        | ".pypirc"
-                        | "credentials.json"
-                        | "secrets.json"
-                        | "secrets.yaml"
-                        | "secrets.yml"
-                        | "id_rsa"
-                        | "id_ed25519"
-                ) || lower.starts_with(".env.")
-                    || lower.starts_with(".env-")
-                    || [".env", ".pem", ".key", ".p12", ".pfx"]
-                        .iter()
-                        .any(|suffix| lower.ends_with(suffix))
+                protected_name(name)
             })
         })
 }
@@ -534,8 +551,6 @@ mod tests {
             &["chmod", "-R", "777", "."],
             &["dd", "if=/dev/zero", "of=x"],
             &["mkfs.ext4", "/dev/sda"],
-            &["python3", "-c", "print(1)"],
-            &["node", "-e", "1"],
             &["bash", "script.sh"],
             &["xargs", "rm"],
             &["find", ".", "-name", "*.o", "-delete"],

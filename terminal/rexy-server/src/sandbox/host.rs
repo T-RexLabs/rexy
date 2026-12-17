@@ -169,7 +169,7 @@ pub(super) fn execute_with_progress(
     } else {
         command
     };
-    let mut process = configured_process(&command, &directory, &tool_state);
+    let mut process = configured_process(&command, &directory, &tool_state)?;
     if let Some(bin) = resolved {
         // Use an actual validated project installation, not a mise shim that
         // silently falls through to another system version.
@@ -233,7 +233,11 @@ fn configure_cli(
 }
 
 /// One execution environment for host commands and their confined probes.
-fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolState) -> Command {
+fn configured_process(
+    command: &HostCommand<'_>,
+    directory: &Path,
+    state: &ToolState,
+) -> io::Result<Command> {
     let mut read_only = state.read_only.clone();
     let git = command.workspace.join(".git");
     if command.git_write {
@@ -247,10 +251,11 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
         read_only.extend(grant.directory.iter().cloned());
         read_only.push(grant.executable.clone());
     }
-    let mut process = launcher(command, directory, &read_only);
+    let hidden = credential_paths(command, directory)?;
+    let mut process = launcher(command, directory, &read_only, &hidden);
     if let Some(grant) = command.user_config {
         configure_cli(&mut process, grant, command.argv, directory, state);
-        return process;
+        return Ok(process);
     }
     if command.git_write {
         // Never run a PATH shim, inherited Git overrides or repository hooks with
@@ -300,7 +305,7 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
                 "push.autoSetupRemote=false",
             ])
             .args(&command.argv[1..]);
-        return process;
+        return Ok(process);
     }
     process.args(command.argv);
     let state = state.private.path();
@@ -323,7 +328,7 @@ fn configured_process(command: &HostCommand<'_>, directory: &Path, state: &ToolS
         .env("MISE_AUTO_INSTALL", "false")
         .env("MISE_NOT_FOUND_SYSTEM_FALLBACK", "false")
         .env("GOTOOLCHAIN", "local");
-    process
+    Ok(process)
 }
 
 pub(crate) fn toolchain_inventory(workspace: &Path) -> serde_json::Value {
@@ -355,11 +360,10 @@ fn secret(name: &str) -> bool {
     SECRET_NAMES.iter().any(|part| name.contains(part))
 }
 
-/// Credential paths under the operator's home that exist.
-fn credential_paths(command: &HostCommand<'_>) -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
+/// Hide credentials even when code opens the file indirectly. Inspect the
+/// workspace root and the resolved working directory without walking the tree.
+fn credential_paths(command: &HostCommand<'_>, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let home = std::env::home_dir().ok_or_else(|| io::Error::other("Missing home directory"))?;
     let mut paths: Vec<_> = CREDENTIAL_PATHS
         .iter()
         .map(|directory| home.join(directory))
@@ -377,9 +381,23 @@ fn credential_paths(command: &HostCommand<'_>) -> Vec<PathBuf> {
                 })
         })
         .collect();
+    for root in [command.workspace, directory] {
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if !rexy_server::permissions::risk::protected_name(&entry.file_name()) {
+                continue;
+            }
+            if entry.file_type()?.is_file() {
+                paths.push(entry.path());
+            }
+        }
+        if directory == command.workspace {
+            break;
+        }
+    }
     paths.sort();
     paths.dedup();
-    paths
+    Ok(paths)
 }
 
 /// Temporary directories host commands may write, canonicalized.
@@ -397,9 +415,17 @@ fn temporary_directories() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn launcher(command: &HostCommand<'_>, _directory: &Path, read_only: &[PathBuf]) -> Command {
+fn launcher(
+    command: &HostCommand<'_>,
+    _directory: &Path,
+    read_only: &[PathBuf],
+    hidden: &[PathBuf],
+) -> Command {
     let mut process = Command::new(SANDBOX_EXEC);
-    process.arg("-p").arg(profile(command, read_only)).arg("--");
+    process
+        .arg("-p")
+        .arg(profile(command, read_only, hidden))
+        .arg("--");
     process
 }
 
@@ -407,7 +433,7 @@ fn launcher(command: &HostCommand<'_>, _directory: &Path, read_only: &[PathBuf])
 /// workspace and temporary directories, Git metadata writes, credential reads,
 /// and, when off, the network.
 #[cfg(target_os = "macos")]
-fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
+fn profile(command: &HostCommand<'_>, read_only: &[PathBuf], hidden: &[PathBuf]) -> String {
     use std::fmt::Write as _;
     let quote = |path: &Path| format!("{:?}", path.to_string_lossy());
     let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
@@ -425,11 +451,11 @@ fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
     for directory in read_only {
         let _ = writeln!(profile, "(deny file-write* (subpath {}))", quote(directory));
     }
-    for directory in credential_paths(command) {
+    for directory in hidden {
         let _ = writeln!(
             profile,
             "(deny file-read* file-write* (subpath {}))",
-            quote(&directory)
+            quote(directory)
         );
     }
     if !command.network {
@@ -448,7 +474,12 @@ fn profile(command: &HostCommand<'_>, read_only: &[PathBuf]) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) -> Command {
+fn launcher(
+    command: &HostCommand<'_>,
+    directory: &Path,
+    read_only: &[PathBuf],
+    hidden: &[PathBuf],
+) -> Command {
     let mut process = Command::new(BWRAP);
     process.args([
         "--die-with-parent",
@@ -475,7 +506,7 @@ fn launcher(command: &HostCommand<'_>, directory: &Path, read_only: &[PathBuf]) 
             process.arg("--ro-bind").arg(path).arg(path);
         }
     }
-    for path in credential_paths(command) {
+    for path in hidden {
         if path.is_dir() {
             process.arg("--tmpfs").arg(path);
         } else {
@@ -607,6 +638,26 @@ mod tests {
         let output = run.shell("echo x > .git/config", false)?;
         assert!(!output.is_success(), "{output:?}");
         assert!(!run.workspace.path().join(".git/config").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn indirect_workspace_secret_reads_are_confined() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let secret = run.workspace.path().join(".env");
+        std::fs::write(&secret, "private fixture")?;
+        for network in [false, true] {
+            let output = run.shell(
+                "name=.env; cat \"$name\"; echo changed > \"$name\"",
+                network,
+            )?;
+            assert!(!output.is_success());
+            assert!(output.stdout.is_empty());
+            assert_eq!(std::fs::read_to_string(&secret)?, "private fixture");
+        }
         Ok(())
     }
 

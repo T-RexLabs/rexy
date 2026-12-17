@@ -187,7 +187,7 @@ mod tests {
             argv: &argv,
             network: false,
         };
-        let output = configured_process(&command, &root, &state).output()?;
+        let output = configured_process(&command, &root, &state)?.output()?;
         assert!(
             output.status.success(),
             "{}",

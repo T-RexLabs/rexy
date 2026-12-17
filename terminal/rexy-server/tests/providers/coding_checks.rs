@@ -142,7 +142,8 @@ fn host_approval_resumes_after_restart() -> Result<(), Failure> {
         "session.send",
         json!({"session":"shared","message_id":"one","text":"Run the failing check"}),
     )?;
-    let waiting = wait_for_reply(&mut call, WAITING)?;
+    wait_for_first_run_end(&mut call)?;
+    let waiting = call("session.events", json!({"session":"shared","after":0}))?;
     let pending = &waiting["commands"][0];
     assert_eq!(pending["state"], "pending");
     drop(call);
@@ -169,6 +170,15 @@ fn host_approval_resumes_after_restart() -> Result<(), Failure> {
 /// approval request. The completion must win even if the late text is valid.
 #[test]
 fn command_completion_supersedes_a_late_approval_reply() -> Result<(), Failure> {
+    check_late_reply(true)
+}
+
+#[test]
+fn opting_out_of_resumption_still_hides_a_stale_approval() -> Result<(), Failure> {
+    check_late_reply(false)
+}
+
+fn check_late_reply(resume: bool) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let project = root.path().join("project");
     fs::create_dir(&project)?;
@@ -196,12 +206,12 @@ fn command_completion_supersedes_a_late_approval_reply() -> Result<(), Failure> 
     let (connection, _, _) = read_provider_request(&listener)?;
     send_tools(
         connection,
-        &json!([{"name":"workspace.command","arguments":{"argv":["false"],"preview":false}}]),
+        &json!([{"name":"workspace.command","arguments":{"argv":["false"],"preview":resume,"resume":resume}}]),
     )?;
     let (late, _, body) = read_provider_request(&listener)?;
     let review = result(&body, "workspace.command")?;
     assert_eq!(review["approval_required"], true);
-    assert_eq!(review["resumes"], true);
+    assert_eq!(review["resumes"], resume);
     let history = json!({"session":"shared","after":0});
     let pending = &call("session.events", history.clone())?["commands"][0];
     assert_eq!(pending["id"], review["command_id"]);
@@ -215,11 +225,20 @@ fn command_completion_supersedes_a_late_approval_reply() -> Result<(), Failure> 
         thread::sleep(Duration::from_millis(10));
     }
     send_reply(late, WAITING)?;
-    let (connection, _, body) = read_provider_request(&listener)?;
-    let context = model_projection(&body)?.to_string();
-    assert!(context.contains("command_completion"));
-    send_reply(connection, "The command failed.")?;
-    wait_for_reply(&mut call, "The command failed.")?;
+    if resume {
+        let (connection, _, body) = read_provider_request(&listener)?;
+        let context = model_projection(&body)?.to_string();
+        assert!(context.contains("command_completion"));
+        assert!(
+            !context.contains(WAITING),
+            "stale approval in model context"
+        );
+        send_reply(connection, "The command failed.")?;
+        wait_for_reply(&mut call, "The command failed.")?;
+    } else {
+        wait_for_first_run_end(&mut call)?;
+        assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    }
     let page = call("session.events", history)?;
     assert!(
         !page["events"]
@@ -228,10 +247,6 @@ fn command_completion_supersedes_a_late_approval_reply() -> Result<(), Failure> 
             .iter()
             .any(|e| e["text"] == WAITING),
         "stale approval in transcript"
-    );
-    assert!(
-        !context.contains(WAITING),
-        "stale approval in model context"
     );
     assert_eq!(page["commands"].as_array().map(Vec::len), Some(1));
     // Keep the provider output and usage for audit, without replaying it.
@@ -256,8 +271,7 @@ fn host_approval_provider(listener: &TcpListener) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let pending = result(&body, "workspace.command")?;
     assert_eq!(pending["approval_required"], true);
-    send_reply(connection, WAITING)?;
-    let (connection, _, body) = read_provider_request(listener)?;
+    // The first follow-up must contain the completion, even across a restart.
     assert!(model_projection(&body)?
         .to_string()
         .contains("command_completion"));
@@ -435,7 +449,7 @@ fn git_commands_receive_separate_reviews_before_writing() -> Result<(), Failure>
     fs::write(
         &config,
         settings("openai", "chat/completions", listener.local_addr()?.port())
-            .replace("host = false", "host = true"),
+            .replace("host = false", r#"host = true, reviewer = "automatic""#),
     )?;
     let (_server, mut call) = connect(root.path(), &project, &config, true)?;
     call("initialize", json!({"version": VERSION}))?;

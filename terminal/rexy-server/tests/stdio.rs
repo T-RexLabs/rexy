@@ -2017,7 +2017,7 @@ mod native_commands {
         std::fs::write(
             &config,
             r#"return { permissions = { network = true, commands = {
-            allow = { "git add *", "git merge *", "git switch *", "git restore *", "bash *" } } } }"#,
+            ask = { "git commit *" }, allow = { "git add *", "git merge *", "git switch *", "git restore *", "bash *" } } } }"#,
         )?;
         let mut server = Server::with_options(
             root.path(),
@@ -2210,6 +2210,66 @@ mod native_commands {
     }
 
     #[test]
+    fn cedar_routes_inline_commands_and_preserves_operator_limits() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Restricted, Trusted};
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("host.lua");
+        std::fs::write(
+            &config,
+            r#"return {permissions = {commands = {
+            allow = {"python3 *"}, ask = {"python3 -c print(2)"}, deny = {"python3 -c print(3)"}
+        }}}"#,
+        )?;
+        let mut server = Server::with_options(
+            root.path(),
+            0,
+            &["--config", config.to_str().ok_or("config")?],
+        )?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        let python = &["python3", "-c", "print(1)"];
+        let rows = exec(&mut server, "standard", python)?;
+        assert_eq!(rows[0].state, CommandState::Succeeded, "{rows:?}");
+        assert!(rows[0].policy.contains("network off"));
+        server.call(&change(Restricted))?;
+        let restricted = propose(
+            &mut server,
+            "restricted",
+            r#":exec {"argv":["python3","-c","print(1)"]}"#,
+        )?;
+        server.call(&change(Trusted))?;
+        assert_eq!(
+            get(&mut server, restricted.id)?.state,
+            CommandState::Pending
+        );
+        decide(&mut server, &restricted, CommandDecision::Withdraw)?;
+        let rows = exec(&mut server, "trusted", python)?;
+        assert_eq!(rows[0].state, CommandState::Succeeded);
+        assert!(rows[0].policy.contains("network on"));
+        let manual = propose(
+            &mut server,
+            "manual",
+            r#":exec {"argv":["python3","-c","print(2)"]}"#,
+        )?;
+        assert!(!manual
+            .permission
+            .as_ref()
+            .is_some_and(|p| p.session_allowed));
+        decide(&mut server, &manual, CommandDecision::Withdraw)?;
+        let denied = exec(&mut server, "denied", &["python3", "-c", "print(3)"])?;
+        assert_eq!(denied.len(), 4);
+        Ok(())
+    }
+
+    #[test]
     fn new_tools_run_in_confinement_without_a_command_allowlist() -> Result<()> {
         use rexy_protocol::PermissionProfile::{Restricted, Trusted};
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -2338,6 +2398,7 @@ echo ran >> log
         server.open(SESSION)?;
         let first = propose(&mut server, "first", r#":exec {"argv":["touch","one"]}"#)?;
         assert!(first.permission.as_ref().is_some_and(|p| p.session_allowed));
+        assert!(first.policy.contains("network off"));
         approve_and_wait_for_reply(&mut server, &first, CommandDecision::SessionApprove)?;
         drop(server);
         let mut server = reopen()?;

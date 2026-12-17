@@ -1114,7 +1114,7 @@ Open `/permissions` and use ↑ or ↓ to select a profile. Press Enter to apply
 
 You can change profiles while commands wait for approval. A switch leaves each pending request in place with its original scope. It cannot run, reject or expand the request. Restricted blocks earlier requests for host network access, account access and session grants. Use F2 to review pending requests and X to withdraw one. Press F2 again to return. Finish or pause an active turn and let approved or running commands settle before switching. A session saved before profiles existed opens in Restricted. A fork starts without session grants and drops Trusted to Standard. A more permissive profile cannot enable commands in Plan or Read-only, undo a deny rule or enable a disabled host backend.
 
-In Standard and Trusted, Rexy can run an unfamiliar command such as `./project-tool check` without a rule for that tool. Both profiles can also run `cargo fmt --all`, `make check` and `pnpm run dev`. These commands can execute project code and modify the live workspace. Fixed risks and explicit ask and deny rules still take precedence. Choose Restricted for an unfamiliar project. Use `permissions.host = false` for isolated copies only.
+In Standard and Trusted, Rexy can run an unfamiliar command such as `./project-tool check` without a rule for that tool. With the default reviewer, both profiles can also run `cargo fmt --all`, `make check`, `pnpm run dev`, inline scripts such as `python3 -c 'print(1)'` and `node -p process.version`, and supported direct local Git writes. Restricted asks you to review inline scripts. An explicit ask or deny rule still applies in every profile. These commands can execute project code and modify the live workspace. Choose Restricted for an unfamiliar project. Use `permissions.host = false` for isolated copies only.
 
 The operator network setting defaults to `true`. In Trusted, ordinary commands and their children can then contact any destination. Restricted and Standard run ordinary commands offline even with an allow rule. Remote Git writes require review. Set `permissions.network = false` to block host network requests and named services in all profiles. Set `permissions.network = "services"` to keep ordinary commands offline and allow reviewed requests to [named services](#named-services) only. Offline host commands can still use local Unix sockets.
 
@@ -1126,7 +1126,7 @@ When a command needs a resource, Rexy can request access for that invocation. Ch
 
 | Request | Scope |
 | --- | --- |
-| `access = "loopback"` on macOS | TCP connections on this computer, including local services. Requires one approval. |
+| `access = "loopback"` on macOS | TCP connections on this computer, including local services. Standard asks once per invocation. Trusted can run eligible requests directly with only local TCP access. |
 | `access = "network"` | Any destination for this command and its children. Standard requires approval. Trusted can run eligible requests directly. A saved login needs a separate grant. |
 | `external_input` | An approved read-only copy of an external file or directory in the isolated guest. |
 | `https_origin` on supported Linux hosts | An approved HTTPS origin through the existing isolated relay. |
@@ -1213,7 +1213,7 @@ The command tool accepts `["rexy-service", "pulls", "{\"title\":\"Fix pagination
 
 Rexy reports possible missing tools, network errors, access errors and authentication failures as diagnostic hints. They cannot authorize a retry. The host inventory lists executable candidates on PATH. It does not establish a working installation or account access. A check in the verification guest stays in that guest. A separate host run cannot replace evidence from the verifier.
 
-On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only except for [direct Git writes](#make-git-changes). Rexy masks known credential paths such as `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `~/.netrc` and configured tool directories. Host commands can still read other files outside the workspace. It removes environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD`. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
+On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only except for [direct Git writes](#make-git-changes). Rexy masks known credential paths such as `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `~/.netrc` and configured tool directories. Before launch, Rexy also masks existing regular files with protected names such as `.env` and `credentials.json` in the workspace root and the working directory. This check does not scan every subdirectory or cover files created later. Host commands can still read other files outside the workspace. It removes environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD`. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
 
 ### Background commands
 
@@ -1225,17 +1225,19 @@ Background commands keep the 10 minute host limit; the configuration has no long
 
 ### Permission rules
 
+The server evaluates its embedded [Cedar policies](../terminal/rexy-server/src/commands/profile/command.cedar) locally. Use the existing Lua settings to customize the rules. A repository cannot supply executable Cedar policies. If the policy or its inputs fail validation, Rexy blocks the command.
+
 Rexy applies these checks before it runs a host command.
 
 1. A deny rule that matches any part of the command refuses it.
 2. An ask rule that matches any part makes it wait for approval.
-3. High-risk commands wait for approval even when an allow rule matches: `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `python -c`, `eval`, `xargs`, `find -exec`, redirects outside the workspace, and other credential access. Direct protected file arguments are refused before review.
+3. High-risk commands wait for approval even when an allow rule matches: `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `eval`, `xargs`, `find -exec`, redirects outside the workspace, and other credential access. Direct protected file arguments are refused before review.
 4. Read-only commands such as `ls`, `cat`, `rg`, `git status`, and `git diff` run without a rule. The exact inventory queries `mise --version`, `dotnet --list-sdks`, `dotnet --list-runtimes`, and `go version` also run without a rule. The profile and permission rules apply to other invocations of mise and dotnet.
-5. A command whose every part matches an allow rule runs now.
+5. An allow rule covers matching ordinary commands. Inline code, local configuration flags and update dry runs depend on the profile. They cannot acquire a reusable grant. Allow rules alone cannot grant access to the network or a saved login.
 6. An exact session grant can authorize a matching foreground host command offline. Explicit previews still ask. For other eligible commands, the profile and reviewer setting determine whether Rexy runs the command or requests review.
 7. When the policy selects independent review, Rexy uses the session's configured connection. The reviewer receives the exact command, working directory and bounded conversation context; it cannot run tools. A positive decision authorizes that invocation only, with network access disabled. A refusal does not run the command. An uncertain, unavailable, or invalid review falls back to human approval. Explicit ask and deny rules, fixed risks, protected path restrictions and explicit previews never become automatically approved by the reviewer.
 
-Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. It checks both mise and an explicitly forwarded command in `mise exec -- COMMAND`. A script that uses `$(...)`, backticks, subshells, `if`, loops, or here-documents waits for approval. Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
+Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. It checks both mise and an explicitly forwarded command in `mise exec -- COMMAND`. Standard and Trusted can run a single read printed by `echo`, such as `echo $(pwd)`, when the command has literal arguments and there are no ask or deny patterns. Other command substitutions, backticks, subshells, `if`, loops and here-documents wait for approval. Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
 
 Configure host commands in `init.lua`:
 
@@ -1265,7 +1267,7 @@ When a host command waits, its review in F2 shows why Rexy asks and the allow ru
 
 An ordinary host command or isolated preflight that needs approval resumes the same session when it settles, unless the request sets `resume = false`. The agent can read the saved outcome after approval, rejection, or failure. Explicit previews still require `resume = true` to resume the session. Approving a host command covers that exact command under the current policy. Changing `network` changes the policy, so earlier pending approvals report **stale** and need a new request.
 
-While Rexy prepares a reply about a command that resumes automatically, it holds the draft until the reply is complete. If you have already decided that request, Rexy skips the outdated reply and continues from the saved command outcome. A pending request remains visible in F2.
+When a blocking approval is the latest result, Rexy ends the current run and waits for the command outcome before requesting another model response. The pending request remains visible in F2. An explicit preview or background request can still leave the model working. Rexy discards a late approval reply if the command decision has already arrived.
 
 An earlier host request or a review without automatic resumption appears as optional while the worker is idle. Press F2 to review it. Rexy can withdraw a superseded pending request with `workspace.command_stop`. Withdrawal records cancellation without launching the command or waking the session.
 
@@ -1443,7 +1445,7 @@ In Work mode, ask for a specific change. For example, “Stage only README.md, c
 | Direct command | Permission |
 | --- | --- |
 | `git status`, `git diff`, `git log`, `git show` | Read-only by default |
-| `git add -- README.md`, `git restore --staged -- README.md`, `git commit -m "docs: update setup"`, `git branch topic`, `git switch -c topic` | Your rules apply first. Otherwise, each command gets an independent review. An uncertain review asks you. |
+| `git add -- README.md`, `git restore --staged -- README.md`, `git commit -m "docs: update setup"`, `git branch topic`, `git switch -c topic` | Under the default reviewer, Standard and Trusted run these commands offline. Restricted requests independent review for unclassified commands. Use an ask rule for mandatory review. |
 | `git add -A`, `git add .`, `git merge`, `git rebase`, `git pull`, `git push`, resets, forced switches, branch deletion and forced cleanup | Require your approval even with an allow rule. Deny rules still apply. |
 
 The supported write forms require the repository root as the workspace and command directory, with a local `.git` directory. Shell scripts, wrappers, linked worktrees and other argument forms do not get write access to Git metadata. A commit uses the entire staged index. If the index, current branch tip or repository configuration changes while approval is pending, inspect the changes and request the command again. Staging reads the live files when Git runs.

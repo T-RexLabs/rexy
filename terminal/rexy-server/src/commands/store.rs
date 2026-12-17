@@ -162,7 +162,8 @@ impl Ledger {
     }
 
     /// Only the immediate response to this exact pending action can go stale.
-    /// A newer delivery, another tool or an optional preview keeps its reply.
+    /// An opt-out stops the wake-up, but a decision still invalidates a late
+    /// status reply. A newer delivery or another tool keeps its reply.
     pub(super) fn reply_guard(
         &self,
         request: &harness_runtime::model::Request,
@@ -181,7 +182,9 @@ impl Ledger {
         let Ok(result) = serde_json::from_str::<serde_json::Value>(&last.text) else {
             return ReplyGuard::Publish;
         };
-        if result["approval_required"] != true || result["resumes"] != true {
+        let foreground = result["foreground"] == true;
+        let resumes = result["resumes"] == true;
+        if result["approval_required"] != true || (!foreground && !resumes) {
             return ReplyGuard::Publish;
         }
         let Some(id) = result["command_id"].as_i64() else {
@@ -192,6 +195,9 @@ impl Ledger {
             params![request.session, id, action],
             |row| row.get::<_, bool>(0),
         ) {
+            // Even a fast decision can precede its completion message.
+            // Do not race the durable wake-up with another model request.
+            Ok(_) if foreground && resumes => ReplyGuard::WaitForHost,
             Ok(true) => ReplyGuard::HoldDraft,
             Ok(false) => ReplyGuard::Superseded,
             Err(_) => ReplyGuard::Publish,

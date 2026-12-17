@@ -603,7 +603,7 @@ impl Server {
                 crate::mode::profile(&self.store, session).map_err(|error| store_error(&error))?;
             if let Some(message) = self
                 .commands
-                .approval_issue(session, id, decision, profile)
+                .approval_issue(session, id, decision, profile, self.workspace.files.path())
                 .map_err(|error| command_error(&error))?
             {
                 return Err(rpc_error(-32006, message));

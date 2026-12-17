@@ -118,6 +118,29 @@ fn shell_script(argv: &[String]) -> Option<&str> {
     None
 }
 
+/// Recognize a single literal read whose output is printed as data. Never
+/// substitute a computed executable, flags, redirection or script fragment.
+pub(super) fn printed_read(argv: &[String]) -> Option<Simple> {
+    let script = shell_script(argv)?;
+    let argument = script.strip_prefix("echo ")?;
+    let argument = argument
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(argument);
+    let inner = argument.strip_prefix("$(")?.strip_suffix(')')?;
+    if !inner
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" ./_-".contains(&b))
+    {
+        return None;
+    }
+    let command = Simple {
+        argv: inner.split_ascii_whitespace().map(str::to_owned).collect(),
+        redirects: Vec::new(),
+    };
+    super::risk::read_only(&command).then_some(command)
+}
+
 /// The final path component of a program, as `/usr/bin/curl` becomes `curl`.
 #[must_use]
 pub fn file_name(program: &str) -> &str {

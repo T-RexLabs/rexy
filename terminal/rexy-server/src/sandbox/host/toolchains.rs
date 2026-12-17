@@ -56,7 +56,7 @@ impl Probe<'_> {
             argv,
             network: false,
         };
-        let mut process = configured_process(&command, self.working, self.state);
+        let mut process = configured_process(&command, self.working, self.state).ok()?;
         process.env("MISE_SAFE", "1").env_remove("GOROOT");
         let output = super::capture_group_with_progress(
             process,

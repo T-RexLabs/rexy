@@ -449,26 +449,21 @@ impl Commands {
         id: i64,
         decision: CommandDecision,
         profile: rexy_protocol::PermissionProfile,
+        workspace: &Path,
     ) -> rusqlite::Result<Option<&'static str>> {
         let Some(command) = self.ledger.get(session, id)? else {
             return Ok(None);
         };
-        if decision == CommandDecision::ToolWorkspaceApprove
-            && profile != rexy_protocol::PermissionProfile::Trusted
-        {
-            return Ok(Some("Workspace tool grants require Trusted."));
+        if let Some(reason) = approval_issue(&command, profile) {
+            return Ok(Some(reason));
         }
-        if profile == rexy_protocol::PermissionProfile::Restricted
-            && matches!(
-                decision,
-                CommandDecision::SessionApprove
-                    | CommandDecision::ConfigSessionApprove
-                    | CommandDecision::PrefixSessionApprove
-            )
-        {
-            return Ok(Some("Session grants are disabled in Restricted."));
+        if command.state == CommandState::Pending && crate::sandbox::on_host(&command.policy) {
+            let Some(host) = &self.host else {
+                return Ok(Some("Host commands are disabled."));
+            };
+            return Ok(profile::recheck(&command, decision, profile, host, workspace).err());
         }
-        Ok(approval_issue(&command, profile))
+        Ok(None)
     }
 
     pub(crate) fn decide(
@@ -571,6 +566,8 @@ pub(crate) fn register_worker(
 }
 
 const OFFLINE_POLICY: &str = "Host v1 · workspace write · network off · local request";
+pub(crate) const AUTOMATIC_LOOPBACK: &str =
+    "Host v1 · allowed by rule · workspace write · TCP loopback only";
 pub(crate) const LOOPBACK_POLICY: &str = "Host v1 · workspace write · TCP loopback only";
 
 fn is_service(argv: &[String]) -> bool {
@@ -585,7 +582,7 @@ enum AccessRequest {
     Loopback,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
     access: Option<AccessRequest>,
