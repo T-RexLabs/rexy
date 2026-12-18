@@ -738,6 +738,34 @@ fn discovering_an_edit_tool_adds_development_guidance_and_preserves_reply_style(
 }
 
 #[test]
+fn commit_and_pull_request_drafts_use_the_same_defaults_in_each_workspace_mode() {
+    for mode in ["read_only", "plan", "work"] {
+        let mut asked = request(vec![
+            state(&json!({"host":{"workspace_mode":mode}})),
+            message(1, "message", "Draft a commit message and a pull request."),
+        ]);
+        if mode == "work" {
+            asked.turn_tools.push(turn_tool("workspace.command"));
+        }
+        let instructions = prompt::system(prompt::BASE, &asked);
+        for rule in [
+            "Conventional Commits 1.0.0",
+            "Add a commit body only",
+            "Follow the naming conventions and structure of existing pull requests",
+            "Otherwise, use the Conventional Commits structure",
+            "Focus the pull request description on why the change was made",
+            "what should be possible as a result",
+            "Include technical details only when they help explain that intent",
+            "Do not invent motivations, constraints or causes",
+            "Do not add a heading for the description",
+            "Do not list changed files or validation results",
+        ] {
+            assert!(instructions.contains(rule), "{mode} is missing {rule}");
+        }
+    }
+}
+
+#[test]
 fn summarization_has_its_own_role_and_no_callable_tools() {
     let asked = request(vec![
         state(&json!({"host":{"workspace_mode":"work"}})),
@@ -746,6 +774,7 @@ fn summarization_has_its_own_role_and_no_callable_tools() {
     assert!(Catalog::of(&asked).definitions().is_empty());
     let instructions = prompt::system(prompt::BASE, &asked);
     assert!(instructions.contains("Return summary text only"));
+    assert!(!instructions.contains("Conventional Commits"));
     assert!(!instructions.contains("workspace.apply_patch"));
 }
 

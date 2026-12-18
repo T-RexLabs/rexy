@@ -134,6 +134,12 @@ Pass `--workspace-config` to discover repository skills and load `.rexy/config.l
 
 Set `personal_instructions` in the user configuration for preferences that apply across workspaces. Project configuration cannot replace this field. Rexy adds it to conversation model instructions after project or approved workspace guidance. It does not add it to the independent task-rule reviewer or training-case grader.
 
+Rexy uses [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for commit messages. A short subject is enough when it explains the reason for the change. The optional body omits headings, change summaries, file lists and validation results.
+
+Rexy follows the naming conventions and structure of existing pull requests in the repository. If there is no established pattern, it uses the Conventional Commits subject as the title and the body as the description. The description explains what was difficult and what the change makes possible. It includes technical details only when they clarify that intent. It omits headings, file lists and validation results.
+
+For both commits and pull requests, Rexy should state only reasons supported by the request or available evidence. If only the intended outcome is known, Rexy should describe that outcome alone.
+
 For research questions, Rexy should inspect relevant sources and implementation, follow incomplete results, and distinguish observed facts from inferences and unknowns. The depth of inspection depends on the request, not the length of the reply. Rexy should not provide unrequested effort or time estimates. Research does not require a separate mode or a task verification contract. External research still requires configured and allowed tools, such as an MCP search and fetch service.
 
 Interactive sessions continue across model calls and tool calls. Individual operations have timeouts, and the worker keeps a renewable lease while it works. You can pause a turn with Ctrl+C and continue it with Ctrl+R. Rexy accepts the former `worker.tool_calls` and `worker.tokens` settings for compatibility and reports that it ignores them. Framework callers can still use a bounded worker for evaluations and other jobs.
