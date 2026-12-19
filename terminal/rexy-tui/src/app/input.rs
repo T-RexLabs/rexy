@@ -1,9 +1,7 @@
 //! Key routing: the terminal event entry point and the keys of each screen.
 
 use super::{App, Input, Phase, Unanswered};
-use crate::{
-    actions, actions::Palette, composer, connection::Connection, keys, ui::KeyOutcome, ui::Screen,
-};
+use crate::{actions, composer, connection::Connection, keys, ui::KeyOutcome, ui::Screen};
 use crossterm::{event::KeyCode, event::KeyEvent, event::KeyEventKind, event::KeyModifiers};
 use rexy_protocol::Call;
 use std::io;
@@ -424,13 +422,7 @@ impl App {
             return Ok(());
         }
         match key {
-            KeyCode::Char('p') => {
-                self.slash = None;
-                self.palette = Some(Palette {
-                    priority: self.palette_priority(),
-                    ..Palette::default()
-                });
-            }
+            KeyCode::Char('p') => self.open_command_palette(),
             KeyCode::Char('l') => self.show_models(connection)?,
             KeyCode::Char('f') => {
                 self.run_builtin("history", "", connection)?;

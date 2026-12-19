@@ -143,7 +143,15 @@ impl App {
         }
     }
 
-    pub(super) fn palette_priority(&self) -> Priority {
+    pub(super) fn open_command_palette(&mut self) {
+        self.slash = None;
+        self.palette = Some(actions::Palette {
+            priority: self.palette_priority(),
+            ..actions::Palette::default()
+        });
+    }
+
+    fn palette_priority(&self) -> Priority {
         if self.commands.pending() != 0 {
             Priority::Commands
         } else if self.edits.pending() {
@@ -336,6 +344,23 @@ impl App {
         }
     }
 
+    fn run_memory_command(
+        &mut self,
+        command: &actions::Builtin,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let call = match command.memory_call(arguments) {
+            Ok(call) => call,
+            Err(usage) => {
+                self.error = Some(usage);
+                return Ok(false);
+            }
+        };
+        connection.send(call)?;
+        Ok(true)
+    }
+
     pub(super) fn run_builtin(
         &mut self,
         name: &str,
@@ -351,6 +376,7 @@ impl App {
         self.error = None;
         self.status = None;
         match command.action {
+            Action::Help => self.open_command_palette(),
             Action::Models => self.show_models(connection)?,
             Action::Theme => self.show_themes(),
             Action::Mode => self.switch_mode(connection)?,
@@ -432,14 +458,7 @@ impl App {
             | Action::Forget
             | Action::ShareMemory
             | Action::UnshareMemory => {
-                let call = match command.memory_call(arguments) {
-                    Ok(call) => call,
-                    Err(usage) => {
-                        self.error = Some(usage);
-                        return Ok(false);
-                    }
-                };
-                connection.send(call)?;
+                return self.run_memory_command(command, arguments, connection);
             }
         }
         Ok(true)

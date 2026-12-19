@@ -32,6 +32,8 @@ Doctor exits with status `1` for path problems and `0` when it finds none, even 
 
 ## Discover commands
 
+Run `/help` to open the same searchable command list as Ctrl+P. The list shows shortcuts where available.
+
 Press Ctrl+P to search for actions by name or intent, such as `approve`, `undo`, or `switch project`. You can also type `/` in the composer to browse slash commands. After typing `/permissions `, `/verify-task `, or `/knowledge ` (including the space), press Tab to complete an argument. Choosing a suggestion only edits the composer; press Enter to run the completed command.
 
 ## Install and uninstall

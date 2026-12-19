@@ -1311,6 +1311,32 @@ fn rename_command_preserves_the_session_and_picker_tag_edits_apply_on_reply() ->
 }
 
 #[test]
+fn help_opens_searchable_commands_without_sending_a_request() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/help".into());
+    app.key(KeyCode::Enter.into(), &connection)?;
+
+    app.input(Input::Paste("undo".into()), &connection)?;
+    let palette = app
+        .palette
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no command help"))?;
+    let entries = app.command_entries(palette.priority);
+    assert_eq!(
+        palette
+            .matches(&entries)
+            .first()
+            .map(|entry| entry.name.as_str()),
+        Some("revert-edit")
+    );
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn new_session_from_the_palette_inherits_model_and_preserves_the_previous_draft() -> io::Result<()>
 {
     let (connection, requests) = Connection::test_requests();

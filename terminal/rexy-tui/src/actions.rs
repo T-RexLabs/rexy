@@ -3,6 +3,7 @@ use rexy_protocol::Call;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
+    Help,
     Models,
     Theme,
     Mode,
@@ -70,6 +71,12 @@ use Action::{
 };
 
 pub(crate) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        action: Action::Help,
+        name: "help",
+        description: "Browse commands and their keyboard shortcuts",
+        arguments: None,
+    },
     Builtin {
         action: Action::Train,
         name: "train",
@@ -401,6 +408,7 @@ pub(crate) struct Entry {
 impl From<&Builtin> for Entry {
     fn from(builtin: &Builtin) -> Self {
         let (title, group, shortcut) = match builtin.action {
+            Action::Help => ("Command help", "Help", Some("Ctrl+P")),
             Action::Mode => ("Switch mode", "Session", Some("Shift+Tab")),
             Action::Theme => ("Change theme", "Appearance", None),
             Action::Models => ("Switch model", "Session", Some("Ctrl+L")),
@@ -469,6 +477,7 @@ impl From<&Builtin> for Entry {
 impl Action {
     fn search_terms(self) -> &'static [&'static str] {
         match self {
+            Action::Help => &["keyboard shortcuts", "command reference"],
             Action::RevertEdit => &["undo", "rollback"],
             Action::Usage => &["tokens", "cost", "spend"],
             Action::VerifyTask => &["test", "verification"],
