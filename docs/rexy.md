@@ -32,6 +32,26 @@ Doctor exits with status `1` for path problems and `0` when it finds none, even 
 
 Once connected, press F1 to see what the server actually loaded: the default `init.lua` or the explicit `--config` file, the saved provider choice if used, and `.rexy/config.lua` if loaded. Project settings can be enabled even when there is no project Lua file; project guidance and skill discovery can still apply. The report shows source categories, not server-local user paths, settings values, or credentials. It does not show which file supplied each individual setting. Older servers may report only whether project settings were enabled.
 
+## Daily workflows
+
+| To… | Start here |
+| --- | --- |
+| Investigate without changing files | Press Shift+Tab until the session shows **Read-only**. Ask Rexy to locate the relevant code and cite file paths. |
+| Approve a plan and start work | Select **Plan**, ask for a plan, then review it. Switch to **Work** yourself and tell Rexy which scope to implement. Switching modes does not approve commands or start the work. See [workspace modes](#workspace-modes). |
+| Review and validate a change | Use F3 for staged edits and F2 for command requests and results. Read the diff and the command's execution policy separately. Run the agreed [project checks](#project-checks); if independent verification is enabled, inspect **Task details** for its separate verdict. |
+| Undo an applied edit | In Work, run `/revert-edit ID`, then review the new reverse diff in F3. If the file changed since the original edit, Rexy will not overwrite the newer contents. See [reviewed edits](#reviewed-edits). |
+| Pick up where you left off | Use Ctrl+S to reopen a session in the current workspace or Ctrl+P → **Open another workspace** to switch first. If the server disconnected, use Ctrl+R to reconnect. See [keyboard shortcuts](#keyboard-shortcuts) and [keep the server running](#keep-the-server-running). |
+| Diagnose a missing dependency or tool | If Rexy cannot start, run [doctor](#troubleshoot-startup). If connected, use F1 to see sandbox status and F2 for the actual command result. A host binary is not necessarily installed in the [native sandbox](#native-sandbox). |
+
+## Choose a customization
+
+| If you want to change… | Use… |
+| --- | --- |
+| Your keys, theme, or a terminal command | [`ui.lua`](#customize-the-terminal-client). Start with a key remap or a [Lua command](#lua-commands-and-callbacks). This does not grant server tools new permissions. |
+| Guidance or a repeatable workflow for a project | Trusted project instructions or a [skill](#skills-plugins-and-mcp). Use a [named check](#project-checks) when the workflow is a fixed command with a reliable exit status. |
+| How a tool call is evaluated | [Permission rules](#permission-rules) for command access and [hooks](#tool-call-hooks) for checks that can refuse a call. |
+| An additional tool with its own interface | A [plugin or MCP server](#skills-plugins-and-mcp). Review the configuration and access before enabling it. |
+
 ## Discover commands
 
 Run `/help` to open the same searchable command list as Ctrl+P. The list shows shortcuts where available.
