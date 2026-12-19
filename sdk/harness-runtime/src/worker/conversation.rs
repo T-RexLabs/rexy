@@ -507,8 +507,18 @@ pub(super) fn estimate(provider: &dyn Provider, request: &Request) -> u32 {
 /// limit the byte share consumes the entire usable window, even for a provider
 /// that bills few tokens for opaque response items.
 pub(super) fn compaction_load(provider: &dyn Provider, request: &Request, window: u32) -> u32 {
+    compaction_pressure(provider, request, window).0
+}
+
+/// Return overall pressure and the share attributable to the serialized record,
+/// both in units of the usable window.
+pub(super) fn compaction_pressure(
+    provider: &dyn Provider,
+    request: &Request,
+    window: u32,
+) -> (u32, u32) {
     let Ok(len) = serde_json::to_vec(request).map(|bytes| bytes.len()) else {
-        return u32::MAX;
+        return (u32::MAX, u32::MAX);
     };
     let usable = window.saturating_sub(request.max_output_tokens);
     let byte_share = (len as u64)
@@ -517,7 +527,8 @@ pub(super) fn compaction_load(provider: &dyn Provider, request: &Request, window
     let tokens = provider
         .estimate_input_tokens(request)
         .unwrap_or_else(|| crate::model::estimate_tokens(len));
-    tokens.max(u32::try_from(byte_share).unwrap_or(u32::MAX))
+    let record = u32::try_from(byte_share).unwrap_or(u32::MAX);
+    (tokens.max(record), record)
 }
 
 pub(super) fn fits_window(provider: &dyn Provider, request: &Request, window: u32) -> bool {

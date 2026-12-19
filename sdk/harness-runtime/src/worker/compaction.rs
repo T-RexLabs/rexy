@@ -5,7 +5,7 @@
 //! replaces the summarized records with that text. The durable event log keeps every
 //! record; only the request the model receives shrinks.
 
-use super::conversation::{compact, compaction_load, fits_window, note, Mode};
+use super::conversation::{compact, compaction_load, compaction_pressure, fits_window, note, Mode};
 use super::work::WORK_STATE;
 use super::{Error, Run};
 use crate::model::{Content, Message, Request, Response};
@@ -51,7 +51,7 @@ const SUMMARY_OUTPUT_TOKENS: u32 = 8_192;
 /// Most file paths carried in a summary.
 const FILE_LIMIT: usize = 40;
 
-const INSTRUCTION: &str = "Your next reply is not a work step. Do not call tools. Write a summary of the conversation so far that you can continue from after the earlier records are removed. Cover: the user's goals and constraints; decisions and why; findings with file paths and the sequence numbers of the records that hold them; what is done and the current state; unresolved problems; next steps. Name saved results by sequence so they can be fetched with session.tool_result. The most recent records stay in context verbatim, so spend your words on what came before them. Reply with the summary text only.";
+const INSTRUCTION: &str = "Your next reply is not a work step. Do not call tools. Write a summary of the conversation so far that you can continue from after the earlier records are removed. Cover: the user's goals and constraints, including each unfinished task from any earlier plan the user asked to continue; decisions and why; findings with file paths and the sequence numbers of the records that hold them; what is done and the current state; unresolved problems; next steps. Name saved results by sequence so they can be fetched with session.tool_result. The most recent records stay in context verbatim, so spend your words on what came before them. Reply with the summary text only.";
 
 /// The strongest way a request was shrunk, ordered by how much it replaced.
 #[derive(
@@ -379,14 +379,16 @@ impl Run<'_, '_> {
                 Compaction::record(&mut done, CheckpointKind::Clearing);
             }
         }
-        let current = if done.is_some() {
-            compaction_load(self.provider, request, window)
+        let (current, record) = if done.is_some() {
+            compaction_pressure(self.provider, request, window)
         } else {
-            initial
+            (initial, 0)
         };
-        // Below the summary trigger we are also below the excerpt trigger.
-        // Avoid encoding and estimating the same request again on every call.
-        if !force && current <= percent(usable, SUMMARY_PERCENT) {
+        // Native model history can fill the durable record even with a large
+        // token window. If clearing cannot get below its own trigger, avoid
+        // rewriting the cached prefix on every subsequent tool result.
+        let clearing_stalled = record > percent(usable, CLEAR_START_PERCENT);
+        if !force && !clearing_stalled && current <= percent(usable, SUMMARY_PERCENT) {
             return Ok(Ok(done));
         }
         let mut summarized = false;

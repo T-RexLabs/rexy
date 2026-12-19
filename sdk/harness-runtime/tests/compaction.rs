@@ -885,6 +885,13 @@ fn byte_limit_compacts_native_history_before_the_token_window_fills() -> TestRes
     };
     assert_eq!(session.run(500_000, 0, &mut answer)?, Outcome::Finished);
     assert_eq!(summaries, 1);
+    let history = checkpoints(&session.store)?;
+    assert!(
+        !history
+            .windows(3)
+            .any(|batch| batch.iter().all(|c| c["kind"] == "clearing")),
+        "clearing results cannot make room for a growing native history"
+    );
     let inputs: Vec<_> = session
         .store
         .events(SESSION, 0)?
