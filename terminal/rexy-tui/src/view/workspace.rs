@@ -13,7 +13,7 @@ use ratatui_core::{
     layout::Rect,
     style::{Modifier, Style},
     terminal::Frame,
-    text::Line,
+    text::{Line, Span},
 };
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use rexy_protocol::{ServerInfo, UserConfigSource};
@@ -39,7 +39,7 @@ pub(super) fn header_view(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(id, row);
         row.x += width;
         row.width -= width;
-        if area.height > 1 {
+        if area.height > 1 && (app.work_goal.is_none() || app.has_surface()) {
             let marks = (0..area.width)
                 .map(|column| {
                     if header == HeaderStyle::Ruler
@@ -76,6 +76,53 @@ pub(super) fn header_view(frame: &mut Frame, app: &App, area: Rect) {
             Rect::new(row.right() - project_width, row.y, project_width, 1),
         );
     }
+}
+
+/// Use the header's existing second row. Keep counts readable before shortening names.
+pub(super) fn goal_row(frame: &mut Frame, app: &App, header: Rect) -> Option<Rect> {
+    let goal = app.work_goal.as_ref()?;
+    if header.height < 2 || header.width < 18 || app.has_surface() {
+        return None;
+    }
+    let area = Rect::new(header.x, header.y + 1, header.width, 1);
+    let surface = &app.ui.theme.surface;
+    let counts = if goal.proposed {
+        format!("Proposed · {} tasks", goal.total)
+    } else if goal.total == 0 {
+        "On hold".to_owned()
+    } else {
+        format!("{}/{} done", goal.done, goal.total)
+    };
+    let mut line = Line::from(Span::styled(counts, accent(surface)));
+    let width = usize::from(area.width);
+    for (count, label) in [
+        (goal.blocked, "blocked"),
+        (goal.decisions, "need input"),
+        (goal.deferred, "deferred"),
+    ] {
+        if count > 0 {
+            let item = format!(" · {count} {label}");
+            if line.width() + item.width() <= width {
+                line.push_span(Span::styled(item, muted(surface)));
+            }
+        }
+    }
+    let space = width.saturating_sub(line.width() + 3);
+    if space > 3 {
+        let show_next = !goal.proposed && space >= 38 && goal.next.is_some();
+        let limit = if show_next { space / 2 } else { space };
+        let name = trim_menu_text(&single_line(&goal.objective), limit);
+        line.push_span(format!("   {name}"));
+        if let Some(next) = goal.next.as_ref().filter(|_| show_next) {
+            let label = format!("   Next  {}", single_line(next));
+            line.push_span(Span::styled(
+                trim_menu_text(&label, width.saturating_sub(line.width())),
+                muted(surface),
+            ));
+        }
+    }
+    frame.render_widget(line, area);
+    Some(area)
 }
 
 pub(super) fn workspace_view(

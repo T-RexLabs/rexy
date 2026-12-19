@@ -385,6 +385,15 @@ pub enum Call {
         /// Whether to grant access once.
         approve: bool,
     },
+    /// Inspect an advisory roadmap without requesting model work.
+    #[serde(rename = "session.roadmap")]
+    SessionRoadmap {
+        /// Owned session to inspect.
+        session: String,
+        /// Original owner message, or the latest roadmap if omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<i64>,
+    },
     /// Inspect measured usage from saved model responses in a session.
     #[serde(rename = "session.usage")]
     SessionUsage {
@@ -882,9 +891,33 @@ pub struct ModelUpdate {
     pub summary: String,
 }
 
+/// Progress reported by the work model for the current session goal.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct WorkGoal {
+    /// Short description of the overall goal.
+    pub objective: String,
+    /// First pending outcome, if present.
+    pub next: Option<String>,
+    /// Number of tasks in the current scope.
+    pub total: usize,
+    /// Number reported done.
+    pub done: usize,
+    /// Number blocked on prerequisites.
+    pub blocked: usize,
+    /// Number waiting for decisions.
+    pub decisions: usize,
+    /// Number explicitly deferred.
+    pub deferred: usize,
+    /// True for a proposed plan before the user asks to start.
+    pub proposed: bool,
+}
+
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Current roadmap on the last page, when tracking multi-task work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_goal: Option<WorkGoal>,
     /// Updated sandbox status, including a check that completed during this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxInfo>,

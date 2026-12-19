@@ -210,6 +210,11 @@ impl App {
                 self.current_provider = result["model_provider"].as_str().map(str::to_owned);
             }
             Call::SessionFork { target, .. } => self.open_reply(target, None, connection)?,
+            Call::SessionRoadmap { session, .. } => {
+                if self.session.as_deref() == Some(&session) && !self.has_surface() {
+                    self.show_result("Work roadmap", super::roadmap::describe(&result["roadmap"]));
+                }
+            }
             Call::SessionUsage { session } => {
                 if self.session.as_deref() == Some(&session) && !self.has_surface() {
                     let usage: rexy_protocol::UsageReport = serde_json::from_value(result)?;

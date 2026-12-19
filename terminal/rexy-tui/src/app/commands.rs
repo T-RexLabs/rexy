@@ -436,6 +436,7 @@ impl App {
                     connection,
                 )
             }
+            Action::Roadmap => return self.roadmap_command(arguments, connection),
             Action::Usage => {
                 self.session_call(|session| Call::SessionUsage { session }, connection)?;
             }

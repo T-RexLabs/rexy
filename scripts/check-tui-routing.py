@@ -45,7 +45,7 @@ STEPS = [
         "intent": {"profile": "feature", "constraints": [],
                    "steps": ["Create the README", "Check its contents"],
                    "acceptance": ["README contains the routed fixture heading"],
-                   "review": {"coverage": [{"requirement": 0, "checked": True,
+                   "review": {"coverage": [{"requirement": 0, "status": "done", "checked": True,
                                             "evidence": [], "note": "Observed applied patch"}]}},
     }, "calls": []}),
     ("deep-fixture", {"finish": "reply", "text": "Second routed reply."}),
@@ -173,6 +173,12 @@ def run(root, client, server):
         fixture.wait(lambda: fixture.rows(DATABASE,
             "SELECT status FROM runs ORDER BY id DESC LIMIT 1") == [("succeeded",)], "settled run")
         (root / "screen-deep.txt").write_text(fixture.capture())
+        fixture.submit("/roadmap")
+        fixture.screen("Reported done 1/1")
+        fixture.screen("README contains the routed fixture heading")
+        (root / "screen-roadmap.txt").write_text(fixture.capture())
+        fixture.key("Escape")
+        fixture.wait_closed("Work roadmap")
         pick(fixture, "fixed-fixture")
         fixture.submit("Manual model check.")
         fixture.screen("Manual reply.")

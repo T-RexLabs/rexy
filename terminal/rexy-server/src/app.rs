@@ -79,6 +79,7 @@ fn push_progress(notices: &Receiver<String>, writer: &Mutex<&mut (impl Write + S
 }
 
 pub(crate) struct Server {
+    roadmaps: harness_runtime::worker::RoadmapTracker,
     store: Store,
     commands: Commands,
     edits: Edits,
@@ -145,6 +146,7 @@ impl Server {
         workspace: WorkspaceContext,
     ) -> Self {
         Self {
+            roadmaps: harness_runtime::worker::RoadmapTracker::default(),
             store,
             commands,
             edits,
@@ -342,6 +344,13 @@ impl Server {
             } => self.fork(&session, through, &target),
             Call::SessionContext { session } => self.context(&session),
             Call::SessionUsage { session } => self.usage(&session),
+            Call::SessionRoadmap { session, source } => {
+                self.require_owner(&session)?;
+                let roadmap =
+                    harness_runtime::worker::session_roadmap(&self.store, &session, source)
+                        .map_err(|_| rpc_error(-32603, "Cannot read the saved work roadmap"))?;
+                Ok(json!({ "roadmap": roadmap }))
+            }
             Call::SessionRename { session, title } => {
                 self.require_owner(&session)?;
                 self.store.rename_session(&session, ACTOR, &title).map_err(
@@ -1484,7 +1493,7 @@ impl Server {
         encode(crate::activity::output(&self.store, session, sequence)?)
     }
 
-    fn events(&self, session: &str, after: i64) -> Result<Value, RemoteError> {
+    fn events(&mut self, session: &str, after: i64) -> Result<Value, RemoteError> {
         self.require_owner(session)?;
         if after < 0 {
             return Err(rpc_error(-32602, "Event cursor must be nonnegative"));
@@ -1530,7 +1539,7 @@ impl Server {
     }
 
     fn recent_history(
-        &self,
+        &mut self,
         session: &str,
         limit: u32,
     ) -> Result<rexy_protocol::RecentHistory, RemoteError> {
@@ -1581,8 +1590,23 @@ impl Server {
         })
     }
 
+    fn work_goal(&mut self, session: &str) -> Option<rexy_protocol::WorkGoal> {
+        // A missing advisory display must never prevent session recovery.
+        let goal = self.roadmaps.summary(&self.store, session).ok()??;
+        Some(rexy_protocol::WorkGoal {
+            objective: goal.objective,
+            next: goal.next,
+            total: goal.total,
+            done: goal.done,
+            blocked: goal.blocked,
+            decisions: goal.decisions,
+            deferred: goal.deferred,
+            proposed: goal.proposed,
+        })
+    }
+
     fn event_page(
-        &self,
+        &mut self,
         session: &str,
         after: i64,
         page: Vec<SourcedEvent>,
@@ -1620,6 +1644,7 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
         Ok(EventPage {
+            work_goal: if more { None } else { self.work_goal(session) },
             updates: saved.updates,
             sandbox: (!more).then(|| self.workspace.readiness.info()),
             permission_profile: Some(

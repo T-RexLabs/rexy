@@ -2538,3 +2538,58 @@ fn preset_frames_and_activity_indicators_work_at_two_widths() -> io::Result<()> 
     assert!(screen_at(&app, 88, 24, 140)?.contains("·█· Working"));
     Ok(())
 }
+
+#[test]
+fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Result<()> {
+    use crate::connection::{Connection, Notice};
+    use rexy_protocol::Call;
+    use serde_json::json;
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("fixture".into());
+    app.phase = Phase::Ready;
+    app.composer = Composer::at_end("Keep this draft".into());
+    let page = json!({
+        "through":0,"more":false,"paused":false,"events":[],"commands":[],"edits":[],
+        "work_goal":{"objective":"Daily development", "next":"Recover drafts", "total":12,
+            "done":7,"blocked":1,"deferred":2,"decisions":0,"proposed":false}
+    });
+    app.notice(
+        Notice::Reply(
+            Call::Events {
+                session: "fixture".into(),
+                after: 0,
+            },
+            page,
+        ),
+        &connection,
+    )?;
+    let display = screen(&app, 110, 24)?;
+    let row = display.lines().nth(1).unwrap_or_default();
+    for text in [
+        "7/12 done",
+        "1 blocked",
+        "2 deferred",
+        "Daily development",
+        "Recover drafts",
+    ] {
+        assert!(row.contains(text), "{display}");
+    }
+    assert!(screen(&app, 32, 18)?.contains("7/12 done"));
+    assert!(!screen(&app, 32, 10)?.contains("7/12 done"));
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| app.viewport = draw(frame, &app))
+        .map_err(io::Error::other)?;
+    let area = app
+        .viewport
+        .goal
+        .ok_or_else(|| io::Error::other("no goal"))?;
+    app.click_transcript(area.x, area.y, &connection)?;
+    assert!(
+        matches!(calls.try_recv(),Ok(Call::SessionRoadmap{session,source:None}) if session=="fixture")
+    );
+    assert_eq!(app.composer.text, "Keep this draft");
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}

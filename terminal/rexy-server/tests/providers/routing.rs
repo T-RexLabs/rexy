@@ -531,7 +531,7 @@ fn review_response(evidence: i64) -> Value {
         "intent":{"profile":"new_application","constraints":[],
         "steps":["Write the foundation","Check the artifact"],"acceptance":["The file contains planned"],
         "review":{
-        "coverage":[{"requirement":0,"checked":true,"evidence":[evidence],"note":"Recorded edit result"}]}}},
+        "coverage":[{"requirement":0,"status":"done","checked":true,"evidence":[evidence],"note":"Recorded edit result"}]}}},
         "calls":[]})
 }
 
@@ -617,5 +617,10 @@ fn deep_change_requires_a_plan_in_plain_work_before_the_first_edit() -> Result<(
     assert!(request.to_string().contains("Recorded edit result"));
     write_openai_stream(socket, "deep-fixture", "Planned implementation")?;
     wait_for_reply(&mut call, "Planned implementation")?;
+    let saved = call("session.roadmap", json!({"session":"shared"}))?;
+    let task = &saved["roadmap"]["tasks"][0];
+    assert_eq!(task["status"], "done");
+    assert_eq!(task["evidence"], json!([evidence]));
+    assert_eq!(saved["roadmap"]["source"], state["roadmap"]["source"]);
     Ok(())
 }

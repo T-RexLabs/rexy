@@ -55,6 +55,7 @@ pub(crate) struct Viewport {
     pub(crate) redraw_after: Option<std::time::Duration>,
     pub(crate) height: Option<u16>,
     pub(crate) transcript: Option<Rect>,
+    pub(crate) goal: Option<Rect>,
     pub(crate) rendered_scroll: Option<usize>,
     pub(crate) rendered_command_scroll: Option<u16>,
     pub(crate) workspace: Option<WorkspaceViewport>,
@@ -211,6 +212,7 @@ pub(crate) fn draw_in(
         result_view(frame, app, result, body);
     } else {
         viewport = panels_view(frame, app, body);
+        viewport.goal = workspace::goal_row(frame, app, inset_row(header));
         (viewport.redraw_after, visible_shortcut) = render_activity(
             frame,
             &activity,

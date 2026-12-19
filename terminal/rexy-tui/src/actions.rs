@@ -28,6 +28,7 @@ pub(crate) enum Action {
     SendFinding,
     Context,
     Usage,
+    Roadmap,
     Queue,
     Steer,
     QueueNext,
@@ -214,6 +215,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         name: "send-finding",
         description: "Send a history result to this session",
         arguments: Some("NUMBER"),
+    },
+    Builtin {
+        action: Action::Roadmap,
+        name: "roadmap",
+        description: "Inspect the current work goal or /roadmap ID",
+        arguments: None,
     },
     Builtin {
         action: Action::Usage,
@@ -431,6 +438,7 @@ impl From<&Builtin> for Entry {
             Action::OpenFinding => ("Open history result", "Workspace", None),
             Action::SendFinding => ("Send finding to this session", "Workspace", None),
             Action::Context => ("Inspect model context", "Session", None),
+            Action::Roadmap => ("Inspect work roadmap", "Session", None),
             Action::Usage => ("Inspect session usage", "Session", None),
             Action::Queue => ("Manage queued prompts", "Session", Some("Ctrl+G")),
             Action::Steer => ("Steer current work", "Session", None),
@@ -479,6 +487,7 @@ impl Action {
         match self {
             Action::Help => &["keyboard shortcuts", "command reference"],
             Action::RevertEdit => &["undo", "rollback"],
+            Action::Roadmap => &["goal", "milestones", "tasks", "progress"],
             Action::Usage => &["tokens", "cost", "spend"],
             Action::VerifyTask => &["test", "verification"],
             Action::TaskResult => &["verification results"],

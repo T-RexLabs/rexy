@@ -41,6 +41,7 @@ pub(crate) const HISTORY_RESULTS_TITLE: &str = "Workspace history";
 
 pub(crate) struct App {
     pub(crate) history_findings: Vec<rexy_protocol::HistoryFinding>,
+    pub(crate) work_goal: Option<rexy_protocol::WorkGoal>,
     pub(crate) pending_findings: u32,
     pub(crate) info: Option<ServerInfo>,
     pub(crate) session: Option<String>,
@@ -288,6 +289,7 @@ mod queue;
 mod replies;
 mod results;
 mod review;
+mod roadmap;
 mod session;
 mod session_info;
 #[cfg(test)]
@@ -299,6 +301,7 @@ impl App {
         Self {
             info: None,
             history_findings: Vec::new(),
+            work_goal: None,
             pending_findings: 0,
             session: None,
             transcript: Vec::new(),
