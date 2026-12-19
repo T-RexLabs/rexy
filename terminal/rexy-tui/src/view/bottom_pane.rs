@@ -242,7 +242,7 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
     } else if app.commands.visible {
         command_shortcuts(app, width)
     } else if app.show_workspace {
-        "Esc Back"
+        "↑↓ Scroll  Esc Back"
     } else if let Some(result) = &app.result {
         if result.profile_cursor.is_some() {
             return Cow::Borrowed(

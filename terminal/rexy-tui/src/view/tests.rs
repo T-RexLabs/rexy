@@ -33,8 +33,13 @@ fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<Stri
             draw_at(frame, app, now_ms);
         })
         .map_err(io::Error::other)?;
-    let buffer = terminal.backend().buffer();
-    Ok(buffer
+    Ok(screen_text(&terminal, width))
+}
+
+fn screen_text(terminal: &Terminal<TestBackend>, width: u16) -> String {
+    terminal
+        .backend()
+        .buffer()
         .content
         .chunks(usize::from(width))
         .map(|line| {
@@ -43,7 +48,7 @@ fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<Stri
                 .collect::<String>()
         })
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n")
 }
 
 #[test]
@@ -2213,6 +2218,72 @@ fn workspace_view_wraps_sandbox_reason_on_a_narrow_terminal() -> io::Result<()> 
         "{display}"
     );
     assert!(display.contains("Esc Back"));
+    Ok(())
+}
+
+#[test]
+fn workspace_diagnostics_scroll_in_a_short_terminal() -> io::Result<()> {
+    use crate::{app::Input, connection::Connection};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.info = Some(rexy_protocol::ServerInfo {
+        version: rexy_protocol::VERSION,
+        project_config: Some(true),
+        workspace: "/local/project".into(),
+        model: "Offline".into(),
+        account: None,
+        provider: None,
+        commands_unavailable: Some("Command runtime missing.".into()),
+        sandbox: rexy_protocol::SandboxInfo {
+            backend: "Bubblewrap".into(),
+            output_publication: false,
+            external_inputs: false,
+            https_grants: false,
+            unavailable: Some("Cannot create a user namespace.".into()),
+            startup: rexy_protocol::SandboxStartup::Finished,
+            development: None,
+        },
+    });
+    let key = |app: &mut App, code| {
+        app.input(
+            Input::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+            &connection,
+        )
+    };
+
+    let mut terminal = Terminal::new(TestBackend::new(70, 9)).map_err(io::Error::other)?;
+    let mut render = |app: &mut App| -> io::Result<String> {
+        terminal
+            .draw(|frame| {
+                let viewport = draw_at(frame, app, 0);
+                app.update_viewport(viewport);
+            })
+            .map_err(io::Error::other)?;
+        Ok(screen_text(&terminal, 70))
+    };
+
+    key(&mut app, KeyCode::F(1))?;
+    let top = render(&mut app)?;
+    assert!(top.contains("Workspace details"), "{top}");
+    assert!(top.contains("↑↓ Scroll"), "{top}");
+    assert!(!top.contains("Command runtime missing."), "{top}");
+
+    key(&mut app, KeyCode::PageDown)?;
+    let bottom = render(&mut app)?;
+    assert!(bottom.contains("Command runtime missing."), "{bottom}");
+    key(&mut app, KeyCode::Down)?;
+    assert_eq!(render(&mut app)?, bottom);
+    key(&mut app, KeyCode::PageUp)?;
+    assert_eq!(render(&mut app)?, top);
+
+    key(&mut app, KeyCode::PageDown)?;
+    render(&mut app)?;
+    key(&mut app, KeyCode::Esc)?;
+    key(&mut app, KeyCode::F(1))?;
+    assert_eq!(render(&mut app)?, top);
     Ok(())
 }
 

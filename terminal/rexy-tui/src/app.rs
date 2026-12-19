@@ -98,6 +98,7 @@ pub(crate) struct App {
     reference_target: Option<Target>,
     pub(crate) ui: Ui,
     pub(crate) show_workspace: bool,
+    pub(crate) workspace_scroll: u16,
     pub(crate) commands: CommandPanel,
     pub(crate) edits: Edits,
     pub(crate) activity: Activity,
@@ -361,6 +362,7 @@ impl App {
             following: Following::default(),
             ui,
             show_workspace: false,
+            workspace_scroll: 0,
             commands: CommandPanel::default(),
             edits: Edits::default(),
             requested_session,
@@ -416,6 +418,7 @@ impl App {
         self.activity.position = None;
         self.activity.output_request = None;
         self.show_workspace = false;
+        self.workspace_scroll = 0;
         self.picker = None;
         self.session_editor = None;
         self.palette = None;

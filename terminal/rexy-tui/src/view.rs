@@ -45,6 +45,11 @@ pub(crate) use layout::{centered, composer_width, review_areas, section};
 pub(crate) use session_popup::queue_editor_width;
 pub(crate) use startup::opening_workspace;
 
+pub(crate) struct WorkspaceViewport {
+    pub(crate) scroll: u16,
+    pub(crate) page_height: u16,
+}
+
 #[derive(Default)]
 pub(crate) struct Viewport {
     pub(crate) redraw_after: Option<std::time::Duration>,
@@ -52,6 +57,7 @@ pub(crate) struct Viewport {
     pub(crate) transcript: Option<Rect>,
     pub(crate) rendered_scroll: Option<usize>,
     pub(crate) rendered_command_scroll: Option<u16>,
+    pub(crate) workspace: Option<WorkspaceViewport>,
     activity: Vec<(Rect, i64)>,
     summaries: Vec<(Rect, i64)>,
     edits: Vec<(Rect, i64)>,
@@ -200,9 +206,7 @@ pub(crate) fn draw_in(
         viewport.rendered_command_scroll =
             crate::command_view::draw(frame, &app.commands, review, &app.ui.theme);
     } else if app.show_workspace {
-        if let Some(info) = &app.info {
-            workspace_view(frame, info, app, body);
-        }
+        viewport.workspace = workspace_view(frame, app, body);
     } else if let Some(result) = &app.result {
         result_view(frame, app, result, body);
     } else {

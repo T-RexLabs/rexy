@@ -156,9 +156,7 @@ impl App {
                 self.command_action(action, connection)?;
             }
         } else if self.show_workspace {
-            if matches!(key.code, KeyCode::Esc | KeyCode::F(1)) {
-                self.show_workspace = false;
-            }
+            self.workspace_key(key.code);
         } else if self.session_editor.is_some() {
             self.session_editor_key(key, connection)?;
         } else if self.picker.is_some() {
@@ -258,6 +256,25 @@ impl App {
             None
         } else {
             self.palette.as_ref().map(|_| Screen::Palette)
+        }
+    }
+
+    fn workspace_key(&mut self, code: KeyCode) {
+        let page = self
+            .viewport
+            .workspace
+            .as_ref()
+            .map_or(1, |view| view.page_height);
+        match code {
+            KeyCode::Esc | KeyCode::F(1) => {
+                self.show_workspace = false;
+                self.workspace_scroll = 0;
+            }
+            KeyCode::Up => self.workspace_scroll = self.workspace_scroll.saturating_sub(1),
+            KeyCode::Down => self.workspace_scroll = self.workspace_scroll.saturating_add(1),
+            KeyCode::PageUp => self.workspace_scroll = self.workspace_scroll.saturating_sub(page),
+            KeyCode::PageDown => self.workspace_scroll = self.workspace_scroll.saturating_add(page),
+            _ => {}
         }
     }
 

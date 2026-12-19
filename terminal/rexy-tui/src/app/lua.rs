@@ -153,6 +153,9 @@ impl App {
         if let Some(scroll) = viewport.rendered_command_scroll {
             self.commands.scroll = scroll;
         }
+        if let Some(workspace) = &viewport.workspace {
+            self.workspace_scroll = workspace.scroll;
+        }
         self.viewport = viewport;
     }
 }

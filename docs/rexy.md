@@ -295,7 +295,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
 | Tab | Fill in the selected slash command. |
 | Ctrl+S | Search and open sessions in the current workspace. From a new empty session, the picker starts at the latest conversation and omits the empty row. A draft, title or tag keeps a session visible. Use Ctrl+E to rename the highlighted session or Ctrl+T to edit its tags. |
-| F1 | Show the workspace, model, and sandbox status. |
+| F1 | Show the workspace, model, and sandbox status. Use Up/Down or Page Up/Page Down to scroll, and Esc or F1 to close. |
 | F2 | Open command requests and their results. |
 | F3 | Open proposed edits and review their diffs. |
 | Ctrl+C | Request a pause at the next safe boundary. A model call already in progress can return before the pause takes effect. |

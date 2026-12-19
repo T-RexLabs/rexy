@@ -79,10 +79,10 @@ pub(super) fn header_view(frame: &mut Frame, app: &App, area: Rect) {
 
 pub(super) fn workspace_view(
     frame: &mut Frame,
-    info: &rexy_protocol::ServerInfo,
     app: &App,
     area: Rect,
-) {
+) -> Option<super::WorkspaceViewport> {
+    let info = app.info.as_ref()?;
     let surface = &app.ui.theme.surface;
     let body = section(frame, area, "Workspace details", surface);
     let model = app.current_model.as_deref();
@@ -163,7 +163,21 @@ pub(super) fn workspace_view(
             lines.push(Line::raw(format!("Commands  {}", clean(reason))));
         }
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+    if body.is_empty() {
+        return None;
+    }
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: true });
+    let max_scroll = paragraph
+        .line_count(body.width)
+        .saturating_sub(usize::from(body.height));
+    let scroll = app
+        .workspace_scroll
+        .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+    frame.render_widget(paragraph.scroll((scroll, 0)), body);
+    Some(super::WorkspaceViewport {
+        scroll,
+        page_height: body.height,
+    })
 }
 
 /// Explains a sign-in stop using the provider the server reported.
