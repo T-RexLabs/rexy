@@ -12,7 +12,7 @@ use harness_runtime::model::{
     catalog, routing::Policy, triage::Classifier, Anthropic, OpenAi, Provider, Responses,
 };
 use rexy_lua::mlua::LuaSerdeExt;
-use rexy_protocol::{ConfigSources, UserConfigSource};
+use rexy_protocol::{ConfigSources, StartupModelSource, UserConfigSource};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -234,20 +234,7 @@ impl Settings {
         use_workspace: bool,
     ) -> Result<Self, Failure> {
         let user_path = default_path();
-        let (mut settings, user_source) = if let Some(path) = user {
-            (read(path)?, UserConfigSource::ExplicitFile)
-        } else {
-            let loaded = user_path
-                .as_deref()
-                .map(read_optional)
-                .transpose()?
-                .flatten();
-            match loaded {
-                Some(settings) => (settings, UserConfigSource::DefaultFile),
-                None => (Self::default(), UserConfigSource::None),
-            }
-        };
-        settings.sources.user = user_source;
+        let mut settings = Self::load_user(user, user_path.as_deref())?;
         let project = if use_workspace {
             read_optional(&workspace.join(".rexy").join("config.lua"))?
         } else {
@@ -281,6 +268,7 @@ impl Settings {
             }
             if let Some(conversation) = project.conversation {
                 settings.apply_project_conversation(conversation);
+                settings.sources.startup_model = Some(StartupModelSource::ProjectFile);
             }
             if project.instructions.is_some() {
                 settings.instructions = project.instructions;
@@ -313,6 +301,9 @@ impl Settings {
             if let Some(path) = user_path {
                 let choice = super::setup::read_choice(&path.with_file_name("provider.json"))?;
                 settings.sources.saved_provider = choice.is_some();
+                if choice.is_some() {
+                    settings.sources.startup_model = Some(StartupModelSource::SavedProvider);
+                }
                 settings.apply_setup_choice(choice);
             }
         }
@@ -328,6 +319,27 @@ impl Settings {
         if let Some(checks) = &settings.checks {
             crate::commands::validate_project_checks(checks)?;
         }
+        Ok(settings)
+    }
+
+    fn load_user(explicit: Option<&Path>, default: Option<&Path>) -> Result<Self, Failure> {
+        let (mut settings, user_source, model_source) = if let Some(path) = explicit {
+            (
+                read(path)?,
+                UserConfigSource::ExplicitFile,
+                StartupModelSource::ExplicitFile,
+            )
+        } else if let Some(settings) = default.map(read_optional).transpose()?.flatten() {
+            (
+                settings,
+                UserConfigSource::DefaultFile,
+                StartupModelSource::DefaultFile,
+            )
+        } else {
+            return Ok(Self::default());
+        };
+        settings.sources.user = user_source;
+        settings.sources.startup_model = settings.conversation.as_ref().map(|_| model_source);
         Ok(settings)
     }
 
@@ -367,6 +379,23 @@ impl Settings {
 
     pub(super) fn worker(&self) -> WorkerSettings {
         self.worker.unwrap_or_default()
+    }
+
+    /// Reports model provenance only after startup succeeds; an absent model can fail resolution.
+    pub(super) fn config_sources(&self, offline: bool, model_override: bool) -> ConfigSources {
+        let startup_model = if offline {
+            StartupModelSource::Offline
+        } else if model_override {
+            StartupModelSource::CommandLine
+        } else {
+            self.sources
+                .startup_model
+                .unwrap_or(StartupModelSource::Environment)
+        };
+        ConfigSources {
+            startup_model: Some(startup_model),
+            ..self.sources
+        }
     }
 
     pub(super) fn knowledge(&mut self) -> crate::knowledge::Roots {
@@ -1434,6 +1463,44 @@ pub(super) fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_model_source_respects_project_permission_and_cli_precedence() -> Result<(), Failure>
+    {
+        let root = tempfile::tempdir()?;
+        let user = root.path().join("user.lua");
+        std::fs::write(
+            &user,
+            "return { conversation = { provider = 'openai', model = 'user-model' } }",
+        )?;
+        let project = root.path().join(".rexy");
+        std::fs::create_dir(&project)?;
+        std::fs::write(
+            project.join("config.lua"),
+            "return { conversation = { provider = 'openai', model = 'project-model' } }",
+        )?;
+
+        let untrusted = Settings::load(Some(&user), root.path(), false)?;
+        assert_eq!(
+            untrusted.config_sources(false, false).startup_model,
+            Some(StartupModelSource::ExplicitFile)
+        );
+
+        let trusted = Settings::load(Some(&user), root.path(), true)?;
+        assert_eq!(
+            trusted.config_sources(false, false).startup_model,
+            Some(StartupModelSource::ProjectFile)
+        );
+        assert_eq!(
+            trusted.config_sources(false, true).startup_model,
+            Some(StartupModelSource::CommandLine)
+        );
+        assert_eq!(
+            trusted.config_sources(true, true).startup_model,
+            Some(StartupModelSource::Offline)
+        );
+        Ok(())
+    }
 
     #[test]
     fn project_permission_does_not_imply_a_settings_file_loaded() -> Result<(), Failure> {

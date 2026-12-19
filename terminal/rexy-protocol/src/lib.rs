@@ -775,6 +775,29 @@ pub struct ConfigSources {
     pub project: bool,
     /// Whether a saved provider choice was loaded as a fallback.
     pub saved_provider: bool,
+    /// Origin of the startup model, distinct from later session model selections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_model: Option<StartupModelSource>,
+}
+
+/// Input that selected the server's startup model. Contains no settings values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupModelSource {
+    /// The built-in offline provider.
+    Offline,
+    /// The `--model` startup override.
+    CommandLine,
+    /// Trusted project Lua settings.
+    ProjectFile,
+    /// The explicit `--config` Lua file.
+    ExplicitFile,
+    /// The default user Lua file.
+    DefaultFile,
+    /// A saved provider setup choice.
+    SavedProvider,
+    /// The `REXY_OPENAI_MODEL` fallback.
+    Environment,
 }
 
 /// Where the server loaded its user Lua settings from.

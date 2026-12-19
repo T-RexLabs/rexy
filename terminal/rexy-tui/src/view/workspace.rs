@@ -16,7 +16,7 @@ use ratatui_core::{
     text::{Line, Span},
 };
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
-use rexy_protocol::{ServerInfo, UserConfigSource};
+use rexy_protocol::{ServerInfo, StartupModelSource, UserConfigSource};
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
@@ -243,10 +243,26 @@ fn config_lines(info: &ServerInfo) -> impl Iterator<Item = Line<'static>> {
         .config_sources
         .is_some_and(|sources| sources.saved_provider)
         .then_some("Provider setup  loaded saved choice from provider.json");
-    [Some(project), user, saved_provider]
+    let startup_model = info
+        .config_sources
+        .and_then(|sources| sources.startup_model)
+        .map(startup_model_source_line);
+    [Some(project), user, saved_provider, startup_model]
         .into_iter()
         .flatten()
         .map(Line::raw)
+}
+
+fn startup_model_source_line(source: StartupModelSource) -> &'static str {
+    match source {
+        StartupModelSource::Offline => "Startup model source  offline provider",
+        StartupModelSource::CommandLine => "Startup model source  --model",
+        StartupModelSource::ProjectFile => "Startup model source  .rexy/config.lua",
+        StartupModelSource::ExplicitFile => "Startup model source  --config file",
+        StartupModelSource::DefaultFile => "Startup model source  default init.lua",
+        StartupModelSource::SavedProvider => "Startup model source  saved provider choice",
+        StartupModelSource::Environment => "Startup model source  REXY_OPENAI_MODEL",
+    }
 }
 
 /// Explains a sign-in stop using the provider the server reported.

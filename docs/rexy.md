@@ -30,7 +30,9 @@ This is a path and file-type check, not a readiness test. It does not start help
 
 Doctor exits with status `1` for path problems and `0` when it finds none, even if some checks were skipped. `--json` writes the full report to stdout on either outcome; each check has an `id`, `source`, `status`, `path` (or `null`), and explanatory `detail`.
 
-Once connected, press F1 to see what the server actually loaded: the default `init.lua` or the explicit `--config` file, the saved provider choice if used, and `.rexy/config.lua` if loaded. Project settings can be enabled even when there is no project Lua file; project guidance and skill discovery can still apply. The report shows source categories, not server-local user paths, settings values, or credentials. It does not show which file supplied each individual setting. Older servers may report only whether project settings were enabled.
+Once connected, press F1 to see what the server actually loaded: the default `init.lua` or the explicit `--config` file, the saved provider choice if used, and `.rexy/config.lua` if loaded. Project settings can be enabled even when there is no project Lua file; project guidance and skill discovery can still apply. Older servers may report only whether project settings were enabled.
+
+**Startup model source** identifies the setting that won at startup: offline mode, `--model`, project Lua, user Lua, saved provider setup, or `REXY_OPENAI_MODEL`. It does not change when you select a different model for the session. F1 does not show origins for other individual settings or disclose private server paths or credentials.
 
 ## Daily workflows
 

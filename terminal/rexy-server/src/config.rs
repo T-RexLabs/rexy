@@ -135,7 +135,7 @@ impl Args {
     pub(crate) fn resolve(self) -> Result<Config, super::Failure> {
         let workspace = workspace_directory(&self.workspace)?;
         let mut settings = self.settings(&workspace)?;
-        let config_sources = settings.sources;
+        let config_sources = settings.config_sources(self.offline, self.model.is_some());
         let memory_policy = settings
             .memory()
             .map_err(|error| Issue::repair(error.as_ref()))?;

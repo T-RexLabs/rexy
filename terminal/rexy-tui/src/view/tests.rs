@@ -2335,6 +2335,7 @@ fn workspace_diagnostics_show_reported_configuration_sources() -> io::Result<()>
         user: rexy_protocol::UserConfigSource::DefaultFile,
         project: true,
         saved_provider: true,
+        startup_model: Some(rexy_protocol::StartupModelSource::CommandLine),
     });
     app.info = Some(info);
 
@@ -2355,6 +2356,10 @@ fn workspace_diagnostics_show_reported_configuration_sources() -> io::Result<()>
     );
     assert!(
         display.contains("Provider setup  loaded saved choice"),
+        "{display}"
+    );
+    assert!(
+        display.contains("Startup model source  --model"),
         "{display}"
     );
     Ok(())
