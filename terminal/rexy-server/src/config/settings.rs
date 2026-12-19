@@ -233,8 +233,16 @@ impl Settings {
         workspace: &Path,
         use_workspace: bool,
     ) -> Result<Self, Failure> {
-        let user_path = default_path();
-        let mut settings = Self::load_user(user, user_path.as_deref())?;
+        Self::load_from_paths(user, default_path().as_deref(), workspace, use_workspace)
+    }
+
+    fn load_from_paths(
+        user: Option<&Path>,
+        user_path: Option<&Path>,
+        workspace: &Path,
+        use_workspace: bool,
+    ) -> Result<Self, Failure> {
+        let mut settings = Self::load_user(user, user_path)?;
         let project = if use_workspace {
             read_optional(&workspace.join(".rexy").join("config.lua"))?
         } else {
@@ -1463,6 +1471,56 @@ pub(super) fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_lua_model_takes_precedence_over_saved_setup() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let default = root.path().join("init.lua");
+        std::fs::write(
+            &default,
+            "return { conversation = { provider = 'openai', model = 'default-model' } }",
+        )?;
+        std::fs::write(root.path().join("provider.json"), "not valid JSON")?;
+
+        let settings = Settings::load_from_paths(None, Some(&default), root.path(), false)?;
+        let sources = settings.config_sources(false, false);
+        assert_eq!(sources.user, UserConfigSource::DefaultFile);
+        assert_eq!(sources.startup_model, Some(StartupModelSource::DefaultFile));
+        assert!(!sources.saved_provider);
+        Ok(())
+    }
+
+    #[test]
+    fn saved_setup_supplies_model_when_default_lua_has_no_model() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let default = root.path().join("init.lua");
+        std::fs::write(&default, "return {}")?;
+        std::fs::write(
+            root.path().join("provider.json"),
+            r#"{"provider":"openai","model":"saved-model"}"#,
+        )?;
+
+        let settings = Settings::load_from_paths(None, Some(&default), root.path(), false)?;
+        let sources = settings.config_sources(false, false);
+        assert_eq!(sources.user, UserConfigSource::DefaultFile);
+        assert_eq!(
+            sources.startup_model,
+            Some(StartupModelSource::SavedProvider)
+        );
+        assert!(sources.saved_provider);
+        Ok(())
+    }
+
+    #[test]
+    fn no_file_or_override_leaves_model_to_the_environment() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let default = root.path().join("init.lua");
+        let settings = Settings::load_from_paths(None, Some(&default), root.path(), false)?;
+        let sources = settings.config_sources(false, false);
+        assert_eq!(sources.startup_model, Some(StartupModelSource::Environment));
+        assert!(!sources.saved_provider);
+        Ok(())
+    }
 
     #[test]
     fn startup_model_source_respects_project_permission_and_cli_precedence() -> Result<(), Failure>
