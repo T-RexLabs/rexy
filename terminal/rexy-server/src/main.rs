@@ -211,6 +211,10 @@ fn serve_workspace(
     let worker_drafts = drafts.clone();
     let progress = Arc::new(progress::Progress::new());
     let worker_progress = progress.clone();
+    let summary_progress = progress.clone();
+    let worker = worker.with_summary_observer(move |session, active| {
+        summary_progress.set_summarizing(session, active);
+    });
     let progress_store = Store::open_read_only(&config.database)?;
     let wake_dispatcher = progress.clone();
     let dispatcher = {

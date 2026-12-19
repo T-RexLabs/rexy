@@ -476,10 +476,16 @@ impl Run<'_, '_> {
         }
         // Streaming matches the worker's other calls; the summary has no draft to show.
         let timeout = Duration::from_millis(millis);
-        let response = match self
+        if let Some(observe) = &self.summary_observer {
+            observe(self.lease.session(), true);
+        }
+        let result = self
             .provider
-            .complete_with_progress(&call, timeout, &mut |_| {})
-        {
+            .complete_with_progress(&call, timeout, &mut |_| {});
+        if let Some(observe) = &self.summary_observer {
+            observe(self.lease.session(), false);
+        }
+        let response = match result {
             Ok(response) => response,
             Err(error) => return Ok(Summarized::failed(error.code)),
         };

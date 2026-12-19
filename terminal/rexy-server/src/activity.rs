@@ -20,6 +20,7 @@ pub(crate) fn page(
     store: &Store,
     session: &str,
     streaming: Option<bool>,
+    summarizing: bool,
     records: Vec<ActivityRecord>,
     tool_calls: Vec<ToolCallActivity>,
 ) -> Result<ActivityPage, RemoteError> {
@@ -28,6 +29,7 @@ pub(crate) fn page(
         None => CurrentWork::default(),
     };
     Ok(ActivityPage {
+        summarizing: summarizing && matches!(active.step, Some(WorkStep::Preparing)),
         work: active.step,
         task_stage: active.task_stage,
         work_started_at_ms: active.started_at_ms,

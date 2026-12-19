@@ -83,6 +83,7 @@ struct Outlet {
 struct Inner {
     coalescer: Coalescer,
     outlets: BTreeMap<u64, Outlet>,
+    summarizing: Option<String>,
     next_outlet: u64,
     /// Last scanned event cursor of each followed session.
     cursors: BTreeMap<String, i64>,
@@ -113,6 +114,7 @@ impl Progress {
             inner: Mutex::new(Inner {
                 coalescer: Coalescer::new(gap),
                 outlets: BTreeMap::new(),
+                summarizing: None,
                 next_outlet: 0,
                 cursors: BTreeMap::new(),
             }),
@@ -122,6 +124,17 @@ impl Progress {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The workspace worker runs one session at a time. Publish only the
+    /// activity phase, never the contents of the summary.
+    pub(crate) fn set_summarizing(&self, session: &str, active: bool) {
+        self.lock().summarizing = active.then(|| session.to_owned());
+        self.touch(session);
+    }
+
+    pub(crate) fn summarizing(&self, session: &str) -> bool {
+        self.lock().summarizing.as_deref() == Some(session)
     }
 
     /// Records that `session` changed. The dispatcher notifies its followers.

@@ -1105,6 +1105,9 @@ pub struct ActivityPage {
     /// Task work performed by the host between model calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_stage: Option<TaskStage>,
+    /// A provider is compressing older conversation records.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summarizing: bool,
     /// When the active turn began model work, in Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_started_at_ms: Option<i64>,

@@ -1670,6 +1670,7 @@ impl Server {
                 &self.store,
                 session,
                 (!paused && !more).then_some(draft.is_some()),
+                self.workspace.progress.summarizing(session),
                 saved.records,
                 saved.tool_calls,
             )?),

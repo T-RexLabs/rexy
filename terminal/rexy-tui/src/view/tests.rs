@@ -142,11 +142,12 @@ fn work_row_uses_one_timer_and_stops_animating_during_pause() -> io::Result<()> 
 
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Running;
-    let mut phase = |step, now_ms| {
+    let mut phase = |step, now_ms, summarizing| {
         app.activity.ingest(
             ActivityPage {
                 work: Some(step),
                 task_stage: None,
+                summarizing,
                 work_started_at_ms: Some(1000),
                 records: Vec::new(),
                 tool_calls: Vec::new(),
@@ -156,8 +157,13 @@ fn work_row_uses_one_timer_and_stops_animating_during_pause() -> io::Result<()> 
         );
         screen_at(&app, 76, 22, now_ms)
     };
-    let waiting = phase(WorkStep::WaitingForModel, 3200)?;
-    let streaming = phase(WorkStep::WritingReply, 5320)?;
+    let waiting = phase(WorkStep::WaitingForModel, 3200, false)?;
+    let summary = phase(WorkStep::Preparing, 4200, true)?;
+    assert!(
+        summary.contains("Summarizing conversation · 3s"),
+        "{summary}"
+    );
+    let streaming = phase(WorkStep::WritingReply, 5320, false)?;
     let row = |display: &str, label: &str| {
         display
             .lines()
@@ -1021,6 +1027,7 @@ fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<
         ActivityPage {
             work: Some(WorkStep::WaitingForModel),
             task_stage: None,
+            summarizing: false,
             work_started_at_ms: None,
             records,
             tool_calls: Vec::new(),

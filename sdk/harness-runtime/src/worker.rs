@@ -457,6 +457,8 @@ pub trait Finalizer {
 /// Largest per-record context a host can configure.
 const MAX_CONTEXT_BYTES_PER_RECORD: u32 = 256 * 1024;
 
+type SummaryObserver = std::sync::Arc<dyn Fn(&str, bool) + Send + Sync>;
+
 /// Runs one session at a time with bounded model and tool work.
 pub struct Worker {
     limits: Limits,
@@ -465,10 +467,22 @@ pub struct Worker {
     model_timeout_ms: Option<NonZeroU32>,
     stream_ceiling_ms: Option<NonZeroU32>,
     provider_retry: ProviderRetry,
+    summary_observer: Option<SummaryObserver>,
     continuous: bool,
 }
 
 impl Worker {
+    /// Reports when a provider starts and stops summarizing a session.
+    /// The observer receives the session ID and whether the call is active.
+    #[must_use]
+    pub fn with_summary_observer(
+        mut self,
+        observe: impl Fn(&str, bool) + Send + Sync + 'static,
+    ) -> Self {
+        self.summary_observer = Some(std::sync::Arc::new(observe));
+        self
+    }
+
     /// Creates a worker that enforces the given limits.
     ///
     /// # Errors
@@ -492,6 +506,7 @@ impl Worker {
             model_timeout_ms: None,
             stream_ceiling_ms: None,
             provider_retry: ProviderRetry::default(),
+            summary_observer: None,
             continuous: false,
         })
     }
@@ -855,6 +870,7 @@ impl Worker {
             clock,
             stopping: options.stopping,
             on_draft: options.on_draft,
+            summary_observer: self.summary_observer.clone(),
             triage: context.triage,
             memory: context.memory,
             deadline,
@@ -934,6 +950,7 @@ struct Run<'a, 'tool> {
     clock: &'a dyn Fn() -> i64,
     stopping: &'a dyn Fn() -> bool,
     on_draft: Option<&'a mut DraftObserver<'a>>,
+    summary_observer: Option<SummaryObserver>,
     triage: Option<&'a mut model::triage::Classifier>,
     memory: Option<crate::memory::MemoryContext<'a>>,
     deadline: i64,

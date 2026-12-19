@@ -58,6 +58,7 @@ pub(crate) struct Activity {
     expanded: BTreeMap<i64, bool>,
     work: Option<WorkStep>,
     task_stage: Option<TaskStage>,
+    summarizing: bool,
     pub(crate) started_at_ms: Option<i64>,
     pub(crate) paused_elapsed_ms: Option<u64>,
     applied: Option<BTreeSet<i64>>,
@@ -93,6 +94,7 @@ impl Activity {
             expanded: BTreeMap::new(),
             work: None,
             task_stage: None,
+            summarizing: false,
             started_at_ms: None,
             paused_elapsed_ms: None,
             applied: None,
@@ -119,6 +121,7 @@ impl Activity {
     pub(crate) fn ingest(&mut self, page: ActivityPage, after: i64, through: i64) {
         self.work = page.work;
         self.task_stage = page.task_stage;
+        self.summarizing = page.summarizing;
         self.started_at_ms = page.work_started_at_ms;
         self.ingest_records(page.records, page.tool_calls, after, through);
     }
@@ -255,6 +258,9 @@ impl Activity {
     }
 
     pub(crate) fn work_label(&self, provider: Option<&str>) -> Option<String> {
+        if self.summarizing {
+            return Some("Summarizing conversation".into());
+        }
         if let Some(stage) = self.task_stage {
             return Some(
                 match stage {

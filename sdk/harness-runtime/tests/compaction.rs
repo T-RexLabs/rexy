@@ -104,6 +104,7 @@ fn reply(text: &str) -> Response {
 struct Session {
     dir: tempfile::TempDir,
     now_ms: i64,
+    summaries: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     store: Store,
     goal: i64,
     selection: Selection,
@@ -133,6 +134,7 @@ impl Session {
         Ok(Self {
             dir,
             now_ms: 2,
+            summaries: std::sync::Arc::default(),
             store,
             goal: admitted.goal_id,
             selection: Selection {
@@ -189,7 +191,15 @@ impl Session {
             context_bytes_per_record: 32 * 1024,
             ..Limits::default()
         };
+        let summaries = self.summaries.clone();
         Ok(Worker::new(limits)?
+            .with_summary_observer(move |session, active| {
+                assert_eq!(session, SESSION);
+                summaries
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(active);
+            })
             .with_continuous_context()
             .with_context_token_limit(cap)
             .run_next(
@@ -435,6 +445,10 @@ fn crossing_the_summary_threshold_makes_one_call_and_keeps_recent_records_verbat
     assert_eq!(session.run(9_000, 0, &mut answer)?, Outcome::Finished);
     assert_eq!(summaries, 1);
 
+    assert_eq!(
+        *session.summaries.lock().map_err(|_| "summary observer")?,
+        [true, false]
+    );
     let position = requests
         .iter()
         .position(asks_for_summary)
@@ -633,6 +647,10 @@ fn a_failed_summary_falls_back_to_excerpts_and_the_run_continues() -> TestResult
     };
     assert_eq!(session.run(9_000, 0, &mut answer)?, Outcome::Finished);
 
+    assert_eq!(
+        *session.summaries.lock().map_err(|_| "summary observer")?,
+        [true, false]
+    );
     let position = requests
         .iter()
         .position(asks_for_summary)
