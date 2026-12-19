@@ -48,6 +48,11 @@ package-tui:
 	python3 -B scripts/package-tui.py
 
 install:
+	@if [ "$$MACOS_SANDBOX" = none ] && [ -f "$$REXY_INSTALL_BIN_DIR/rexy-macos-dev-sandbox/development" ] && \
+		[ -f "$$REXY_BUILD_BIN_DIR/rexy-macos-dev-sandbox/development" ] && \
+		! cmp -s "$$REXY_BUILD_BIN_DIR/rexy-macos-dev-sandbox/development" "$$REXY_INSTALL_BIN_DIR/rexy-macos-dev-sandbox/development"; then \
+		printf '%s\n' 'Keeping the installed development guest. The local build differs. To update both guests, run make install MACOS_SANDBOX=development.' >&2; \
+	fi
 	cargo build --locked --profile compact -p rexy-tui --bin rexy \
 		-p rexy-server --bin rexy-server --bin rexy-task-checker --bin rexy-lua-runner
 	install -d -- "$$REXY_INSTALL_BIN_DIR"

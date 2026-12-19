@@ -55,6 +55,7 @@ if not (
     sys.exit(f"Native qualification did not exercise the compiler with {backend}")
 PYTHON
 
+REXY_TEST_HOST_CONFINEMENT=1 python3 -B scripts/check-tui-daily.py "$bin/rexy" "$bin/rexy-server"
 python3 scripts/check-tui-recovery.py "$bin/rexy" "$bin/rexy-server"
 python3 scripts/check-tui-recovery.py "$bin/rexy" "$bin/rexy-server" --attached
 run_native_test() {
@@ -65,6 +66,7 @@ run_native_test() {
     grep -Fqx "test $name ... ok" "$fixture/native-test.log"
 }
 
+REXY_TEST_LUA_CONFINEMENT=1 run_native_test lua_runner uses_the_platform_sandbox_where_it_is_required
 run_native_test providers coding_checks::named_check_resumes_after_restart_and_repairs_a_grouped_patch
 run_native_test providers autonomous_repository_task_rejects_a_hardcoded_cli_and_repairs_it
 if [[ $(uname -s) == Darwin ]]; then

@@ -390,13 +390,14 @@ fn command_activity(result: &Value) -> (ToolOutcome, Option<String>) {
         (Some(false), Some("failed")) => {
             let detail = output["detail"].as_str();
             let summary = match (exit_code, detail) {
-                (Some(101), Some(crate::sandbox::COMMAND_EXIT_ERROR) | None)
-                    if output["recovery"]["kind"] == "cargo_offline_cache" =>
-                {
-                    Some("Cargo dependency unavailable offline".into())
-                }
                 (Some(code), Some(crate::sandbox::COMMAND_EXIT_ERROR) | None) if code != 0 => {
-                    Some(format!("Exit code {code}"))
+                    let reason = match output["recovery"]["kind"].as_str() {
+                        Some("cargo_offline_cache") => "Cargo dependency unavailable offline",
+                        Some("terminal_unavailable") => "Terminal creation denied",
+                        Some("lua_confinement") => "Lua sandbox check failed",
+                        _ => return (ToolOutcome::Failed, Some(format!("Exit code {code}"))),
+                    };
+                    Some(reason.into())
                 }
                 (_, detail) => detail.map(short_text),
             };
@@ -619,7 +620,7 @@ mod tests {
             "approval_required": false,
             "state": "failed",
             "output": {
-                "exit_code": 101,
+                "exit_code": 2,
                 "detail": crate::sandbox::COMMAND_EXIT_ERROR,
                 "recovery": {"kind":"cargo_offline_cache"}
             }

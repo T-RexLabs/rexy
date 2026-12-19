@@ -1128,7 +1128,7 @@ mise exec -- make install MACOS_SANDBOX=development
 rexy
 ```
 
-The development option installs both built guests next to the source-built server. Rexy selects the installed development guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the development guest check fails, the standard guest can still run new commands with its own tools. For a downloaded client, set both guest directory variables to point to matching builds. The following example runs from the source checkout using the installed executables.
+The development option installs both built guests next to the source-built server. A plain `make install` keeps existing guests and reports when the built and installed development guest identities differ. Rexy selects the installed development guest and creates a private cache in its user state directory. `mise exec -- make tui` can reuse the installed guests for the checkout build. If the development guest check fails, the standard guest can still run new commands with its own tools. For a downloaded client, set both guest directory variables to point to matching builds. The following example runs from the source checkout using the installed executables.
 
 ```sh
 mise exec -- make macos-sandbox macos-dev-sandbox
