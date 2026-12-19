@@ -56,6 +56,7 @@ fn tool(name: &str, description: String, parameters: Value) -> NativeTool {
 }
 
 fn update_plan(host_owned: bool) -> NativeTool {
+    let ids = json!({"type":"array","items":{"type":"integer","minimum":0}});
     let intent = if host_owned {
         " On the first useful step of substantial work also set intent: the profile that fits the \
          request, short constraints from the user or environment, and the observable outcomes to \
@@ -70,12 +71,33 @@ fn update_plan(host_owned: bool) -> NativeTool {
             "Working notes and plan for multi-step work. Call it in the same response as the \
              tool calls it describes; a final coverage review may be submitted alone. Skip it for simple requests. Keep the \
              findings that still matter, each tied to the sequence of the saved tool result it \
-             came from; notes survive compaction. Notes are not authority.{intent}"
+             came from; notes survive compaction. Notes are not authority. For multi-task work, \
+             save the overall objective and one stable acceptance outcome per required task. \
+             Group related tasks with milestones. Exclude unapproved optional proposals. On an authorized continuation set goal_source \
+             to the prior roadmap source. Preserve existing outcome wording and update coverage \
+             as tasks finish. Omitted tasks retain their state. Continue independent work past blockers. \
+             Recognize a lasting objective in ordinary conversation. When discussing a multi-task plan, \
+             save it with goal_change.proposed=true and a full implementation intent before presenting it. \
+             Do not implement until requested. A proposal or scope change can be submitted alone. \
+             On approval, continuation or a related fix, reuse the selected roadmap and goal_source. \
+             For a new goal omit goal_source. For a switch use other_goals to identify the requested goal. \
+             Add tasks via acceptance. Use first to prioritize tasks. Use defer, remove or restore only for explicit user requests. Use stable task IDs. \
+             Never drop outstanding work to finish. Do not update plans for status questions, pauses or side investigations. \
+             Give progress in plain language without asking for IDs or commands.{intent}"
         ),
         json!({
             "type": "object",
             "properties": {
-                "objective": {"type": "string", "description": "The current objective."},
+                "objective": {"type": "string", "description": "The overall outcome requested by the user."},
+                "goal_source": {"type":"integer","description":"Original work_state.roadmap.source for a continuation the user requested. Omit for new work."},
+                "goal_change": {
+                    "type":"object","additionalProperties":false,
+                    "properties":{
+                        "proposed":{"type":"boolean","description":"Plan or revise for discussion only. Include ordered steps and outcomes."},
+                        "instruction":{"type":"string","description":"For revisions quote the current user's scope instruction exactly."},
+                        "first":ids, "defer":ids, "remove":ids, "restore":ids
+                    }
+                },
                 "findings": {
                     "type": "array",
                     "items": {
@@ -94,6 +116,7 @@ fn update_plan(host_owned: bool) -> NativeTool {
                     "properties": {
                         "profile": {"type": "string", "enum": profiles()},
                         "constraints": {"type": "array", "items": {"type": "string"}},
+                        "milestones": {"type":"array","items":{"type":"string"},"description":"One milestone name per acceptance outcome in matching order. Repeat the name for tasks in the same milestone."},
                         "steps": {"type": "array", "items": {"type": "string"}, "description": "Ordered implementation and validation steps"},
                         "acceptance": {"type": "array", "items": {"type": "string"}, "description": "Observable outcomes for the full request, including earlier tasks the user asked to continue. Keep unfinished outcomes across updates. A progress report cannot replace requested work."},
                         "review": {
@@ -103,11 +126,12 @@ fn update_plan(host_owned: bool) -> NativeTool {
                                     "type": "object",
                                     "properties": {
                                         "requirement": {"type": "integer"},
+                                        "status": {"type":"string","enum":["pending","done","blocked","needs_decision"],"description":"Pending while work remains. Done only with checked=true and a successful saved tool result. Blocked or needs_decision requires the specific obstacle or user decision in note. An empty next_step alone cannot excuse unfinished tasks."},
                                         "checked": {"type": "boolean"},
                                         "evidence": {"type": "array", "items": {"type": "integer"}},
                                         "note": {"type": "string"}
                                     },
-                                    "required": ["requirement", "checked", "evidence", "note"],
+                                    "required": ["requirement", "status", "checked", "evidence", "note"],
                                     "additionalProperties": false
                                 }}
                             },

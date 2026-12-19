@@ -5,7 +5,7 @@ use harness_runtime::{
         self,
         routing::ToolProfile,
         task_profile::TaskProfile,
-        work_review::{ReviewCheck, WorkReview},
+        work_review::{Disposition, ReviewCheck, WorkReview},
         Content, Request, Response,
     },
     worker::{ContextOptions, Limits, Outcome, ProviderRoute, RunOptions, Worker},
@@ -21,6 +21,7 @@ const EDIT: Capability<'static> = Capability {
 fn plan(evidence: Option<i64>) -> Response {
     let review = evidence.map(|sequence| WorkReview {
         coverage: vec![ReviewCheck {
+            status: Some(Disposition::Done),
             requirement: 0,
             checked: true,
             evidence: vec![sequence],
@@ -40,15 +41,18 @@ fn plan(evidence: Option<i64>) -> Response {
     };
     response(Content::Work {
         progress: model::WorkProgress {
+            goal_change: None,
+            goal_source: None,
             objective: "Make edit".into(),
             findings: vec![],
             next_step: "Check edit".into(),
             intent: Some(model::WorkIntent {
+                milestones: vec![],
                 profile: TaskProfile::Feature,
                 steps: vec!["Edit".into(), "Check".into()],
                 acceptance: vec!["Edit saved".into()],
                 constraints: vec![],
-                review,
+                review: review.map(Box::new),
             }),
         },
         calls,
@@ -168,7 +172,7 @@ fn repeated_message_reference_stops_after_one_repair() -> TestResult {
     exercise_repair(false)
 }
 
-fn incomplete_review(next: &str) -> Response {
+fn incomplete_review(next: &str, blocked: bool) -> Response {
     let mut result = plan(Some(1));
     if let Content::Work { progress, .. } = &mut result.content {
         progress.next_step = next.into();
@@ -176,7 +180,13 @@ fn incomplete_review(next: &str) -> Response {
             let check = &mut review.coverage[0];
             check.checked = false;
             check.evidence.clear();
-            check.note = "More work remains".into();
+            check.status = blocked.then_some(Disposition::Blocked);
+            check.note = if blocked {
+                "Waiting for repository access"
+            } else {
+                "More work remains"
+            }
+            .into();
         }
     }
     result
@@ -184,7 +194,11 @@ fn incomplete_review(next: &str) -> Response {
 
 #[test]
 fn ordinary_work_continues_an_open_review_but_can_report_a_blocker() -> TestResult {
-    for (next, expected_turns) in [("Implement remaining change", 6), ("", 3)] {
+    for (next, blocked, expected_turns) in [
+        ("Implement remaining change", false, 6),
+        ("", false, 6),
+        ("", true, 3),
+    ] {
         let root = tempfile::tempdir()?;
         let mut store = Store::open(root.path().join("session.sqlite"))?;
         store.open_session(SESSION, "owner")?;
@@ -203,7 +217,7 @@ fn ordinary_work_continues_an_open_review_but_can_report_a_blocker() -> TestResu
             turn += 1;
             match turn {
                 1 => plan(None),
-                2 => incomplete_review(next),
+                2 => incomplete_review(next, blocked),
                 4 => {
                     assert!(request
                         .messages

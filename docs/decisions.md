@@ -441,3 +441,11 @@ A command previously passed through separate profile, reviewer and resource chec
 The server checks ownership and Work mode before authorization. The policy sees only the current session and command with server-derived attributes. The workspace ledger still checks the exact executable, configuration, working directory and network bindings required for each type of grant. The operator must select an offered scope. Rexy checks the current policy again at approval and the recorded binding before launch. The operating system enforces confinement. Command inspection cannot establish what arbitrary project code does.
 
 Embedding Cedar adds a dependency and increases binary size. It keeps authorization local and lets the same rules govern interactive and agent requests. The Lua settings, protocol version, saved decisions, session grants and verification contracts keep their existing formats. A blocking approval now ends the current activation before the next provider call. The existing durable completion message wakes the session. Older tool results retain their previous reply handling.
+
+## Keep work goals across owner requests
+
+A nine-outcome review lost its last outcome in the next model input. A later note without a plan could also hide unfinished work. The worker now derives session roadmaps from the original handled work records. This keeps the complete task list available after compaction and restart without adding a second writable copy or migrating goal contracts.
+
+Keep the roadmap advisory. The owner can inspect it without starting work and select a specific goal for continuation. A new request retains its own tool and verification limits. Offer direct goal admission only when the host implements it.
+
+A plan can be saved for discussion before work begins. Short continuations and exact goal names select saved work without a separate classifier call. The model handles other wording and identifies the user instruction for task changes. Keep deferred and removed tasks visible in the history. Use the existing event stream and second header row for progress so ordinary work needs no separate command or polling loop.

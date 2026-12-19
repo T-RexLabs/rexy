@@ -18,6 +18,8 @@ const READ: Capability<'static> = Capability {
     version: "1",
 };
 
+#[path = "task_profiles/roadmap.rs"]
+mod roadmap;
 #[path = "task_profiles/work_review.rs"]
 mod work_review;
 
@@ -134,6 +136,7 @@ fn selects_guidance_for_the_current_request_and_resets_on_followup() -> TestResu
         assert_eq!(request.turn_tools[0].name, READ.name);
         if calls == 1 {
             assert!(work.get("task_profile").is_none());
+            assert_eq!(work["goal_proposals_available"], false);
             source = work["task_profile_source"].as_i64().unwrap_or_default();
             assert!(source > 0);
             response(Content::TaskProfile {

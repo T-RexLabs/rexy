@@ -5,6 +5,8 @@ mod conversation;
 mod program;
 mod projection;
 mod review;
+mod roadmap;
+pub use roadmap::{session_roadmap, RoadmapSummary, RoadmapTracker};
 mod saved_context;
 mod tools;
 mod work;
@@ -263,6 +265,11 @@ pub trait Finalizer {
     fn enabled_for(&self, _store: &Store, _session: &str) -> bool {
         true
     }
+    /// Whether this host implements direct goal admission from a saved message.
+    fn accepts_goal_proposals(&self) -> bool {
+        false
+    }
+
     /// Checks a model proposal against the user's stored request before admitting a goal.
     ///
     /// Returns a diagnostic when the host must decline the request.
@@ -836,6 +843,7 @@ impl Worker {
             .stream_ceiling_ms
             .filter(|_| self.continuous && route.provider.monitors_stream_progress());
         let mut run = Run {
+            roadmaps: roadmap::Roadmaps::default(),
             store,
             lease,
             provider: route.provider,
@@ -914,6 +922,7 @@ pub struct ContextOptions<'run> {
 pub type DraftObserver<'run> = dyn FnMut(&str, i64, Option<&str>) + 'run;
 
 struct Run<'a, 'tool> {
+    roadmaps: roadmap::Roadmaps,
     store: &'a mut Store,
     lease: Lease,
     provider: &'a mut dyn Provider,
@@ -1828,7 +1837,7 @@ impl Run<'_, '_> {
         self.call_model(sequence, &request)
     }
 
-    fn refresh_saved_request(&self, input: i64, request: &mut Request) -> Result<bool, Error> {
+    fn refresh_saved_request(&mut self, input: i64, request: &mut Request) -> Result<bool, Error> {
         if !self.continuous {
             return Ok(false);
         }

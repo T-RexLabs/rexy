@@ -1062,6 +1062,8 @@ fn standalone_plan() -> Response {
     response(
         Content::Work {
             progress: model::WorkProgress {
+                goal_change: None,
+                goal_source: None,
                 objective: "Implement operator commands".into(),
                 intent: None,
                 findings: Vec::new(),
@@ -1098,6 +1100,7 @@ fn implementation_plan_recap_gets_one_chance_to_start_work() -> TestResult {
                     let mut plan = standalone_plan();
                     if let Content::Work { progress, .. } = &mut plan.content {
                         progress.intent = Some(model::WorkIntent {
+                            milestones: vec![],
                             profile,
                             steps: vec!["Inspect the command service".into(), "Build it".into()],
                             acceptance: vec!["Command result is recorded".into()],

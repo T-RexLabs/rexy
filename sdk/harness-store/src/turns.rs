@@ -6,6 +6,63 @@ use crate::{
 };
 use rusqlite::{params, OptionalExtension, Row};
 
+/// A handled work update or the first handled turn for an owner request.
+pub struct PlanUpdate {
+    /// Stable source message in the same session.
+    pub source: i64,
+    /// Saved response sequence.
+    pub sequence: i64,
+    /// Worker attempt that produced the response.
+    pub run: i64,
+    /// Original progress JSON, independent of the model context window.
+    /// Absent if the request selected a goal without a plan update.
+    pub progress: Option<String>,
+}
+
+impl Store {
+    /// Read committed plan updates in turn order, excluding rejected or superseded replies.
+    /// Include each new request once even if the model only replies with text.
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn plan_updates(&self, session: &str, after: i64) -> Result<(i64, Vec<PlanUpdate>), Error> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT t.input_sequence, t.output_sequence, e.run_id,
+              CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                THEN CASE WHEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish')='work'
+                     THEN json_extract(CAST(p.bytes AS TEXT), '$.content.progress') END END
+             FROM model_turns t JOIN events e ON e.session_id=t.session_id AND e.sequence=t.output_sequence
+             JOIN payloads p ON p.digest=e.payload_digest
+             WHERE t.session_id=?1 AND t.input_sequence>?2 AND t.handled=1 AND t.suppressed=0
+               AND e.kind='model_output' ORDER BY t.input_sequence"
+        )?;
+        let mut owner = self.connection.prepare_cached(
+            "SELECT max(sequence) FROM events WHERE session_id=?1 AND sequence<?2 AND sequence>?3
+             AND kind='message' AND actor=(SELECT owner FROM sessions WHERE id=?1)",
+        )?;
+        let mut cursor = after;
+        let mut updates = Vec::new();
+        let mut rows = query.query(params![session, after])?;
+        while let Some(row) = rows.next()? {
+            let progress: Option<String> = row.get(3)?;
+            // A work response needs its original request even on a later turn.
+            // Other turns only need to surface a newly handled owner message.
+            let since = if progress.is_some() { 0 } else { cursor };
+            cursor = row.get(0)?;
+            let source: Option<i64> =
+                owner.query_row(params![session, cursor, since], |r| r.get(0))?;
+            if let Some(source) = source {
+                updates.push(PlanUpdate {
+                    source,
+                    sequence: row.get(1)?,
+                    run: row.get(2)?,
+                    progress,
+                });
+            }
+        }
+        Ok((cursor, updates))
+    }
+}
+
 /// How the worker will handle the stored provider response.
 #[derive(Clone, Copy)]
 enum Handling {

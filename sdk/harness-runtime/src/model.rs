@@ -193,6 +193,12 @@ pub struct TurnProposal {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkProgress {
+    /// Advisory proposal or owner-directed revision of an existing roadmap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_change: Option<Box<work_review::GoalChange>>,
+    /// Original owner message for a continuing roadmap, scoped to this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_source: Option<i64>,
     /// Current objective, as understood from the user's instructions.
     pub objective: String,
     /// Advisory interpretation of the current request, never an authorization or contract.
@@ -214,6 +220,9 @@ pub struct WorkIntent {
     /// Constraints from the requester or environment, interpreted by the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<String>,
+    /// Optional milestone name for each acceptance outcome, in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub milestones: Vec<String>,
     /// Named implementation and validation steps, kept in execution order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
@@ -222,7 +231,7 @@ pub struct WorkIntent {
     pub acceptance: Vec<String>,
     /// Advisory acceptance coverage submitted using the saved checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<work_review::WorkReview>,
+    pub review: Option<Box<work_review::WorkReview>>,
 }
 
 impl WorkIntent {
@@ -244,8 +253,12 @@ impl WorkIntent {
     /// Keeps advisory context bounded before projection or independent review.
     #[must_use]
     pub fn bounded(mut self) -> Self {
-        for items in [&mut self.constraints, &mut self.steps, &mut self.acceptance] {
-            items.truncate(8);
+        for items in [
+            &mut self.constraints,
+            &mut self.steps,
+            &mut self.acceptance,
+            &mut self.milestones,
+        ] {
             for item in items {
                 *item = item.chars().take(300).collect();
             }

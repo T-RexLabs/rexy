@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 pub(super) const WORK_STATE: &str = "work_state";
 
 #[derive(Serialize)]
-struct State {
+struct State<'a> {
     goal_proposals_available: bool,
+    #[serde(flatten)]
+    goals: super::roadmap::Context<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     planning_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,6 +45,39 @@ struct State {
     tool_discovery: Option<ToolDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<serde_json::Value>,
+}
+
+impl State<'_> {
+    fn encode(mut self, window: u32, current: Option<i64>) -> Result<String, Error> {
+        let full = serde_json::to_string(&self)?;
+        let Some(goal) = self.goals.roadmap else {
+            return Ok(full);
+        };
+        // A long review can appear three times in a request. First remove
+        // redundant projections. The completion check always reads the ledger.
+        let budget = (window as usize).min(128 * 1024);
+        if full.len() <= budget {
+            return Ok(full);
+        }
+        if let Some(progress) = &mut self.progress {
+            if progress.intent == self.task_intent {
+                progress.intent = None;
+            }
+        }
+        if current == Some(goal.last_request) {
+            if let Some(intent) = &mut self.task_intent {
+                intent.review = None;
+            }
+        }
+        let reduced = serde_json::to_string(&self)?;
+        if reduced.len() <= budget {
+            return Ok(reduced);
+        }
+        self.goals.roadmap = None;
+        let mut state = serde_json::to_value(self)?;
+        state["roadmap"] = goal.preview(budget / 2)?;
+        Ok(serde_json::to_string(&state)?)
+    }
 }
 
 /// Extension tools that exist in this session but are not offered yet.
@@ -214,13 +249,28 @@ impl Run<'_, '_> {
         .then_some(progress))
     }
 
-    pub(super) fn work_state(&self, request: &Request) -> Result<Message, Error> {
+    fn saved_admission(&self, current: Option<i64>) -> Result<Option<AdmissionDecision>, Error> {
+        let Some(source) = current else {
+            return Ok(None);
+        };
+        self.store
+            .task_admission_decision(self.lease.session(), source)?
+            .map(|bytes| AdmissionDecision::project(&bytes))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    fn proposal_support(&self) -> bool {
+        self.finalizer
+            .as_deref()
+            .is_some_and(super::Finalizer::accepts_goal_proposals)
+    }
+
+    pub(super) fn work_state(&mut self, request: &Request) -> Result<Message, Error> {
         let waiting = self.saved_prerequisite(request)?;
         let repeated_results = self.repeated_results()?;
-        let current = self
-            .store
-            .latest_user_message(self.lease.session())?
-            .map(|(sequence, _)| sequence);
+        let owner = self.store.latest_user_message(self.lease.session())?;
+        let current = owner.as_ref().map(|(sequence, _)| *sequence);
         let progress = self.saved_progress(current)?;
         // Without a finalizer the request is plain work: no verification state reaches the model.
         let verifying = self.finalizer.is_some();
@@ -266,14 +316,7 @@ impl Run<'_, '_> {
                 None => None,
             }
         };
-        let task_admission = match current {
-            Some(source) => self
-                .store
-                .task_admission_decision(self.lease.session(), source)?
-                .map(|bytes| AdmissionDecision::project(&bytes))
-                .transpose()?,
-            None => None,
-        };
+        let task_admission = self.saved_admission(current)?;
         let task_qualification = self.qualification_projection(current)?;
         let task_rules_available = !restricted
             && task_admission.is_none()
@@ -292,8 +335,9 @@ impl Run<'_, '_> {
             }
             _ => None,
         };
+        let window = self.context_window();
         let state = State {
-            goal_proposals_available: !restricted && self.finalizer.is_some(),
+            goal_proposals_available: !restricted && self.proposal_support(),
             planning_required,
             task_rules_available: verifying.then_some(task_rules_available),
             host_owned_verification: verifying.then_some(host_owned_verification),
@@ -312,8 +356,13 @@ impl Run<'_, '_> {
             repeated_results,
             tool_discovery: ToolDiscovery::of(request),
             host,
+            // Reading a saved plan is independent of permission to carry it out.
+            goals: match owner {
+                Some((_, message)) => self.roadmap_context(&message)?,
+                None => super::roadmap::Context::default(),
+            },
         };
-        Ok(note(0, WORK_STATE, &serde_json::to_string(&state)?))
+        Ok(note(0, WORK_STATE, &state.encode(window, current)?))
     }
 
     /// The route is tied to the current user request and does not widen tool authority.
@@ -440,6 +489,8 @@ impl Run<'_, '_> {
         progress.next_step = short(&progress.next_step);
         // Steering is new authority. Retain findings, not the old intent.
         progress.intent = if source.is_some_and(|source| source > sequence) {
+            progress.goal_change = None;
+            progress.goal_source = None;
             None
         } else {
             progress.intent.map(crate::model::WorkIntent::bounded)

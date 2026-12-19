@@ -613,6 +613,17 @@ fn update_plan_combines_with_calls_and_degrades_to_a_reply_without_them() -> Res
     };
     assert_eq!(progress.findings[0].sequence, 4);
     assert_eq!(calls.len(), 1);
+    let mut proposed = plan.clone();
+    proposed["goal_change"] = json!({"proposed":true});
+    proposed["intent"] =
+        json!({"profile":"feature", "steps":["Build","Check"],"acceptance":["Works","Tests pass"]});
+    let proposal = catalog.parse(NativeReply {
+        text: "Here is the proposed plan".to_owned(),
+        calls: vec![call("p", "update_plan", &proposed)],
+    });
+    assert!(
+        matches!(proposal, Ok(Content::Work {progress,..}) if progress.goal_change.as_deref().is_some_and(|c|c.proposed))
+    );
     let alone = catalog.parse(NativeReply {
         text: "Here is the answer".to_owned(),
         calls: vec![call("a", "update_plan", &plan)],

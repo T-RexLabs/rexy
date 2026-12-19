@@ -3,6 +3,31 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+/// A proposed goal or an owner-directed change to a previous plan.
+/// All task references are stable IDs from the selected roadmap.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalChange {
+    /// Record the plan for discussion without starting implementation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proposed: bool,
+    /// Exact text from the current owner request directing the revision.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instruction: String,
+    /// Tasks the owner wants handled first, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub first: Vec<usize>,
+    /// Tasks the owner postponed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defer: Vec<usize>,
+    /// Tasks explicitly removed by the owner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<usize>,
+    /// Tasks the owner returned to active scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore: Vec<usize>,
+}
+
 /// An advisory record of the planned acceptance outcomes.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -56,10 +81,28 @@ impl SourceQuality {
     }
 }
 
+/// The model's disposition of one task. This never grants a verifier verdict.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    /// An authorized action remains.
+    #[default]
+    Pending,
+    /// The model reports finishing the work and supplies a saved observation.
+    Done,
+    /// An external prerequisite prevents further work.
+    Blocked,
+    /// Further action requires a specific user decision.
+    NeedsDecision,
+}
+
 /// An advisory observation or an explicit unchecked requirement.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewCheck {
+    /// Distinguish outstanding work from a specific blocker. Absent on older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Disposition>,
     /// Position in the current plan's acceptance outcomes.
     pub requirement: usize,
     /// Whether the outcome was checked (not necessarily passed).
@@ -81,7 +124,6 @@ impl WorkReview {
         for text in &mut self.structure {
             *text = text.chars().take(400).collect();
         }
-        self.coverage.truncate(8);
         for entry in &mut self.coverage {
             entry.evidence.truncate(8);
             entry.note = entry.note.chars().take(400).collect();

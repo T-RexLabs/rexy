@@ -17,6 +17,7 @@ impl Run<'_, '_> {
         let session = self.lease.session();
         if self
             .preceding_plan(turn)?
+            .filter(|plan| plan.goal_change.is_none())
             .and_then(|plan| plan.intent)
             .is_some_and(|intent| {
                 intent.has_plan()
@@ -32,72 +33,31 @@ impl Run<'_, '_> {
         {
             return Ok(Some(Step::Continue));
         }
-        // A voluntary review can identify unfinished work even when Auto
-        // chose a route that does not require a plan.
-        let latest = self.latest_progress()?;
-        if let Some((sequence, progress)) = &latest {
-            if let Some((source, detail)) = self.open_review(*sequence, progress)? {
-                return self.repair_reply(turn, source, &detail);
+        // Keep the original deep-route evidence checks. Ordinary Work also
+        // tracks open outcomes independently of the most recent progress note.
+        if self.route_requires_plan {
+            if let Some(source) = self.route_source {
+                if let Some(change) = self.store.latest_development_result(session, source)? {
+                    if let Some(detail) =
+                        self.review_problem(source, change, self.latest_progress()?)?
+                    {
+                        return self.repair_reply(turn, source, &detail);
+                    }
+                }
             }
         }
-        if !self.route_requires_plan {
-            return Ok(None);
-        }
-        let Some(source) = self.route_source else {
-            return Ok(None);
-        };
-        let Some(change) = self
-            .store
-            .latest_development_result(self.lease.session(), source)?
-        else {
-            return Ok(None);
-        };
-        let Some(detail) = self.review_problem(source, change, latest)? else {
-            return Ok(None);
-        };
-        self.repair_reply(turn, source, &detail)
-    }
-
-    fn open_review(
-        &self,
-        sequence: i64,
-        progress: &WorkProgress,
-    ) -> Result<Option<(i64, String)>, Error> {
-        let Some(intent) = &progress.intent else {
-            return Ok(None);
-        };
-        if progress.next_step.trim().is_empty()
-            || !intent.has_plan()
-            || matches!(intent.profile, TaskProfile::Research | TaskProfile::Review)
-        {
-            return Ok(None);
-        }
-        let Some(gap) = intent
-            .review
-            .as_ref()
-            .and_then(|review| review.coverage.iter().find(|item| !item.checked))
-        else {
-            return Ok(None);
-        };
-        // A steering message replaces the earlier work request.
-        let session = self.lease.session();
-        let Some((source, _)) = self.store.latest_user_message(session)? else {
-            return Ok(None);
-        };
-        if sequence <= source {
-            return Ok(None);
-        }
-        if !self
+        if self
             .gateway
             .host_status(self.store, session)
             .is_some_and(|host| host["workspace_mode"] == "work")
         {
-            return Ok(None);
+            if let Some((source, message)) = self.store.latest_user_message(session)? {
+                if let Some(detail) = self.open_roadmap(source, &message)? {
+                    return self.repair_reply(turn, source, &detail);
+                }
+            }
         }
-        Ok(Some((source, format!(
-            "Requirement {} is unchecked and next_step is still open. Continue the authorized work, then refresh update_plan coverage. Reuse saved results for steps already performed. If no authorized action remains, leave next_step empty, explain each blocker in coverage and report it. Do not mark an unchecked item checked to finish.",
-            gap.requirement
-        ))))
+        Ok(None)
     }
 
     fn repair_reply(
@@ -137,7 +97,7 @@ impl Run<'_, '_> {
                 "Review must follow the latest development result #{change}. {COVERAGE}"
             )));
         }
-        let Some(intent) = progress.intent.map(crate::model::WorkIntent::bounded) else {
+        let Some(intent) = progress.intent else {
             return Ok(Some(PLAN.into()));
         };
         let Some(initial) = self.store.initial_work_plan(self.lease.session(), source)? else {
@@ -147,7 +107,7 @@ impl Run<'_, '_> {
         let Content::Work { progress, .. } = initial.content else {
             return Ok(Some(PLAN.into()));
         };
-        let Some(original) = progress.intent.map(crate::model::WorkIntent::bounded) else {
+        let Some(original) = progress.intent else {
             return Ok(Some(PLAN.into()));
         };
         if !original
