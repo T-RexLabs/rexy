@@ -1188,23 +1188,12 @@ impl Run<'_, '_> {
                 return self.suspend(PINNED_TOOL_UNAVAILABLE);
             };
             let latest = self.store.latest_model_turn(self.lease.session())?;
-            if let Some(source) = self.route_source {
-                let settled = self.store.settled_model_source(self.lease.session())?;
-                if settled >= source
-                    && latest
-                        .as_ref()
-                        .is_none_or(|turn| turn.handled && !turn.followup)
-                    && self
-                        .store
-                        .latest_user_message(self.lease.session())?
-                        .is_some_and(|(next, _)| next > settled)
-                {
-                    // Start a new activation so the host routes the next request before
-                    // choosing its context window. The delivered message remains durable.
-                    self.store
-                        .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
-                    return Ok(Outcome::Suspended("next_model_route"));
-                }
+            if self.needs_next_model_route(latest.as_ref())? {
+                // Reroute before choosing the next context window. The delivered
+                // message remains durable across activations.
+                self.store
+                    .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
+                return Ok(Outcome::Suspended("next_model_route"));
             }
             if latest.as_ref().is_none_or(|turn| turn.handled) && self.poll_qualification(false)? {
                 continue;
@@ -1252,7 +1241,16 @@ impl Run<'_, '_> {
                     }
                     return self.end_activation();
                 }
-                self.start_turn(request)?
+                let owner_source = if request.through == through && followup {
+                    latest.as_ref().and_then(|turn| turn.owner_source)
+                } else {
+                    self.store.model_delivery_owner_source(
+                        self.lease.session(),
+                        through,
+                        request.through,
+                    )?
+                };
+                self.start_turn(request, owner_source)?
             };
             match step {
                 Step::Continue => {}
@@ -1269,6 +1267,20 @@ impl Run<'_, '_> {
                 }
             }
         }
+    }
+
+    fn needs_next_model_route(&self, latest: Option<&ModelTurn>) -> Result<bool, Error> {
+        let Some(source) = self.route_source else {
+            return Ok(false);
+        };
+        let session = self.lease.session();
+        let settled = self.store.settled_model_source(session)?;
+        Ok(settled >= source
+            && latest.is_none_or(|turn| turn.handled && !turn.followup)
+            && self
+                .store
+                .latest_user_message(session)?
+                .is_some_and(|(next, _)| next > settled))
     }
 
     fn followup_retry(&self, latest: Option<&ModelTurn>) -> Result<conversation::Retry, Error> {
@@ -1591,7 +1603,7 @@ impl Run<'_, '_> {
         Ok(Some(definitions))
     }
 
-    fn start_turn(&mut self, input: TurnRequest) -> Result<Step, Error> {
+    fn start_turn(&mut self, input: TurnRequest, owner_source: Option<i64>) -> Result<Step, Error> {
         let TurnRequest {
             through,
             mut request,
@@ -1643,9 +1655,13 @@ impl Run<'_, '_> {
         let Some(payload) = self.encode_request(&mut request)? else {
             return Ok(Step::Stop("projection_size_limit"));
         };
-        let sequence =
-            self.store
-                .begin_model_turn(&self.lease, through, &payload, (self.clock)())?;
+        let sequence = self.store.begin_model_turn_for_owner_source(
+            &self.lease,
+            through,
+            owner_source,
+            &payload,
+            (self.clock)(),
+        )?;
         self.call_model(sequence, &request)
     }
 

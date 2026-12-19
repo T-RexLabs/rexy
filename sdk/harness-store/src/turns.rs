@@ -107,6 +107,8 @@ pub struct ModelTurn {
     pub input_sequence: i64,
     /// Most recent context event included in the model request.
     pub source_through: i64,
+    /// Owner message selected when this request was assembled, if recorded.
+    pub owner_source: Option<i64>,
     /// Sequence of the finalized response, if the provider returned one.
     pub output_sequence: Option<i64>,
     /// Whether the worker handled every proposal from this response.
@@ -215,7 +217,7 @@ impl Store {
         Ok(self
             .connection
             .query_row(
-                "SELECT input_sequence, source_through, output_sequence, handled, followup
+                "SELECT input_sequence, source_through, output_sequence, handled, followup, owner_source
              FROM model_turns WHERE session_id = ?1 ORDER BY input_sequence DESC LIMIT 1",
                 [session],
                 |row| {
@@ -225,6 +227,7 @@ impl Store {
                         output_sequence: row.get(2)?,
                         handled: row.get(3)?,
                         followup: row.get(4)?,
+                        owner_source: row.get(5)?,
                     })
                 },
             )
@@ -1047,13 +1050,40 @@ impl Store {
         payload: &[u8],
         now_ms: i64,
     ) -> Result<i64, Error> {
+        self.begin_model_turn_for_owner_source(lease, source_through, None, payload, now_ms)
+    }
+
+    /// Records a model request and its selected owner message in one transaction.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid source, a stale lease, an open turn, or a database failure.
+    pub fn begin_model_turn_for_owner_source(
+        &mut self,
+        lease: &Lease,
+        source_through: i64,
+        owner_source: Option<i64>,
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<i64, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
+        if let Some(source) = owner_source {
+            let valid: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events e JOIN sessions s ON s.id = e.session_id
+                 WHERE e.session_id = ?1 AND e.sequence = ?2 AND e.sequence <= ?3
+                   AND e.kind = 'message' AND e.actor = s.owner)",
+                params![lease.session(), source, source_through],
+                |row| row.get(0),
+            )?;
+            if !valid {
+                return Err(Error::TurnState);
+            }
+        }
         let sequence = append_worker_record(&transaction, lease, "model_input", payload, now_ms)?;
         transaction.execute(
-            "INSERT INTO model_turns (session_id, input_sequence, source_through)
-             VALUES (?1, ?2, ?3)",
-            params![lease.session(), sequence, source_through],
+            "INSERT INTO model_turns (session_id, input_sequence, source_through, owner_source)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![lease.session(), sequence, source_through, owner_source],
         )?;
         transaction.commit()?;
         Ok(sequence)

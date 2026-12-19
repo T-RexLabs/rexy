@@ -103,7 +103,55 @@ enum AdmissionAuthority<'a> {
     Owner,
     ChildOf(i64),
     Session(&'a Lease),
-    SessionBrief(&'a Lease, &'a [u8]),
+    SessionBrief(&'a Lease, &'a [u8], Option<i64>),
+}
+
+fn validate_submission<'a>(
+    request: &Submission<'_>,
+    tools: &[ToolPin<'a>],
+) -> Result<BTreeMap<&'a str, &'a str>, Error> {
+    if !request.kind.valid() {
+        return Err(Error::InvalidInput("goal kind"));
+    }
+    for (value, field) in [
+        (request.session, "session ID"),
+        (request.actor, "actor ID"),
+        (request.source, "request source"),
+        (request.idempotency_key, "idempotency key"),
+        (request.contract.id, "contract ID"),
+        (request.contract.digest, "contract digest"),
+    ] {
+        require_value(value, field)?;
+    }
+    let mut pins = BTreeMap::new();
+    for tool in tools {
+        require_value(tool.name, "tool name")?;
+        require_value(tool.version, "tool version")?;
+        if pins.insert(tool.name, tool.version).is_some() {
+            return Err(Error::InvalidInput("duplicate tool name"));
+        }
+    }
+    Ok(pins)
+}
+
+fn admission_owner_source(
+    transaction: &rusqlite::Transaction<'_>,
+    authority: AdmissionAuthority<'_>,
+    request: &Submission<'_>,
+) -> Result<Option<i64>, Error> {
+    let AdmissionAuthority::SessionBrief(_, _, Some(source)) = authority else {
+        return Ok(None);
+    };
+    let valid = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1
+            AND sequence = ?2 AND kind = 'message' AND actor = ?3)",
+        params![request.session, source, request.actor],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !valid {
+        return Err(Error::InvalidInput("goal owner source"));
+    }
+    Ok(Some(source))
 }
 
 impl Store {
@@ -200,7 +248,28 @@ impl Store {
             request,
             &[],
             now_ms,
-            AdmissionAuthority::SessionBrief(lease, brief),
+            AdmissionAuthority::SessionBrief(lease, brief, None),
+        )
+    }
+
+    /// Admits a goal with the delivered owner message from which it was qualified.
+    ///
+    /// # Errors
+    /// Returns an error if the source is not an owner message in this session,
+    /// or if admission fails.
+    pub fn submit_with_owner_brief(
+        &mut self,
+        lease: &Lease,
+        request: &Submission<'_>,
+        brief: &[u8],
+        source: i64,
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        self.submit_request(
+            request,
+            &[],
+            now_ms,
+            AdmissionAuthority::SessionBrief(lease, brief, Some(source)),
         )
     }
 
@@ -211,30 +280,11 @@ impl Store {
         now_ms: i64,
         authority: AdmissionAuthority<'_>,
     ) -> Result<Admission, Error> {
-        if !request.kind.valid() {
-            return Err(Error::InvalidInput("goal kind"));
-        }
-        for (value, field) in [
-            (request.session, "session ID"),
-            (request.actor, "actor ID"),
-            (request.source, "request source"),
-            (request.idempotency_key, "idempotency key"),
-            (request.contract.id, "contract ID"),
-            (request.contract.digest, "contract digest"),
-        ] {
-            require_value(value, field)?;
-        }
-        let mut pins = BTreeMap::new();
-        for tool in tools {
-            require_value(tool.name, "tool name")?;
-            require_value(tool.version, "tool version")?;
-            if pins.insert(tool.name, tool.version).is_some() {
-                return Err(Error::InvalidInput("duplicate tool name"));
-            }
-        }
+        let pins = validate_submission(request, tools)?;
 
         let transaction = self.write()?;
         authorize_session(&transaction, authority, request, now_ms)?;
+        let owner_source = admission_owner_source(&transaction, authority, request)?;
         let parent_goal = match authority {
             AdmissionAuthority::ChildOf(goal_id) => Some(goal_id),
             _ => None,
@@ -253,6 +303,14 @@ impl Store {
                 )
                 .optional()?;
             if prior_parent != parent_goal || !approved.eq(pins.into_iter()) {
+                return Err(Error::IdempotencyConflict);
+            }
+            let prior_source: Option<i64> = transaction.query_row(
+                "SELECT owner_source FROM goals WHERE id = ?1",
+                [admitted.goal_id],
+                |row| row.get(0),
+            )?;
+            if prior_source.is_some() && prior_source != owner_source {
                 return Err(Error::IdempotencyConflict);
             }
             return Ok(admitted);
@@ -274,13 +332,14 @@ impl Store {
             |row| row.get::<_, i64>(0),
         )?;
         let goal_id = transaction.query_row(
-            "INSERT INTO goals (request_id, kind, contract_id, contract_digest, status)
-             VALUES (?1, ?2, ?3, ?4, 'queued') RETURNING id",
+            "INSERT INTO goals (request_id, kind, contract_id, contract_digest, status, owner_source)
+             VALUES (?1, ?2, ?3, ?4, 'queued', ?5) RETURNING id",
             params![
                 request_id,
                 request.kind.as_str(),
                 request.contract.id,
-                request.contract.digest
+                request.contract.digest,
+                owner_source,
             ],
             |row| row.get(0),
         )?;
@@ -493,7 +552,7 @@ fn save_brief(
     digest: String,
 ) -> Result<String, Error> {
     match authority {
-        AdmissionAuthority::SessionBrief(_, brief) => save_payload(transaction, brief),
+        AdmissionAuthority::SessionBrief(_, brief, _) => save_payload(transaction, brief),
         _ => Ok(digest),
     }
 }
@@ -505,7 +564,7 @@ fn authorize_session(
     now_ms: i64,
 ) -> Result<(), Error> {
     match authority {
-        AdmissionAuthority::Session(lease) | AdmissionAuthority::SessionBrief(lease, _) => {
+        AdmissionAuthority::Session(lease) | AdmissionAuthority::SessionBrief(lease, _, _) => {
             require_lease(transaction, lease, now_ms)?;
             if lease.session() != request.session
                 || session_owner(transaction, request.session)?.as_deref() != Some(request.actor)
