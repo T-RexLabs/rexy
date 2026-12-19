@@ -395,6 +395,7 @@ pub(crate) struct Entry {
     pub(crate) title: String,
     pub(crate) group: &'static str,
     pub(crate) shortcut: Option<String>,
+    pub(crate) search_terms: &'static [&'static str],
 }
 
 impl From<&Builtin> for Entry {
@@ -457,9 +458,27 @@ impl From<&Builtin> for Entry {
             title: title.into(),
             group,
             shortcut: shortcut.map(str::to_owned),
+            search_terms: builtin.action.search_terms(),
             name: builtin.name.into(),
             description: builtin.description.into(),
             takes_arguments: builtin.arguments.is_some(),
+        }
+    }
+}
+
+impl Action {
+    fn search_terms(self) -> &'static [&'static str] {
+        match self {
+            Action::RevertEdit => &["undo", "rollback"],
+            Action::Usage => &["tokens", "cost", "spend"],
+            Action::VerifyTask => &["test", "verification"],
+            Action::TaskResult => &["verification results"],
+            Workspace => &["diagnostics", "sandbox status", "project"],
+            SwitchWorkspace => &["switch project", "change project"],
+            Commands | Edits => &["approve", "approval", "pending review"],
+            Action::Permissions => &["permission settings", "access policy"],
+            Sessions => &["previous session", "resume conversation"],
+            _ => &[],
         }
     }
 }
@@ -543,11 +562,13 @@ impl Palette {
                     0
                 } else if entry.name.starts_with(&query) || title.starts_with(&query) {
                     1
+                } else if entry.search_terms.contains(&query.as_str()) {
+                    2
                 } else if terms
                     .iter()
                     .all(|term| title.contains(term) || entry.name.contains(term))
                 {
-                    2
+                    3
                 } else {
                     let description = entry.description.to_lowercase();
                     let group = entry.group.to_lowercase();
@@ -556,10 +577,11 @@ impl Palette {
                             || entry.name.contains(term)
                             || description.contains(term)
                             || group.contains(term)
+                            || entry.search_terms.iter().any(|alias| alias.contains(term))
                     }) {
                         return None;
                     }
-                    3
+                    4
                 };
                 Some((rank, entry))
             })
@@ -627,6 +649,42 @@ impl Builtin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_finds_actions_by_intent() {
+        let entries: Vec<_> = BUILTINS.iter().map(Entry::from).collect();
+        for (query, expected) in [
+            (" undo ", "revert-edit"),
+            ("Cost", "usage"),
+            ("switch project", "switch"),
+            ("sandbox status", "workspace"),
+            ("verify test", "verify-task"),
+        ] {
+            let palette = Palette {
+                query: query.into(),
+                ..Palette::default()
+            };
+            let matches = palette.matches(&entries);
+            assert_eq!(
+                matches.first().map(|entry| entry.name.as_str()),
+                Some(expected),
+                "query: {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn palette_keeps_command_prefixes_above_search_terms() {
+        let entries: Vec<_> = BUILTINS.iter().map(Entry::from).collect();
+        let palette = Palette {
+            query: "/verif".into(),
+            ..Palette::default()
+        };
+        let matches = palette.matches(&entries);
+        assert!(matches[0].name.starts_with("verify-"));
+        assert!(matches[1].name.starts_with("verify-"));
+        assert!(slash_matches("undo", &entries).is_empty());
+    }
 
     #[test]
     fn palette_prioritizes_the_current_task_and_exact_search_matches() {

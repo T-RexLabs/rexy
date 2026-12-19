@@ -337,6 +337,8 @@ Run `/usage` to inspect the provider-reported token measurements for saved conve
 
 The command palette and the model, session, and activity pickers open over the conversation. Dialogs grow with the terminal. Taller terminals show more results and give search fields extra padding. Slash commands and file suggestions appear directly above the composer.
 
+Press Ctrl+P and type what you want to do. Try `undo` to find **Reverse applied edit**, `approve` to find command and edit reviews, or `sandbox status` to find **Workspace details**. Search terms help you find commands in the palette; they don't create new slash commands. Press Esc to close the palette without running an action.
+
 Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter to jump to a result, then use Page Up or Page Down to read around it. Esc returns to the latest reply. Select a saved reply and press Ctrl+B to fork into a new session in the same workspace. The fork inherits the conversation through that reply and starts with fresh tool approvals, actions, and the workspace's default model. Its next model request includes the inherited messages that fit within the context limit.
 
 Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider. Select a prompt or reply and press Enter to jump to it.

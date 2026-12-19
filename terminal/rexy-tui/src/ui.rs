@@ -384,6 +384,7 @@ impl Ui {
                 title: command.description.clone(),
                 group: "Lua",
                 shortcut: script.keymap.shortcut(name),
+                search_terms: &[],
                 takes_arguments: command.takes_arguments,
             }));
             for entry in &mut entries {
