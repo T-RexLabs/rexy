@@ -55,6 +55,19 @@ fn tool(name: &str, description: String, parameters: Value) -> NativeTool {
     }
 }
 
+fn task_focus() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "description":"Bind next_step and findings to one pending roadmap task. Respect user priority. Keep prior decisions unless new evidence contradicts them. Name a specific unanswered question before investigating. After resolving it, clear question and record the decision with the saved source result in findings.",
+        "properties":{
+            "task":{"type":"integer","minimum":0,"description":"Stable roadmap task ID, independent of coverage order."},
+            "question":{"type":"string"},
+            "decision":{"type":"string"}
+        },
+        "required":["task"]
+    })
+}
+
 fn update_plan(host_owned: bool) -> NativeTool {
     let ids = json!({"type":"array","items":{"type":"integer","minimum":0}});
     let intent = if host_owned {
@@ -89,6 +102,7 @@ fn update_plan(host_owned: bool) -> NativeTool {
             "type": "object",
             "properties": {
                 "objective": {"type": "string", "description": "The overall outcome requested by the user."},
+                "focus": task_focus(),
                 "goal_source": {"type":"integer","description":"Original work_state.roadmap.source for a continuation the user requested. Omit for new work."},
                 "goal_change": {
                     "type":"object","additionalProperties":false,

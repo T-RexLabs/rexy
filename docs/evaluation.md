@@ -42,10 +42,12 @@ The report counts agreement, false failures on correct work, false passes on wro
 ## Resume a suspended development request
 
 With approval for up to 12 live calls per provider, run each command separately.
-The fixture writes one file, submits two premature replies with the second task
-pending, and reopens the temporary session. Only the recovery uses the live
-provider. The test checks both file contents, the edit count and the two reported
-task outcomes. It uses the default ChatGPT account or an official OpenAI API key.
+The scripted part writes the first file, reads the specification for the second
+file and records the decision. Repeated reads trigger recovery and then suspension.
+The test reopens the temporary session and uses the live provider to finish the
+second task. It checks that the first live input retains the source finding,
+removes redundant reads and selects the pending task. It also checks both file
+contents, the edit count and the two reported task outcomes. It uses the default ChatGPT account or an official OpenAI API key.
 
 ```sh
 REXY_TRIAL_PROVIDER=chatgpt cargo test --locked -p rexy-server --bin rexy-server live_resume_after_review -- --ignored --nocapture

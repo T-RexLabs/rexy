@@ -41,6 +41,7 @@ fn plan(evidence: Option<i64>) -> Response {
     };
     response(Content::Work {
         progress: model::WorkProgress {
+            focus: None,
             goal_change: None,
             goal_source: None,
             objective: "Make edit".into(),

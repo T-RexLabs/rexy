@@ -65,6 +65,21 @@ impl TurnTool for Adapter {
         self.kind.pin()
     }
 
+    fn revision_matches(&self, path: &str, revision: &str) -> bool {
+        if !matches!(self.kind, Kind::Read) || !workspace::valid_path(path) {
+            return false;
+        }
+        let range = ReadRange {
+            start: ReadPosition {
+                first: 1,
+                offset: 0,
+            },
+            count: 1,
+            revision: Some(revision.to_owned()),
+        };
+        self.workspace.read(path, &range, &|| false).is_ok()
+    }
+
     fn description(&self) -> &'static str {
         match self.kind {
             Kind::List => "List files and subdirectories, up to 500 items per call. Set pattern to find paths recursively, for example **/*.rs. If truncated, list narrower directories or use a more specific pattern.",

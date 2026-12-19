@@ -189,14 +189,13 @@ impl Run<'_, '_> {
         if work.stalled {
             return Ok(Err("work_review_required"));
         }
-        request.messages.push(work.message);
         let compaction = match self.extend_conversation(
             cursor,
             delivered,
-            window,
             protected,
             &mut request,
             force,
+            work,
         )? {
             Ok(compaction) => compaction,
             Err(reason) => return Ok(Err(reason)),
@@ -334,12 +333,14 @@ impl Run<'_, '_> {
         &mut self,
         mut cursor: i64,
         delivered: i64,
-        window: u32,
         mut protected_records: Vec<ContextRecord>,
         request: &mut Request,
         force: bool,
+        work: super::work::WorkState,
     ) -> Result<Result<Option<Compaction>, &'static str>, Error> {
-        let protected: Vec<_> = protected_records
+        let window = self.context_window();
+        request.messages.push(work.message);
+        let mut protected: Vec<_> = protected_records
             .iter()
             .map(|record| record.sequence)
             .collect();
@@ -390,6 +391,17 @@ impl Run<'_, '_> {
                         message.sequence,
                     )
                 });
+                protect_sources(
+                    self.store,
+                    request,
+                    &mut protected,
+                    &work.keep,
+                    window,
+                    self.limits.context_bytes_per_record,
+                )?;
+                if let Some(from) = work.rebuild_from {
+                    guarded |= rebuild_task_context(&mut request.messages, &protected, from);
+                }
                 let shrunk = match self.shrink_request(request, window, &protected, force)? {
                     Ok(shrunk) => shrunk,
                     Err(reason) => return Ok(Err(reason)),
@@ -419,6 +431,86 @@ impl Run<'_, '_> {
     pub(super) fn context_window(&self) -> u32 {
         self.window.effective_window(self.provider.context_window())
     }
+}
+
+// A finding can cite a read that a previous checkpoint already cleared.
+// Restore only its original bytes, after checking the host's current revision.
+fn protect_sources(
+    store: &harness_store::Store,
+    request: &mut Request,
+    protected: &mut Vec<i64>,
+    keep: &[i64],
+    window: u32,
+    record_limit: u32,
+) -> Result<(), Error> {
+    let mut budget = (window / 4).min(32 * 1024);
+    for item in request.messages.iter_mut().rev() {
+        if item.kind != "tool_result" || !keep.contains(&item.sequence) {
+            continue;
+        }
+        let Some((bytes, false)) = store.recorded_tool_output(
+            &request.session,
+            item.sequence,
+            budget.min(record_limit),
+        )?
+        else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        budget = budget.saturating_sub(u32::try_from(text.len()).unwrap_or(budget));
+        item.text = text;
+        item.truncated = false;
+        protected.push(item.sequence);
+    }
+    Ok(())
+}
+
+// Drop complete old model tool batches together. Preserve conversation,
+// operator actions, protected evidence and the newest response with its tools.
+fn rebuild_task_context(messages: &mut Vec<Message>, protected: &[i64], from: i64) -> bool {
+    // The output sequence identifies a native response and every member
+    // of its batch, including when a scripted provider omits native history.
+    let mut preserve = HashSet::new();
+    let mut latest = None;
+    for item in messages.iter() {
+        if let Some(output) = tool_batch(item) {
+            latest = latest.max(Some(output));
+            if protected.contains(&item.sequence) || item.sequence >= from {
+                preserve.insert(output);
+            }
+        }
+    }
+    preserve.extend(latest);
+    let count = messages.len();
+    messages.retain(|item| {
+        if let Some(output) = tool_batch(item) {
+            return preserve.contains(&output);
+        }
+        if item.kind != "model_output"
+            || item.sequence >= from
+            || protected.contains(&item.sequence)
+            || preserve.contains(&item.sequence)
+        {
+            return true;
+        }
+        !serde_json::from_str::<serde_json::Value>(&item.text).is_ok_and(|value| {
+            matches!(
+                value["content"]["finish"].as_str(),
+                Some("turn_tools" | "work")
+            )
+        })
+    });
+    messages.len() != count
+}
+
+fn tool_batch(item: &Message) -> Option<i64> {
+    if !matches!(item.kind.as_str(), "tool_intent" | "tool_result") {
+        return None;
+    }
+    let id = item.action_id.as_deref()?.strip_prefix("model:")?;
+    id.rsplit(':').nth(1)?.parse().ok()
 }
 
 /// Synthetic notes are not durable conversation records. Preserve their last

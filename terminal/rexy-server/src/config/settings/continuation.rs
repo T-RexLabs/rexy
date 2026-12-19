@@ -1,5 +1,6 @@
 //! Paid regression for recovery of an unfinished development request.
 use super::{Backend, Failure, ModelSettings};
+use crate::{workspace::Workspace, workspace_tools};
 use harness_runtime::{
     gateway::{Capability, Gateway, Outcome as ToolOutcome, TurnContext, TurnTool},
     model::{self, Provider, Request, Response, Scripted},
@@ -24,7 +25,7 @@ impl TurnTool for Edit {
     }
 
     fn description(&self) -> &'static str {
-        "Write the entire contents of a fixture file. This is the only available workspace tool."
+        "Write the entire contents of a fixture file."
     }
 
     fn argument_schema(&self) -> Value {
@@ -65,6 +66,9 @@ impl Provider for Budget {
     }
 
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, model::Error> {
+        if self.calls == 0 {
+            check_recovery(request, false);
+        }
         if self.calls >= 12 {
             return Err(model::Error::new("trial_call_limit"));
         }
@@ -77,12 +81,12 @@ impl Provider for Budget {
 
 fn suspend(store: &mut Store, gateway: &mut Gateway<'_>, worker: &Worker) -> Result<(), Failure> {
     store.open_session(SESSION, "owner")?;
-    store.pin_session_tools(SESSION, "owner", &[EDIT])?;
+    store.pin_session_tools(SESSION, "owner", &[EDIT, workspace_tools::PINS[1]])?;
     let request = Message {
         session: SESSION,
         actor: "owner",
         id: "one",
-        payload: b"Write first.txt with exactly alpha and second.txt with exactly beta. \
+        payload: b"Write first.txt with exactly alpha and second.txt with the exact contents of spec.txt. \
             No newlines. Use the edit results to check both files. Finish both before replying.",
     };
     store.enqueue_owned(&request, crate::now_ms())?;
@@ -92,36 +96,39 @@ fn suspend(store: &mut Store, gateway: &mut Gateway<'_>, worker: &Worker) -> Res
         "progress": {
             "objective": "Write both files",
             "findings": [],
-            "next_step": "Write second.txt with beta",
+            "next_step": "Read spec.txt for the second file",
             "intent": {
                 "profile": "feature",
                 "steps": ["Write the files", "Check both saved contents"],
-                "acceptance": ["first.txt contains exactly alpha", "second.txt contains exactly beta"]
+                "acceptance": ["first.txt contains exactly alpha", "second.txt matches spec.txt"]
             }
         },
         "calls": [{"name": "workspace.edit", "arguments": {"path": "first.txt", "content": "alpha"}}]
     }))?;
     let mut partial = serde_json::to_value(&first)?;
-    partial["calls"] = json!([]);
+    partial["progress"]["focus"] = json!({"task":1,"question":"What does spec.txt contain?"});
+    let read = json!([{"name":"workspace.read","arguments":{"path":"spec.txt"}}]);
+    partial["calls"] = read.clone();
     // The first applied edit in this fresh history has sequence six.
     partial["progress"]["intent"]["review"] = json!({"coverage":[
         {"requirement":0,"status":"done","checked":true,"note":"Saved alpha","evidence":[6]},
         {"requirement":1,"status":"pending","checked":false,"note":"Still need second.txt","evidence":[]}
     ]});
-    let reply = model::Content::Reply {
-        text: "Only wrote first.txt".into(),
-    };
-    let responses = [
-        first,
-        serde_json::from_value(partial)?,
-        reply.clone(),
-        reply,
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, content)| {
-        Response::new(format!("seed-{i}"), MODEL, content, model::Usage::new(1, 1))
-    });
+    // The source is result #10. Only the first resolution gets credit.
+    let decision = serde_json::from_value(json!({
+        "finish":"work", "calls":[],
+        "progress":{"objective":"Write both files","next_step":"Write second.txt from the saved specification",
+            "focus":{"task":1,"decision":"Use the literal value from the saved source."},
+            "findings":[{"sequence":10,"note":"The source contains beta with no newline."}]}
+    }))?;
+    let repeat = serde_json::from_value(json!({"finish":"turn_tools","calls":read}))?;
+    let responses = [first, serde_json::from_value(partial)?, decision]
+        .into_iter()
+        .chain(std::iter::repeat_n(repeat, 23))
+        .enumerate()
+        .map(|(i, content)| {
+            Response::new(format!("seed-{i}"), MODEL, content, model::Usage::new(1, 1))
+        });
     let mut script = Scripted::new(MODEL, responses);
     assert_eq!(
         worker.run_next(store, &mut script, gateway, &crate::now_ms)?,
@@ -130,6 +137,77 @@ fn suspend(store: &mut Store, gateway: &mut Gateway<'_>, worker: &Worker) -> Res
     let plan = session_roadmap(store, SESSION, None)?.ok_or("missing saved plan")?;
     assert_eq!(plan["tasks"][0]["status"], "done");
     assert_eq!(plan["tasks"][1]["status"], "pending");
+    Ok(())
+}
+
+fn check_recovery(request: &Request, changed: bool) {
+    let states: Vec<_> = request
+        .messages
+        .iter()
+        .filter(|item| item.kind == "work_state")
+        .collect();
+    assert_eq!(states.len(), 1);
+    let work: Value = serde_json::from_str(&states[0].text).unwrap_or_default();
+    let focus = &work["continuation"];
+    assert_eq!(focus["task"], 1);
+    assert_eq!(focus["action"], "replan");
+    let memory = &focus["memory"];
+    if changed {
+        assert_eq!(memory["stale"], json!([10]));
+        assert_eq!(memory["findings"], json!([]));
+        assert_eq!(memory["decision"], "");
+    } else {
+        assert_eq!(memory["findings"][0]["sequence"], 10);
+        assert_eq!(memory["phase"], "implement");
+        assert_eq!(memory["findings"][0]["location"]["path"], "spec.txt");
+        assert!(request
+            .messages
+            .iter()
+            .any(|m| m.sequence == 10 && m.text.contains("beta")));
+    }
+    assert!(
+        request
+            .messages
+            .iter()
+            .filter(|m| m.kind == "tool_result")
+            .count()
+            <= 2
+    );
+}
+
+fn fixture(root: &std::path::Path) -> Result<(Worker, Gateway<'static>), Failure> {
+    let mut gateway = Gateway::new();
+    gateway.register_turn_tool(Edit(root.into()))?;
+    fs::write(root.join("spec.txt"), "beta")?;
+    workspace_tools::register(&mut gateway, &std::sync::Arc::new(Workspace::open(root)?))?;
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    suspend(
+        &mut Store::open(root.join("session.sqlite"))?,
+        &mut gateway,
+        &worker,
+    )?;
+    Ok((worker, gateway))
+}
+
+#[test]
+fn task_memory_rebuilds_after_stall_and_invalidates_changed_sources() -> Result<(), Failure> {
+    for changed in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let (worker, mut gateway) = fixture(dir.path())?;
+        if changed {
+            fs::write(dir.path().join("spec.txt"), "gamma")?;
+        }
+        let mut store = Store::open(dir.path().join("session.sqlite"))?;
+        assert!(store.resume_worker(SESSION, crate::now_ms())?);
+        let mut probe = Scripted::new(MODEL, []);
+        let _outcome = worker.run_next(&mut store, &mut probe, &mut gateway, &crate::now_ms)?;
+        let turn = store
+            .latest_model_turn(SESSION)?
+            .ok_or("missing recovery")?;
+        let request = serde_json::from_slice(&store.event_payload(SESSION, turn.input_sequence)?)?;
+        check_recovery(&request, changed);
+    }
     Ok(())
 }
 
@@ -150,11 +228,7 @@ fn live_resume_after_review() -> Result<(), Failure> {
     }
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("session.sqlite");
-    let mut gateway = Gateway::new();
-    gateway.register_turn_tool(Edit(dir.path().into()))?;
-    gateway.set_host_status(json!({"workspace_mode":"work"}));
-    let worker = Worker::new(Limits::default())?.with_continuous_context();
-    suspend(&mut Store::open(&path)?, &mut gateway, &worker)?;
+    let (worker, mut gateway) = fixture(dir.path())?;
     assert!(!dir.path().join("second.txt").exists());
     let mut store = Store::open(&path)?;
     let mut live = Budget {

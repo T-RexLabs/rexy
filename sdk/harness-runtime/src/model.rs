@@ -189,10 +189,27 @@ pub struct TurnProposal {
     pub arguments: Value,
 }
 
+/// Advisory execution notes for one stable roadmap task.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskFocus {
+    /// Stable task ID from the selected roadmap.
+    pub task: usize,
+    /// Specific missing fact that requires investigation.
+    #[serde(default)]
+    pub question: String,
+    /// Chosen implementation approach supported by findings.
+    #[serde(default)]
+    pub decision: String,
+}
+
 /// Model-authored working notes tied to results in the current session.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkProgress {
+    /// Pending roadmap task for the next action. Older plans have no binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Box<TaskFocus>>,
     /// Advisory proposal or owner-directed revision of an existing roadmap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_change: Option<Box<work_review::GoalChange>>,

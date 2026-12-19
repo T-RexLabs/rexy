@@ -14,6 +14,22 @@ pub struct ReviewActivity {
     pub retrying: bool,
     /// Responses in this run since the latest progress or rejection.
     pub calls: u32,
+    /// Last applied edit or review boundary in the current interval.
+    pub boundary: i64,
+    /// Most recent distinct applied edit in this run after the review boundary.
+    pub edit: Option<i64>,
+    /// First confirmed process failure in the interval.
+    pub first_failure: Option<i64>,
+    /// First confirmed successful process exit in the interval.
+    pub first_success: Option<i64>,
+    /// Most recent confirmed process failure.
+    pub failed: Option<i64>,
+    /// Most recent confirmed successful process exit.
+    pub passed: Option<i64>,
+    /// Latest model output in this interval, for retaining its complete tool batch.
+    pub latest: Option<i64>,
+    /// First request after reopening a suspended work review.
+    pub resumed: bool,
 }
 
 /// Stable task IDs from the worker's advisory review of one session goal.
@@ -1315,27 +1331,106 @@ impl Store {
                 .latest_model_turn(session)?
                 .and_then(|turn| turn.output_sequence)
                 .is_some_and(|output| output < last);
-        let calls = self.connection.query_row(
-            "SELECT count(*) FROM events
-             WHERE session_id = ?1 AND run_id = ?2 AND kind = 'model_output'
-               AND sequence > coalesce((
-                 SELECT e.sequence FROM events e JOIN actions a ON a.id = e.action_id
-                   AND a.session_id = e.session_id JOIN payloads p ON p.digest = e.payload_digest
-                 WHERE e.session_id = ?1 AND e.run_id = ?2 AND e.sequence > ?3
-                   AND e.kind = 'tool_result' AND a.state = 'succeeded'
-                   AND a.tool IN ('workspace.edit','workspace.apply_patch','workspace.replace')
-                   AND json_valid(CAST(p.bytes AS TEXT))
-                   AND json_extract(CAST(p.bytes AS TEXT), '$.state') = 'applied'
-                 ORDER BY e.sequence DESC LIMIT 1
-               ), ?3)",
-            params![session, lease.run_id(), since],
-            |row| row.get(0),
+        let edit: Option<i64> = self.connection.query_row(
+            "SELECT max(e.sequence) FROM events e JOIN actions a ON a.id=e.action_id
+             AND a.session_id=e.session_id JOIN payloads p ON p.digest=e.payload_digest
+             WHERE e.session_id=?1 AND e.run_id=?2 AND e.sequence>?3
+               AND e.kind='tool_result' AND a.state='succeeded' AND a.turn_input_sequence IS NOT NULL
+               AND a.tool IN ('workspace.edit','workspace.apply_patch','workspace.replace')
+               AND json_valid(CAST(p.bytes AS TEXT))
+               AND json_extract(CAST(p.bytes AS TEXT),'$.state')='applied'
+               AND NOT EXISTS (
+                 SELECT 1 FROM actions prior JOIN events earlier ON earlier.session_id=prior.session_id
+                   AND earlier.action_id=prior.id AND earlier.kind='tool_result'
+                 JOIN payloads old ON old.digest=earlier.payload_digest
+                 WHERE prior.session_id=?1 AND earlier.run_id=?2 AND earlier.sequence>?3
+                   AND earlier.sequence<e.sequence AND prior.input_digest=a.input_digest
+                   AND prior.tool=a.tool AND prior.state='succeeded'
+                   AND json_valid(CAST(old.bytes AS TEXT))
+                   AND json_extract(CAST(old.bytes AS TEXT),'$.state')='applied')",
+            params![session, lease.run_id(), since], |row| row.get(0),
+        )?;
+        let boundary = edit.unwrap_or(since);
+        let (calls, latest) = self.connection.query_row(
+            "SELECT count(*), max(sequence) FROM events WHERE session_id=?1 AND run_id=?2
+             AND kind='model_output' AND sequence>?3",
+            params![session, lease.run_id(), boundary],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let resumed = calls == 0
+            && edit.is_none()
+            && self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events e JOIN payloads p ON e.payload_digest=p.digest
+             WHERE e.session_id=?1 AND e.sequence>?2 AND e.kind='run_suspended'
+               AND CAST(p.bytes AS TEXT)='work_review_required'
+               AND NOT EXISTS(SELECT 1 FROM events later WHERE later.session_id=?1
+                 AND later.kind='model_output' AND later.sequence>e.sequence))",
+                params![session, source],
+                |row| row.get(0),
+            )?;
+        // A receipt, dispatch or repeated poll cannot extend the interval.
+        let (first_failure, first_success, failed, passed) = self.connection.query_row(
+            "WITH checks AS (
+               SELECT e.sequence, json_extract(CAST(p.bytes AS TEXT),'$.state') AS status,
+                      json_extract(CAST(p.bytes AS TEXT),'$.output.exit_code') AS code
+               FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+               JOIN payloads p ON p.digest=e.payload_digest
+               WHERE e.session_id=?1 AND e.run_id=?2 AND e.sequence>?3 AND e.kind='tool_result'
+                 AND a.turn_input_sequence IS NOT NULL AND a.state='succeeded'
+                 AND a.tool IN ('workspace.command','workspace.command_result')
+                 AND json_valid(CAST(p.bytes AS TEXT))
+                 AND json_type(CAST(p.bytes AS TEXT),'$.output.exit_code')='integer')
+             SELECT min(sequence) FILTER (WHERE status='failed' AND code!=0),
+                    min(sequence) FILTER (WHERE status='succeeded' AND code=0),
+                    max(sequence) FILTER (WHERE status='failed' AND code!=0),
+                    max(sequence) FILTER (WHERE status='succeeded' AND code=0) FROM checks",
+            params![session, lease.run_id(), boundary],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         Ok(ReviewActivity {
             rejections,
             retrying,
             calls,
+            boundary,
+            edit,
+            first_failure,
+            first_success,
+            failed,
+            passed,
+            latest,
+            resumed,
         })
+    }
+
+    /// True if the same result has not already been delivered by this tool.
+    /// # Errors
+    /// Returns an error if action history is unavailable.
+    pub fn is_new_observation(
+        &self,
+        session: &str,
+        source: i64,
+        sequence: i64,
+    ) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT count(*)=1 FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+             WHERE e.session_id=?1 AND e.sequence>?2 AND e.sequence<=?3 AND e.kind='tool_result'
+               AND (a.tool,e.payload_digest)=(SELECT t.tool,s.payload_digest FROM events s
+                    JOIN actions t ON t.id=s.action_id AND t.session_id=s.session_id
+                    WHERE s.session_id=?1 AND s.sequence=?3 AND s.kind='tool_result')",
+            params![session, source, sequence], |row| row.get(0),
+        )?)
+    }
+
+    /// Counts responses following a checked observation in the current run.
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn responses_after(&self, lease: &Lease, sequence: i64) -> Result<u32, Error> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM events WHERE session_id=?1 AND run_id=?2
+             AND kind='model_output' AND sequence>?3",
+            params![lease.session(), lease.run_id(), sequence],
+            |row| row.get(0),
+        )?)
     }
 
     /// Suppresses a premature ordinary work reply and records the review diagnostic.

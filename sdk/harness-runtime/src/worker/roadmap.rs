@@ -1,6 +1,7 @@
 //! Advisory session goals rebuilt from handled turns. A roadmap has no tool authority
 //! and cannot change a verification contract, goal status or certificate.
 
+mod memory;
 mod selection;
 mod summary;
 use super::{
@@ -40,6 +41,10 @@ pub(super) struct Roadmap {
     tasks: Vec<Task>,
     next_step: String,
     #[serde(skip)]
+    focus: Option<usize>,
+    #[serde(skip)]
+    unassigned: Vec<crate::model::Finding>,
+    #[serde(skip)]
     first_plan: i64,
     #[serde(skip)]
     checkpoint: i64,
@@ -66,6 +71,8 @@ struct Task {
     updated_at: i64,
     #[serde(skip)]
     completed_once: bool,
+    #[serde(skip)]
+    memory: memory::Notes,
 }
 
 impl Roadmaps {
@@ -141,6 +148,8 @@ impl Roadmaps {
             attempts: Vec::new(),
             tasks: Vec::new(),
             next_step: String::new(),
+            focus: None,
+            unassigned: Vec::new(),
             first_plan: update.sequence,
             checkpoint: 0,
         });
@@ -156,7 +165,7 @@ impl Roadmaps {
         if goal.attempts.last() != Some(&update.run) {
             goal.attempts.push(update.run);
         }
-        goal.next_step = progress.next_step;
+        let previous = goal.pending().next().map(|task| task.id);
         if let Some(plan) = intent {
             goal.merge(
                 store,
@@ -168,6 +177,13 @@ impl Roadmaps {
         } else if let Some(change) = revision {
             goal.revise(change, owner);
         }
+        goal.bind_step(
+            previous,
+            update.sequence,
+            progress.focus.as_deref(),
+            &progress.next_step,
+            progress.findings,
+        );
         Ok(())
     }
 
@@ -231,6 +247,7 @@ impl Roadmap {
                         evidence: vec![],
                         updated_at: sequence,
                         completed_once: false,
+                        memory: memory::Notes::default(),
                     });
                     id
                 });
@@ -264,7 +281,16 @@ impl Roadmap {
         self.priority
             .iter()
             .map(|&id| &self.tasks[id])
-            .chain(self.tasks.iter().filter(|t| !self.priority.contains(&t.id)))
+            .chain(
+                self.focus
+                    .and_then(|id| self.tasks.get(id))
+                    .filter(|t| !self.priority.contains(&t.id)),
+            )
+            .chain(
+                self.tasks
+                    .iter()
+                    .filter(|t| Some(t.id) != self.focus && !self.priority.contains(&t.id)),
+            )
             .filter(|t| t.actionable())
     }
 
@@ -396,6 +422,7 @@ impl Run<'_, '_> {
         &mut self,
         message: &[u8],
         executing: Option<i64>,
+        tools: &[crate::model::TurnToolDefinition],
     ) -> Result<Context<'_>, Error> {
         self.roadmaps.refresh(self.store, self.lease.session())?;
         let plans = &self.roadmaps;
@@ -411,7 +438,17 @@ impl Run<'_, '_> {
                     && (goal.last_request == source
                         || matches!(selection, Selection::Resume(_))) =>
             {
-                goal.continuation(self.store, &self.lease, source)?
+                let reader = tools
+                    .iter()
+                    .find(|tool| tool.name == "workspace.read" && !tool.deferred)
+                    .and_then(|tool| {
+                        self.gateway
+                            .approved_turn_adapter(crate::gateway::Capability {
+                                name: &tool.name,
+                                version: &tool.version,
+                            })
+                    });
+                goal.continuation(self.store, &self.lease, source, reader)?
             }
             _ => None,
         };
@@ -481,6 +518,9 @@ pub(super) struct Continuation {
     task: usize,
     outcome: String,
     action: &'static str,
+    memory: memory::WorkingSet,
+    #[serde(skip)]
+    pub(super) rebuild_from: Option<i64>,
     rejections: u32,
     instruction: &'static str,
     #[serde(skip)]
@@ -493,6 +533,7 @@ impl Roadmap {
         store: &Store,
         lease: &harness_store::Lease,
         source: i64,
+        reader: Option<&dyn crate::gateway::TurnTool>,
     ) -> Result<Option<Continuation>, Error> {
         let Some(task) = self.pending().next() else {
             return Ok(None);
@@ -503,11 +544,15 @@ impl Roadmap {
             return Ok(None);
         }
         let retry = activity.rejections >= 2 && activity.retrying;
-        let (action, instruction) = if activity.calls == REPLAN_AFTER || retry {
+        let memory = task
+            .memory
+            .project(store, lease.session(), self, reader, &activity)?;
+        let calls = memory.idle_calls(store, lease, &activity)?;
+        let recover = activity.resumed || retry || calls == REPLAN_AFTER;
+        let (action, instruction) = if recover {
             (
                 "replan",
-                "The last approach stalled. Use update_plan to split this outcome into smaller \
-                 testable steps. Keep the original acceptance outcomes. Start a different concrete step now.",
+                "History was reduced after a stall. Keep the original outcomes. Use update_plan with focus.task and one testable step. Use saved findings and source results. Start that step now with a failing test, an implementation or a check. If blocked by a missing fact, state one specific question and investigate only that gap.",
             )
         } else if task.needs_review {
             (
@@ -516,12 +561,7 @@ impl Roadmap {
                  before repeating any work.",
             )
         } else {
-            (
-                "execute",
-                "Take the next unfinished step for this task now. Use its note, saved evidence \
-                 and roadmap.next_step. Record each result in findings and keep next_step to one action. \
-                 Update coverage as each outcome is checked. Continue other tasks past blockers.",
-            )
+            ("execute", memory.instruction())
         };
         Ok(Some(Continuation {
             task: task.id,
@@ -529,7 +569,9 @@ impl Roadmap {
             action,
             rejections: activity.rejections,
             instruction,
-            stalled: activity.calls >= STOP_AFTER,
+            rebuild_from: recover.then_some(activity.latest.unwrap_or(i64::MAX)),
+            memory,
+            stalled: calls >= STOP_AFTER || activity.calls >= STOP_AFTER + REPLAN_AFTER,
         }))
     }
 }

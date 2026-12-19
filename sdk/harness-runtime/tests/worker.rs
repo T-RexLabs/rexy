@@ -1067,6 +1067,7 @@ fn standalone_plan() -> Response {
     response(
         Content::Work {
             progress: model::WorkProgress {
+                focus: None,
                 goal_change: None,
                 goal_source: None,
                 objective: "Implement operator commands".into(),

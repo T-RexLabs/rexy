@@ -286,6 +286,12 @@ pub trait TurnTool {
     /// Returns the tool name and version.
     fn capability(&self) -> Capability<'_>;
 
+    /// Checks a previously returned file revision without returning any new content.
+    /// Hosts without a freshness check cannot vouch for a saved file observation.
+    fn revision_matches(&self, _path: &str, _revision: &str) -> bool {
+        false
+    }
+
     /// Reports whether new model requests can use this adapter.
     fn available(&self) -> bool {
         true

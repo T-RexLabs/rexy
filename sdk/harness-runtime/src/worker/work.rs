@@ -13,6 +13,8 @@ pub(super) const WORK_STATE: &str = "work_state";
 pub(super) struct WorkState {
     pub(super) message: Message,
     pub(super) stalled: bool,
+    pub(super) rebuild_from: Option<i64>,
+    pub(super) keep: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -59,13 +61,24 @@ impl State<'_> {
             .continuation
             .as_ref()
             .is_some_and(|step| step.stalled);
+        let focus = self.goals.continuation.as_ref();
+        let rebuild_from = focus.and_then(|step| step.rebuild_from);
+        let keep = focus
+            .map(super::roadmap::Continuation::protected_results)
+            .unwrap_or_default();
         Ok(WorkState {
+            rebuild_from,
+            keep,
             message: note(0, WORK_STATE, &self.encode(window, current)?),
             stalled,
         })
     }
 
     fn encode(mut self, window: u32, current: Option<i64>) -> Result<String, Error> {
+        if self.goals.continuation.is_some() {
+            // The latest unscoped notes can refer to another task or stale file.
+            self.progress = None;
+        }
         let full = serde_json::to_string(&self)?;
         let Some(goal) = self.goals.roadmap else {
             return Ok(full);
@@ -377,9 +390,11 @@ impl Run<'_, '_> {
             host,
             // Reading a saved plan is independent of permission to carry it out.
             goals: match owner {
-                Some((source, message)) => {
-                    self.roadmap_context(&message, executing.then_some(source))?
-                }
+                Some((source, message)) => self.roadmap_context(
+                    &message,
+                    executing.then_some(source),
+                    &request.turn_tools,
+                )?,
                 None => super::roadmap::Context::default(),
             },
         };
@@ -517,6 +532,7 @@ impl Run<'_, '_> {
         let Some((sequence, mut progress)) = self.latest_progress()? else {
             return Ok(None);
         };
+        progress.focus = None;
         progress.objective = short(&progress.objective);
         progress.next_step = short(&progress.next_step);
         // Steering is new authority. Retain findings, not the old intent.

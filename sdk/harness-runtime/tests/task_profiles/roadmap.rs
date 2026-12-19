@@ -35,6 +35,7 @@ fn tasks(ids: impl Iterator<Item = usize>) -> WorkIntent {
 fn update(source: Option<i64>, intent: Option<WorkIntent>, read: bool) -> Response {
     response(Content::Work {
         progress: WorkProgress {
+            focus: None,
             goal_change: None,
             goal_source: source,
             objective: "Deliver twelve outcomes".into(),

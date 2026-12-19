@@ -101,6 +101,16 @@ fn repeated_reads_replan_then_stop_and_a_status_question_stays_separate() -> Tes
                 assert_eq!(focus["task"], 1);
                 if calls == 15 {
                     assert_eq!(focus["action"], "replan");
+                    let results = request
+                        .messages
+                        .iter()
+                        .filter(|m| m.kind == "tool_result")
+                        .count();
+                    assert_eq!(results, 1, "only the latest read batch is needed");
+                    assert!(request
+                        .messages
+                        .iter()
+                        .any(|m| m.kind == "message" && m.text == "Build both features"));
                 }
                 call(READ.name, json!({}))
             }
@@ -418,6 +428,116 @@ fn an_applied_change_and_passing_check_can_extend_one_pending_task() -> TestResu
         assert_eq!(calls, expected);
         let goal = session_roadmap(&store, SESSION, None)?.ok_or("missing goal")?;
         assert_eq!(goal["tasks"][1]["status"], "pending");
+    }
+    Ok(())
+}
+
+fn select_task(task: usize, next: &str, decision: &str) -> Response {
+    let mut reply = update(None, Some(tasks(0..3)), true);
+    if let Content::Work { progress, .. } = &mut reply.content {
+        progress.next_step = next.into();
+        progress.focus = Some(Box::new(harness_runtime::model::TaskFocus {
+            task,
+            question: String::new(),
+            decision: decision.into(),
+        }));
+    }
+    reply
+}
+
+#[test]
+fn task_switches_keep_steps_and_decisions_on_the_selected_outcome() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "one", b"Build three features", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        let work = state(request);
+        let focus = &work["continuation"];
+        match calls {
+            1 => select_task(2, "Test restart", "Save the answer"),
+            2 => {
+                assert_eq!(focus["task"], 2);
+                assert_eq!(work["roadmap"]["next_step"], "Test restart");
+                select_task(1, "Start a child", "Use a separate worker")
+            }
+            3 => {
+                assert_eq!(focus["task"], 1);
+                assert_eq!(focus["memory"]["decision"], "Use a separate worker");
+                select_task(2, "Check replay", "")
+            }
+            4 => {
+                assert_eq!(focus["task"], 2);
+                assert_eq!(focus["memory"]["decision"], "Save the answer");
+                assert_eq!(work["roadmap"]["next_step"], "Check replay");
+                select_task(99, "Wrong task", "Discard")
+            }
+            5 => {
+                assert_eq!(focus["task"], 0);
+                assert_eq!(work["roadmap"]["next_step"], "");
+                assert_eq!(focus["memory"]["decision"], "");
+                update(None, Some(review(request, 0..3, false)), false)
+            }
+            _ => {
+                assert_eq!(calls, 6);
+                report()
+            }
+        }
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    Ok(())
+}
+
+#[test]
+fn only_the_first_confirmed_exit_extends_a_repeated_check() -> TestResult {
+    let command = Capability {
+        name: "workspace.command",
+        version: "1",
+    };
+    for (receipt, extra) in [
+        (json!({"state":"running"}), 0),
+        (json!({"state":"failed","output":{"exit_code":1}}), 1),
+        (json!({"state":"succeeded","output":{"exit_code":0}}), 1),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path().join("session.sqlite"))?;
+        store.open_session(SESSION, "owner")?;
+        store.pin_session_tools(SESSION, "owner", &[READ, command])?;
+        enqueue(&mut store, "one", b"Build both tasks", 1)?;
+        let mut gateway = Gateway::new();
+        gateway.set_host_status(json!({"workspace_mode":"work"}));
+        gateway.register_turn_tool(Fixture(READ))?;
+        gateway.register_turn_tool(Command(command, receipt))?;
+        let mut calls = 0;
+        let mut provider = Probe(|request: &Request| {
+            calls += 1;
+            assert!(calls <= 26 + extra);
+            match calls {
+                1 => update(None, Some(tasks(0..2)), true),
+                2 => update(None, Some(review(request, 0..1, false)), false),
+                _ => {
+                    let focus = &state(request)["continuation"];
+                    assert_eq!(focus["action"] == "replan", calls == 15 + extra);
+                    call(command.name, json!({"argv":["cargo","test"]}))
+                }
+            }
+        });
+        let worker = Worker::new(Limits::default())?.with_continuous_context();
+        assert_eq!(
+            worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+            Outcome::Suspended("work_review_required")
+        );
+        assert_eq!(calls, 26 + extra);
     }
     Ok(())
 }
