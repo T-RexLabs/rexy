@@ -10,9 +10,20 @@ use harness_store::{Error, Lease, Store};
 use rexy_protocol::{ConnectionModel, ModelCatalogSnapshot, ModelChoices, RemoteError, AUTO_MODEL};
 use std::{path::Path, time::Duration};
 
+/// Only interactive sessions opt into stable connection IDs. Other SDK hosts,
+/// including evaluations, continue to pin the full prompt revision.
+fn interactive_selection(provider: &dyn Provider) -> Selection {
+    let mut selection = provider.selection();
+    if let Some(identity) = provider.session_connections().first() {
+        selection.provider.clone_from(identity);
+    }
+    selection
+}
+
 #[derive(Clone)]
 struct Connection {
     identity: String,
+    aliases: Vec<String>,
     label: String,
     profile: ModelProfile,
     alternate: Option<GatewayConnection>,
@@ -21,12 +32,13 @@ struct Connection {
 #[derive(Clone)]
 struct GatewayConnection {
     identity: String,
+    aliases: Vec<String>,
     profile: ModelProfile,
     protocol: OpenAiProtocol,
 }
 
 impl Connection {
-    fn new(identity: String, mut profile: ModelProfile) -> Self {
+    fn new(provider: &dyn Provider, mut profile: ModelProfile) -> Self {
         let label = profile.connection_label();
         let mut alternate = None;
         // Keep both wire identities addressable so a saved request can replay
@@ -34,7 +46,8 @@ impl Connection {
         if let Some((primary, variant, protocol)) = profile.gateway_profiles() {
             if let Ok(provider) = variant.connect_for_catalog() {
                 alternate = Some(GatewayConnection {
-                    identity: provider.selection().provider,
+                    identity: interactive_selection(provider.as_ref()).provider,
+                    aliases: provider.session_connections().to_vec(),
                     profile: variant,
                     protocol,
                 });
@@ -42,7 +55,8 @@ impl Connection {
             }
         }
         Self {
-            identity,
+            identity: interactive_selection(provider).provider,
+            aliases: provider.session_connections().to_vec(),
             label,
             profile,
             alternate,
@@ -50,12 +64,14 @@ impl Connection {
     }
 
     fn profile(&self, identity: &str) -> Option<&ModelProfile> {
-        if self.identity == identity {
+        if self.identity == identity || self.aliases.iter().any(|id| id == identity) {
             return Some(&self.profile);
         }
         self.alternate
             .as_ref()
-            .filter(|alternate| alternate.identity == identity)
+            .filter(|alternate| {
+                alternate.identity == identity || alternate.aliases.iter().any(|id| id == identity)
+            })
             .map(|alternate| &alternate.profile)
     }
 
@@ -97,17 +113,18 @@ pub(crate) struct State {
 
 impl State {
     pub(crate) fn new(
-        default: Selection,
+        provider: &dyn Provider,
         profile: Option<ModelProfile>,
         workspace: &Path,
         window: worker::WindowPolicy,
     ) -> Self {
+        let default = interactive_selection(provider);
         let mut connections = Vec::new();
         let mut unavailable = Vec::new();
         if let Some(profile) = profile {
             for alternative in profile.alternatives(workspace) {
                 if let Ok(provider) = alternative.connect_for_catalog() {
-                    let identity = provider.selection().provider;
+                    let identity = interactive_selection(provider.as_ref()).provider;
                     if identity == default.provider
                         || connections
                             .iter()
@@ -115,7 +132,7 @@ impl State {
                     {
                         continue;
                     }
-                    connections.push(Connection::new(identity, alternative));
+                    connections.push(Connection::new(provider.as_ref(), alternative));
                 } else {
                     unavailable.push(format!(
                         "{} connection unavailable. Check its key and base URL.",
@@ -123,7 +140,7 @@ impl State {
                     ));
                 }
             }
-            connections.insert(0, Connection::new(default.provider.clone(), profile));
+            connections.insert(0, Connection::new(provider, profile));
         }
         Self {
             default,
@@ -442,7 +459,9 @@ impl Catalog {
                 if !connection
                     .profile
                     .connect_for_catalog()
-                    .is_ok_and(|provider| provider.selection().provider == connection.identity)
+                    .is_ok_and(|provider| {
+                        interactive_selection(provider.as_ref()).provider == connection.identity
+                    })
                 {
                     notices.push(format!("{} connection unavailable.", connection.label));
                     return None;
@@ -564,6 +583,42 @@ pub(crate) struct Pool {
     connection: Option<String>,
 }
 
+fn pending_selection(store: &Store, session: &str) -> Result<Option<Selection>, worker::Error> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        selection: Selection,
+    }
+
+    let Some(turn) = store
+        .latest_model_turn(session)?
+        .filter(|turn| !turn.handled || turn.followup)
+    else {
+        return Ok(None);
+    };
+    let bytes = store.event_payload(session, turn.input_sequence)?;
+    Ok(Some(serde_json::from_slice::<Saved>(&bytes)?.selection))
+}
+
+fn bind_guidance(
+    provider: &mut dyn Provider,
+    store: &Store,
+    session: &str,
+) -> Result<(), worker::Error> {
+    let current = interactive_selection(provider);
+    if let Some(saved) = pending_selection(store, session)? {
+        if saved.model == current.model
+            && saved.reasoning_effort == current.reasoning_effort
+            && provider.bind_session_connection(&saved.provider)
+        {
+            return Ok(());
+        }
+    }
+    if !provider.bind_session_connection(&current.provider) {
+        return Err(worker::Error::ProviderUnavailable);
+    }
+    Ok(())
+}
+
 impl Pool {
     pub(crate) fn new(state: State, default: Box<dyn Provider + Send>) -> Self {
         Self {
@@ -584,7 +639,11 @@ impl Pool {
         guidance: Option<(String, String)>,
     ) -> Result<worker::ProviderRoute<'_>, worker::Error> {
         let session = lease.session();
-        let identity = self.state.identity(store, session)?;
+        let explicit = store.session_connection(session)?;
+        let identity = match explicit {
+            Some(identity) => identity,
+            None => self.default_identity(store, session)?,
+        };
         let selected = self.state.current(store, session)?;
         let (identity, model, source, tools, requires_plan) = if selected == AUTO_MODEL {
             let (model, source, tools, requires_plan) =
@@ -594,7 +653,7 @@ impl Pool {
                 .connection(&identity)
                 .ok_or(worker::Error::ProviderUnavailable)?;
             (
-                Self::routed_identity(store, session, connection, &model)?,
+                Self::routed_identity(store, session, connection, &identity, &model)?,
                 model,
                 Some(source),
                 tools,
@@ -610,7 +669,13 @@ impl Pool {
             )
         };
         let effort = store.session_reasoning_effort(session, &identity, &model)?;
+        let managed = guidance.is_some();
         let provider = self.connect_selected(&identity, &model, effort.as_deref(), guidance)?;
+        if managed && !provider.bind_session_connection(&identity) {
+            // Approved guidance can have a different instruction digest from
+            // the base connection. Verify the work adapter independently.
+            bind_guidance(provider, store, session)?;
+        }
         Ok(worker::ProviderRoute {
             provider,
             source,
@@ -619,23 +684,35 @@ impl Pool {
         })
     }
 
+    /// Sessions that never used the picker have no explicit selection. Only
+    /// the configured default adapter may recognize their unfinished request.
+    fn default_identity(&self, store: &Store, session: &str) -> Result<String, worker::Error> {
+        let default = &self.state.default;
+        if !self.default.session_connections().is_empty() {
+            if let Some(saved) = pending_selection(store, session)? {
+                if saved.model == default.model
+                    && self.default.session_connections().contains(&saved.provider)
+                {
+                    return Ok(saved.provider);
+                }
+            }
+        }
+        Ok(default.provider.clone())
+    }
+
     fn routed_identity(
         store: &Store,
         session: &str,
         connection: &Connection,
+        identity: &str,
         model: &str,
     ) -> Result<String, worker::Error> {
-        if connection.alternate.is_some() {
-            if let Some(turn) = store
-                .latest_model_turn(session)?
-                .filter(|turn| !turn.handled || turn.followup)
-            {
-                let request: Request =
-                    serde_json::from_slice(&store.event_payload(session, turn.input_sequence)?)?;
-                let saved = request.selection;
-                if saved.model == model && connection.profile(&saved.provider).is_some() {
-                    return Ok(saved.provider);
-                }
+        if connection.alternate.is_none() {
+            return Ok(identity.to_owned());
+        }
+        if let Some(saved) = pending_selection(store, session)? {
+            if saved.model == model && connection.profile(&saved.provider).is_some() {
+                return Ok(saved.provider);
             }
         }
         Ok(connection.preferred_identity(model).to_owned())
@@ -726,6 +803,9 @@ impl Pool {
             && effort.is_none()
             && guidance.is_none()
         {
+            if !self.default.bind_session_connection(identity) {
+                return Err(worker::Error::ProviderUnavailable);
+            }
             return Ok(self.default.as_mut());
         }
         let revision = guidance.as_ref().map(|(revision, _)| revision.as_str());
@@ -744,10 +824,10 @@ impl Pool {
             let managed;
             let profile = if let Some((_, instructions)) = guidance.as_ref() {
                 // Guidance changes the request revision, not the selected connection.
-                let base = profile
+                let mut base = profile
                     .connect_conversation(Some(model))
                     .map_err(|_| worker::Error::ProviderUnavailable)?;
-                if base.selection().provider != identity {
+                if !base.bind_session_connection(identity) {
                     return Err(worker::Error::ProviderUnavailable);
                 }
                 managed = profile.with_instructions(instructions.clone());
@@ -763,7 +843,7 @@ impl Pool {
                     .set_session_effort(effort)
                     .map_err(|_| worker::Error::ProviderUnavailable)?;
             }
-            if guidance.is_none() && provider.selection().provider != identity {
+            if guidance.is_none() && !provider.bind_session_connection(identity) {
                 return Err(worker::Error::ProviderUnavailable);
             }
             self.selected = Some(provider);
@@ -824,14 +904,22 @@ fn classify_route(
     let mut classifier = classifier_profile
         .connect_router(&policy.classifier, version)
         .map_err(|_| worker::Error::RoutingUnavailable)?;
-    if classifier_identity != identity
-        && saved
-            .as_ref()
-            .is_some_and(|input| classifier.selection() != input.classifier)
-    {
+    // The classifier has its own instructions and possibly a different gateway
+    // protocol. Reuse its saved identity only if that adapter verifies it.
+    let target = saved.as_ref().map_or_else(
+        || interactive_selection(classifier.as_ref()).provider,
+        |input| input.classifier.provider.clone(),
+    );
+    if !classifier.bind_session_connection(&target) {
+        if classifier_identity == identity {
+            return Err(worker::Error::RoutingUnavailable);
+        }
         classifier = profile
             .connect_router(&policy.classifier, version)
             .map_err(|_| worker::Error::RoutingUnavailable)?;
+        if !classifier.bind_session_connection(&target) {
+            return Err(worker::Error::RoutingUnavailable);
+        }
     }
     let input = if let Some(input) = saved {
         input

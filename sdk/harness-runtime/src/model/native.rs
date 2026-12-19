@@ -10,6 +10,7 @@ mod catalog;
 mod code_intent;
 mod controls;
 mod history;
+pub(super) mod legacy;
 mod names;
 pub(super) mod prompt;
 mod schema;

@@ -44,6 +44,7 @@ pub struct Responses {
     prompt: String,
     access_token: AccessToken,
     agent: ureq::Agent,
+    session_connections: Vec<String>,
     kind: ConnectionKind,
     account_context_window: Option<u32>,
     reasoning_effort: Option<String>,
@@ -81,6 +82,12 @@ impl Responses {
                 model,
                 reasoning_effort: None,
             },
+            session_connections: wire::session_connections(
+                PLAN_PROVIDER,
+                ENDPOINT,
+                Some(registration),
+                instructions,
+            ),
             endpoint: ENDPOINT.to_owned(),
             prompt,
             access_token: Box::new(access_token),
@@ -155,6 +162,12 @@ impl Responses {
                 model,
                 reasoning_effort: None,
             },
+            session_connections: wire::session_connections(
+                API_PROVIDER,
+                &endpoint,
+                None,
+                instructions,
+            ),
             kind: if endpoint == ENDPOINT {
                 ConnectionKind::OfficialApi
             } else {
@@ -182,6 +195,7 @@ impl Responses {
         if self.kind == ConnectionKind::Plan {
             return Err(wire::invalid_configuration());
         }
+        wire::scope_connections(&mut self.session_connections, scope);
         self.selection.provider = wire::scoped_revision(&self.selection.provider, scope);
         Ok(self)
     }
@@ -534,6 +548,18 @@ impl Provider for Responses {
         }
         self.selection.reasoning_effort = Some(effort.to_owned());
         Ok(())
+    }
+
+    fn session_connections(&self) -> &[String] {
+        &self.session_connections
+    }
+
+    fn bind_session_connection(&mut self, identity: &str) -> bool {
+        wire::bind_session(
+            &mut self.selection.provider,
+            &self.session_connections,
+            identity,
+        )
     }
 
     fn selection(&self) -> Selection {

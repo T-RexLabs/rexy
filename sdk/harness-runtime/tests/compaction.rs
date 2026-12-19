@@ -721,6 +721,33 @@ impl Session {
 }
 
 #[test]
+fn an_unavailable_connection_does_not_hide_the_original_timeout() -> TestResult {
+    let mut session = Session::start()?;
+    session.deadline_after_reads()?;
+    let now = session.now_ms;
+    let lease = session
+        .store
+        .claim_next(now, 10_000)?
+        .ok_or("missing retry")?;
+    session.store.hold_worker(
+        &lease,
+        &harness_store::Suspension::new("provider_connection_unavailable"),
+        now,
+    )?;
+    session.store.resume_worker(SESSION, now)?;
+    let result = session.run(100_000, 12, &mut |request| {
+        assert!(results(request).len() < 12);
+        assert!(request
+            .messages
+            .iter()
+            .any(|message| message.kind == "model_deadline_retry"));
+        Ok(reply("recovered"))
+    })?;
+    assert_eq!(result, Outcome::Finished);
+    Ok(())
+}
+
+#[test]
 fn replacing_a_timed_out_input_does_not_reset_the_retry_budget() -> TestResult {
     let mut session = Session::start()?;
     session.deadline_after_reads()?;

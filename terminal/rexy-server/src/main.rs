@@ -156,7 +156,7 @@ fn serve_workspace(
     let worker = worker_for(config.run_budget_ms, config.worker)?;
     let task_profile = config.model_profile.clone();
     let models = models::State::new(
-        config.provider.selection(),
+        config.provider.as_ref(),
         config.model_profile,
         &config.workspace_path,
         worker.window_policy(),

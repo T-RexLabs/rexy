@@ -37,6 +37,53 @@ pub(super) fn native_prompt(extra: &str) -> String {
     }
 }
 
+/// Separate operator configuration from bundled templates. Preserve the protocol,
+/// endpoint, verified account and host instructions. API adapters scope every ID
+/// to their credential source before exposing it to the session picker.
+pub(super) fn session_connections(
+    backend: &str,
+    endpoint: &str,
+    registration: Option<&str>,
+    instructions: &str,
+) -> Vec<String> {
+    use super::native::legacy;
+    let account = registration.map_or_else(String::new, |value| format!("{value}\0"));
+    let stable = revision(
+        backend,
+        endpoint,
+        &format!("session-v1\0{account}{instructions}"),
+    );
+    let mut previous = format!("{account}{}", legacy::BASE);
+    if !instructions.is_empty() {
+        previous.push_str("\n\n## Assignment instructions\n");
+        previous.push_str(instructions);
+    }
+    std::iter::once(stable)
+        .chain(
+            legacy::MANIFESTS
+                .iter()
+                .map(|manifest| revision(backend, endpoint, &format!("{previous}\0{manifest}"))),
+        )
+        .collect()
+}
+
+pub(super) fn scope_connections(ids: &mut [String], scope: &str) {
+    for id in ids {
+        *id = scoped_revision(id, scope);
+    }
+}
+
+pub(super) fn bind_session(current: &mut String, ids: &[String], identity: &str) -> bool {
+    if *current == identity {
+        return true;
+    }
+    if !ids.iter().any(|id| id == identity) {
+        return false;
+    }
+    identity.clone_into(current);
+    true
+}
+
 /// Pins the composition template manifest and configured instructions.
 pub(super) fn native_revision(backend: &str, endpoint: &str, instructions: &str) -> String {
     let manifest = super::native::prompt::manifest().join("\0");

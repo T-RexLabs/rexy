@@ -891,6 +891,22 @@ fn clipped_message_padding_does_not_leave_an_empty_user_card() -> io::Result<()>
 }
 
 #[test]
+fn restored_connection_offers_resume_without_the_picker() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Stopped("provider_connection_unavailable".into());
+    app.current_provider = Some("Unavailable connection".into());
+    assert!(screen(&app, 100, 24)?.contains("Ctrl+L"));
+    app.current_provider = Some("ChatGPT · default".into());
+    let restored = screen(&app, 100, 24)?;
+    assert!(
+        restored.contains("Ctrl+R Resume with the saved connection"),
+        "{restored}"
+    );
+    assert!(!restored.contains("Ctrl+L"), "{restored}");
+    Ok(())
+}
+
+#[test]
 fn collapsed_program_issues_keep_causes_and_expansion_keeps_each_record() -> io::Result<()> {
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Running;

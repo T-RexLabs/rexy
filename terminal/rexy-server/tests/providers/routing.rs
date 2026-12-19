@@ -28,6 +28,123 @@ fn classifier_reply(mut connection: TcpStream, body: &Value, text: &str) -> Resu
     Ok(())
 }
 
+fn saved_request_provider(root: &Path) -> Result<String, Failure> {
+    let database = fs::read_dir(root.join("state"))?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("workspace-")
+                    .and_then(|name| name.strip_suffix(".sqlite3"))
+                    .is_some_and(|digest| digest.len() == 64)
+            })
+        })
+        .ok_or("Missing session database")?;
+    let store = harness_store::Store::open_read_only(database.path())?;
+    let turn = store
+        .latest_model_turn("shared")?
+        .ok_or("Missing request")?;
+    let request: harness_runtime::model::Request =
+        serde_json::from_slice(&store.event_payload("shared", turn.input_sequence)?)?;
+    Ok(request.selection.provider)
+}
+
+#[test]
+fn an_older_auto_session_recovers_its_route_without_the_picker() -> Result<(), Failure> {
+    use harness_runtime::model::{OpenAi, Provider};
+
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let config = root.path().join("routing.lua");
+    let mut source = settings("openai", "chat/completions", port);
+    assert_eq!(source.pop(), Some('}'));
+    source.push_str(
+        r#", routing = { classifier = "router-fixture", fast = "fast-fixture",
+        balanced = "balanced-fixture", deep = "gpt-6.3-astra" }}"#,
+    );
+    fs::write(&config, &source)?;
+    let session = json!({"session":"shared"});
+    let endpoint = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let adapter = OpenAi::configured("openai-fixture", "fixture-key", Some(&endpoint), "")?
+        .with_connection_scope("env:REXY_TEST_PROVIDER_KEY");
+    // Simulate the connection ID written before the Code Mode prompt changed.
+    let old = &adapter.session_connections()[2];
+    let original = {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version": VERSION}))?;
+        call("session.open", session.clone())?;
+        let catalog = call(
+            "model.catalog.snapshot",
+            json!({"session":"shared","generation":1}),
+        )?;
+        assert_eq!(
+            catalog["choices"]["current_connection"],
+            adapter.session_connections()[0]
+        );
+        assert_ne!(catalog["choices"]["current_connection"], *old);
+        let selected = call(
+            "model.select",
+            json!({"session":"shared","connection":old,"model":rexy_protocol::AUTO_MODEL}),
+        )?;
+        assert_eq!(selected["changed"], true, "{selected}");
+        call(
+            "session.send",
+            json!({"session":"shared","message_id":"one","text":"Inspect note.txt"}),
+        )?;
+        let (socket, _, request) = read_provider_request(&listener)?;
+        classifier_reply(socket, &request, "deep inspect")?;
+        let (mut socket, _, request) = read_provider_request(&listener)?;
+        assert_eq!(request["model"], "gpt-6.3-astra");
+        write!(
+            socket,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        drop(socket);
+        wait_for_reply(&mut call, "provider_http_status")?;
+        assert_eq!(saved_request_provider(root.path())?, *old);
+        request
+    };
+
+    // An actual policy change must still hold the request without dispatch.
+    fs::write(
+        &config,
+        source.replacen("return {", "return { instructions='Different rules',", 1),
+    )?;
+    {
+        let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+        call("initialize", json!({"version":VERSION}))?;
+        let opened = call("session.open", session.clone())?;
+        assert_eq!(opened["model_provider"], "Unavailable connection");
+        call("session.resume", session.clone())?;
+        let held = wait_for_reply(&mut call, "provider_connection_unavailable")?;
+        assert_eq!(held["paused"], true);
+        assert!(read_provider_request_within(&listener, Duration::from_millis(100)).is_err());
+    }
+    fs::write(&config, source)?;
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    let opened = call("session.open", session.clone())?;
+    assert_eq!(opened["model"], "Auto · Deep · gpt-6.3-astra · Inspect");
+    assert!(opened["model_provider"]
+        .as_str()
+        .is_some_and(|p| p.starts_with("OpenAI API")));
+    assert!(read_provider_request_within(&listener, Duration::from_millis(100)).is_err());
+    call("session.resume", session.clone())?;
+    let (socket, _, retry) = read_provider_request(&listener)?;
+    assert_eq!(retry, original);
+    write_openai_stream(socket, "gpt-6.3-astra", "Recovered")?;
+    let page = wait_for_reply(&mut call, "Recovered")?;
+    assert_eq!(page["model"], opened["model"]);
+    let catalog = call(
+        "model.catalog.snapshot",
+        json!({"session":"shared","generation":2}),
+    )?;
+    assert_eq!(catalog["choices"]["current_connection"], *old);
+    assert_eq!(catalog["choices"]["current"], rexy_protocol::AUTO_MODEL);
+    Ok(())
+}
+
 #[test]
 fn automatic_routing_pins_tool_followups_and_recovery_then_routes_the_next_request(
 ) -> Result<(), Failure> {

@@ -46,6 +46,11 @@ fn stopped_feedback<'a>(app: &'a App, reason: &str) -> Cow<'a, str> {
         "provider_endpoint_not_found" => {
             "The provider URL was not found. Check OPENAI_BASE_URL or ANTHROPIC_BASE_URL."
         }
+        "provider_connection_unavailable"
+            if app.current_provider.as_deref().is_some_and(|name| name != "Unavailable connection") =>
+        {
+            "Ctrl+R Resume with the saved connection"
+        }
         "provider_connection_unavailable" => {
             "Connection unavailable. Press Ctrl+L to select a connection, then Ctrl+R."
         }

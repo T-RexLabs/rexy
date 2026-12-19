@@ -550,6 +550,18 @@ pub trait Provider {
     /// Returns the provider and model selection for this instance.
     fn selection(&self) -> Selection;
 
+    /// Stable interactive connection ID followed by verified historical IDs.
+    /// Empty for providers that only support exact request revisions.
+    fn session_connections(&self) -> &[String] {
+        &[]
+    }
+
+    /// Bind a newly opened conversation adapter to a compatible saved ID.
+    /// Strict SDK callers retain the original prompt-pinned selection by default.
+    fn bind_session_connection(&mut self, identity: &str) -> bool {
+        self.selection().provider == identity
+    }
+
     /// Sets an explicit session reasoning effort on a newly constructed provider.
     ///
     /// # Errors

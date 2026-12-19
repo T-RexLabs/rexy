@@ -186,6 +186,56 @@ fn read_calls() -> Vec<TurnProposal> {
 }
 
 #[test]
+fn legacy_sessions_require_the_same_account_and_host_instructions() -> TestResult {
+    let plan = |registration: &str, instructions: &str| {
+        Responses::configured("fixture-model".into(), registration, instructions, |_| {
+            Ok("synthetic-access".into())
+        })
+    };
+    // Golden IDs from each native prompt manifest, newest first. These must
+    // keep working even if every current template changes.
+    let saved = [
+        "chatgpt-responses-v2:c99231fa075085bfbb80250366e724c21ad3383e74c37f3638c177bb46686458",
+        "chatgpt-responses-v2:4b461499552b46bdf6406a5e0c3a375a1d3fe0abfb85fd82b7e23340fb0b240c",
+        "chatgpt-responses-v2:533d953e6d3c94be15eca47a440bd167c656874ce599cc52af8ebd7856728a20",
+        "chatgpt-responses-v2:277314f8c0dde34c312ad18e3cb7671e75dc7cb29cbf00d6feb226249029e433",
+        "chatgpt-responses-v2:0fa45df98306a589d88c33f8fc04af3ed72bb3338495b2cd7458226b70442a22",
+        "chatgpt-responses-v2:5c8470155e289203fd11f47ecbfacb767128a6eba106d3666eba2a0fdac724ee",
+        "chatgpt-responses-v2:b3020e2808b6af26be298ba970d55ddbc92194b5e75bba0c5b14bebd17ffe8cc",
+    ];
+    let mut same = plan("registration", "fixture rules")?;
+    let mut changed_account = plan("other", "fixture rules")?;
+    let mut changed_rules = plan("registration", "other")?;
+    let stable = same.session_connections()[0].clone();
+    assert!(!saved.contains(&stable.as_str()));
+    for id in saved.into_iter().chain([stable.as_str()]) {
+        assert!(same.bind_session_connection(id), "{id}");
+        assert_eq!(same.selection().provider, id);
+        assert!(!changed_account.bind_session_connection(id));
+        assert!(!changed_rules.bind_session_connection(id));
+    }
+    Ok(())
+}
+
+#[test]
+fn session_aliases_keep_the_endpoint_and_credential_source() -> TestResult {
+    let api = |endpoint: &str, source: &str, key: &str| {
+        Responses::with_api_key_at("fixture", key, endpoint, "")?.with_api_key_scope(source)
+    };
+    let endpoint = "http://127.0.0.1:8000/v1/responses";
+    let original = api(endpoint, "env:ONE", "fixture")?;
+    let mut rotated = api(endpoint, "env:ONE", "rotated")?;
+    let mut other_source = api(endpoint, "env:TWO", "fixture")?;
+    let mut other_endpoint = api("http://127.0.0.1:8010/v1/responses", "env:ONE", "fixture")?;
+    for id in original.session_connections() {
+        assert!(rotated.bind_session_connection(id));
+        assert!(!other_source.bind_session_connection(id));
+        assert!(!other_endpoint.bind_session_connection(id));
+    }
+    Ok(())
+}
+
+#[test]
 fn the_provider_revisions_name_the_native_wire_format() -> TestResult {
     assert!(api_provider()?
         .selection()

@@ -871,7 +871,8 @@ impl Store {
         )?)
     }
 
-    /// Checks whether the latest suspension since an unanswered input was a model deadline.
+    /// Checks whether the last attempted call timed out. A missing connection
+    /// prevents dispatch, so its suspension must not mask an earlier deadline.
     /// # Errors
     /// Returns an error if storage cannot read the suspension.
     pub fn model_request_timed_out(&self, session: &str, input: i64) -> Result<bool, Error> {
@@ -881,6 +882,7 @@ impl Store {
                 "SELECT CAST(p.bytes AS TEXT)
              FROM events e JOIN payloads p ON p.digest = e.payload_digest
              WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'run_suspended'
+               AND instr(CAST(p.bytes AS TEXT) || char(10), 'provider_connection_unavailable' || char(10)) != 1
              ORDER BY e.sequence DESC LIMIT 1",
                 params![session, input],
                 |row| row.get::<_, String>(0),

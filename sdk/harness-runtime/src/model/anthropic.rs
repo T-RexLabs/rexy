@@ -23,6 +23,7 @@ pub struct Anthropic {
     endpoint: String,
     prompt: String,
     agent: ureq::Agent,
+    session_connections: Vec<String>,
 }
 
 impl Anthropic {
@@ -50,6 +51,7 @@ impl Anthropic {
         let agent = wire::agent();
         Ok(Self {
             selection,
+            session_connections: wire::session_connections(PROVIDER, &endpoint, None, instructions),
             credential,
             endpoint,
             prompt,
@@ -60,6 +62,7 @@ impl Anthropic {
     /// Bind the adapter to a stable, non-secret credential source.
     #[must_use]
     pub fn with_connection_scope(mut self, scope: &str) -> Self {
+        wire::scope_connections(&mut self.session_connections, scope);
         self.selection.provider = wire::scoped_revision(&self.selection.provider, scope);
         self
     }
@@ -209,6 +212,18 @@ fn tool_use(call: &NativeCall) -> Value {
 }
 
 impl Provider for Anthropic {
+    fn session_connections(&self) -> &[String] {
+        &self.session_connections
+    }
+
+    fn bind_session_connection(&mut self, identity: &str) -> bool {
+        wire::bind_session(
+            &mut self.selection.provider,
+            &self.session_connections,
+            identity,
+        )
+    }
+
     fn selection(&self) -> Selection {
         self.selection.clone()
     }
