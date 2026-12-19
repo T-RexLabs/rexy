@@ -1,6 +1,6 @@
 # Terminal daily-driver review
 
-This is a repository and headless test assessment, not an interactive usability or latency benchmark. See the [interactive fixtures and limits](../development.md) and the [daily workflow guide](../rexy.md#daily-workflows).
+This assessment covers repository checks, headless tests and scripted tmux sessions on macOS. It does not measure usability or latency. The original confined run could not create a tmux window. An independent terminal ran the daily and recovery fixtures with temporary workspaces. See the [interactive fixtures and limits](../development.md) and the [daily workflow guide](../rexy.md#daily-workflows).
 
 ## Existing workflows and remaining boundaries
 
@@ -8,8 +8,8 @@ This is a repository and headless test assessment, not an interactive usability 
 | --- | --- | --- |
 | Startup and setup | [Installation and uninstall](../rexy.md#install-and-uninstall), guided provider setup, local path doctor, and F1 reporting for loaded server configuration sources and the startup model's source. | Fresh install and live credential repair were not exercised. Doctor checks paths, not compatibility, credentials, or execution readiness. F1 does not report per-field origins for other settings or later session model selections. |
 | Discovery and terminal layout | `/help`, searchable command aliases, [shortcut reference](../rexy.md#keyboard-shortcuts), common argument completion, and scrollable F1 diagnostics. | The short F1 view was tested headlessly; this does not establish terminal-wide accessibility or narrow-layout usability. |
-| Session and composer | Session search and tags, per-workspace draft recovery, recent workspace completion, queued prompts and reconnect guidance. | Headless TUI tests cover draft isolation and recovery. Server process tests cover workspace session isolation on reopen, broker reconnect, history replay, and queue recovery after restart. They do not exercise interactive `/switch`, TUI reconnect, or draft recovery through a broker restart. |
-| Trust and review | [Workspace modes](../rexy.md#workspace-modes), separate command and edit reviews, guarded reverse edits, named checks, and task details that distinguish missing observations from mismatches. | Task details can open a paginated list of edits with a recorded task link, then use the existing diff and guarded single-edit reversal. Unlinked edits remain outside this list; there is no bulk undo. Database and headless key-path tests cover task isolation and navigation. Interactive trust and review fixtures did not run. |
+| Session and composer | Session search and tags, per-workspace draft recovery, recent workspace completion, queued prompts and reconnect guidance. | The daily fixture switched workspaces and checked trust after restart. The recovery fixture reconnected after a broker restart, preserved the draft and cursor, and delivered the edited queued prompt once. The two fixtures exercise separate sessions. |
+| Trust and review | [Workspace modes](../rexy.md#workspace-modes), separate command and edit reviews, guarded reverse edits, named checks, and task details that distinguish missing observations from mismatches. | The daily fixture opened a recorded diff from an ordinary request with no verification event. It also checked a reviewed reversal via the session workflow. Headless tests check reversal preparation from the task list. F3 includes session edits without a recorded request link. |
 | Customization | [A choice of UI settings, skills, named checks, hooks, and extensions](../rexy.md#choose-a-customization). | The guide links to existing examples; it is not an end-to-end extension failure or recovery test. |
 
 ## Capability candidates

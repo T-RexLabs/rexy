@@ -1,11 +1,13 @@
 //! Result screens: the text result view and task-result details.
 
-use super::{App, ResultView, Unanswered, HISTORY_RESULTS_TITLE};
+use super::{App, LineKind, ResultView, Unanswered, HISTORY_RESULTS_TITLE};
 use crate::connection::Connection;
 use crate::permissions::PROFILES;
 use crossterm::{event::KeyCode, event::KeyEvent};
 use rexy_protocol::{Call, EditState, ImprovementCall, TaskEdits};
 use std::io;
+
+const TASK_EDIT_TITLE: &str = "Task edits · Recorded links only · F3 for session edits";
 
 pub(crate) struct TaskEditPage {
     pub(crate) data: Option<TaskEdits>,
@@ -119,7 +121,13 @@ impl App {
 
     pub(super) fn show_task_result(&mut self, arguments: &str) {
         let source = if arguments.is_empty() {
-            self.tasks.last_key_value().map(|(source, _)| *source)
+            let latest_message = self
+                .transcript
+                .iter()
+                .rev()
+                .find(|line| line.kind == LineKind::User)
+                .map(|line| line.sequence);
+            latest_message.max(self.tasks.keys().next_back().copied())
         } else {
             arguments.parse().ok()
         };
@@ -136,14 +144,25 @@ impl App {
     }
 
     pub(super) fn open_task_result(&mut self, source: Option<i64>) {
-        let history = source.and_then(|source| self.tasks.get(&source));
-        let text = history.map_or_else(
-            || "No matching task in this session.".into(),
-            crate::task_result::History::details,
-        );
+        let Some(source) = source else {
+            self.show_result("Task details", "No matching task in this session.".into());
+            return;
+        };
+        let text = if let Some(history) = self.tasks.get(&source) {
+            history.details()
+        } else if let Some(message) = self
+            .transcript
+            .iter()
+            .find(|line| line.sequence == source && line.kind == LineKind::User)
+        {
+            format!("Request #{source}\n\n{}", message.text)
+        } else {
+            self.show_result("Task details", "No matching task in this session.".into());
+            return;
+        };
         self.show_result("Task details", text);
         if let Some(view) = &mut self.result {
-            view.task_source = source.filter(|source| self.tasks.contains_key(source));
+            view.task_source = Some(source);
         }
     }
 
@@ -157,7 +176,7 @@ impl App {
             before: None,
         })?;
         self.return_result = self.result.take();
-        self.show_result("Task edits", "Loading recorded edits…".into());
+        self.show_result(TASK_EDIT_TITLE, "Loading recorded edits…".into());
         if let Some(view) = &mut self.result {
             view.task_source = Some(source);
             view.task_edits = Some(TaskEditPage {
@@ -177,6 +196,10 @@ impl App {
         };
         if key == KeyCode::Esc {
             self.result = self.return_result.take();
+            return Ok(());
+        }
+        if key == KeyCode::F(3) {
+            self.edits.open();
             return Ok(());
         }
         let Some(data) = &page.data else {
@@ -275,11 +298,24 @@ mod tests {
         let mut app = App::new(None, Ui::default());
         app.phase = Phase::Ready;
         app.session = Some("session".into());
-        app.show_result("Task details", "Selected task".into());
-        app.result
-            .as_mut()
-            .ok_or_else(|| io::Error::other("missing task details"))?
-            .task_source = Some(12);
+        app.events(
+            serde_json::from_value(json!({
+                "through": 13, "more": false, "paused": false, "edits": [], "commands": [],
+                "events": [
+                    {"sequence":12,"kind":"user","message_id":"edit","text":"Edit the notes"},
+                    {"sequence":13,"kind":"assistant","text":"Done"}
+                ]
+            }))?,
+            &connection,
+        )?;
+        app.show_task_result("13");
+        assert_eq!(app.result.take().and_then(|view| view.task_source), None);
+        app.show_task_result("12");
+        assert!(app
+            .result
+            .take()
+            .is_some_and(|view| view.text.contains("Edit the notes")));
+        app.show_task_result("");
         let press = |app: &mut App, code| {
             app.input(
                 Input::Key(KeyEvent::new(code, KeyModifiers::NONE)),
@@ -322,7 +358,7 @@ mod tests {
         assert!(!app.edits.visible);
         assert_eq!(
             app.result.as_ref().map(|view| view.title),
-            Some("Task edits")
+            Some(TASK_EDIT_TITLE)
         );
 
         press(&mut app, KeyCode::Char('r'))?;

@@ -453,3 +453,5 @@ A plan can be saved for discussion before work begins. Short continuations and e
 ## Preserve both schema 40 layouts
 
 The first schema 40 build recorded the owner message on model turns. A later build also recorded it on goals. Both stored the same database version. Replaying the whole migration would duplicate a column and fail. Schema 41 checks for the goal column inside the migration transaction and adds it only when missing. Existing goal links and evidence stay intact. Historical records without a link remain unassigned.
+
+An ordinary user request can open its recorded edits without a verification event. The client uses its message sequence in the current session. The server still checks ownership and exact action links. The view does not create a verification result.
