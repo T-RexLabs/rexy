@@ -1471,7 +1471,7 @@ The conversation shows the verdict below the reply, with the number of checks th
 
 In **Task details**, a **Planned** check belongs to work or a repair attempt in progress. **No observation** means a reported outcome has no saved comparison for that check. It is not a **Fail**, which means the observed value differed from what the check expected.
 
-Press `e` in **Task details** to review edits Rexy recorded for that task. Use the arrow keys to select an edit, Enter to view its diff, and `n` for older entries when available. On an applied edit, `r` requests one reverse edit for review; it does not apply the reversal. Older edits or edits without a recorded link to the task are not included. Use F3 for session edit review. The task list is not a record of every filesystem change or a bulk undo.
+Press `e` in **Task details** to review edits Rexy recorded for that task. Use the arrow keys to select an edit, Enter to view its diff, and `n` for older entries when available. On an applied edit, `r` requests one reverse edit for review; it does not apply the reversal. Edits without a recorded link to the task are not included. This can happen when a new message steers unfinished work and Rexy cannot tell which request an edit belongs to. Use F3 for session edit review. The task list is not a record of every filesystem change or a bulk undo.
 
 ### Task evaluator interface
 

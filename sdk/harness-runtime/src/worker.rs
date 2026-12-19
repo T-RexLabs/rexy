@@ -1241,15 +1241,7 @@ impl Run<'_, '_> {
                     }
                     return self.end_activation();
                 }
-                let owner_source = if request.through == through && followup {
-                    latest.as_ref().and_then(|turn| turn.owner_source)
-                } else {
-                    self.store.model_delivery_owner_source(
-                        self.lease.session(),
-                        through,
-                        request.through,
-                    )?
-                };
+                let owner_source = self.request_owner_source(latest.as_ref(), request.through)?;
                 self.start_turn(request, owner_source)?
             };
             match step {
@@ -1576,6 +1568,28 @@ impl Run<'_, '_> {
             progress,
             progress_bytes,
         }))
+    }
+
+    fn request_owner_source(
+        &self,
+        previous: Option<&ModelTurn>,
+        delivered: i64,
+    ) -> Result<Option<i64>, Error> {
+        let through = previous.map_or(0, |turn| turn.source_through);
+        let unfinished = previous.filter(|turn| turn.followup);
+        if delivered == through {
+            return Ok(unfinished.and_then(|turn| turn.owner_source));
+        }
+
+        let source =
+            self.store
+                .model_delivery_owner_source(self.lease.session(), through, delivered)?;
+        // Steering can arrive while work on another request is still in flight.
+        // Attribute actions only if both parts name the same owner message.
+        Ok(
+            source
+                .filter(|source| unfinished.is_none_or(|turn| turn.owner_source == Some(*source))),
+        )
     }
 
     fn tool_definitions(&self) -> Result<Option<Vec<ToolDefinition>>, Error> {

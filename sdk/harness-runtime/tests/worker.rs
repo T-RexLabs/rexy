@@ -913,6 +913,11 @@ fn ongoing_tool_work_keeps_the_prompt_and_later_steering() -> TestResult {
     );
     assert_eq!(calls, 3);
     assert_eq!(count.get(), 4);
+    let turn = store.latest_model_turn(SESSION)?.ok_or("missing turn")?;
+    assert_eq!(
+        turn.owner_source, None,
+        "steering did not settle prior work"
+    );
     Ok(())
 }
 

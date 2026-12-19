@@ -166,6 +166,8 @@ fn selects_guidance_for_the_current_request_and_resets_on_followup() -> TestResu
     );
     assert_eq!(calls, 2);
     assert!(store.model_task_profile(SESSION, source)?.is_some());
+    let turn = store.latest_model_turn(SESSION)?.ok_or("missing turn")?;
+    assert_eq!(turn.owner_source, Some(source));
     drop(store);
 
     let mut store = Store::open(&database)?;
