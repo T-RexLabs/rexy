@@ -134,6 +134,20 @@ impl App {
             }
             Call::CommandDecide { .. } => self.commands.deciding = false,
             Call::EditDecide { .. } => self.edits.deciding = false,
+            Call::TaskEdits {
+                session,
+                source,
+                before,
+            } => {
+                let message = if error.code == -32601 || error.code == -32600 {
+                    "Task edits are unavailable on this server. Use F3 for session edit review."
+                        .into()
+                } else {
+                    error.message
+                };
+                let _ = self.task_edits_reply(&session, source, before, Err(message));
+                return;
+            }
             Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {
                 self.edits.save_diff(id, None);
             }
@@ -273,6 +287,13 @@ impl App {
             | Call::EditDecide { .. }
             | Call::EditRevert { .. }
             | Call::EditDiff { .. }) => self.review_reply(call, result, connection)?,
+            Call::TaskEdits {
+                session,
+                source,
+                before,
+            } => {
+                self.task_edits_reply(&session, source, before, Ok(result))?;
+            }
             call @ (Call::SessionShare { .. } | Call::SharedCatalog | Call::SharedRead { .. }) => {
                 self.share_reply(&call, result)?;
             }

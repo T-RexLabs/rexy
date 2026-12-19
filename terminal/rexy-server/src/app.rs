@@ -433,6 +433,7 @@ impl Server {
             }
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
+            | Call::TaskEdits { .. }
             | Call::EditDiff { .. }
             | Call::EditRevert { .. }
             | Call::EditDecide { .. }) => self.review(call),
@@ -648,6 +649,18 @@ impl Server {
                         .output(&session, id)
                         .map_err(|error| command_error(&error))?,
                 )
+            }
+            Call::TaskEdits {
+                session,
+                source,
+                before,
+            } => {
+                self.require_owner(&session)?;
+                let page = self
+                    .edits
+                    .task_list(&session, source, before)
+                    .map_err(|error| edit_error(&error))?;
+                encode(page)
             }
             Call::EditDiff { session, id } => {
                 self.require_owner(&session)?;

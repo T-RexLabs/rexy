@@ -47,3 +47,12 @@ pub struct EditSummary {
     /// Additional status or recovery information.
     pub detail: Option<String>,
 }
+
+/// A bounded page of edits with recorded attribution to a task.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TaskEdits {
+    /// Matching edits, newest first. Unassociated edits are not included.
+    pub edits: Vec<EditSummary>,
+    /// Exclusive edit ID to request the next page, if any.
+    pub before: Option<i64>,
+}

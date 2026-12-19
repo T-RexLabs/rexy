@@ -28,6 +28,7 @@ pub(crate) struct Edits {
 
 enum Review {
     Listed(i64),
+    Task(EditSummary),
     Applied { id: i64, path: Option<String> },
 }
 
@@ -35,6 +36,7 @@ impl Review {
     fn id(&self) -> i64 {
         match self {
             Self::Listed(id) | Self::Applied { id, .. } => *id,
+            Self::Task(edit) => edit.id,
         }
     }
 }
@@ -81,6 +83,11 @@ impl Edits {
     pub(crate) fn open_applied(&mut self, id: i64, path: Option<String>) -> Action {
         self.visible = true;
         self.review(Review::Applied { id, path })
+    }
+
+    pub(crate) fn open_task_edit(&mut self, edit: EditSummary) -> Action {
+        self.visible = true;
+        self.review(Review::Task(edit))
     }
 
     fn review(&mut self, review: Review) -> Action {
@@ -185,7 +192,10 @@ impl Edits {
     fn review_key(&mut self, key: KeyCode) -> Action {
         match key {
             KeyCode::Esc => {
-                if matches!(self.reviewing, Some(Review::Applied { .. })) {
+                if matches!(
+                    self.reviewing,
+                    Some(Review::Applied { .. } | Review::Task(_))
+                ) {
                     self.visible = false;
                 }
                 self.reviewing = None;
@@ -244,6 +254,10 @@ impl Edits {
                 area
             };
             let body = crate::view::section(frame, detail, "Review edit", surface);
+            let path = crate::app::clean(&edit.path);
+            self.draw_review(frame, commands, (edit.id, edit.state, &path), body, theme);
+        } else if let Some(Review::Task(edit)) = &self.reviewing {
+            let body = crate::view::section(frame, area, "Task edit", surface);
             let path = crate::app::clean(&edit.path);
             self.draw_review(frame, commands, (edit.id, edit.state, &path), body, theme);
         } else if let Some(Review::Applied { id, path }) = &self.reviewing {

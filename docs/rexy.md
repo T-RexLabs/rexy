@@ -1471,6 +1471,8 @@ The conversation shows the verdict below the reply, with the number of checks th
 
 In **Task details**, a **Planned** check belongs to work or a repair attempt in progress. **No observation** means a reported outcome has no saved comparison for that check. It is not a **Fail**, which means the observed value differed from what the check expected.
 
+Press `e` in **Task details** to review edits Rexy recorded for that task. Use the arrow keys to select an edit, Enter to view its diff, and `n` for older entries when available. On an applied edit, `r` requests one reverse edit for review; it does not apply the reversal. Older edits or edits without a recorded link to the task are not included. Use F3 for session edit review. The task list is not a record of every filesystem change or a bulk undo.
+
 ### Task evaluator interface
 
 The evaluator is a trusted Unix executable. Rexy runs the exact bytes pinned by the active task contract, with an empty environment and a private working directory. Use absolute interpreter paths. The evaluator reads one JSON object on standard input and writes one JSON object on standard output. Keep each envelope within 64 KiB. The input has `schema` set to 1, the user message's `source_sequence`, `sources` keyed by their saved sequence numbers, and the model's `proposed` rule array. Each rule has a short `condition`, its `source_sequence`, a `predicate`, and with the bundled policy a `baseline` of `fails` or `passes`.

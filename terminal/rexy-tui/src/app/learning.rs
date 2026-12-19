@@ -182,6 +182,8 @@ impl App {
                 profile_cursor: None,
                 suggestion: Some(suggestion),
                 improvement_actions: crate::improvements::Actions::for_reply(request, value),
+                task_source: None,
+                task_edits: None,
             });
         } else {
             if let Some(text) = crate::improvements::draft_result(request, value) {

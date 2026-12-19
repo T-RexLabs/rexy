@@ -15,7 +15,7 @@ pub use command::{
     CommandDecision, CommandOutput, CommandPermission, CommandState, CommandSummary,
     PermissionProfile, PermissionsInfo,
 };
-pub use edit::{EditState, EditSummary};
+pub use edit::{EditState, EditSummary, TaskEdits};
 pub use goal::{
     FileExpectation, FileGoal, GoalCall, GoalReply, TaskCondition, TaskRequirement, TaskState,
     TaskUpdate,
@@ -506,6 +506,16 @@ pub enum Call {
         session: String,
         /// Recorded command ID.
         id: i64,
+    },
+    /// List recorded edits for an owner request in this session.
+    #[serde(rename = "edit.task_list")]
+    TaskEdits {
+        /// Session that owns the task and edits.
+        session: String,
+        /// Owner message sequence that identifies the task.
+        source: i64,
+        /// Exclusive edit ID from the previous page.
+        before: Option<i64>,
     },
     /// Read the exact diff stored for an edit.
     #[serde(rename = "edit.diff")]

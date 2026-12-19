@@ -81,6 +81,7 @@ pub(crate) enum Revert {
 
 pub(crate) struct Edits {
     ledger: Ledger,
+    database: PathBuf,
     workspace: Arc<Workspace>,
     lock: PathBuf,
 }
@@ -96,6 +97,7 @@ impl Edits {
         let ledger = Ledger::open(&store::path(database))?;
         let edits = Self {
             ledger,
+            database: database.to_owned(),
             workspace,
             lock,
         };
@@ -107,6 +109,15 @@ impl Edits {
 
     pub(crate) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
         self.ledger.list(session)
+    }
+
+    pub(crate) fn task_list(
+        &self,
+        session: &str,
+        source: i64,
+        before: Option<i64>,
+    ) -> rusqlite::Result<rexy_protocol::TaskEdits> {
+        store::task_list(&self.database, session, source, before)
     }
 
     pub(crate) fn publish_output(
@@ -657,8 +668,157 @@ fn pending(id: i64) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use harness_store::{Lease, Message, RunOutcome, Store, ToolPin, TurnActionIntent};
     use rexy_protocol::EditState;
     use std::fs;
+
+    const EDIT_TOOL: ToolPin<'static> = ToolPin {
+        name: "edit",
+        version: "1",
+    };
+
+    fn task_edit_turn(
+        history: &mut Store,
+        session: &str,
+        request: &str,
+        now: i64,
+    ) -> Result<(Lease, i64, i64), crate::Failure> {
+        history.open_session(session, "owner")?;
+        history.pin_session_tools(session, "owner", &[EDIT_TOOL])?;
+        history.enqueue_owned(
+            &Message {
+                session,
+                actor: "owner",
+                id: request,
+                payload: b"write a file",
+            },
+            now,
+        )?;
+        history.activate(session, now)?;
+        let lease = history.claim_next(now, 100)?.ok_or("missing lease")?;
+        history.import_inbox(&lease, now)?;
+        let (source, _) = history
+            .latest_user_message(session)?
+            .ok_or("missing message")?;
+        let previous = history
+            .latest_model_turn(session)?
+            .map_or(0, |turn| turn.source_through);
+        let owner_source = history.model_delivery_owner_source(session, previous, source)?;
+        assert_eq!(owner_source, Some(source));
+        let input =
+            history.begin_model_turn_for_owner_source(&lease, source, owner_source, b"{}", now)?;
+        history.record_model_response(&lease, input, b"{}", false, now)?;
+        Ok((lease, source, input))
+    }
+
+    fn record_task_edit(
+        history: &mut Store,
+        ledger: &store::Ledger,
+        lease: &Lease,
+        input: i64,
+        action: &str,
+        now: i64,
+    ) -> Result<i64, crate::Failure> {
+        history.begin_turn_action(
+            lease,
+            &TurnActionIntent {
+                id: action,
+                input_sequence: input,
+                actor: "owner",
+                capability: EDIT_TOOL,
+                input: b"{}",
+            },
+            now,
+        )?;
+        let patch = Patch {
+            path: "sample.txt".into(),
+            before: None,
+            after: Some(Image {
+                text: "candidate".into(),
+                executable: false,
+            }),
+        };
+        let session = lease.session();
+        let id = ledger
+            .request(action, session, &patch)?
+            .ok_or("missing edit")?;
+        assert_eq!(ledger.request(action, session, &patch)?, Some(id));
+        let edit = ledger.get(session, id)?.ok_or("missing edit")?;
+        assert_eq!(ledger.decide(session, id, &edit.digest, false)?, Some(true));
+        history.record_turn_action_outcome(
+            lease,
+            action,
+            harness_store::ActionOutcome::Failed(b"rejected"),
+            now,
+        )?;
+        Ok(id)
+    }
+
+    #[test]
+    fn task_edit_pages_exclude_other_requests_sessions_and_unlinked_edits(
+    ) -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let database = root.path().join("history.sqlite3");
+        let mut history = Store::open(&database)?;
+        let ledger = store::Ledger::open(&store::path(&database))?;
+        let (lease, source, input) = task_edit_turn(&mut history, "main", "first", 1)?;
+        let mut ids = Vec::new();
+        for index in 0..34 {
+            let action = format!("first-{index}");
+            ids.push(record_task_edit(
+                &mut history,
+                &ledger,
+                &lease,
+                input,
+                &action,
+                2,
+            )?);
+        }
+        history.finish_model_turn(&lease, input, false, 3)?;
+        history.finish_run(&lease, RunOutcome::Succeeded, 3)?;
+
+        let (lease, second, input) = task_edit_turn(&mut history, "main", "second", 4)?;
+        let newer = record_task_edit(&mut history, &ledger, &lease, input, "second-0", 5)?;
+        history.finish_model_turn(&lease, input, false, 6)?;
+        history.finish_run(&lease, RunOutcome::Succeeded, 6)?;
+        let (lease, foreign, input) = task_edit_turn(&mut history, "other", "third", 7)?;
+        let other = record_task_edit(&mut history, &ledger, &lease, input, "third-0", 8)?;
+        let unlinked = Patch {
+            path: "old.txt".into(),
+            before: None,
+            after: None,
+        };
+        assert!(ledger.request("unlinked", "main", &unlinked)?.is_some());
+
+        ids.reverse();
+        let page = store::task_list(&database, "main", source, None)?;
+        assert_eq!(
+            page.edits.iter().map(|edit| edit.id).collect::<Vec<_>>(),
+            ids[..32]
+        );
+        assert_eq!(page.before, Some(ids[31]));
+        let tail = store::task_list(&database, "main", source, page.before)?;
+        assert_eq!(
+            tail.edits.iter().map(|edit| edit.id).collect::<Vec<_>>(),
+            ids[32..]
+        );
+        assert_eq!(tail.before, None);
+
+        assert_eq!(
+            store::task_list(&database, "main", second, None)?.edits[0].id,
+            newer
+        );
+        assert_eq!(
+            store::task_list(&database, "other", foreign, None)?.edits[0].id,
+            other
+        );
+        // Event sequences can repeat in different sessions; the session is part of the identity.
+        assert_eq!(foreign, source);
+        assert!(store::task_list(&database, "other", second, None)?
+            .edits
+            .is_empty());
+        Ok(())
+    }
 
     #[test]
     fn a_briefly_held_edit_lock_is_waited_for() -> Result<(), crate::Failure> {

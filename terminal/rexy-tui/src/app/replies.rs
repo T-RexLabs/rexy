@@ -171,6 +171,8 @@ impl App {
                     profile_cursor: None,
                     suggestion: None,
                     improvement_actions: crate::improvements::Actions::default(),
+                    task_source: None,
+                    task_edits: None,
                 });
                 return Ok(());
             }

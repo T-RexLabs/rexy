@@ -160,6 +160,8 @@ pub(crate) struct ResultView {
     pub(crate) shares: Vec<rexy_protocol::SessionShare>,
     pub(crate) suggestion: Option<crate::improvements::SuggestionReview>,
     pub(crate) improvement_actions: crate::improvements::Actions,
+    pub(crate) task_source: Option<i64>,
+    pub(crate) task_edits: Option<results::TaskEditPage>,
 }
 
 pub(crate) enum Switch {

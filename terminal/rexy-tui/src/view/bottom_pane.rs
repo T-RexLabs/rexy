@@ -270,6 +270,25 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
             && !app.history_findings.is_empty()
         {
             "↑↓ Move  Enter Open  F5 Send to this session  Esc Back"
+        } else if let Some(page) = &result.task_edits {
+            let Some(data) = page.data.as_ref().filter(|data| !data.edits.is_empty()) else {
+                return Cow::Borrowed("Esc Back");
+            };
+            let mut hints = vec!["↑↓ Move", "Enter Diff"];
+            if data
+                .edits
+                .get(usize::from(result.scroll))
+                .is_some_and(|edit| edit.state == rexy_protocol::EditState::Applied)
+            {
+                hints.push("R Prepare reverse");
+            }
+            if data.before.is_some() {
+                hints.push("N Older");
+            }
+            hints.push("Esc Back");
+            return Cow::Owned(hints.join("  "));
+        } else if result.task_source.is_some() {
+            "E Task edits  ↑↓ Scroll  Esc Back"
         } else if result.shares.is_empty() {
             "↑↓ Scroll  Esc Back"
         } else {
