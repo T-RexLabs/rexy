@@ -432,9 +432,10 @@ impl Activity {
         } else if let Some(summary) = turn.tool_summary() {
             let expanded = self.is_expanded(turn.id);
             let marker = if expanded { "▾" } else { "▸" };
-            let mut lines = vec![Detail::text(
-                format!("{marker} {summary} · Alt+T Toggle"),
-                summary_tone(&turn.tools),
+            let mut lines = vec![Detail::summary(
+                format!("{marker} {summary}"),
+                &turn.tools,
+                "Alt+T Toggle",
             )];
             if expanded {
                 lines.extend(turn.tools.iter().map(Tool::detail));
@@ -496,6 +497,7 @@ pub(crate) struct Detail {
     pub(crate) text: String,
     pub(crate) output: Option<i64>,
     pub(crate) tone: Tone,
+    pub(crate) suffix: Vec<(String, Tone)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -514,7 +516,15 @@ impl Detail {
             text,
             tone,
             output: None,
+            suffix: Vec::new(),
         }
+    }
+
+    fn summary(text: String, tools: &[Tool<'_>], shortcut: &str) -> Self {
+        let mut row = Self::text(text, Tone::Summary);
+        row.suffix = issue_counts(tools);
+        row.suffix.push((shortcut.into(), Tone::Summary));
+        row
     }
 }
 
@@ -557,11 +567,9 @@ impl Tool<'_> {
     }
 
     fn detail(&self) -> Detail {
-        Detail {
-            text: self.text(),
-            tone: self.tone(),
-            output: self.result.as_ref().map(|result| result.sequence),
-        }
+        let mut row = Detail::text(self.text(), self.tone());
+        row.output = self.result.as_ref().map(|result| result.sequence);
+        row
     }
 }
 
@@ -613,7 +621,7 @@ impl Turn<'_> {
         for tool in &self.tools {
             *counts.entry(tool.name).or_insert(0) += 1;
         }
-        let mut parts: Vec<_> = counts
+        let parts: Vec<_> = counts
             .into_iter()
             .map(|(name, amount)| match name {
                 "tools.execute" => count(amount, "Lua program", "Lua programs"),
@@ -633,12 +641,12 @@ impl Turn<'_> {
                 _ => format!("{name} ×{amount}"),
             })
             .collect();
-        parts.extend(issue_counts(&self.tools));
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     pub(crate) fn title(&self) -> String {
         let mut parts: Vec<_> = self.tool_summary().into_iter().collect();
+        parts.extend(issue_counts(&self.tools).into_iter().map(|(text, _)| text));
         parts.extend(self.notices());
         parts.join(" · ")
     }
@@ -657,11 +665,10 @@ impl Turn<'_> {
         let (earlier, recent) = self.tools.split_at(omitted);
         let mut lines = Vec::new();
         if omitted > 0 {
-            let mut parts = vec![count(omitted, "earlier call", "earlier calls")];
-            parts.extend(issue_counts(earlier));
-            lines.push(Detail::text(
-                format!("{} · Ctrl+T for details", parts.join(" · ")),
-                summary_tone(earlier),
+            lines.push(Detail::summary(
+                count(omitted, "earlier call", "earlier calls"),
+                earlier,
+                "Ctrl+T for details",
             ));
         }
         lines.extend(recent.iter().map(Tool::detail));
@@ -686,17 +693,7 @@ impl Turn<'_> {
     }
 }
 
-fn summary_tone(tools: &[Tool<'_>]) -> Tone {
-    if tools.iter().any(|tool| tool.tone() == Tone::Error) {
-        Tone::Error
-    } else if tools.iter().any(|tool| tool.tone() == Tone::Warning) {
-        Tone::Warning
-    } else {
-        Tone::Summary
-    }
-}
-
-fn issue_counts(tools: &[Tool<'_>]) -> Vec<String> {
+fn issue_counts(tools: &[Tool<'_>]) -> Vec<(String, Tone)> {
     let mut failed = 0;
     let mut unknown = 0;
     let mut pending = 0;
@@ -709,13 +706,13 @@ fn issue_counts(tools: &[Tool<'_>]) -> Vec<String> {
         }
     }
     [
-        (failed, "failed"),
-        (unknown, "unknown"),
-        (pending, "pending"),
+        (failed, "failed", Tone::Error),
+        (unknown, "unknown", Tone::Warning),
+        (pending, "pending", Tone::Working),
     ]
     .into_iter()
-    .filter(|(total, _)| *total > 0)
-    .map(|(total, label)| format!("{total} {label}"))
+    .filter(|(total, _, _)| *total > 0)
+    .map(|(total, label, tone)| (format!("{total} {label}"), tone))
     .collect()
 }
 

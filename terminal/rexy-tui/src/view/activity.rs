@@ -179,13 +179,18 @@ pub(super) fn activity_rows(details: Vec<Detail>, colors: &ActivityColors) -> Ve
         .enumerate()
         .map(|(index, detail)| {
             let prefix = if index == 0 { "└─  " } else { "    " };
-            Line::from(vec![
+            let mut spans = vec![
                 Span::raw(prefix),
                 Span::styled(
                     single_line(&detail.text),
                     activity_style(detail.tone, colors),
                 ),
-            ])
+            ];
+            for (text, tone) in detail.suffix {
+                spans.push(Span::styled(" · ", activity_style(detail.tone, colors)));
+                spans.push(Span::styled(text, activity_style(tone, colors)));
+            }
+            Line::from(spans)
         })
         .collect()
 }

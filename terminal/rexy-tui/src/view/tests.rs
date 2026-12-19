@@ -950,6 +950,34 @@ fn collapsed_program_issues_keep_causes_and_expansion_keeps_each_record() -> io:
 }
 
 #[test]
+fn mixed_activity_colors_the_failure_count_and_failed_row_only() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    let page = serde_json::from_value(serde_json::json!({
+        "records":[
+            {"sequence":1,"turn":1,"kind":"tool","name":"workspace.apply_patch","outcome":"failed","summary":"Ambiguous"},
+            {"sequence":2,"turn":1,"kind":"tool","name":"workspace.replace","outcome":"succeeded","summary":"Applied"}
+        ]
+    }))?;
+    app.activity.ingest(page, 0, 2);
+    let colors = &app.ui.theme.activity;
+    let turns = app.activity.turns(i64::MAX);
+    let rows = activity::activity_rows(app.activity.transcript(&turns[0], false), colors);
+    let style_for = |line: usize, text: &str| {
+        rows[line]
+            .spans
+            .iter()
+            .find(|span| span.content.contains(text))
+            .and_then(|span| span.style.fg)
+    };
+    assert_eq!(style_for(0, "workspace.replace"), Some(colors.summary));
+    assert_eq!(style_for(0, "1 failed"), Some(colors.error));
+    assert_eq!(style_for(0, "Toggle"), Some(colors.summary));
+    assert_eq!(style_for(1, "Ambiguous"), Some(colors.error));
+    Ok(())
+}
+
+#[test]
 fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<()> {
     use crate::activity::ToolVisibility;
     use rexy_protocol::{
