@@ -1,0 +1,16 @@
+{
+  "first": {
+    "unique-key": "off",
+    "create-as": "on",
+    "metadata-subclass": "off",
+    "research-museum": "on",
+    "research-transit": "off",
+    "research-venue": "on",
+    "analysis-species": "off",
+    "analysis-islands": "on",
+    "analysis-trends": "off",
+    "ops-queue": "on",
+    "ops-stock": "off",
+    "ops-schedule": "on"
+  }
+}

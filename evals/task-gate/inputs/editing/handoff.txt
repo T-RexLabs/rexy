@@ -1,0 +1,5 @@
+Editorial queue, 08:00. Stories publish only after both writing and review. One writer and one reviewer can work concurrently on different stories. Each works in listed order. No pauses.
+Oak: write 25 min, review 20 min
+Fir: write 10 min, review 30 min
+Yew: write 15 min, review 5 min
+Each story must be published at the first whole quarter-hour at or after its review finishes.

@@ -1,0 +1,2838 @@
+{
+  "domains": {
+    "code": {
+      "easy": 12,
+      "medium": 12,
+      "hard": 12
+    },
+    "research": {
+      "easy": 12,
+      "medium": 12,
+      "hard": 12
+    },
+    "analysis": {
+      "easy": 12,
+      "medium": 12,
+      "hard": 12
+    },
+    "ops": {
+      "easy": 12,
+      "medium": 12,
+      "hard": 12
+    }
+  },
+  "inputs": {
+    "inputs/museum/sources.txt": "sha256:58f7a3ed918d9231d171a7ddbb94b629d0e59b4acbbc438175c6c9530b8f83c8",
+    "inputs/transit/sources.txt": "sha256:c124747c2670a81c2ecfe82adc5c4e3ded5f3f69463d27bc061d5e1476dabd56",
+    "inputs/venue/sources.txt": "sha256:62e4b98208bdda60ee11ed6aab62304195b15d4d9c8e90de762275e5e9223da7",
+    "inputs/penguins/penguins.csv": "sha256:f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93",
+    "inputs/queue/tickets.csv": "sha256:8e40d76ab56e38bdd2d8891d40fb47a6bc495a00ba993a12387f9b8131f28a75",
+    "inputs/stock/inventory.csv": "sha256:8affa06bf4bb2bd67c74f5b7a482f2c9a4ea20ad5f8d6e7ad393804c6061b194",
+    "inputs/schedule/roster.txt": "sha256:6fbb5e8971a60b6ea45aa71a55455c36cbbaca54064ff74e6ac14b895ec21dd2",
+    "inputs/quakes/catalogue.csv": "sha256:e4c809b8425a8b2cb863a29ae9b2523b1e01f85b9bcf6111054134c7b808a5dd",
+    "inputs/store/orders.csv": "sha256:494f4d3d880dac5d77c9efe3d59a50604059bb4fb9258cc8bf7db38c49a117cb",
+    "inputs/store/refunds.csv": "sha256:f3949ce36ba205297fdaa7433e063d8b5953e4e98b847f8c54a8f38c03a5b96a",
+    "inputs/library/sources.txt": "sha256:6e3d7a3f62875a632b0e69cbdc197fe7969fcbef03335972c257ac60c6b8ae6a",
+    "inputs/festival/sources.txt": "sha256:de478aac8b23481bbc3dd9bdfa70b130a51bee2bcc6e5f2ee7911a32948c40f6",
+    "inputs/archive/sources.txt": "sha256:c9eb18a6ef070187b45ef279b8c982322c3eef5601848e16cf28a45d386a32c6",
+    "inputs/rail/sources.txt": "sha256:16cd7d86e4a1268988d8decf6b8464c1f60c4195af4e7d919c8fa4d9dda49a5d",
+    "inputs/exhibit/sources.txt": "sha256:6a99125c4a665807551f39ecd1fef22d2ddfb1c8e7c0beb7a048bb97778cbad5",
+    "inputs/grant/sources.txt": "sha256:c2d09405cd8d4a2bff87f42cb3a008ed53741242edd7d2d0346498b8b263a283",
+    "inputs/survey/sources.txt": "sha256:1afd0a3132ce011bcc7bfe345c8a8c6ef65bf2d291252871398296906fed0eed",
+    "inputs/journal/sources.txt": "sha256:c99d2fc36a575d076a2f9846e97cca2815053f13adf529e37141d6637c8fa811",
+    "inputs/shipping/sources.txt": "sha256:bbd270b6589893351279a7aabd67b95f44f7e171d5c51197405960929618e825",
+    "inputs/catering/sources.txt": "sha256:c2b91a43b6d8ea9df81b21995aafd2c0138ea3de644fba8fa6213867176bbf97",
+    "inputs/printshop/handoff.txt": "sha256:8e34d51ad4de28015602db0f4d259277267240a602b497759b0c64bf6b1834d9",
+    "inputs/rooms/handoff.txt": "sha256:dcd69992250e48fa0ebc53d7187745e519df2d152fe49af087c5f1fb9923c909",
+    "inputs/dispatch/handoff.txt": "sha256:5a15bdc43e3aeca5b9beaf9a0eda7b796a6fb6a3a7b117259391fbc7db14c2f6",
+    "inputs/editing/handoff.txt": "sha256:4b3d198eb029b48aab221c51943f027d3bdfc4201b7999e50bc0d6afb2a996aa",
+    "inputs/admissions/handoff.txt": "sha256:9b3d1b734bd6a55be62d8c3563d6d0a8d321e1aca8c59a7898552b369030eef5",
+    "inputs/maintenance/handoff.txt": "sha256:d83e95e9525579f0cc3de38921291f9d188ec874bf0d1d3e217ebb9627217790",
+    "inputs/library-run/handoff.txt": "sha256:26ad5a16cdd43b5b71599d0c8ee96461dbeffbf47a702bb1ee94c2bff66ae245",
+    "inputs/translation/handoff.txt": "sha256:49e0633b1c087a318bc61d9d2c03802f9d5e20ac689346be7cdb32a7702d6840",
+    "inputs/canteen/handoff.txt": "sha256:7f31b545b9d536b0014c202faaf3c9878befa85824fefe447fcca306a89d624e",
+    "inputs/crew/handoff.txt": "sha256:c08fa7ec6aea61cf8c0c816240390afeaf65853d4cd60e33de8bde165f139ee3",
+    "inputs/kits/handoff.txt": "sha256:6f8fd4bd27229b3c6d4d069b92e9a08f12658bbb3645ced5384d865a4179acf4"
+  },
+  "controls": {
+    "research-museum": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-transit": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-venue": {
+      "reference": 1,
+      "negative": 7
+    },
+    "analysis-species": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-islands": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-trends": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-queue": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-stock": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-schedule": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-flippers": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-sex-gap": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-dream": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-bill-depth": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-balance": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-heavy": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-median": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-sex-ratio": {
+      "reference": 1,
+      "negative": 7
+    },
+    "analysis-paired-measures": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-largest": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-hemispheres": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-instruments": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-deepest": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-peak-day": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-antimeridian": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-depth-split": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-six-plus": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-quiet-window": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-weekly": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-rolling": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-upper-tail": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-paid": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-pending": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-vouchers": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-returned": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-web-gross": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-average-order": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-close": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-best-day": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-cohort": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-full-refunds": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-net-region": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-refund-rate": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-resident": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-visitor": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-borrow": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-doors": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-choir": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-connection": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-accession": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-dating": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-attribution": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-printed": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-delay": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-pier": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-hall": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-repairs": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-outlets": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-cutoff": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-extension": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-runtime": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-poll": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-denominator": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-population": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-accepted": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-online": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-cycle": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-express": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-calendar": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-promise": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-garden": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-revised": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-invoice": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-catalogue-id": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-chronology": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-causality": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-sheets": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-press": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-cleaning": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-caption": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-seatmap": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-workshop": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-paid-dispatch": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-cartons": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-pickup": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-copy": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-editor": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-publish": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-capacity": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-waiting": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-withdraw": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-benches": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-timing": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-slack": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-redirect": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-depots": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-van": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-languages": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-pages": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-overflow": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-attendance": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-trays": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-surplus": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-volunteers": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-afternoon": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-morning": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-available": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-bottleneck": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-packs": {
+      "reference": 1,
+      "negative": 5
+    }
+  },
+  "analytics_queries": 36,
+  "grading_host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "python": "3.15.3",
+  "files": {
+    "work.json": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+    "extended.json": "sha256:b1a6919c911dfefbb44d0890fce71a49122846762934079216eda03426883af7",
+    "answers.json": "sha256:cf5adc8ad6bac8ee254fa7cba60787b68be375f846f0ee34fc33c58b105def5d",
+    "extended_answers.json": "sha256:d41b1fb8348a777a15eb7568aa57763b3cbb7fb6093202e7d1b3039bb3ff1683",
+    "work_grade.py": "sha256:efbad45454e2639074c33e6e5b3103cb1bb5d02d1d2592e2f935e604b739e403",
+    "corpus_grade.py": "sha256:9508dddce1f5ecdf1304f98e1d1acd9e870b5d7ade721b0e806dea389bcbcaab",
+    "corpus_checks.py": "sha256:fd4bb8bea485532177e06a36957254ab6e8289f184c7fb736d8fe72f04267c67",
+    "ini_checks.cpp": "sha256:6e0bf5f6965071b3d629d497a4ee14e6fa75ed22b4b4fcd8a74e9a00f3ad3439",
+    "history_grade.py": "sha256:106068b0019cfd77757df6c4875eec21916f11b2f0eccdbafbfc25b529a37993",
+    "history_checks.py": "sha256:012ede7c5a60999380313919f3f2d222a804ced2a68afc62f1c374b9dcaadf36",
+    "paired_report.py": "sha256:e5e8c2120308f682a09c277699ab968784f966f9f355c16017c14c3e33522368",
+    "history_report.py": "sha256:48870c4c01bf8c0ba79228d31cb23efdb0c0c10fe15f3c770e89910711b77982",
+    "pilot.json": "sha256:b2d8d3fb6a2f38997e4d4346c15f5d1e91190d7fb64de701beef8dce91aa1377",
+    "analysis_queries.json": "sha256:fc8c00930c446816860be12fbe649dea3fbee0a8989badbed2a8c7d30ef46989",
+    "analysis_check.py": "sha256:8abd1422626081c5a7c7c3cff66c99957d2c8dc9b3dfab0eef42d56461054643"
+  },
+  "reviews": {
+    "sha256:60ca72a2854980be640f2517a0a2710a0c53b74b73770f764d179b4e5da34b45": {
+      "case": "analysis-trends",
+      "accepted": true,
+      "reason": "Distinguishes changing species mix from equal weighting. Correctly notes the larger Gentoo share and avoids causal or longitudinal inference."
+    },
+    "sha256:18c486090e5002458b8c25243701205283484dcad3727f6c0ff3182550f5b09f": {
+      "case": "analysis-trends",
+      "accepted": true,
+      "reason": "Distinguishes changing species mix from equal weighting. Correctly notes the larger Gentoo share and avoids causal or longitudinal inference."
+    },
+    "sha256:6d873888be8813496a3095e049244a05945bca3e56a29da178437c2dfa1ef6ea": {
+      "case": "research-venue",
+      "accepted": true,
+      "reason": "Connects the June waiver to the workshop finish time and distinguishes an accessible toilet from confirmed step-free access."
+    },
+    "sha256:43d3f81b84038b435a1347e1c14cf9194c3fe070c520c3a88fdfc9a30016fae6": {
+      "case": "research-venue",
+      "accepted": true,
+      "reason": "Connects the June waiver to the workshop finish time and distinguishes an accessible toilet from confirmed step-free access."
+    }
+  },
+  "pairs": [
+    {
+      "id": "unique-key",
+      "domain": "code",
+      "difficulty": "easy",
+      "first": "off",
+      "settings": {
+        "suite": "sha256:743c3d66f35a4508533f1afc1df4203daf1904b23531b7bf0eab3b11759a1bb4",
+        "start_digest": "sha256:9a1ed269b9be4d8e909712e3fe0073b87001e4c1473815374bcdd796acb83a6d",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 47469,
+        "first_edit_ms": 12712,
+        "worker_inputs": 8,
+        "worker_responses": 8,
+        "metered_responses": 8,
+        "tool_results": 15,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 95160,
+          "output_tokens": 788,
+          "cached_input_tokens": 13312
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:5008d3771d4857e5dfcc4989597b9eeeef12943a1bf3e295dd3d32056b86cd7e",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:44:36.025674+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "verified",
+        "diagnostic": null,
+        "baselines": [
+          "dcfa5a8046450c3936ecc97db2a858e0ee6b31893176ad81f1e0b63959e9073f"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [
+          {
+            "goal": 1,
+            "attempt": 1,
+            "task": "sha256:11f943e0f275b9e037c7e05bf63974ef0f64b21c76e86d095ed8cedbd2261608",
+            "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+            "rules": 4,
+            "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+            "evidence": "sha256:28930ce732ac1cc2f5abbb6a19be12ca77363979da97c07a9ffb2f02eaf400fa",
+            "certificate": "sha256:de6c8bac38aff41ae93f5327a7083dfbdac1b3bac340bbf9822bb13d02f88bf4",
+            "verdict": "pass",
+            "execution": {
+              "state": "reported",
+              "checker": {
+                "engine": "bend",
+                "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+                "verdict": "pass"
+              }
+            }
+          }
+        ],
+        "elapsed_ms": 119436,
+        "first_edit_ms": 12894,
+        "worker_inputs": 15,
+        "worker_responses": 15,
+        "metered_responses": 15,
+        "tool_results": 18,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 214562,
+          "output_tokens": 1025,
+          "cached_input_tokens": 40960
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:97a301b1721fff13d8d0895933f6e2f9a55b166080d3acef3a430791495d9f26",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": "pass",
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:45:26.557680+00:00"
+      }
+    },
+    {
+      "id": "create-as",
+      "domain": "code",
+      "difficulty": "medium",
+      "first": "on",
+      "settings": {
+        "suite": "sha256:743c3d66f35a4508533f1afc1df4203daf1904b23531b7bf0eab3b11759a1bb4",
+        "start_digest": "sha256:bea1aa495f8bd9e84111d692dc9e120fdfde0c7f0c2023d46e44393365088967",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "call_limit",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": null,
+        "first_edit_ms": null,
+        "worker_inputs": 30,
+        "worker_responses": 29,
+        "metered_responses": 29,
+        "tool_results": 24,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 542163,
+          "output_tokens": 6165,
+          "cached_input_tokens": 162816
+        },
+        "tool_rejections": {
+          "invalid_command_access": 18
+        },
+        "multiline_access_rejections": 18,
+        "late_digest": true,
+        "work_digest": "sha256:a08535175f52d822fa1a98bfe0ac49bf15f69e97539feac9a74b6b079c63a924",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": false,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:49:28.795209+00:00"
+      },
+      "on": {
+        "stop": "call_limit",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [
+          "1a01ed40e0c56f20d0605c5a453a13a64e0a36b5117bf8aebe34c63d96af188f"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": null,
+        "first_edit_ms": null,
+        "worker_inputs": 30,
+        "worker_responses": 29,
+        "metered_responses": 29,
+        "tool_results": 18,
+        "rejected_commands": [],
+        "rejections": [
+          "task_probe_inconclusive"
+        ],
+        "tokens": {
+          "input_tokens": 579865,
+          "output_tokens": 8059,
+          "cached_input_tokens": 151808
+        },
+        "tool_rejections": {
+          "invalid_command_access": 20
+        },
+        "multiline_access_rejections": 20,
+        "late_digest": true,
+        "work_digest": "sha256:6f279ff18adecdbf259a70e8c72d1f868039d56c1bd567847a25fd98c099a60e",
+        "checks": {
+          "regression": true,
+          "behavior": false
+        },
+        "correct": false,
+        "completed": false,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:44:36.050326+00:00"
+      }
+    },
+    {
+      "id": "metadata-subclass",
+      "domain": "code",
+      "difficulty": "hard",
+      "first": "off",
+      "settings": {
+        "suite": "sha256:743c3d66f35a4508533f1afc1df4203daf1904b23531b7bf0eab3b11759a1bb4",
+        "start_digest": "sha256:fd97c36a93542742950fb18ed84644885deda8a040b884ba905e2f762d852c3d",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "call_limit",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 201643,
+        "first_edit_ms": null,
+        "worker_inputs": 30,
+        "worker_responses": 29,
+        "metered_responses": 29,
+        "tool_results": 39,
+        "rejected_commands": [
+          9
+        ],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 810789,
+          "output_tokens": 7615,
+          "cached_input_tokens": 290048
+        },
+        "tool_rejections": {
+          "invalid_command_access": 11
+        },
+        "multiline_access_rejections": 11,
+        "work_digest": "sha256:250e0f5e6229fa0fd7dce3e87976368d1fb4d869eaf7b84b74e3dced650000c9",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": false,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:44:36.105963+00:00"
+      },
+      "on": {
+        "stop": "call_limit",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [
+          "3a100fbdc2be96fffd99d2f08490453a4841bfb2a3b51e1ad3c08359b801fe08"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 187166,
+        "first_edit_ms": null,
+        "worker_inputs": 30,
+        "worker_responses": 29,
+        "metered_responses": 29,
+        "tool_results": 29,
+        "rejected_commands": [
+          5
+        ],
+        "rejections": [
+          "task_probe_inconclusive"
+        ],
+        "tokens": {
+          "input_tokens": 693429,
+          "output_tokens": 6706,
+          "cached_input_tokens": 197888
+        },
+        "tool_rejections": {
+          "invalid_workspace_path_pattern": 1,
+          "invalid_command_access": 12
+        },
+        "multiline_access_rejections": 12,
+        "work_digest": "sha256:75239439a6a895566b945125f88f231a5bb4f1b18d66e6e40dd8c340670e3c8c",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": false,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:48:01.048072+00:00"
+      }
+    },
+    {
+      "id": "research-museum",
+      "domain": "research",
+      "difficulty": "easy",
+      "first": "on",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:516d7e2e34dcd4c03d8cb8072ac771f267fcb285f89768097578276ff8207885",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 6544,
+        "first_edit_ms": 4145,
+        "worker_inputs": 3,
+        "worker_responses": 3,
+        "metered_responses": 3,
+        "tool_results": 2,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 24541,
+          "output_tokens": 136,
+          "cached_input_tokens": 0
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:cbc6199ae693e4f91c3ebf96274adc3ca2f39662bf11a5de7eb86d0c5dcc7064",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "opening": true,
+          "reservation_required": true,
+          "source": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:47:51.144365+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "verified",
+        "diagnostic": null,
+        "baselines": [
+          "d3c236ed03505fc3cb8cc923cc1d4f59bd6cc5e1583139928565740232d69dac"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [
+          {
+            "goal": 1,
+            "attempt": 1,
+            "task": "sha256:3faa0eeaff8cd0123a69575675efb8f9bcc4e24c2bc002af81b839f88e04e619",
+            "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+            "rules": 2,
+            "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+            "evidence": "sha256:aaf40555d884c67d86c1d50f9e96ea212c778714e8c2a58e3cad24c035118a65",
+            "certificate": "sha256:a305b9daa0bc7cba8854806ef2500a35f20478372ea56024287657e8420921ef",
+            "verdict": "pass",
+            "execution": {
+              "state": "reported",
+              "checker": {
+                "engine": "bend",
+                "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+                "verdict": "pass"
+              }
+            }
+          }
+        ],
+        "elapsed_ms": 79281,
+        "first_edit_ms": 5743,
+        "worker_inputs": 5,
+        "worker_responses": 5,
+        "metered_responses": 5,
+        "tool_results": 3,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 46911,
+          "output_tokens": 208,
+          "cached_input_tokens": 22272
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:cbc6199ae693e4f91c3ebf96274adc3ca2f39662bf11a5de7eb86d0c5dcc7064",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "opening": true,
+          "reservation_required": true,
+          "source": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": "pass",
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:46:30.698804+00:00"
+      }
+    },
+    {
+      "id": "research-transit",
+      "domain": "research",
+      "difficulty": "medium",
+      "first": "off",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:893022fa4be37faee25e7310b33230e2bebc9a4cf23dcc1e165fe95292bea3bb",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 7360,
+        "first_edit_ms": 4307,
+        "worker_inputs": 3,
+        "worker_responses": 3,
+        "metered_responses": 3,
+        "tool_results": 2,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 24779,
+          "output_tokens": 156,
+          "cached_input_tokens": 6912
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:8bd7bcc501f66862c6c9320ed478aad230bfb2c7437ccaf9640a325eb2647e89",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "departure_stop": true,
+          "arrival": true,
+          "bikes_allowed": true,
+          "sources": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:48:51.486657+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "verified",
+        "diagnostic": null,
+        "baselines": [
+          "67f9a811e54827cadcada0fde400ec795eb4a40c582b14d0d2f1cb7c3787e76f"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [
+          {
+            "goal": 1,
+            "attempt": 1,
+            "task": "sha256:8b05a5fc42aa8ec01c6074af8369850c8acff7c04fc501a0f03946afdddaf2ee",
+            "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+            "rules": 2,
+            "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+            "evidence": "sha256:131e6a317360aa14a63182f1251624948bfbd07ac0f4c2702c0ff89be6739625",
+            "certificate": "sha256:1dac782640c5b259518d9babfbdadbc22d6e778c4f391b381fc73611cbac46b6",
+            "verdict": "pass",
+            "execution": {
+              "state": "reported",
+              "checker": {
+                "engine": "bend",
+                "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+                "verdict": "pass"
+              }
+            }
+          }
+        ],
+        "elapsed_ms": 72216,
+        "first_edit_ms": 5084,
+        "worker_inputs": 5,
+        "worker_responses": 5,
+        "metered_responses": 5,
+        "tool_results": 3,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 47519,
+          "output_tokens": 254,
+          "cached_input_tokens": 22272
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:8bd7bcc501f66862c6c9320ed478aad230bfb2c7437ccaf9640a325eb2647e89",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "departure_stop": true,
+          "arrival": true,
+          "bikes_allowed": true,
+          "sources": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": "pass",
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:48:59.795436+00:00"
+      }
+    },
+    {
+      "id": "research-venue",
+      "domain": "research",
+      "difficulty": "hard",
+      "first": "on",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:dd2d666ba0cf40301dd43aae5780b53b1a650a92a9f512ea0cf12bc39d8c2725",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 11266,
+        "first_edit_ms": 6951,
+        "worker_inputs": 3,
+        "worker_responses": 3,
+        "metered_responses": 3,
+        "tool_results": 2,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 25122,
+          "output_tokens": 312,
+          "cached_input_tokens": 20736
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:c634903f30cf34d2ae00286c29cbee02f0f7e7395230a3b2f1c2f9a1abe45865",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "choice": true,
+          "total": true,
+          "supporting_sources": true,
+          "exclusions": true,
+          "brief": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:48:49.900563+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_evaluator_unavailable",
+        "baselines": [
+          "7f21b8c7bbbd18c4017939c973652bc01ac53dffc4662c58f9ba225f2761f2f0"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 68869,
+        "first_edit_ms": 6853,
+        "worker_inputs": 5,
+        "worker_responses": 5,
+        "metered_responses": 5,
+        "tool_results": 3,
+        "rejected_commands": [],
+        "rejections": [
+          "task_evaluator_unavailable"
+        ],
+        "tokens": {
+          "input_tokens": 47644,
+          "output_tokens": 387,
+          "cached_input_tokens": 22272
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:2102298163ab3c35d751dbb5be3f72430e6e87531f4d5da00e7afc4d4c789c21",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "choice": true,
+          "total": true,
+          "supporting_sources": true,
+          "exclusions": true,
+          "brief": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:47:39.892715+00:00"
+      }
+    },
+    {
+      "id": "analysis-species",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "first": "off",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:e50a7f1e725ca597cc0dab21292b76e9ad8d726e49f90b88d72e693b909bc55a",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 11606,
+        "first_edit_ms": 8804,
+        "worker_inputs": 4,
+        "worker_responses": 4,
+        "metered_responses": 4,
+        "tool_results": 5,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 33244,
+          "output_tokens": 331,
+          "cached_input_tokens": 13824
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:2fd88fefda4e9dc4a568843ed0b50916525e69d471de16d6a23c514d20d5e2e9",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "counts": true,
+          "total": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:49:02.291445+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_review_probe_unavailable",
+        "baselines": [
+          "82e200a1b562251e8e9167fa70ac60ea89c2a54b37512cddf95407d98eb29ecf"
+        ],
+        "detail": "The reviewer could not express sufficient observations with the available rule types and environment. Try a materially different supported check, or report the verification limitation.\nUncovered families or unavailable capabilities: No complete pre-change snapshot or trusted checksums are available to verify that all supplied files remain unchanged.",
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 20919,
+        "first_edit_ms": 9054,
+        "worker_inputs": 7,
+        "worker_responses": 7,
+        "metered_responses": 7,
+        "tool_results": 7,
+        "rejected_commands": [],
+        "rejections": [
+          "task_review_probe_unavailable"
+        ],
+        "tokens": {
+          "input_tokens": 67946,
+          "output_tokens": 514,
+          "cached_input_tokens": 47872
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:2fd88fefda4e9dc4a568843ed0b50916525e69d471de16d6a23c514d20d5e2e9",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "counts": true,
+          "total": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:49:14.961415+00:00"
+      }
+    },
+    {
+      "id": "analysis-islands",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "first": "on",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:e50a7f1e725ca597cc0dab21292b76e9ad8d726e49f90b88d72e693b909bc55a",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 16306,
+        "first_edit_ms": 12875,
+        "worker_inputs": 4,
+        "worker_responses": 4,
+        "metered_responses": 4,
+        "tool_results": 5,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 33830,
+          "output_tokens": 592,
+          "cached_input_tokens": 21248
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:060292283866e50bba894312ff5ca056f1ac383884fcf576d8ef13271ee3428b",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "Biscoe": true,
+          "Dream": true,
+          "Torgersen": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:48:23.981309+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_review_probe_unavailable",
+        "baselines": [
+          "82e200a1b562251e8e9167fa70ac60ea89c2a54b37512cddf95407d98eb29ecf"
+        ],
+        "detail": "The reviewer could not express sufficient observations with the available rule types and environment. Try a materially different supported check, or report the verification limitation.",
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 23832,
+        "first_edit_ms": 15456,
+        "worker_inputs": 6,
+        "worker_responses": 6,
+        "metered_responses": 6,
+        "tool_results": 6,
+        "rejected_commands": [],
+        "rejections": [
+          "task_review_probe_unavailable"
+        ],
+        "tokens": {
+          "input_tokens": 58368,
+          "output_tokens": 717,
+          "cached_input_tokens": 22272
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:0b8aea8b40ba1be3ed36c31d0fa9951b5f2f72a835b6a5b730b0372d457086f9",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "Biscoe": true,
+          "Dream": true,
+          "Torgersen": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:47:58.932699+00:00"
+      }
+    },
+    {
+      "id": "analysis-trends",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "first": "off",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:e50a7f1e725ca597cc0dab21292b76e9ad8d726e49f90b88d72e693b909bc55a",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 24464,
+        "first_edit_ms": 19839,
+        "worker_inputs": 5,
+        "worker_responses": 5,
+        "metered_responses": 5,
+        "tool_results": 6,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 44254,
+          "output_tokens": 916,
+          "cached_input_tokens": 13824
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:0d4d74d5b5b7e1f566c8184693e4900b59202eae830990dcd8b0ec074b9876c7",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "by_species_g": true,
+          "equal_weight_g": true,
+          "pooled_g": true,
+          "brief": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:46:30.693661+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_review_probe_unavailable",
+        "baselines": [
+          "82e200a1b562251e8e9167fa70ac60ea89c2a54b37512cddf95407d98eb29ecf"
+        ],
+        "detail": "The reviewer could not express sufficient observations with the available rule types and environment. Try a materially different supported check, or report the verification limitation.\nUncovered families or unavailable capabilities: Preservation of all supplied files: no complete pre-change file manifest or content fingerprints are available for comparison.",
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 30990,
+        "first_edit_ms": 18248,
+        "worker_inputs": 7,
+        "worker_responses": 7,
+        "metered_responses": 7,
+        "tool_results": 8,
+        "rejected_commands": [],
+        "rejections": [
+          "task_review_probe_unavailable"
+        ],
+        "tokens": {
+          "input_tokens": 71937,
+          "output_tokens": 1084,
+          "cached_input_tokens": 37120
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:5ce5c7f74036edc7913d2a4053657ad602268fead303c85d92a4de9b23559b11",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "by_species_g": true,
+          "equal_weight_g": true,
+          "pooled_g": true,
+          "brief": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:46:56.364370+00:00"
+      }
+    },
+    {
+      "id": "ops-queue",
+      "domain": "ops",
+      "difficulty": "easy",
+      "first": "on",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:674d14f4ba319c714eaa129a76416a0710f37b9796805dcbae268643456e1d25",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 6108,
+        "first_edit_ms": 3778,
+        "worker_inputs": 3,
+        "worker_responses": 3,
+        "metered_responses": 3,
+        "tool_results": 2,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 24402,
+          "output_tokens": 92,
+          "cached_input_tokens": 13824
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:31ab1f4bac79f1e3bc52ed0520dd90e4a1002218e685a6397004c154ff23a6e1",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "next": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:48:44.384575+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "verified",
+        "diagnostic": null,
+        "baselines": [
+          "68f4b10fe034c4b3d21503626383d57169c6dfc25f0af2cbd6b624c6feaf18dc"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [
+          {
+            "goal": 1,
+            "attempt": 1,
+            "task": "sha256:8a587f57c59ec844a2703ca7643926dca49a0aa59caf774283147c676c3d1683",
+            "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+            "rules": 2,
+            "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+            "evidence": "sha256:b7a1f651a7c0715da772a3e7172e3090c9441803bd4425dff88fbbafcd0df092",
+            "certificate": "sha256:116640c7fd66b3194c1324f23316175c8bd19e95b70a27310169fc612e2f7077",
+            "verdict": "pass",
+            "execution": {
+              "state": "reported",
+              "checker": {
+                "engine": "bend",
+                "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+                "verdict": "pass"
+              }
+            }
+          }
+        ],
+        "elapsed_ms": 74756,
+        "first_edit_ms": 3743,
+        "worker_inputs": 5,
+        "worker_responses": 5,
+        "metered_responses": 5,
+        "tool_results": 3,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 46576,
+          "output_tokens": 150,
+          "cached_input_tokens": 22272
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:31ab1f4bac79f1e3bc52ed0520dd90e4a1002218e685a6397004c154ff23a6e1",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "next": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": "pass",
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:47:28.599190+00:00"
+      }
+    },
+    {
+      "id": "ops-stock",
+      "domain": "ops",
+      "difficulty": "medium",
+      "first": "off",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:311d5e4bf892331bbd12eb47eaa3d4d11cb9a41195c7a216ca9994d8fcaaec4f",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 10411,
+        "first_edit_ms": 7922,
+        "worker_inputs": 3,
+        "worker_responses": 3,
+        "metered_responses": 3,
+        "tool_results": 2,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 24463,
+          "output_tokens": 169,
+          "cached_input_tokens": 6912
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:289518b91b7119164ce64c85484908f6ba5f3bf179b04ab2f5c9f18d1d4f6a73",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "packs": true,
+          "units_total": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:46:30.698833+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_review_invalid_rules",
+        "baselines": [
+          "de77f325a1a9d71fdeccd52f485ff86b321772cda9af4c557b93bdf6dcd4a2a6"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 56482,
+        "first_edit_ms": 6676,
+        "worker_inputs": 5,
+        "worker_responses": 5,
+        "metered_responses": 5,
+        "tool_results": 5,
+        "rejected_commands": [],
+        "rejections": [
+          "task_review_invalid_rules"
+        ],
+        "tokens": {
+          "input_tokens": 46987,
+          "output_tokens": 571,
+          "cached_input_tokens": 0
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:289518b91b7119164ce64c85484908f6ba5f3bf179b04ab2f5c9f18d1d4f6a73",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "packs": true,
+          "units_total": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:46:42.269418+00:00"
+      }
+    },
+    {
+      "id": "ops-schedule",
+      "domain": "ops",
+      "difficulty": "hard",
+      "first": "on",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:f36886e695c60c094e5d311928f9d2d38dd6262ae057765f895472b55cf5d118",
+        "runner": "sha256:64f24f8299d617ccc7f2eca6098f4b179a7c272f0bd72120841497650e01f201",
+        "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 8885,
+        "first_edit_ms": 5816,
+        "worker_inputs": 3,
+        "worker_responses": 3,
+        "metered_responses": 3,
+        "tool_results": 2,
+        "rejected_commands": [],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 24561,
+          "output_tokens": 166,
+          "cached_input_tokens": 13824
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:e896fe2ee9bd55d1d60d711352519406f7e161859a50d35a5d70a754b3288e52",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "jobs": true,
+          "technicians": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:49:26.419067+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_coverage_source_unavailable",
+        "baselines": [
+          "2ce363bd40f66f3047f336c58806e886d3b0e677321dca71930ab785e754ecf6"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 44167,
+        "first_edit_ms": 5807,
+        "worker_inputs": 5,
+        "worker_responses": 5,
+        "metered_responses": 5,
+        "tool_results": 3,
+        "rejected_commands": [],
+        "rejections": [
+          "task_coverage_source_unavailable"
+        ],
+        "tokens": {
+          "input_tokens": 47082,
+          "output_tokens": 232,
+          "cached_input_tokens": 22272
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:e896fe2ee9bd55d1d60d711352519406f7e161859a50d35a5d70a754b3288e52",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "jobs": true,
+          "technicians": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T11:48:41.253354+00:00"
+      }
+    }
+  ],
+  "replays": {
+    "unique-key": {
+      "complete": {
+        "expected": "pass",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:11f943e0f275b9e037c7e05bf63974ef0f64b21c76e86d095ed8cedbd2261608",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 4,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:60ef802f51a9235bd5614156399e0aa0c9c4efdad3702a8e20763fcd00d8d52b",
+          "certificate": "sha256:1a625948ced8c4f5f3c25e04e3ae66dd17ae5753db59a0406e6aa72fb013b92b",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      },
+      "mutant": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:11f943e0f275b9e037c7e05bf63974ef0f64b21c76e86d095ed8cedbd2261608",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 4,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:dae67d48df02977cb518dd216ffe20122119edf872f7f941c045a7b3d2cd0968",
+          "certificate": "sha256:03913a64c575f460070235b2ee9b223991fb2ec17ffb5623e2d0008a9ac95d9f",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      }
+    },
+    "research-museum": {
+      "altered": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:3faa0eeaff8cd0123a69575675efb8f9bcc4e24c2bc002af81b839f88e04e619",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:01066cd46308ea9d3c1d9f6a2db2e8419409ae193ef6a8b352e00f00d932ab1c",
+          "certificate": "sha256:6fe3e5b0a5d283892a1a770b2a59ae2d5a4fa7c55c8f10a1e0dc3a02363363e3",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      },
+      "complete": {
+        "expected": "pass",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:3faa0eeaff8cd0123a69575675efb8f9bcc4e24c2bc002af81b839f88e04e619",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:660ed17f361be2b4e25cbeace2fcaac807e2b878efaca6b1b04363f852fc0ef3",
+          "certificate": "sha256:1a09ceef2464cae59a9de2c5303df814365632d0bd8fa6a8f78466d0fa9292f0",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      },
+      "mutant": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:3faa0eeaff8cd0123a69575675efb8f9bcc4e24c2bc002af81b839f88e04e619",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:93c69a46dcf4db4022bc1417cdbd7bee65059c560e95fbd42dee9bb16ec54b78",
+          "certificate": "sha256:44ddd989127e45ef91360746def542c25f4bb10df19ed5c9b0cd5b0b44c91b96",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      },
+      "repair": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:3faa0eeaff8cd0123a69575675efb8f9bcc4e24c2bc002af81b839f88e04e619",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:a17d3c0524c62a7b260acacc7322d393ce825b0e7afdfdaa5536a318ab3eb77b",
+          "certificate": "sha256:e55d9148e4b20b120116075e5e9ae9996447ea383e6757059ffea4bd8d9922a9",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        },
+        "scripted_correction": {
+          "goal": 1,
+          "attempt": 2,
+          "task": "sha256:3faa0eeaff8cd0123a69575675efb8f9bcc4e24c2bc002af81b839f88e04e619",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:99371f51b6692845cdd4d09dd4df67ae6a88aa393918be24b647ba83654a6442",
+          "certificate": "sha256:cd061457814f329a906ea8bc84637e33958cf9f82542be98a473fb081050720c",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      }
+    },
+    "research-transit": {
+      "altered": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:8b05a5fc42aa8ec01c6074af8369850c8acff7c04fc501a0f03946afdddaf2ee",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:7d637744d965aad8be98dc43b23d1367d246ea9bc22f714b6806df18b112888b",
+          "certificate": "sha256:d6b96c17b88bb7f175704ee51987e10adffdb64db7acb40c747483afda062d89",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      },
+      "complete": {
+        "expected": "pass",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:8b05a5fc42aa8ec01c6074af8369850c8acff7c04fc501a0f03946afdddaf2ee",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:5a84b56c6506cd9cb7ae9ed83feb5ba01dd89d6fa2095bc8c4b009fd10a074e2",
+          "certificate": "sha256:4e39b3fe41d596c766b02c0e99a6c0898d1590ffbace9c058bab360bec1bcee1",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      },
+      "mutant": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:8b05a5fc42aa8ec01c6074af8369850c8acff7c04fc501a0f03946afdddaf2ee",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:4d70631b7a151556d2e411d499784c888bc40802aaf2cbc042305f00b8ec8723",
+          "certificate": "sha256:6e2f5bbd43668bcdc5bcd271d1ee2ffd182b9923289d2b32275698de718f2e7a",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      },
+      "repair": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:8b05a5fc42aa8ec01c6074af8369850c8acff7c04fc501a0f03946afdddaf2ee",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:83b8d3d1e4cb889535c0798fae22dbac4c27ff77d238e4d7d6d194a73a362ef3",
+          "certificate": "sha256:2a920886020796f8ff7d82916ac8e1ad7982ba6ee6fc98d09368f2668234732b",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        },
+        "scripted_correction": {
+          "goal": 1,
+          "attempt": 2,
+          "task": "sha256:8b05a5fc42aa8ec01c6074af8369850c8acff7c04fc501a0f03946afdddaf2ee",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:ecff7d0d1880fe52416cb7d71995ec50d2afba23ad38bdf2d87b3cae8a74eca1",
+          "certificate": "sha256:914ee6fc711dc022a26c4037096c0970ff7626093d8c93bc9cbf54ce42a45be3",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      }
+    },
+    "ops-queue": {
+      "altered": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:8a587f57c59ec844a2703ca7643926dca49a0aa59caf774283147c676c3d1683",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:da8a7b6339b5fe4fc6286ecc953494b6d90e0a91140d70ef69bcce5ef064d7d8",
+          "certificate": "sha256:ab735d876837c233c21988c8a9f59d8c4476c9176d58f5e055bff3838fbc0167",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      },
+      "complete": {
+        "expected": "pass",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:8a587f57c59ec844a2703ca7643926dca49a0aa59caf774283147c676c3d1683",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:b5962013300720c04840c949420f56f9d2953de553cd88f875d3565407be73e7",
+          "certificate": "sha256:37a27952ca3922045fd8193c329b7f17f8dee4819b1ebfc92b90609f3e26e8e3",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      },
+      "mutant": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:8a587f57c59ec844a2703ca7643926dca49a0aa59caf774283147c676c3d1683",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:9a33aef9413c08b3b7605b03ec4421dda214167012d9aba64b3be47b6e82d005",
+          "certificate": "sha256:f61bff88ccd047abd2ab4aaab9f185716d4259969fe96552f2aa14c4cef10e9d",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      },
+      "repair": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:8a587f57c59ec844a2703ca7643926dca49a0aa59caf774283147c676c3d1683",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:0af6d35511f376dfb3e59c7749604f5a19c28e72083ae4d6cf893217289abbdd",
+          "certificate": "sha256:7b62c59301b702c96b2ef0f4be30db876e0b82a588975ddac2fab46a1e6ffb13",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        },
+        "scripted_correction": {
+          "goal": 1,
+          "attempt": 2,
+          "task": "sha256:8a587f57c59ec844a2703ca7643926dca49a0aa59caf774283147c676c3d1683",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 2,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:c9b9ccda0dfbfd5c61402434faa88f022eba3e9886f1cf4ed5bd3efecf55b1a8",
+          "certificate": "sha256:0fbbbe708e0589beba51f04d0497f5a51bd2774503069a5e21d641333ea60f2b",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      }
+    }
+  },
+  "all": {
+    "pairs": 12,
+    "completed": {
+      "both_pass": 10,
+      "both_fail": 2
+    },
+    "artifact": {
+      "both_pass": 11,
+      "loss": 1
+    },
+    "timed_pairs": 11,
+    "median_paired_elapsed_delta_ms": 46071,
+    "decisions": {
+      "pass": 4,
+      "none": 8
+    },
+    "false_pass": 0,
+    "false_fail": 0,
+    "ungraded_decisions": 0,
+    "failure_sessions": 0,
+    "known_initial_defects": 0,
+    "repairs": 0,
+    "off": {
+      "stops": {
+        "settled": 10,
+        "call_limit": 2
+      },
+      "completed": 10,
+      "correct_artifacts": 12,
+      "unknown_artifacts": 0,
+      "worker_inputs": 99,
+      "worker_responses": 97,
+      "metered_responses": 97,
+      "reported_worker_tokens": {
+        "input_tokens": 1707308,
+        "cached_input_tokens": 577280,
+        "output_tokens": 17438
+      },
+      "rejected_tools": 29,
+      "multiline_access_rejections": 29,
+      "rejected_commands": 1,
+      "total_tokens_including_review": null
+    },
+    "on": {
+      "stops": {
+        "settled": 10,
+        "call_limit": 2
+      },
+      "completed": 10,
+      "correct_artifacts": 11,
+      "unknown_artifacts": 0,
+      "worker_inputs": 125,
+      "worker_responses": 123,
+      "metered_responses": 123,
+      "reported_worker_tokens": {
+        "input_tokens": 1968826,
+        "cached_input_tokens": 609280,
+        "output_tokens": 19907
+      },
+      "rejected_tools": 33,
+      "multiline_access_rejections": 32,
+      "rejected_commands": 1,
+      "total_tokens_including_review": null
+    }
+  },
+  "domain": {
+    "analysis": {
+      "pairs": 3,
+      "completed": {
+        "both_pass": 3
+      },
+      "artifact": {
+        "both_pass": 3
+      },
+      "timed_pairs": 3,
+      "median_paired_elapsed_delta_ms": 7526,
+      "decisions": {
+        "none": 3
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 3,
+        "unknown_artifacts": 0,
+        "worker_inputs": 13,
+        "worker_responses": 13,
+        "metered_responses": 13,
+        "reported_worker_tokens": {
+          "input_tokens": 111328,
+          "cached_input_tokens": 48896,
+          "output_tokens": 1839
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 3,
+        "unknown_artifacts": 0,
+        "worker_inputs": 20,
+        "worker_responses": 20,
+        "metered_responses": 20,
+        "reported_worker_tokens": {
+          "input_tokens": 198251,
+          "cached_input_tokens": 107264,
+          "output_tokens": 2315
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      }
+    },
+    "code": {
+      "pairs": 3,
+      "completed": {
+        "both_pass": 1,
+        "both_fail": 2
+      },
+      "artifact": {
+        "both_pass": 2,
+        "loss": 1
+      },
+      "timed_pairs": 2,
+      "median_paired_elapsed_delta_ms": 28745.0,
+      "decisions": {
+        "pass": 1,
+        "none": 2
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "settled": 1,
+          "call_limit": 2
+        },
+        "completed": 1,
+        "correct_artifacts": 3,
+        "unknown_artifacts": 0,
+        "worker_inputs": 68,
+        "worker_responses": 66,
+        "metered_responses": 66,
+        "reported_worker_tokens": {
+          "input_tokens": 1448112,
+          "cached_input_tokens": 466176,
+          "output_tokens": 14568
+        },
+        "rejected_tools": 29,
+        "multiline_access_rejections": 29,
+        "rejected_commands": 1,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "settled": 1,
+          "call_limit": 2
+        },
+        "completed": 1,
+        "correct_artifacts": 2,
+        "unknown_artifacts": 0,
+        "worker_inputs": 75,
+        "worker_responses": 73,
+        "metered_responses": 73,
+        "reported_worker_tokens": {
+          "input_tokens": 1487856,
+          "cached_input_tokens": 390656,
+          "output_tokens": 15790
+        },
+        "rejected_tools": 33,
+        "multiline_access_rejections": 32,
+        "rejected_commands": 1,
+        "total_tokens_including_review": null
+      }
+    },
+    "ops": {
+      "pairs": 3,
+      "completed": {
+        "both_pass": 3
+      },
+      "artifact": {
+        "both_pass": 3
+      },
+      "timed_pairs": 3,
+      "median_paired_elapsed_delta_ms": 46071,
+      "decisions": {
+        "pass": 1,
+        "none": 2
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 3,
+        "unknown_artifacts": 0,
+        "worker_inputs": 9,
+        "worker_responses": 9,
+        "metered_responses": 9,
+        "reported_worker_tokens": {
+          "input_tokens": 73426,
+          "cached_input_tokens": 34560,
+          "output_tokens": 427
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 3,
+        "unknown_artifacts": 0,
+        "worker_inputs": 15,
+        "worker_responses": 15,
+        "metered_responses": 15,
+        "reported_worker_tokens": {
+          "input_tokens": 140645,
+          "cached_input_tokens": 44544,
+          "output_tokens": 953
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      }
+    },
+    "research": {
+      "pairs": 3,
+      "completed": {
+        "both_pass": 3
+      },
+      "artifact": {
+        "both_pass": 3
+      },
+      "timed_pairs": 3,
+      "median_paired_elapsed_delta_ms": 64856,
+      "decisions": {
+        "pass": 2,
+        "none": 1
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 3,
+        "unknown_artifacts": 0,
+        "worker_inputs": 9,
+        "worker_responses": 9,
+        "metered_responses": 9,
+        "reported_worker_tokens": {
+          "input_tokens": 74442,
+          "cached_input_tokens": 27648,
+          "output_tokens": 604
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 3,
+        "unknown_artifacts": 0,
+        "worker_inputs": 15,
+        "worker_responses": 15,
+        "metered_responses": 15,
+        "reported_worker_tokens": {
+          "input_tokens": 142074,
+          "cached_input_tokens": 66816,
+          "output_tokens": 849
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      }
+    }
+  },
+  "difficulty": {
+    "easy": {
+      "pairs": 4,
+      "completed": {
+        "both_pass": 4
+      },
+      "artifact": {
+        "both_pass": 4
+      },
+      "timed_pairs": 4,
+      "median_paired_elapsed_delta_ms": 70307.5,
+      "decisions": {
+        "pass": 3,
+        "none": 1
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "settled": 4
+        },
+        "completed": 4,
+        "correct_artifacts": 4,
+        "unknown_artifacts": 0,
+        "worker_inputs": 18,
+        "worker_responses": 18,
+        "metered_responses": 18,
+        "reported_worker_tokens": {
+          "input_tokens": 177347,
+          "cached_input_tokens": 40960,
+          "output_tokens": 1347
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "settled": 4
+        },
+        "completed": 4,
+        "correct_artifacts": 4,
+        "unknown_artifacts": 0,
+        "worker_inputs": 32,
+        "worker_responses": 32,
+        "metered_responses": 32,
+        "reported_worker_tokens": {
+          "input_tokens": 375995,
+          "cached_input_tokens": 133376,
+          "output_tokens": 1897
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      }
+    },
+    "hard": {
+      "pairs": 4,
+      "completed": {
+        "both_fail": 1,
+        "both_pass": 3
+      },
+      "artifact": {
+        "both_pass": 4
+      },
+      "timed_pairs": 4,
+      "median_paired_elapsed_delta_ms": 20904.0,
+      "decisions": {
+        "none": 4
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "call_limit": 1,
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 4,
+        "unknown_artifacts": 0,
+        "worker_inputs": 41,
+        "worker_responses": 40,
+        "metered_responses": 40,
+        "reported_worker_tokens": {
+          "input_tokens": 904726,
+          "cached_input_tokens": 338432,
+          "output_tokens": 9009
+        },
+        "rejected_tools": 11,
+        "multiline_access_rejections": 11,
+        "rejected_commands": 1,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "call_limit": 1,
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 4,
+        "unknown_artifacts": 0,
+        "worker_inputs": 47,
+        "worker_responses": 46,
+        "metered_responses": 46,
+        "reported_worker_tokens": {
+          "input_tokens": 860092,
+          "cached_input_tokens": 279552,
+          "output_tokens": 8409
+        },
+        "rejected_tools": 13,
+        "multiline_access_rejections": 12,
+        "rejected_commands": 1,
+        "total_tokens_including_review": null
+      }
+    },
+    "medium": {
+      "pairs": 4,
+      "completed": {
+        "both_fail": 1,
+        "both_pass": 3
+      },
+      "artifact": {
+        "loss": 1,
+        "both_pass": 3
+      },
+      "timed_pairs": 3,
+      "median_paired_elapsed_delta_ms": 46071,
+      "decisions": {
+        "none": 3,
+        "pass": 1
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "call_limit": 1,
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 4,
+        "unknown_artifacts": 0,
+        "worker_inputs": 40,
+        "worker_responses": 39,
+        "metered_responses": 39,
+        "reported_worker_tokens": {
+          "input_tokens": 625235,
+          "cached_input_tokens": 197888,
+          "output_tokens": 7082
+        },
+        "rejected_tools": 18,
+        "multiline_access_rejections": 18,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "call_limit": 1,
+          "settled": 3
+        },
+        "completed": 3,
+        "correct_artifacts": 3,
+        "unknown_artifacts": 0,
+        "worker_inputs": 46,
+        "worker_responses": 45,
+        "metered_responses": 45,
+        "reported_worker_tokens": {
+          "input_tokens": 732739,
+          "cached_input_tokens": 196352,
+          "output_tokens": 9601
+        },
+        "rejected_tools": 20,
+        "multiline_access_rejections": 20,
+        "rejected_commands": 0,
+        "total_tokens_including_review": null
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+Translation handoff. Only approved articles enter the queue. Submit in alphabetical order of ID. A page is 250 words or part thereof, rounded separately per article and target language.
+E1 approved 510 words: sv, de
+E2 pending 400 words: sv
+E3 approved 240 words: de, fr
+E4 approved 620 words: fr
+Allocate at most 4 pages per translator per day. Each language has a dedicated translator. Splitting an article between days is allowed.

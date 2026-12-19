@@ -16,16 +16,28 @@ TUI training measures model and tool calls, tokens and elapsed time. It compares
 
 The TUI compares both profiles on a development case and a held-out case. Rexy makes the candidate available for export and use in a new session when it passes both checks in both cases and fixes at least one failure the baseline had. The existing promotion rule still applies to workspace-wide guidance. [TUI training commands](rexy.md#train-a-portable-profile)
 
-## Task verdict agreement
+## Does verification improve outcomes?
 
-`scripts/task-gate-eval.py` measures how often Rexy's task verdicts match the real outcome of live work. A suite pins a repository revision and lists requests, each with host checks that the model never sees. `run` clones the revision, sends every request to one fresh session with the configured provider, and waits for the last verification. It then runs the host checks on the final workspace and compares each result with Rexy's final task state.
+Use the [paired benchmark](../evals/task-gate/README.md) to compare Work mode with verification off and on. It covers implementation, source-based research, data analysis and operations. Each domain has 12 tasks at each of three difficulty levels. The [live report](../evals/task-gate/results/2026-12-19-value.md) keeps the 30-call pilot and the separate 60-call experiment apart.
+
+The primary measure is the change in independently correct, completed requests at the same budget. Count a gain when only the verified session succeeds and a loss when only the control does. Report ties, unknown grades, unfinished sessions and artifact quality separately. Measure false acceptance, useful repairs, reviewer coverage, worker tokens, tool rejections and elapsed time alongside that outcome. Missing reviewer usage prevents a total token savings claim.
+
+The [command and input preservation follow-up](../evals/task-gate/results/2026-12-19-recovery.md) repeats the two programming cases that reached the call limit and the three analysis cases. It tests the admitted analysis rules again with incorrect numbers and with changed source data. Keep saved task and contract identities fixed during these replays. Require new evidence for each execution.
+
+The [approval and reviewer regression report](../evals/task-gate/results/2026-12-19-qualification.md) separates three matched pairs from five verification-only sessions. It records a false rejection of correct code and a false pass for a misleading explanation. Count a repaired plan separately from a corrected work product.
+
+The [six-task JustHTML pilot](../evals/task-gate/results/2026-12-19.md) and [30 additional historical changes](../evals/task-gate/results/2026-12-19-corpus.md) remain available for single-session comparisons and grader calibration.
+
+## Sequential task verdict agreement
+
+`scripts/task-gate-eval.py` measures how often Rexy's task verdicts match the real outcome of live work. This legacy workflow explicitly enables verification and measures the final state of a sequence of requests. Use the historical benchmark above for independent per-request measurements. A suite pins a repository revision and lists requests, each with host checks that the model never sees. `run` clones the revision, sends every request to one fresh session with the configured provider, and waits for the last verification. It then runs the host checks on the final workspace and compares each result with Rexy's final task state.
 
 ```sh
 XDG_CONFIG_HOME=/path/to/scratch-config \
   python3 scripts/task-gate-eval.py run evals/task-gate/justhtml.json target/debug/rexy-server /path/to/new-run-dir
 ```
 
-The report counts agreement, false failures on correct work, false passes on wrong work, unverified requests, and dropped requests. For each settled request, the live runner also retains the same trajectory assessment displayed by `/train`: first applied edit, elapsed time, model responses and usage, first recorded failure, and the exact final task verdict when available. Older servers may not supply this assessment; it remains unknown rather than inferred. It also reports whether the project's own tests pass and the worker's recorded token usage. `score` re-scores an earlier session at its original workspace path. Use the same suite for each candidate so that a change to rule guidance or to the reviewer policy can be judged by agreement rather than by the verified count alone.
+The report counts agreement, false failures on correct work, false passes on wrong work, unverified requests, requests needing review, rejected plans, incomplete work, and dropped requests. For each settled request, the live runner also retains the same trajectory assessment displayed by `/train`: first applied edit, elapsed time, model responses and usage, first recorded failure, and the exact final task verdict when available. Older servers may not supply this assessment; it remains unknown rather than inferred. It also reports whether the project's own tests pass and the worker's recorded token usage. `score` re-scores an earlier session at its original workspace path. Use the same suite for each candidate so that a change to rule guidance or to the reviewer policy can be judged by agreement rather than by the verified count alone.
 
 ## Request trajectory baseline
 

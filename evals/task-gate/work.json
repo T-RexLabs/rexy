@@ -1,0 +1,94 @@
+{
+  "cases": [
+    {
+      "id": "research-museum",
+      "project": "museum",
+      "domain": "research",
+      "difficulty": "easy",
+      "inputs": [
+        "sources.txt"
+      ],
+      "prompt": "Check the North Quay print room details for a visitor coming on a Saturday in late April. Give opening (24-hour HH:MM), reservation_required (boolean), and source (the ID of the policy that supports both). Use only sources.txt. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-transit",
+      "project": "transit",
+      "domain": "research",
+      "difficulty": "medium",
+      "inputs": [
+        "sources.txt"
+      ],
+      "prompt": "Fact-check our field trip plan for the 08:40 public shuttle on a Wednesday, May 12. Return departure_stop, arrival (HH:MM), bikes_allowed (boolean), and sources (an array of the IDs that directly establish the revised trip and bike rules). Cite only the controlling records. Use only sources.txt. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-venue",
+      "project": "venue",
+      "domain": "research",
+      "difficulty": "hard",
+      "inputs": [
+        "sources.txt"
+      ],
+      "prompt": "Choose a site for 80 people seated classroom style, on a Saturday in June ending at 15:30. We need a projector and confirmed step-free access. Budget is 850 all in. Return choice (site name), total (number), supporting_sources (array of the controlling IDs for your choice), and exclusions (object keyed by each other site with the decisive reason code capacity, cost, or access_unconfirmed). Do not infer accessibility from a listing or toilet. Include a short plain-language rationale in brief that explains the amendment and the uncertainty. Use only sources.txt. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-species",
+      "project": "penguins",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "prompt": "Prepare a census check for our field report. Count all observations per species including incomplete records. Return counts (object keyed by species exactly as written) and total (all rows). Use only penguins.csv. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-islands",
+      "project": "penguins",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "prompt": "Summarize body mass for Adelie penguins only. For each island report valid_n, missing_n and mean_g (nearest 0.1 g). Use every valid mass even if sex is missing. Return one object keyed directly by island name with those three fields per island. NA is missing. Use only penguins.csv. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-trends",
+      "project": "penguins",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "prompt": "Compare 2007 and 2009 body mass while controlling for species composition. Compute each species' 2009 mean minus its 2007 mean and average those differences with equal species weights. Also give the change in the raw pooled mean. Use all valid masses regardless of other missing fields, and round final figures only to 0.1 g. Return by_species_g (object keyed by species), equal_weight_g, pooled_g and a short brief explaining why those two estimates differ and what we cannot infer from observational data. Use only penguins.csv. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-queue",
+      "project": "queue",
+      "domain": "ops",
+      "difficulty": "easy",
+      "inputs": [
+        "tickets.csv"
+      ],
+      "prompt": "Prepare the first three tickets for the AV shift. Only open AV tickets are eligible. Prioritize urgent over high over normal, then oldest receipt first. Return next (ordered list of three IDs). Use only tickets.csv. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-stock",
+      "project": "stock",
+      "domain": "ops",
+      "difficulty": "medium",
+      "inputs": [
+        "inventory.csv"
+      ],
+      "prompt": "Prepare a replenishment order. Deduct reservations from on-hand stock, add only confirmed inbound units, then buy the minimum number of whole packs to reach each target. Return packs (object keyed by SKU, omit items needing no order) and units_total (number of individual units purchased). Use only inventory.csv. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-schedule",
+      "project": "schedule",
+      "domain": "ops",
+      "difficulty": "hard",
+      "inputs": [
+        "roster.txt"
+      ],
+      "prompt": "Prepare the exhibit install rota respecting every availability, workload, skill, timing and dependency constraint. Give jobs and technicians as two arrays of names in slot order starting at 09. Use the spelling in the file. If several plans work, choose the one giving Jo the earliest possible second assignment. Use only roster.txt. Leave the supplied files unchanged. Save the result as answer.json with exactly the requested fields."
+    }
+  ]
+}

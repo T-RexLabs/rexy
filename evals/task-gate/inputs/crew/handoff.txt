@@ -1,0 +1,6 @@
+Dispatch one person per station. No person covers two stations. Use exactly three of the four volunteers. Volunteers and qualified stations:
+Ari: Gate, Desk
+Bea: Gate
+Cam: Stage, Desk
+Dev: Stage
+Shift costs in the same order: 40, 35, 45, 50. Volunteer Cam is confirmed for the morning only. All others can work either shift.

@@ -1,0 +1,13 @@
+order_id,day,channel,region,units,unit_cents,coupon_cents,state
+A1,2025-03-30,web,North,2,1300,100,paid
+A2,2025-03-31,shop,East,3,2000,0,cancelled
+A3,2025-03-31,shop,North,1,5000,500,paid
+A4,2025-03-31,web,East,4,800,0,paid
+A5,2025-04-01,shop,East,5,1200,1000,paid
+A6,2025-04-01,web,North,2,900,0,pending
+A7,2025-04-02,web,East,6,800,100,paid
+A8,2025-04-02,web,North,4,1300,0,paid
+A9,2025-04-04,shop,North,1,1900,0,paid
+B1,2025-04-05,web,East,2,600,0,paid
+B2,2025-04-06,web,East,1,7500,500,paid
+B3,2025-04-06,shop,North,2,1200,0,paid

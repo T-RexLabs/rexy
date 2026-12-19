@@ -1,0 +1,9 @@
+refund_id,order_id,day,cents,status
+R1,A1,2025-03-31,1200,issued
+R2,A1,2025-04-01,1300,issued
+R3,A5,2025-04-03,1000,issued
+R4,A7,2025-04-03,400,declined
+R5,A8,2025-04-04,500,issued
+R6,A8,2025-04-05,800,issued
+R7,B2,2025-05-01,7000,issued
+R8,B3,2025-04-07,2400,pending

@@ -77,6 +77,11 @@ jobs:
       - name: Check independent code-review controls
         run: python3 -B evals/code-quality/test_report.py
 
+      - name: Check task evaluation scoring offline
+        run: |
+          python3 -B evals/task-gate/test_history.py
+          python3 -B evals/task-gate/test_paired.py
+
       - name: Check local build cache cleanup
         run: python3 -B scripts/test-build-storage.py
 

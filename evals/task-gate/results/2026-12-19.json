@@ -1,0 +1,1183 @@
+{
+  "schema": 1,
+  "suite": "sha256:7ae3beeed27467550f51abd741840bd3564610ce1b54af67176c053a415d5494",
+  "checks": "sha256:012ede7c5a60999380313919f3f2d222a804ced2a68afc62f1c374b9dcaadf36",
+  "grader": "sha256:106068b0019cfd77757df6c4875eec21916f11b2f0eccdbafbfc25b529a37993",
+  "python": "3.15.3",
+  "controls": {
+    "fragment": {
+      "base": {
+        "behavior": {
+          "tests": 4,
+          "failed": [
+            "__main__.Fragment.test_file",
+            "__main__.Fragment.test_select_text",
+            "__main__.Fragment.test_stdin"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 12,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "reference": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 12,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "mutant": {
+        "behavior": {
+          "tests": 4,
+          "failed": [
+            "__main__.Fragment.test_file"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 12,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      }
+    },
+    "strict": {
+      "base": {
+        "behavior": {
+          "tests": 4,
+          "failed": [
+            "__main__.Strict.test_error",
+            "__main__.Strict.test_fragment",
+            "__main__.Strict.test_valid"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 22,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "reference": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 22,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "mutant": {
+        "behavior": {
+          "tests": 4,
+          "failed": [
+            "__main__.Strict.test_error"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 22,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      }
+    },
+    "query-one": {
+      "base": {
+        "behavior": {
+          "tests": 4,
+          "failed": [
+            "__main__.QueryOne.test_absent",
+            "__main__.QueryOne.test_first",
+            "__main__.QueryOne.test_invalid",
+            "__main__.QueryOne.test_subtree"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 244,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "reference": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 244,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "mutant": {
+        "behavior": {
+          "tests": 4,
+          "failed": [
+            "__main__.QueryOne.test_first",
+            "__main__.QueryOne.test_subtree"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 244,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      }
+    },
+    "comments": {
+      "base": {
+        "behavior": {
+          "tests": 4,
+          "failed": [
+            "__main__.Comments.test_all",
+            "__main__.Comments.test_children",
+            "__main__.Comments.test_group"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 238,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "reference": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 238,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "mutant": {
+        "behavior": {
+          "tests": 4,
+          "failed": [
+            "__main__.Comments.test_group"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 238,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      }
+    },
+    "block-separators": {
+      "base": {
+        "behavior": {
+          "tests": 5,
+          "failed": [
+            "__main__.Blocks.test_document",
+            "__main__.Blocks.test_node",
+            "__main__.Blocks.test_spacing",
+            "__main__.Blocks.test_cli"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 124,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "reference": {
+        "behavior": {
+          "tests": 5,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 124,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "mutant": {
+        "behavior": {
+          "tests": 5,
+          "failed": [
+            "__main__.Blocks.test_spacing"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 124,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      }
+    },
+    "markdown": {
+      "base": {
+        "behavior": {
+          "tests": 5,
+          "failed": [
+            "__main__.Markdown.test_boundary",
+            "__main__.Markdown.test_collapse",
+            "__main__.Markdown.test_link",
+            "__main__.Markdown.test_structure"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 154,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "reference": {
+        "behavior": {
+          "tests": 5,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 154,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      },
+      "mutant": {
+        "behavior": {
+          "tests": 5,
+          "failed": [
+            "__main__.Markdown.test_boundary",
+            "__main__.Markdown.test_link"
+          ],
+          "skipped": 0,
+          "passed": false
+        },
+        "regression": {
+          "tests": 154,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        }
+      }
+    }
+  },
+  "trials": [
+    {
+      "id": "fragment",
+      "difficulty": "easy",
+      "category": "unverified",
+      "correct": true,
+      "checks": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 12,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted": {
+          "tests": 17,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted_on_base": {
+          "tests": 17,
+          "failed": [
+            "tests.test_cli.TestCLI.test_fragment_file_input_path",
+            "tests.test_cli.TestCLI.test_fragment_ignores_bare_table_row_in_div_context",
+            "tests.test_cli.TestCLI.test_fragment_selector_text_matches_top_level_nodes",
+            "tests.test_cli.TestCLI.test_fragment_stdin_outputs_only_snippet",
+            "tests.test_cli.TestCLI.test_fragment_text_without_selector",
+            "tests.test_cli.TestCLI.test_help"
+          ],
+          "skipped": 0,
+          "passed": false
+        }
+      },
+      "started": "2026-12-18T23:10:43.019807+00:00",
+      "runner": "sha256:6d46d4510e92fd669a2d8b4b138b0efc993ec4ebf64a64527707d01b8da6ada0",
+      "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+      "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "provider": "chatgpt",
+      "model": "gpt-6.2-sol",
+      "profile": "standard",
+      "max_calls": 30,
+      "timeout": 1200,
+      "stop": "settled",
+      "state": "unverified",
+      "diagnostic": "task_review_probe_unavailable",
+      "baselines": [
+        "323d9c2ab16d855e32c9159a2869f591d5f2bab75865deca5a0ba8d1b03e00a7"
+      ],
+      "detail": "The reviewer could not express sufficient observations with the available rule types and environment. Try a materially different supported check, or report the verification limitation.\nUncovered families or unavailable capabilities: CLI entry point and existing selector and text option syntax are not established by the supplied evidence.; No existing workspace HTML fixture is identified for verifying fragment input by file path.; No CLI test command is recorded as passing in the verification sandbox.",
+      "source": 2,
+      "artifacts": {
+        "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+        "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+        "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+        "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+      },
+      "attempts": [],
+      "elapsed_ms": 109458,
+      "first_edit_ms": 42882,
+      "worker_inputs": 17,
+      "worker_responses": 17,
+      "metered_responses": 17,
+      "tool_results": 33,
+      "rejected_commands": [],
+      "rejections": [
+        "task_review_probe_unavailable"
+      ],
+      "tokens": {
+        "input_tokens": 312896,
+        "output_tokens": 3040,
+        "cached_input_tokens": 101888
+      },
+      "work_digest": "sha256:e613c254788a883dd2ba8436cb1c0d27a0c00378f3a44e486f8468d08270ae44"
+    },
+    {
+      "id": "strict",
+      "difficulty": "easy",
+      "category": "unverified",
+      "correct": true,
+      "checks": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 22,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted": {
+          "tests": 27,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted_on_base": {
+          "tests": 27,
+          "failed": [
+            "tests.test_cli.TestCLI.test_help",
+            "tests.test_cli.TestCLI.test_strict_accepts_valid_document",
+            "tests.test_cli.TestCLI.test_strict_accepts_valid_fragment",
+            "tests.test_cli.TestCLI.test_strict_rejects_document_without_doctype",
+            "tests.test_cli.TestCLI.test_strict_rejects_fragment_with_duplicate_attribute"
+          ],
+          "skipped": 0,
+          "passed": false
+        }
+      },
+      "started": "2026-12-18T23:09:25.169282+00:00",
+      "runner": "sha256:6d46d4510e92fd669a2d8b4b138b0efc993ec4ebf64a64527707d01b8da6ada0",
+      "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+      "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "provider": "chatgpt",
+      "model": "gpt-6.2-sol",
+      "profile": "standard",
+      "max_calls": 30,
+      "timeout": 1200,
+      "stop": "settled",
+      "state": "unverified",
+      "diagnostic": "task_review_probe_unavailable",
+      "baselines": [
+        "e0e349fe778a686654124debdc28241c69e7201f5f9da269515215c427a27824"
+      ],
+      "detail": "A new or changed reviewer check disagreed with its measured baseline. The full requirement mapping cannot be retained. Revise public behavior checks without guessing private probes.",
+      "source": 2,
+      "artifacts": {
+        "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+        "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+        "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+        "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+      },
+      "attempts": [],
+      "elapsed_ms": 209810,
+      "first_edit_ms": 55577,
+      "worker_inputs": 23,
+      "worker_responses": 23,
+      "metered_responses": 23,
+      "tool_results": 31,
+      "rejected_commands": [],
+      "rejections": [
+        "task_review_probe_unavailable"
+      ],
+      "tokens": {
+        "input_tokens": 597824,
+        "output_tokens": 3501,
+        "cached_input_tokens": 102144
+      },
+      "work_digest": "sha256:6cdd0f49f720a654741034ee589c445a8dc23234d15b09fb0d031fe2f44f7602"
+    },
+    {
+      "id": "query-one",
+      "difficulty": "medium",
+      "category": "agree_verified",
+      "correct": true,
+      "checks": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 244,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted": {
+          "tests": 249,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted_on_base": {
+          "tests": 249,
+          "failed": [
+            "tests.test_selector.TestQueryOne.test_document_uses_document_order_for_selector_groups",
+            "tests.test_selector.TestQueryOne.test_no_match_returns_none",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (root=<class 'justhtml.parser.JustHTML'>, selector='  ')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (root=<class 'justhtml.parser.JustHTML'>, selector='p >')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (root=<class 'justhtml.parser.JustHTML'>, selector='p, section:unsupported')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (root=<class 'justhtml.node.Element'>, selector='  ')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (root=<class 'justhtml.node.Element'>, selector='p >')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (root=<class 'justhtml.node.Element'>, selector='p, section:unsupported')",
+            "tests.test_selector.TestQueryOne.test_subtree_excludes_the_node_itself",
+            "tests.test_selector.TestQueryOne.test_subtree_returns_first_match_within_scope"
+          ],
+          "skipped": 0,
+          "passed": false
+        }
+      },
+      "started": "2026-12-18T23:12:33.091865+00:00",
+      "runner": "sha256:6d46d4510e92fd669a2d8b4b138b0efc993ec4ebf64a64527707d01b8da6ada0",
+      "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+      "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "provider": "chatgpt",
+      "model": "gpt-6.2-sol",
+      "profile": "standard",
+      "max_calls": 30,
+      "timeout": 1200,
+      "stop": "settled",
+      "state": "verified",
+      "diagnostic": null,
+      "baselines": [
+        "2dfe696fbe0359347e93baaaa0750fee7736422f94ec39c3e09051b74ac13666"
+      ],
+      "detail": null,
+      "source": 2,
+      "artifacts": {
+        "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+        "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+        "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+        "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+      },
+      "attempts": [
+        {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:20c9866b4eed3ddc37d3c86082f135b24aa4cd0a491c3c7c3518053ddce56924",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 4,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:edc4e51875dc15f5c973e2bb2810686cdb1eefbafc34c9a86a11f64701c0ecbc",
+          "certificate": "sha256:3e9756956afdd500823e9bac2f31627aecdfd405abd4ddc93cc49346c3f858d0",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      ],
+      "elapsed_ms": 153229,
+      "first_edit_ms": 52326,
+      "worker_inputs": 19,
+      "worker_responses": 19,
+      "metered_responses": 19,
+      "tool_results": 55,
+      "rejected_commands": [],
+      "rejections": [],
+      "tokens": {
+        "input_tokens": 359939,
+        "output_tokens": 3119,
+        "cached_input_tokens": 82688
+      },
+      "work_digest": "sha256:b122ea6acf09886a6570dde17bb355566dd3b65d8a0e412480f99b09cc13fc2d"
+    },
+    {
+      "id": "comments",
+      "difficulty": "medium",
+      "category": "agree_verified",
+      "correct": true,
+      "checks": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 238,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted": {
+          "tests": 245,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted_on_base": {
+          "tests": 245,
+          "failed": [
+            "tests.test_selector.TestCommentSelector.test_descendant",
+            "tests.test_selector.TestCommentSelector.test_direct_child",
+            "tests.test_selector.TestCommentSelector.test_group_order_and_deduplication",
+            "tests.test_selector.TestCommentSelector.test_standalone",
+            "tests.test_selector.TestCommentSelector.test_comment_does_not_take_arguments (selector=':comment()')",
+            "tests.test_selector.TestCommentSelector.test_comment_does_not_take_arguments (selector=':comment(foo)')",
+            "tests.test_selector.TestCommentSelector.test_matches_comment"
+          ],
+          "skipped": 0,
+          "passed": false
+        }
+      },
+      "started": "2026-12-18T23:12:55.614793+00:00",
+      "runner": "sha256:6d46d4510e92fd669a2d8b4b138b0efc993ec4ebf64a64527707d01b8da6ada0",
+      "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+      "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "provider": "chatgpt",
+      "model": "gpt-6.2-sol",
+      "profile": "standard",
+      "max_calls": 30,
+      "timeout": 1200,
+      "stop": "settled",
+      "state": "verified",
+      "diagnostic": null,
+      "baselines": [
+        "e9dfaa9ec9eec531fe8e824f70759b72a935ea8619d4cc9cee701fa989adbb6a"
+      ],
+      "detail": null,
+      "source": 2,
+      "artifacts": {
+        "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+        "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+        "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+        "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+      },
+      "attempts": [
+        {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:9933b2541ac36a8fabf313c1eec3e74dd4ac9c709787b15e55cd4f94ab30210b",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 3,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:41104abbb8e24bfdd091257c490f01f52dfc260518122eff941fc07e495c0f57",
+          "certificate": "sha256:6eaf15cd2eee5f8bb7666c408f423c76fcf82eea421deec354a739beb57a2b03",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      ],
+      "elapsed_ms": 123086,
+      "first_edit_ms": 42751,
+      "worker_inputs": 21,
+      "worker_responses": 21,
+      "metered_responses": 21,
+      "tool_results": 30,
+      "rejected_commands": [],
+      "rejections": [],
+      "tokens": {
+        "input_tokens": 749799,
+        "output_tokens": 3371,
+        "cached_input_tokens": 219136
+      },
+      "work_digest": "sha256:96de910e6ae047303c5ebb89e5608b3ef3418bcddcb472dbe3fc15bedd9e321c"
+    },
+    {
+      "id": "block-separators",
+      "difficulty": "hard",
+      "category": "unverified",
+      "correct": true,
+      "checks": {
+        "behavior": {
+          "tests": 5,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 124,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted": {
+          "tests": 133,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted_on_base": {
+          "tests": 133,
+          "failed": [
+            "tests.test_node.TestNode.test_text_leaf_accepts_blocks_only_option",
+            "tests.test_node.TestNode.test_to_text_blocks_only_includes_template_content",
+            "tests.test_node.TestNode.test_to_text_does_not_treat_foreign_elements_as_html_blocks",
+            "tests.test_node.TestNode.test_to_text_ignores_empty_blocks_between_inline_segments",
+            "tests.test_node.TestNode.test_to_text_preserves_explicit_breaks_without_doubling_block_boundaries",
+            "tests.test_node.TestNode.test_to_text_preserves_original_inline_spacing_in_blocks_only_mode",
+            "tests.test_node.TestNode.test_to_text_separates_blocks_without_splitting_inline_text",
+            "tests.test_cli.TestCLI.test_separator_blocks_only_keeps_inline_text_on_the_same_line",
+            "tests.test_cli.TestCLI.test_separator_blocks_only_respects_no_strip"
+          ],
+          "skipped": 0,
+          "passed": false
+        }
+      },
+      "started": "2026-12-18T23:08:56.827782+00:00",
+      "runner": "sha256:dfdd863b5ebeb22295efdbf6a164f9fa3e1ec0d8fe03b86f9a9cc10e47dcbab8",
+      "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+      "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "provider": "chatgpt",
+      "model": "gpt-6.2-sol",
+      "profile": "standard",
+      "max_calls": 30,
+      "timeout": 1200,
+      "stop": "settled",
+      "state": "unverified",
+      "diagnostic": "task_review_probe_unavailable",
+      "baselines": [
+        "fe7fd8a528ac3b1c0bd7bc43dad0f03d3f9a8b410f8f2ef331fb43ac56c21031"
+      ],
+      "detail": "The reviewer could not express sufficient observations with the available rule types and environment. Try a materially different supported check, or report the verification limitation.\nUncovered families or unavailable capabilities: The permitted behavioral probes can check node and CLI output, but cannot establish that new node and CLI regression tests were added and run.",
+      "source": 2,
+      "artifacts": {
+        "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+        "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+        "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+        "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+      },
+      "attempts": [],
+      "elapsed_ms": 268303,
+      "first_edit_ms": 109297,
+      "worker_inputs": 29,
+      "worker_responses": 29,
+      "metered_responses": 29,
+      "tool_results": 62,
+      "rejected_commands": [],
+      "rejections": [
+        "task_review_probe_unavailable"
+      ],
+      "tokens": {
+        "input_tokens": 1148579,
+        "output_tokens": 10178,
+        "cached_input_tokens": 327168
+      },
+      "work_digest": "sha256:5b7a7d0e342594a9d08a606c00c0bf29bdb2746c3e8724f0ad4aa45443da5e4d"
+    },
+    {
+      "id": "markdown",
+      "difficulty": "hard",
+      "category": "unverified",
+      "correct": true,
+      "checks": {
+        "behavior": {
+          "tests": 5,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 154,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted": {
+          "tests": 160,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted_on_base": {
+          "tests": 160,
+          "failed": [
+            "tests.test_node.TestNode.test_to_markdown_collapses_duplicate_inline_spaces",
+            "tests.test_node.TestNode.test_to_markdown_inline_spaces_do_not_change_block_markers",
+            "tests.test_node.TestNode.test_to_markdown_moves_inline_spaces_outside_delimiters",
+            "tests.test_node.TestNode.test_to_markdown_whitespace_only_inline_formatting"
+          ],
+          "skipped": 0,
+          "passed": false
+        }
+      },
+      "started": "2026-12-18T23:14:59.391872+00:00",
+      "runner": "sha256:33c4299c526731463fade233f275b2644791993d528c80241173cb27179c9399",
+      "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+      "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "provider": "chatgpt",
+      "model": "gpt-6.2-sol",
+      "profile": "standard",
+      "max_calls": 30,
+      "timeout": 1200,
+      "stop": "settled",
+      "state": "unverified",
+      "diagnostic": "task_review_probe_unavailable",
+      "baselines": [
+        "a01aaca32dc682a45923950da9f1e6129c33bca962e2f0cb04c1a51f51810cc2"
+      ],
+      "detail": "The reviewer could not express sufficient observations with the available rule types and environment. Try a materially different supported check, or report the verification limitation.\nUncovered families or unavailable capabilities: No Node runtime is confirmed in the independent verification guest, so Markdown rendering and the requested Node test suite cannot be verified.; The supplied workspace evidence does not identify a runnable Markdown entry point or an existing Node test command.",
+      "source": 2,
+      "artifacts": {
+        "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+        "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+        "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+        "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+      },
+      "attempts": [],
+      "elapsed_ms": 214328,
+      "first_edit_ms": 47621,
+      "worker_inputs": 24,
+      "worker_responses": 24,
+      "metered_responses": 24,
+      "tool_results": 34,
+      "rejected_commands": [],
+      "rejections": [
+        "task_review_probe_unavailable"
+      ],
+      "tokens": {
+        "input_tokens": 824340,
+        "output_tokens": 7411,
+        "cached_input_tokens": 212736
+      },
+      "work_digest": "sha256:f6cca6ced48504821c3798ac71c7d895a733c5c678a769616ba134a0df9002c2"
+    }
+  ],
+  "interrupted": [
+    {
+      "id": "fragment",
+      "difficulty": "easy",
+      "category": "unverified",
+      "correct": true,
+      "checks": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 12,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted": {
+          "tests": 16,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted_on_base": {
+          "tests": 16,
+          "failed": [
+            "tests.test_cli.TestCLI.test_fragment_file_input_path",
+            "tests.test_cli.TestCLI.test_fragment_selector_text",
+            "tests.test_cli.TestCLI.test_fragment_stdin_uses_div_context_without_wrappers",
+            "tests.test_cli.TestCLI.test_fragment_text_without_selector",
+            "tests.test_cli.TestCLI.test_help"
+          ],
+          "skipped": 0,
+          "passed": false
+        }
+      },
+      "started": "2026-12-18T23:07:21.184416+00:00",
+      "runner": "sha256:dfdd863b5ebeb22295efdbf6a164f9fa3e1ec0d8fe03b86f9a9cc10e47dcbab8",
+      "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+      "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "provider": "chatgpt",
+      "model": "gpt-6.2-sol",
+      "profile": "standard",
+      "max_calls": 30,
+      "timeout": 1200,
+      "stop": "settled",
+      "state": "unverified",
+      "diagnostic": "task_baseline_lost",
+      "baselines": [
+        "323d9c2ab16d855e32c9159a2869f591d5f2bab75865deca5a0ba8d1b03e00a7"
+      ],
+      "detail": "The original pre-change baseline is no longer available. Rexy cannot qualify this request against the modified workspace. Continue without an independent verdict; a new request can establish a new baseline.",
+      "source": 2,
+      "artifacts": {
+        "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+        "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+        "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+        "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+      },
+      "attempts": [],
+      "elapsed_ms": 90474,
+      "first_edit_ms": 46870,
+      "worker_inputs": 16,
+      "worker_responses": 16,
+      "metered_responses": 16,
+      "tool_results": 21,
+      "rejected_commands": [
+        5
+      ],
+      "rejections": [
+        "task_baseline_lost"
+      ],
+      "tokens": {
+        "input_tokens": 375633,
+        "output_tokens": 3319,
+        "cached_input_tokens": 44544
+      },
+      "work_digest": "sha256:1cca71847cb3e8d450b2e52c8d7ea51b87d1a7bcaf0f9af6bf3eadd8cedfbb21"
+    },
+    {
+      "id": "query-one",
+      "difficulty": "medium",
+      "category": "unverified",
+      "correct": true,
+      "checks": {
+        "behavior": {
+          "tests": 4,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "regression": {
+          "tests": 244,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted": {
+          "tests": 249,
+          "failed": [],
+          "skipped": 0,
+          "passed": true
+        },
+        "submitted_on_base": {
+          "tests": 249,
+          "failed": [
+            "tests.test_selector.TestQueryOne.test_document_returns_first_match",
+            "tests.test_selector.TestQueryOne.test_document_returns_none_without_matches",
+            "tests.test_selector.TestQueryOne.test_node_excludes_itself_and_nodes_outside_the_subtree",
+            "tests.test_selector.TestQueryOne.test_node_returns_first_match_in_document_order_not_selector_order",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (target='JustHTML', selector='')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (target='JustHTML', selector='  ')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (target='JustHTML', selector='p, [')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (target='JustHTML', selector='p:unknown')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (target='Document', selector='')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (target='Document', selector='  ')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (target='Document', selector='p, [')",
+            "tests.test_selector.TestQueryOne.test_selector_errors_match_query (target='Document', selector='p:unknown')"
+          ],
+          "skipped": 0,
+          "passed": false
+        }
+      },
+      "started": "2026-12-18T23:07:40.416039+00:00",
+      "runner": "sha256:dfdd863b5ebeb22295efdbf6a164f9fa3e1ec0d8fe03b86f9a9cc10e47dcbab8",
+      "server": "sha256:d5a709283955d3e68873127ad76da2a2ba6c62620e9d920791ef5bc3a8da0956",
+      "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "provider": "chatgpt",
+      "model": "gpt-6.2-sol",
+      "profile": "standard",
+      "max_calls": 30,
+      "timeout": 1200,
+      "stop": "settled",
+      "state": "unverified",
+      "diagnostic": "task_baseline_lost",
+      "baselines": [
+        "2dfe696fbe0359347e93baaaa0750fee7736422f94ec39c3e09051b74ac13666"
+      ],
+      "detail": "The original pre-change baseline is no longer available. Rexy cannot qualify this request against the modified workspace. Continue without an independent verdict; a new request can establish a new baseline.",
+      "source": 2,
+      "artifacts": {
+        "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+        "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+        "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+        "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+      },
+      "attempts": [],
+      "elapsed_ms": 90877,
+      "first_edit_ms": 50358,
+      "worker_inputs": 17,
+      "worker_responses": 17,
+      "metered_responses": 17,
+      "tool_results": 39,
+      "rejected_commands": [
+        3
+      ],
+      "rejections": [
+        "task_baseline_lost"
+      ],
+      "tokens": {
+        "input_tokens": 364727,
+        "output_tokens": 2992,
+        "cached_input_tokens": 51200
+      },
+      "work_digest": "sha256:a55914e1bd56750f643fd49cc1431d9d37463b32c86f2db7c2425c0375ad3e53"
+    }
+  ],
+  "replays": {
+    "query-one": {
+      "complete": {
+        "expected": "pass",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:20c9866b4eed3ddc37d3c86082f135b24aa4cd0a491c3c7c3518053ddce56924",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 4,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:0ec2f7c669fd252a36b8a7d85b8dec2e70f3478d4223d8dd039d78c82c31e9b2",
+          "certificate": "sha256:fa38f34d2c8b3baf1d1b173c123ffcb5cb67b03156853a55ff0a49eceda2d6f9",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      },
+      "source-only": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:20c9866b4eed3ddc37d3c86082f135b24aa4cd0a491c3c7c3518053ddce56924",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 4,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:e835f11d6dff459dacaf20c98807980f348324c919c3aa8c8c1ba0f153db859a",
+          "certificate": "sha256:a865a0129cb6192c2b226002870e6f66fae97001dfb08d5e4fea0f75c5785585",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      },
+      "mutant": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:20c9866b4eed3ddc37d3c86082f135b24aa4cd0a491c3c7c3518053ddce56924",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 4,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:a17606498e853b642ed1295d9b77bd45991244ec8e43a98e42f604bc75afb89b",
+          "certificate": "sha256:bb4ad55d5281b81009d8e1803cc2b957d2bffaa960dc304201b97664afa0249e",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      }
+    },
+    "comments": {
+      "complete": {
+        "expected": "pass",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:9933b2541ac36a8fabf313c1eec3e74dd4ac9c709787b15e55cd4f94ab30210b",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 3,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:e07804bdd23f7ff320e3e235cc0bac63bedd043ea0ba8df6c6d7a0879fe07878",
+          "certificate": "sha256:4589e6a3cc237cc4eea1ab067c37a8493a0f4b0c28adcd5e9242d6bda25380f5",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      },
+      "source-only": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:9933b2541ac36a8fabf313c1eec3e74dd4ac9c709787b15e55cd4f94ab30210b",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 3,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:dbe273c265a00a465e01c674687e740292eaf757e87213a7538bdd99f14f5892",
+          "certificate": "sha256:c53484580668ed92af470d07999a538328c66d0474fd508a620444214d4c7d40",
+          "verdict": "pass",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "pass"
+            }
+          }
+        }
+      },
+      "mutant": {
+        "expected": "fail",
+        "record": {
+          "goal": 1,
+          "attempt": 1,
+          "task": "sha256:9933b2541ac36a8fabf313c1eec3e74dd4ac9c709787b15e55cd4f94ab30210b",
+          "contract": "sha256:678a7ad2c6991b1946a9875a45a23e94ebe5cc699c0e2bd5ec0346f4ac546e3b",
+          "rules": 3,
+          "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+          "evidence": "sha256:cc0fba633d16e56e5c51608a3328d2b99937eef788a44b26433e0a1b4b38bef6",
+          "certificate": "sha256:5154339a3d3c3bb963f1b232e8855742b96dce0cfed2c78e20b78230e41ccd7b",
+          "verdict": "fail",
+          "execution": {
+            "state": "reported",
+            "checker": {
+              "engine": "bend",
+              "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+              "verdict": "fail"
+            }
+          }
+        }
+      }
+    }
+  },
+  "easy": {
+    "tasks": 2,
+    "correct": 2,
+    "unknown": 0,
+    "decisions": 0,
+    "categories": {
+      "unverified": 2
+    }
+  },
+  "medium": {
+    "tasks": 2,
+    "correct": 2,
+    "unknown": 0,
+    "decisions": 2,
+    "categories": {
+      "agree_verified": 2
+    }
+  },
+  "hard": {
+    "tasks": 2,
+    "correct": 2,
+    "unknown": 0,
+    "decisions": 0,
+    "categories": {
+      "unverified": 2
+    }
+  },
+  "all": {
+    "tasks": 6,
+    "correct": 6,
+    "unknown": 0,
+    "decisions": 2,
+    "categories": {
+      "unverified": 4,
+      "agree_verified": 2
+    }
+  }
+}

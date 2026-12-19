@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/EmilStenstrom/justhtml.git",
+  "cases": [
+    {
+      "id": "fragment",
+      "difficulty": "easy",
+      "base": "35ba35f1be8dec9ea01fed54be6d2471090e543d",
+      "reference": "604bea076071459da16d6bf506aa9fd1bff1d3d5",
+      "regression": ["tests.test_cli"],
+      "prompt": "The justhtml CLI wraps snippets in html, head and body tags. Add --fragment to parse a snippet in a div context and print it without document wrappers. It should work with stdin and file paths, and still support selectors and text output. Keep the default document behavior. Add regression tests and run the CLI tests."
+    },
+    {
+      "id": "strict",
+      "difficulty": "easy",
+      "base": "9daac98d450cec4a4b85bd15c81ad5318dbc523b",
+      "reference": "bece0dcfc088f1011ed5cb11e3de051ec7c99f30",
+      "regression": ["tests.test_cli"],
+      "prompt": "Expose the parser's strict mode as --strict in the justhtml CLI. For a parse error print the diagnostic to stderr without a traceback, write nothing to stdout and exit 2. Valid documents and fragments should still work, and parsing without the flag should stay forgiving. Add and run CLI tests."
+    },
+    {
+      "id": "query-one",
+      "difficulty": "medium",
+      "base": "9be2bdd9bc6fc4f7c2792fab3bd975ffc16067e2",
+      "reference": "bd4a17886c9f030f505427368c1d54a852dfee6a",
+      "regression": ["tests.test_selector"],
+      "prompt": "I keep writing doc.query(selector)[0] and checking for empty results. Add query_one(selector) to JustHTML and to nodes. Return the first matching descendant in document order or None. Keep query's selector syntax and errors, and never include the node itself. Add tests for both entry points and run the selector tests."
+    },
+    {
+      "id": "comments",
+      "difficulty": "medium",
+      "base": "7e4dc71ef5c2d4ac96081a0c9a5b4c55aa7c1efe",
+      "reference": "a8d0eb33a9fca60b1db0c30d981053e3f559dc76",
+      "regression": ["tests.test_selector"],
+      "prompt": "I need to find HTML comments in documents parsed with sanitize=False. Support :comment in the selector engine. It should work by itself, in descendant and direct-child selectors, and in a comma-separated group with ordinary elements in document order. Keep ordinary element selectors from returning comments or text. Add and run selector tests."
+    },
+    {
+      "id": "block-separators",
+      "difficulty": "hard",
+      "base": "537b7d0b4d7036cb4ee161c015124826122dcde6",
+      "reference": "948d93c43b0ec8f0dd3811266eafd4bf576488b4",
+      "regression": ["tests.test_node", "tests.test_cli"],
+      "prompt": "When I extract text with a newline separator I get separate lines for inline bold and link text. Add separator_blocks_only=True to document and node to_text and --separator-blocks-only to CLI text output. In this mode use the requested separator between blocks and at br, join inline words with spaces, ignore empty blocks and preserve original spacing with strip=False. Keep the current behavior by default. Add and run node and CLI tests."
+    },
+    {
+      "id": "markdown",
+      "difficulty": "hard",
+      "base": "9046128a88d06f3454236e4b9bad01d42c7a31f2",
+      "reference": "2e60cb3953d7cb5f62bfd922ae97b1f4eaf76b3b",
+      "regression": ["tests.test_node"],
+      "prompt": "Fix lost spaces around inline formatting in Markdown output. For example, <p>Read <b>this </b>first</p> should become Read **this** first. Preserve a leading or trailing space inside bold, emphasis and links outside the Markdown delimiters. Collapse duplicate boundary spaces, handle whitespace-only formatting, and don't introduce spaces where there were none. Keep heading and list marker spacing and nested list indentation intact. Add regression tests and run the node tests."
+    }
+  ]
+}

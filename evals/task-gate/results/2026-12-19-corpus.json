@@ -1,0 +1,974 @@
+{
+  "schema": 1,
+  "suite": "sha256:743c3d66f35a4508533f1afc1df4203daf1904b23531b7bf0eab3b11759a1bb4",
+  "checks": "sha256:fd4bb8bea485532177e06a36957254ab6e8289f184c7fb736d8fe72f04267c67",
+  "grader": "sha256:9508dddce1f5ecdf1304f98e1d1acd9e870b5d7ade721b0e806dea389bcbcaab",
+  "python": "3.15.3",
+  "controls": {
+    "unique-key": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "chunk-size": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "ValueError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "ValueError"
+        }
+      }
+    },
+    "stable-windows": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "bounded-slice": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "StopIteration"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "StopIteration"
+        }
+      }
+    },
+    "iterator-bounds": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "ValueError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "ValueError"
+        }
+      }
+    },
+    "large-range": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "OverflowError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "OverflowError"
+        }
+      }
+    },
+    "list-input": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "TypeError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "IndexError"
+        }
+      }
+    },
+    "year-rounding": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "whole-fraction": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "large-commas": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "OverflowError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "OverflowError"
+        }
+      }
+    },
+    "size-carry": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "distant-time": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "OverflowError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "lock-name": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "empty-platforms": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "mixed-specs": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AttributeError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AttributeError"
+        }
+      }
+    },
+    "spaced-specs": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "InvalidRequirement"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "InvalidRequirement"
+        }
+      }
+    },
+    "metadata-subclass": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "ExceptionGroup"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "replace-specs": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AttributeError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "partition-keywords": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "where-boundary": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "qualified-name": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "create-as": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "trigger-cases": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "window-group": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "AssertionError"
+        }
+      }
+    },
+    "parse-message": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "missing API"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "assertion"
+        }
+      }
+    },
+    "bare-continuation": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "assertion"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "assertion"
+        }
+      }
+    },
+    "wide-integers": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "missing API"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "assertion"
+        }
+      }
+    },
+    "consistent-key": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "assertion"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "assertion"
+        }
+      }
+    },
+    "buffer-length": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "missing API"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "assertion"
+        }
+      }
+    },
+    "section-list": {
+      "base": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "missing API"
+        }
+      },
+      "reference": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": true
+        }
+      },
+      "mutant": {
+        "regression": {
+          "passed": true
+        },
+        "behavior": {
+          "passed": false,
+          "exception": "assertion"
+        }
+      }
+    }
+  },
+  "trials": [],
+  "interrupted": [],
+  "replays": {},
+  "native_checks": "sha256:6e0bf5f6965071b3d629d497a4ee14e6fa75ed22b4b4fcd8a74e9a00f3ad3439",
+  "grading_host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+  "excluded": [],
+  "easy": {
+    "tasks": 0,
+    "correct": 0,
+    "unknown": 0,
+    "decisions": 0,
+    "categories": {}
+  },
+  "medium": {
+    "tasks": 0,
+    "correct": 0,
+    "unknown": 0,
+    "decisions": 0,
+    "categories": {}
+  },
+  "hard": {
+    "tasks": 0,
+    "correct": 0,
+    "unknown": 0,
+    "decisions": 0,
+    "categories": {}
+  },
+  "all": {
+    "tasks": 0,
+    "correct": 0,
+    "unknown": 0,
+    "decisions": 0,
+    "categories": {}
+  },
+  "calibration": {
+    "tasks": 30,
+    "snapshots": 90,
+    "passed": 30,
+    "difficulty": {
+      "easy": 10,
+      "medium": 10,
+      "hard": 10
+    },
+    "projects": {
+      "more-itertools": 6,
+      "humanize": 6,
+      "packaging": 6,
+      "sqlparse": 6,
+      "inih": 6
+    },
+    "languages": {
+      "Python": 24,
+      "C++": 3,
+      "C": 2,
+      "C and C++": 1
+    }
+  },
+  "projects": {
+    "humanize": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    },
+    "inih": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    },
+    "more-itertools": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    },
+    "packaging": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    },
+    "sqlparse": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    }
+  },
+  "languages": {
+    "C": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    },
+    "C and C++": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    },
+    "C++": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    },
+    "Python": {
+      "tasks": 0,
+      "correct": 0,
+      "unknown": 0,
+      "decisions": 0,
+      "categories": {}
+    }
+  }
+}

@@ -1,0 +1,9 @@
+Ship paid orders only. Each carton holds up to 6 items for one destination. Consolidate orders for the same destination. Refrigerated and dry goods must always be packed separately.
+11: Ridge, dry, 7, paid
+12: Lake, cold, 4, unpaid
+13: Ridge, dry, 5, paid
+14: Lake, cold, 5, paid
+15: Lake, dry, 1, paid
+16: Ridge, cold, 2, paid
+17: Lake, cold, 3, paid
+Each dry carton costs 8 to ship and each cold carton 13. A single pickup costs 10.

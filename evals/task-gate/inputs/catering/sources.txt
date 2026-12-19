@@ -1,0 +1,7 @@
+C1. Menu list. Garden box 11, Orchard box 13. Both include tea. Minimum total order is ten boxes.
+
+C2. Quote for Group D. 18 Garden boxes and 6 Orchard boxes, prices per menu. Delivery 25.
+
+C3. Confirmed promotion. Orders of 20 or more boxes receive 10 percent off food only. Delivery is excluded.
+
+C4. Group D change request, accepted. Replace two Garden boxes with Orchard boxes. No other change.

@@ -1,0 +1,11 @@
+{
+  "research-museum": {"opening":"11:00","reservation_required":true,"source":"M2"},
+  "research-transit": {"departure_stop":"Market","arrival":"09:15","bikes_allowed":false,"sources":["T2","T3"]},
+  "research-venue": {"choice":"Bay","total":780,"supporting_sources":["V3","V5"],"exclusions":{"Arc":"capacity","Cove":"access_unconfirmed"},"brief":"The June addendum waives Bay's staffing charge for this early finish. Cove does not confirm step-free access."},
+  "analysis-species": {"counts":{"Adelie":152,"Chinstrap":68,"Gentoo":124},"total":344},
+  "analysis-islands": {"Biscoe":{"valid_n":44,"missing_n":0,"mean_g":3709.7},"Dream":{"valid_n":56,"missing_n":0,"mean_g":3688.4},"Torgersen":{"valid_n":51,"missing_n":1,"mean_g":3706.4}},
+  "analysis-trends": {"by_species_g":{"Adelie":-31.5,"Chinstrap":30.8,"Gentoo":70.1},"equal_weight_g":23.1,"pooled_g":85.8,"brief":"The pooled change reflects the different species mix in each year. Equal weighting removes that contribution. These observations cannot establish a causal effect of time."},
+  "ops-queue": {"next":["Q20","Q15","Q14"]},
+  "ops-stock": {"packs":{"red":2,"green":4,"amber":1},"units_total":48},
+  "ops-schedule": {"jobs":["Panels","Sound","Lighting","Video"],"technicians":["Jo","Jo","Mei","Mei"]}
+}
