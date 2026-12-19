@@ -16,6 +16,13 @@ const MAX_ENTRIES: usize = 16_384;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 384 * 1024 * 1024;
 
+/// Byte hashes from the same filtered copy that produced the snapshot stamp.
+#[derive(serde::Serialize)]
+pub(crate) struct FileDigests {
+    pub(crate) sha256: BTreeMap<String, String>,
+    covers_all_staged_files: bool,
+}
+
 pub(crate) struct Snapshot {
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "macos")),
@@ -98,6 +105,15 @@ impl Workspace {
     }
 
     pub(crate) fn stage(&self, stop: &impl Fn() -> bool) -> io::Result<Snapshot> {
+        self.stage_with_digests(stop, &[])
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    pub(crate) fn stage_with_digests(
+        &self,
+        stop: &impl Fn() -> bool,
+        names: &[&str],
+    ) -> io::Result<(Snapshot, FileDigests)> {
         #[cfg(target_os = "macos")]
         let root = TempDir::new()?;
         #[cfg(not(target_os = "macos"))]
@@ -113,13 +129,15 @@ impl Workspace {
         };
         staging.directory(&self.root, ".", &path)?;
         let stamp = staging.stamp();
-        Ok(Snapshot {
+        let files = staging.file_digests(names);
+        let snapshot = Snapshot {
             root,
             path,
             stamp,
             #[cfg(target_os = "macos")]
             workspace: self.path.clone(),
-        })
+        };
+        Ok((snapshot, files))
     }
 }
 
@@ -238,6 +256,28 @@ impl<F: Fn() -> bool> Staging<'_, F> {
         Ok(format!("{executable}:{:x}", digest.finalize()))
     }
 
+    fn file_digests(&self, names: &[&str]) -> FileDigests {
+        let sha256: BTreeMap<_, _> = names
+            .iter()
+            .filter_map(|&name| {
+                // Directory entries have no executable flag or content digest.
+                let (_, hash) = self.manifest.get(name)?.split_once(':')?;
+                Some((name.to_owned(), hash.to_owned()))
+            })
+            .collect();
+        let covers_all_staged_files = !sha256.is_empty()
+            && self
+                .manifest
+                .values()
+                .filter(|stamp| *stamp != "dir")
+                .count()
+                == sha256.len();
+        FileDigests {
+            sha256,
+            covers_all_staged_files,
+        }
+    }
+
     fn stamp(&self) -> String {
         let mut digest = Sha256::new();
         digest.update(b"rexy workspace snapshot v1\0");
@@ -302,6 +342,36 @@ mod tests {
         assert_eq!(
             fs::read(snapshot.path().join("new-source.rs"))?,
             b"unignored working file"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn named_hashes_bind_original_bytes_and_exclude_unrequested_files() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("input.csv");
+        let original = [b'x'; 8192];
+        fs::write(&input, original)?;
+        fs::write(root.path().join(".env"), b"secret")?;
+        fs::create_dir(root.path().join("data"))?;
+        let workspace = Workspace::open(root.path())?;
+        let names = ["input.csv", "data", ".env", "missing.txt"];
+        let (snapshot, files) = workspace.stage_with_digests(&|| false, &names)?;
+        assert!(files.covers_all_staged_files);
+        assert_eq!(snapshot.stamp(), workspace.stage(&|| false)?.stamp());
+
+        fs::write(root.path().join("other.csv"), b"unrelated")?;
+        fs::write(&input, b"changed")?;
+        let (_, updated) = workspace.stage_with_digests(&|| false, &names)?;
+        assert!(!updated.covers_all_staged_files);
+        assert_eq!(updated.sha256.len(), 1);
+        assert_ne!(files.sha256, updated.sha256);
+        assert_eq!(
+            files.sha256,
+            BTreeMap::from([(
+                "input.csv".to_owned(),
+                format!("{:x}", Sha256::digest(original))
+            )])
         );
         Ok(())
     }

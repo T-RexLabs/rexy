@@ -1170,13 +1170,16 @@ impl Run<'_, '_> {
                     }
                     Err(reason) => return self.suspend(reason),
                 };
-                // Keep the durable tool result. The host will enqueue a new
-                // message when the decision settles, including after restart.
+                // Release the lease while the host owns the wake-up. Work is
+                // incomplete, so do not verify goals or release their baselines.
                 if followup
                     && self.gateway.reply_guard(&request.request)
                         == gateway::ReplyGuard::WaitForHost
                 {
-                    return self.finish();
+                    if let Some(reason) = self.stop_requested()? {
+                        return self.suspend(reason);
+                    }
+                    return self.end_activation();
                 }
                 self.start_turn(request)?
             };
@@ -1389,6 +1392,10 @@ impl Run<'_, '_> {
                 return Ok(Outcome::Suspended("verification_time_limit"));
             }
         }
+        self.end_activation()
+    }
+
+    fn end_activation(&mut self) -> Result<Outcome, Error> {
         self.store
             .finish_run(&self.lease, RunOutcome::Succeeded, (self.clock)())?;
         Ok(Outcome::Finished)

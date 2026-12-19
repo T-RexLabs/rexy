@@ -1,6 +1,6 @@
 use crate::{
     now_ms, sandbox,
-    workspace::{Snapshot, Workspace},
+    workspace::{FileDigests, Snapshot, Workspace},
 };
 use harness_store::verification::{Collector, CollectorId, Observation, Subject};
 use rexy_protocol::{CommandState, CommandSummary};
@@ -24,6 +24,7 @@ pub(super) struct TaskCollector<'a> {
 /// One immutable pre-change snapshot and the failed build observations that belong to it.
 pub(super) struct Baseline {
     snapshot: Snapshot,
+    pub(super) files: FileDigests,
     failed_builds: BTreeMap<BuildKey, Measured>,
 }
 
@@ -32,13 +33,15 @@ type BuildKey = (String, Vec<String>, String);
 impl Baseline {
     pub(super) fn capture(
         workspace: &Workspace,
+        names: &[&str],
         stop: &impl Fn() -> bool,
     ) -> Result<Self, &'static str> {
-        let snapshot = workspace
-            .stage(stop)
+        let (snapshot, files) = workspace
+            .stage_with_digests(stop, names)
             .map_err(|_| "task_snapshot_unavailable")?;
         Ok(Self {
             snapshot,
+            files,
             failed_builds: BTreeMap::new(),
         })
     }

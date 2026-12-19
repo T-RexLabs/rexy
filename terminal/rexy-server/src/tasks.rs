@@ -43,6 +43,7 @@ use std::{
 const EVALUATOR: &str = "task-evaluator";
 const MAX_ATTEMPTS: i64 = 3;
 const MAX_RULES: usize = 8;
+const MAX_REVIEW_BYTES: usize = 65_536;
 const MAX_VALUE: usize = 4096;
 const MAX_RULE_ARG_BYTES: usize = 1600;
 const MAX_RULE_ARG_COUNT: usize = 32;
@@ -61,6 +62,7 @@ pub(crate) struct Tasks {
     host_owned: bool,
     stopping: Arc<AtomicBool>,
     qualifications: qualification::Qualifications,
+    interactive_review: Option<Duration>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     profile: Option<crate::config::ModelProfile>,
 }
@@ -72,6 +74,7 @@ impl Tasks {
         stopping: Arc<AtomicBool>,
         database: &Path,
         profile: Option<crate::config::ModelProfile>,
+        model_timeout_ms: Option<std::num::NonZeroU32>,
     ) -> Result<Option<Self>, Failure> {
         let configured = std::env::var_os("REXY_TASK_REGISTRY");
         let registry = if let Some(path) = &configured {
@@ -99,15 +102,19 @@ impl Tasks {
                 return Ok(None);
             }
         };
+        let host_owned = configured.is_none()
+            && !std::env::var_os("REXY_TASK_GATE")
+                .is_some_and(|value| value == "strict" || value == "proposal");
         let tasks = Self {
             registry: Arc::new(registry),
             workspace,
             readiness,
             bundled: configured.is_none(),
             strict: std::env::var_os("REXY_TASK_GATE").is_some_and(|value| value == "strict"),
-            host_owned: configured.is_none()
-                && !std::env::var_os("REXY_TASK_GATE")
-                    .is_some_and(|value| value == "strict" || value == "proposal"),
+            host_owned,
+            interactive_review: model_timeout_ms
+                .filter(|_| host_owned)
+                .map(|ms| Duration::from_millis(u64::from(ms.get()))),
             stopping,
             qualifications: qualification::Qualifications::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -221,30 +228,17 @@ impl Tasks {
             conversation,
             verification_environment,
         } = input;
-        let baseline_observations = if self.bundled {
-            // The model's own rules meet the workspace before the reviewer sees them.
-            let measured =
-                self.measure_before_change(&proposed, deadline_ms, true, baseline.as_deref_mut())?;
-            proposed_baseline(&proposed, &measured)?;
-            measured
-                .iter()
-                .enumerate()
-                .map(|(index, now)| {
-                    json!({
-                        "rule_index": index,
-                        "baseline_matched": true,
-                        "build_failed": matches!(now.value, Value::BuildFailed { .. }),
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let baseline_observations =
+            self.baseline_observations(&proposed, deadline_ms, baseline.as_deref_mut())?;
         let revision = baseline
             .as_deref()
             .map(collect::Baseline::revision)
             .map(str::to_owned);
         let mut context = ReviewContext {
+            baseline_files: baseline
+                .as_deref()
+                .filter(|b| host_owned && !b.files.sha256.is_empty())
+                .map(|b| json!(b.files)),
             host_owned,
             conversation: conversation.as_deref(),
             profile,
@@ -257,47 +251,95 @@ impl Tasks {
             baseline_revision: revision.as_deref(),
             host_retry: None,
         };
-        let mut qualified =
-            self.evaluate(source_sequence, &sources, &context, &proposed, deadline_ms)?;
-        if self.bundled {
-            if qualified.task.coverage.is_empty() && !host_owned {
-                self.hold_private_baseline(&mut qualified.task, deadline_ms, baseline)?;
-            } else {
-                let result = self.hold_mapped_baselines(
-                    &qualified.task,
+        let (pin, evaluator_digest) = self.contract()?;
+        let review = |context: &ReviewContext<'_>| {
+            let input = context.encode(source_sequence, &sources, &proposed, self.bundled)?;
+            self.review_rules(pin, input, deadline_ms)
+        };
+        let mut check = |response: &Evaluation, context: &ReviewContext<'_>| {
+            self.validate_review(response, context, &sources)?;
+            if self.bundled && (host_owned || !context.coverage.is_empty()) {
+                self.hold_mapped_baselines(
+                    &response.rules,
                     &proposed,
-                    deadline_ms,
+                    baseline_deadline(self.interactive_review, deadline_ms, now_ms()),
                     baseline.as_deref_mut(),
-                );
-                if let Err(rejection) = result {
-                    if !host_owned
-                        || !matches!(
-                            rejection.code,
-                            "task_review_probe_invalid"
-                                | "task_review_probe_unavailable"
-                                | "task_change_unchecked"
-                        )
-                    {
-                        return Err(rejection);
-                    }
-                    // One private repair attempt, against the same immutable baseline
-                    // and requirement identities. No implementation turn is required.
-                    let retry = json!({
-                        "code": rejection.code,
-                        "rules": qualified.task.rules,
-                        "coverage": qualified.task.coverage,
-                    });
-                    context.host_retry = Some(&retry);
-                    context.coverage = &qualified.task.coverage;
-                    let mut repaired =
-                        self.evaluate(source_sequence, &sources, &context, &proposed, deadline_ms)?;
-                    repaired.host_retry = Some(rejection.code);
-                    self.hold_mapped_baselines(&repaired.task, &proposed, deadline_ms, baseline)?;
-                    qualified = repaired;
-                }
+                )?;
             }
+            Ok::<_, Rejection>(())
+        };
+        let first = review(&context)?;
+        let (response, host_retry) = match check(&first, &context) {
+            Ok(()) => (first, None),
+            Err(error) if self.bundled && host_owned && repairable_review(error.code) => {
+                // Both structural errors and measured probe failures share one
+                // private retry. A repair must retain every original requirement.
+                let retry = first.private_retry(&error);
+                context.host_retry = Some(&retry);
+                context.coverage = &first.coverage;
+                let repaired = review(&context)?;
+                check(&repaired, &context).map_err(public_review_error)?;
+                (repaired, Some(error.code))
+            }
+            Err(error) if error.code == "task_review_invalid_rules" => {
+                return Err(public_review_error(error));
+            }
+            Err(error) => return Err(error),
+        };
+
+        let probe_policy = self.probe_policy(&response.rules)?;
+        let private_rules = if self.bundled {
+            private_rules(&proposed, &response.rules)
+        } else {
+            Vec::new()
+        };
+        let mut qualified = Qualified {
+            public_rules: proposed,
+            host_owned,
+            host_retry,
+            task: Task {
+                source_sequence,
+                rules: response.rules,
+                evaluator_digest: evaluator_digest.into(),
+                probe_policy,
+                private_rules,
+                coverage: if coverage.is_empty() && !host_owned {
+                    Vec::new()
+                } else {
+                    response.coverage
+                },
+            },
+            contract_digest: pin.digest.into(),
+        };
+        if self.bundled && !host_owned && qualified.task.coverage.is_empty() {
+            self.hold_private_baseline(&mut qualified.task, deadline_ms, baseline)?;
         }
         Ok(qualified)
+    }
+
+    /// Report only the matched baseline and build status of each public proposal.
+    fn baseline_observations(
+        &self,
+        proposed: &[Rule],
+        deadline_ms: i64,
+        baseline: Option<&mut collect::Baseline>,
+    ) -> Result<Vec<serde_json::Value>, Rejection> {
+        if !self.bundled {
+            return Ok(Vec::new());
+        }
+        let measured = self.measure_before_change(proposed, deadline_ms, true, baseline)?;
+        proposed_baseline(proposed, &measured)?;
+        Ok(measured
+            .iter()
+            .enumerate()
+            .map(|(index, now)| {
+                json!({
+                    "rule_index": index,
+                    "baseline_matched": true,
+                    "build_failed": matches!(now.value, Value::BuildFailed { .. }),
+                })
+            })
+            .collect())
     }
 
     /// Validates the supplied rule drafts, source references and coverage shape.
@@ -432,13 +474,12 @@ impl Tasks {
     /// dropping any coverage. Exact checks already measured on the proposal are reused.
     fn hold_mapped_baselines(
         &self,
-        task: &Task,
+        rules: &[Rule],
         proposed: &[Rule],
         deadline_ms: i64,
         baseline: Option<&mut collect::Baseline>,
     ) -> Result<(), Rejection> {
-        let changed: Vec<Rule> = task
-            .rules
+        let changed: Vec<Rule> = rules
             .iter()
             .filter(|rule| {
                 !proposed.iter().any(|original| {
@@ -448,6 +489,9 @@ impl Tasks {
             .cloned()
             .collect();
         let observed = self.measure_before_change(&changed, deadline_ms, false, baseline)?;
+        if self.host_owned {
+            check_probe_errors(&changed, &observed)?;
+        }
         if changed.len() != observed.len()
             || changed
                 .iter()
@@ -460,33 +504,19 @@ impl Tasks {
                 detail: Some("A new or changed reviewer check disagreed with its measured baseline. The full requirement mapping cannot be retained. Revise public behavior checks without guessing private probes.".into()),
             });
         }
-        shows_change(&task.rules)
+        shows_change(rules)
     }
 
-    fn evaluate(
+    fn validate_review(
         &self,
-        sequence: i64,
-        sources: &serde_json::Map<String, serde_json::Value>,
+        response: &Evaluation,
         context: &ReviewContext<'_>,
-        proposed: &[Rule],
-        deadline_ms: i64,
-    ) -> Result<Qualified, Rejection> {
-        let (pin, evaluator_digest) = self.contract()?;
-        let input = context.input(sequence, sources, proposed, self.bundled);
-        let input = serde_json::to_vec(&input).map_err(|_| "invalid_task_rules")?;
-        let response = self.review_rules(pin, input, deadline_ms)?;
+        sources: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), Rejection> {
         if !response.accepted {
             return Err("task_requirements_need_review".into());
         }
-        validate_rules(
-            &response.rules,
-            self.readiness.can_offer_commands(),
-            !self.bundled,
-        )
-        .map_err(|code| match code {
-            "invalid_task_predicate" | "task_rule_count" => "task_review_invalid_rules",
-            _ => code,
-        })?;
+        // Only a sourced, fully mapped plan can supply identities for a retry.
         if response
             .rules
             .iter()
@@ -497,7 +527,36 @@ impl Tasks {
         if self.bundled {
             fragments_sourced(&response.rules, sources)?;
         }
-        context.validate_coverage(&response, sources)?;
+        context.validate_coverage(response, sources)?;
+        validate_rules_detailed(
+            &response.rules,
+            self.readiness.can_offer_commands(),
+            !self.bundled,
+        )
+        .map_err(|error| {
+            let code = match error.code {
+                "invalid_task_predicate" | "task_rule_count" => "task_review_invalid_rules",
+                code => code,
+            };
+            // There is only one repair. Identify the first problem in each
+            // bounded rule so the reviewer can correct them together.
+            let detail = if context.host_owned && error.code == "invalid_task_predicate" {
+                let problems = response
+                    .rules
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, rule)| predicate_diagnostic(i, &rule.predicate))
+                    .collect::<Vec<_>>();
+                Some(problems.join("\n"))
+            } else {
+                error.detail
+            };
+            Rejection {
+                code,
+                detail,
+                class: RejectionClass::Qualification,
+            }
+        })?;
         if let Some(previous) = context.prior_draft {
             admission::validate_reconciliation(
                 &previous.coverage,
@@ -505,33 +564,13 @@ impl Tasks {
                 &response.reconciliation,
             )?;
         } else if !response.reconciliation.is_empty() {
-            return Err("task_review_invalid_rules".into());
+            return Err(Rejection {
+                code: "task_review_invalid_rules",
+                detail: Some("Omit reconciliation when there is no prior draft.".into()),
+                class: RejectionClass::Qualification,
+            });
         }
-        qualify_controls(&response)?;
-        let probe_policy = self.probe_policy(&response.rules)?;
-        let private_rules = if self.bundled {
-            private_rules(proposed, &response.rules)
-        } else {
-            Vec::new()
-        };
-        Ok(Qualified {
-            public_rules: proposed.to_vec(),
-            host_owned: context.host_owned,
-            host_retry: None,
-            task: Task {
-                source_sequence: sequence,
-                rules: response.rules,
-                evaluator_digest: evaluator_digest.into(),
-                probe_policy,
-                private_rules,
-                coverage: if context.coverage.is_empty() && !context.host_owned {
-                    Vec::new()
-                } else {
-                    response.coverage
-                },
-            },
-            contract_digest: pin.digest.into(),
-        })
+        qualify_controls(response)
     }
 
     fn probe_policy(&self, rules: &[Rule]) -> Result<Option<String>, &'static str> {
@@ -558,7 +597,14 @@ impl Tasks {
     ) -> Result<Evaluation, Rejection> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(profile) = &self.profile {
-            return bundled::evaluate(profile, input, remaining(deadline_ms, 60)?);
+            if self.stopping.load(Ordering::Relaxed) {
+                return Err("task_time_limit".into());
+            }
+            let timeout = match self.interactive_review {
+                Some(timeout) => timeout,
+                None => remaining(deadline_ms, 60)?,
+            };
+            return bundled::evaluate(profile, input, timeout);
         }
         let output = self
             .registry
@@ -648,7 +694,17 @@ impl Tasks {
         deadline_ms: i64,
     ) -> Result<TaskDisposition, Rejection> {
         let lane = self.qualifications.prepare(session, source, previous, || {
-            collect::Baseline::capture(&self.workspace, &|| {
+            let names = if self.bundled && input.host_owned {
+                input
+                    .sources
+                    .get(&source.to_string())
+                    .and_then(serde_json::Value::as_str)
+                    .map(admission::named_paths)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            collect::Baseline::capture(&self.workspace, &names, &|| {
                 self.stopping.load(Ordering::Relaxed) || now_ms() >= deadline_ms
             })
         })?;
@@ -660,6 +716,7 @@ impl Tasks {
             bundled: self.bundled,
             strict: self.strict,
             host_owned: self.host_owned,
+            interactive_review: self.interactive_review,
             stopping: stop.clone(),
             qualifications: qualification::Qualifications::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1001,7 +1058,7 @@ impl Finalizer for Tasks {
 
         // Strict and inexpensive file-only qualification retain the synchronous gate.
         let mut baseline = if probes && self.bundled {
-            match collect::Baseline::capture(&self.workspace, &|| {
+            match collect::Baseline::capture(&self.workspace, &[], &|| {
                 self.stopping.load(Ordering::Relaxed) || now_ms() >= deadline_ms
             }) {
                 Ok(baseline) => Some(baseline),
@@ -1245,6 +1302,7 @@ fn prior_proposal(
 }
 
 struct ReviewContext<'a> {
+    baseline_files: Option<serde_json::Value>,
     host_owned: bool,
     conversation: Option<&'a [serde_json::Value]>,
     profile: Option<TaskProfile>,
@@ -1259,6 +1317,36 @@ struct ReviewContext<'a> {
 }
 
 impl ReviewContext<'_> {
+    fn encode(
+        &self,
+        sequence: i64,
+        sources: &serde_json::Map<String, serde_json::Value>,
+        proposed: &[Rule],
+        bundled: bool,
+    ) -> Result<Vec<u8>, Rejection> {
+        let mut request = self.input(sequence, sources, proposed, bundled);
+        let mut input = serde_json::to_vec(&request).map_err(|_| "invalid_task_rules")?;
+        // A malformed draft can itself exceed the review budget. Preserve
+        // the diagnostic, original mapping and baseline before the draft text.
+        if input.len() > MAX_REVIEW_BYTES && self.host_retry.is_some() {
+            let retry = request["host_retry"]
+                .as_object_mut()
+                .ok_or("invalid_task_rules")?;
+            retry.remove("rules");
+            retry.insert("rules_omitted".into(), json!(true));
+            input = serde_json::to_vec(&request).map_err(|_| "invalid_task_rules")?;
+        }
+        // Optional evidence must never displace a required source or coverage item.
+        if input.len() > MAX_REVIEW_BYTES && self.baseline_files.is_some() {
+            request
+                .as_object_mut()
+                .ok_or("invalid_task_rules")?
+                .remove("baseline_files");
+            input = serde_json::to_vec(&request).map_err(|_| "invalid_task_rules")?;
+        }
+        Ok(input)
+    }
+
     fn input(
         &self,
         sequence: i64,
@@ -1297,6 +1385,13 @@ impl ReviewContext<'_> {
             }
             if self.host_owned {
                 input["reference_context"] = json!(self.references);
+                input["probe_guidance"] = json!(format!(
+                    "Keep each inline probe well below the {MAX_RULE_ARG_BYTES}-byte argv limit. Aim for half the limit. Separate independent observations, such as computing results and checking the interpretation, into different rules. Map every requirement and update the controls for all rules. Confirm the types returned by existing APIs before parsing their output. An uncaught TypeError in a probe is ambiguous."
+                ));
+                if let Some(files) = &self.baseline_files {
+                    input["baseline_files"] = files.clone();
+                    input["baseline_files"]["scope"] = json!("SHA-256 of exact pre-change bytes for named files at baseline_revision. Only staged files are in scope. These hashes do not establish the final state. For requested preservation, a cli rule with baseline passes can print the file's SHA-256 with python3 -I -c and hashlib and compare exact stdout including the newline. Check requested results independently against the data.");
+                }
             }
             if !self.coverage.is_empty() {
                 input["coverage"] = json!(self.coverage);
@@ -1347,6 +1442,68 @@ impl ReviewContext<'_> {
         }
         Ok(())
     }
+}
+
+fn repairable_review(code: &str) -> bool {
+    matches!(
+        code,
+        "task_review_invalid_rules"
+            | "task_review_probe_invalid"
+            | "task_review_probe_unavailable"
+            | "task_change_unchecked"
+    )
+}
+
+/// An inline check can crash on a valid return value before it tests anything.
+/// Ask the planner to disambiguate this failure before admitting private rules.
+/// Never put program output in the review request.
+fn check_probe_errors(rules: &[Rule], measured: &[collect::Measured]) -> Result<(), Rejection> {
+    let mut ambiguous = Vec::new();
+    for (index, (rule, result)) in rules.iter().zip(measured).enumerate() {
+        if rule.baseline != Some(Baseline::Fails)
+            || !matches!(
+                rule.predicate,
+                Predicate::Cli { exit_code: 0, .. } | Predicate::CliMatches { exit_code: 0, .. }
+            )
+        {
+            continue;
+        }
+        let stderr = match result.value {
+            Value::Process { exit_code: 1, .. } => result.diagnostic.as_str(),
+            Value::Matches { exit_code: 1, .. } => result
+                .diagnostic
+                .split_once("\nstderr: ")
+                .map_or("", |(_, tail)| tail),
+            _ => continue,
+        };
+        if stderr.contains("File \"<string>\", line ")
+            && stderr
+                .lines()
+                .last()
+                .is_some_and(|s| s.starts_with("TypeError:"))
+        {
+            ambiguous.push(index);
+        }
+    }
+    if ambiguous.is_empty() {
+        return Ok(());
+    }
+    Err(Rejection {
+        class: RejectionClass::Qualification,
+        code: "task_review_probe_invalid",
+        detail: Some(format!("Inline checks at indices {ambiguous:?} raised TypeError on the baseline. Verify the API types and the probe's own conversions. If the exception is the requested defect, test it explicitly. Keep all required assertions.")),
+    })
+}
+
+/// Diagnostics can contain a private pattern or other reviewer-only data.
+fn public_review_error(mut error: Rejection) -> Rejection {
+    if matches!(
+        error.code,
+        "task_review_invalid_rules" | "task_review_probe_invalid"
+    ) {
+        error.detail = None;
+    }
+    error
 }
 
 struct Qualified {
@@ -1508,6 +1665,18 @@ struct Evaluation {
     coverage: Vec<CoverageItem>,
     #[serde(default)]
     reconciliation: Vec<admission::Reconciliation>,
+}
+
+impl Evaluation {
+    /// Return the rejected draft to its author, without the synthetic samples.
+    fn private_retry(&self, error: &Rejection) -> serde_json::Value {
+        json!({
+            "code": error.code,
+            "detail": error.detail,
+            "rules": self.rules,
+            "coverage": self.coverage,
+        })
+    }
 }
 
 /// Checks the reviewer's synthetic controls. A failure names the first rule
@@ -1705,6 +1874,7 @@ fn occurs(source: &str, fragment: &str) -> bool {
 }
 
 /// Reviewer diagnostics must not disclose private predicates to the work model.
+#[cfg(test)]
 fn validate_rules(
     rules: &[Rule],
     sandbox: bool,
@@ -1894,6 +2064,17 @@ fn valid_input(stdin: Option<&str>) -> bool {
     stdin.is_none_or(|stdin| stdin.len() <= MAX_VALUE && !stdin.contains('\0'))
 }
 
+/// An interactive review runs outside the worker lease. Its model call must
+/// not consume the time needed to measure the plan. Preserve longer guest
+/// deadlines and never extend a fixed-budget or synchronous run.
+fn baseline_deadline(interactive: Option<Duration>, deadline: i64, now: i64) -> i64 {
+    if interactive.is_none() {
+        return deadline;
+    }
+    let probe_ms = harness_runtime::worker::Limits::default().duration_ms;
+    deadline.max(now.saturating_add(i64::from(probe_ms)))
+}
+
 fn remaining(deadline: i64, max_seconds: u64) -> Result<Duration, &'static str> {
     let remaining = u64::try_from(deadline.saturating_sub(now_ms())).unwrap_or_default();
     if remaining == 0 {
@@ -1952,6 +2133,41 @@ fn repair(store: &mut Store, lease: &Lease, id: i64, attempt: i64, now: i64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_baseline_checks_have_time_after_a_slow_interactive_review() {
+        let interactive = Some(Duration::from_secs(120));
+        let now = 92_000;
+        assert_eq!(baseline_deadline(interactive, 60_000, now), now + 60_000);
+        assert_eq!(baseline_deadline(interactive, 600_000, now), 600_000);
+        assert_eq!(baseline_deadline(None, 60_000, now), 60_000);
+    }
+
+    #[test]
+    fn a_crashing_inline_probe_cannot_establish_the_requested_change() {
+        let mut rule = blocks_rule(&["valid"]);
+        rule.baseline = Some(Baseline::Fails);
+        let mut result = collect::Measured {
+            value: Value::Matches { exit_code: 1, matched: vec![false] },
+            diagnostic: "stdout: \nstderr: Traceback (most recent call last):\n  File \"<string>\", line 7, in <module>\nTypeError: private value\n".into(),
+        };
+        let check = |value: &collect::Measured| {
+            check_probe_errors(std::slice::from_ref(&rule), std::slice::from_ref(value))
+        };
+        let rejected = check(&result)
+            .err()
+            .unwrap_or_else(|| Rejection::from("unexpected_pass"));
+        assert_eq!(rejected.code, "task_review_probe_invalid");
+        assert!(rejected
+            .detail
+            .as_ref()
+            .is_some_and(|s| s.contains("[0]") && !s.contains("private value")));
+        assert!(public_review_error(rejected).detail.is_none());
+        result.diagnostic = result.diagnostic.replace("TypeError:", "AssertionError:");
+        assert!(check(&result).is_ok());
+        result.diagnostic = "stdout: TypeError: example".into();
+        assert!(check(&result).is_ok());
+    }
 
     #[test]
     fn work_qualification_triggers_only_on_potential_mutation() {

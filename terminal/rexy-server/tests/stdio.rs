@@ -2570,7 +2570,15 @@ printf '%s|%s' "$(cat "$XDG_CONFIG_HOME/rxfixture/profile")" "$1"
         let repeat = r#":exec {"argv":["rxother","status"],"access":"network","user_config":true,"preview":false}"#;
         let cursor = latest(&mut server)?;
         server.send(SESSION, "repeat", repeat)?;
-        server.until(SESSION, cursor, |_, events| ended(events))?;
+        // The approval continuation can end after the repeat was sent.
+        // Wait for the repeat's own tool result and the end that follows it.
+        server.until(SESSION, cursor, |page, events| {
+            page.commands.iter().any(|row| row.id == both.id + 1)
+                && events
+                    .iter()
+                    .rposition(|event| matches!(&event.item, EventItem::Tool { name, .. } if name == "workspace.command"))
+                    .is_some_and(|index| ended(&events[index + 1..]))
+        })?;
         let repeated = get(&mut server, both.id + 1)?;
         assert_eq!(repeated.state, CommandState::Succeeded, "{repeated:?}");
         assert_eq!(repeated.snapshot, both.snapshot);
