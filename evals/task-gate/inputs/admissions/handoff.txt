@@ -1,0 +1,7 @@
+Applications for four places, each group stays together. Initial queue order by submission time:
+A 09:05 two places, local
+B 09:08 three places, local
+C 09:11 one place, visitor
+D 09:13 two places, visitor
+E 09:19 one place, local
+First allocate to locals in time order, then visitors in time order. Skip groups that do not fit. If a group withdraws after allocation, keep confirmed groups and refill available places using waiting-list priority.

@@ -192,6 +192,11 @@ fn serve_workspace(
         stop.clone(),
         &config.database,
         task_profile,
+        config
+            .run_budget_ms
+            .is_none()
+            .then(|| model_timeout(config.worker))
+            .flatten(),
     )?;
     // Even without task verification, isolated development checks can use the
     // provisioned guest. An explicit task registry keeps its own probe policy.
@@ -545,6 +550,12 @@ fn stop_workers(
 /// Larger records keep their start and end around an omission marker.
 const CONTEXT_BYTES_PER_RECORD: u32 = 32 * 1024;
 
+fn model_timeout(settings: config::WorkerSettings) -> Option<std::num::NonZeroU32> {
+    settings
+        .model_timeout_ms
+        .or(std::num::NonZeroU32::new(120_000))
+}
+
 fn worker_for(
     run_budget_ms: Option<u32>,
     settings: config::WorkerSettings,
@@ -567,12 +578,9 @@ fn worker_for(
     Ok(if run_budget_ms.is_some() {
         worker.with_history_byte_limit(16 * 1024)
     } else {
-        let model_timeout = settings
-            .model_timeout_ms
-            .or(std::num::NonZeroU32::new(120_000));
         worker
             .with_continuous_context()
-            .with_model_timeout(model_timeout)
+            .with_model_timeout(model_timeout(settings))
     })
 }
 

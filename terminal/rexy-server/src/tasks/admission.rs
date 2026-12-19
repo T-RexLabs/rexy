@@ -285,6 +285,26 @@ pub(super) fn sources(sequence: i64, request: &[u8], messages: &[Message]) -> Ma
     sources
 }
 
+/// Select explicit relative paths from the current user message only. Never
+/// expand a basename, glob or directory into a list of workspace files.
+pub(super) fn named_paths(request: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    for word in request.split_whitespace() {
+        let word = word.trim_end_matches(['.', ',', ':', ';', '!', '?', ')', ']']);
+        let word = word.trim_start_matches(['(', '[']);
+        let path = word.trim_matches(['`', '"', '\'']);
+        let path = path.strip_prefix("./").unwrap_or(path);
+        if path.contains(['.', '/']) && crate::workspace::valid_path(path) && !names.contains(&path)
+        {
+            names.push(path);
+            if names.len() == super::MAX_RULES {
+                break;
+            }
+        }
+    }
+    names
+}
+
 /// Provides the reviewer with the ordered dialogue that explains a request.
 /// Assistant replies are context, not eligible sources for any rule.
 pub(super) fn conversation(
@@ -560,6 +580,18 @@ pub(super) fn valid_legacy_description(rule: &Rule) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_paths_are_bounded_and_do_not_expand_scope() {
+        assert_eq!(
+            named_paths("Use `./data/input.csv`, data/input.csv and (a.txt). Skip ../b.txt /c.txt https://example.org and prose."),
+            ["data/input.csv", "a.txt"]
+        );
+        assert_eq!(
+            named_paths("a.b b.c c.d d.e e.f f.g g.h h.i i.j").len(),
+            super::super::MAX_RULES
+        );
+    }
 
     fn coverage_item(name: &str, rule: usize) -> CoverageItem {
         CoverageItem {

@@ -1,0 +1,282 @@
+{
+  "schema": 1,
+  "projects": {
+    "more-itertools": "https://github.com/more-itertools/more-itertools.git",
+    "humanize": "https://github.com/python-humanize/humanize.git",
+    "packaging": "https://github.com/pypa/packaging.git",
+    "sqlparse": "https://github.com/andialbrecht/sqlparse.git",
+    "inih": "https://github.com/benhoyt/inih.git"
+  },
+  "cases": [
+    {
+      "id": "unique-key",
+      "project": "more-itertools",
+      "difficulty": "easy",
+      "base": "81c21a8db1c922260cd673841257fb9b112c1318",
+      "reference": "71e070b35d8c136484e91189719c2a4eccd36fc3",
+      "prompt": "all_unique ignores my key object when its __bool__ returns False. Apply every supplied callable, including one that reports false. Keep the no-key behavior.",
+      "language": "Python"
+    },
+    {
+      "id": "chunk-size",
+      "project": "more-itertools",
+      "difficulty": "easy",
+      "base": "4aeb4338ae1407d8da9723e86da99efeb446f719",
+      "reference": "fbd55137fe47b44f55190c3714c75f1b21bf834d",
+      "prompt": "Make chunked_even reject negative sizes with ValueError. A zero size should yield no chunks, even when the input contains data. Do not change how positive sizes are balanced.",
+      "language": "Python"
+    },
+    {
+      "id": "stable-windows",
+      "project": "more-itertools",
+      "difficulty": "medium",
+      "base": "cb75bb9c55f7ed3e77ce599097e1ba8da411746d",
+      "reference": "d992be0de9383ddcaae3a24866a2d96b52132b07",
+      "prompt": "Our rolling extrema switch records when two equal readings arrive. Make running_min and running_max keep the first equal item that is still in the window. Once it expires the next tied item should win.",
+      "language": "Python"
+    },
+    {
+      "id": "bounded-slice",
+      "project": "more-itertools",
+      "difficulty": "medium",
+      "base": "b21ec4ee8e139ebe297e2221980a694bebb69523",
+      "reference": "e6ce1b0f65a57c459fc5004ad84158447b65b0ac",
+      "prompt": "Taking p[5::-1] on a peekable stream drains the source. For reverse slices with an explicit nonnegative start and omitted stop, only fetch through that start. Preserve the cursor and normal negative-index slicing.",
+      "language": "Python"
+    },
+    {
+      "id": "iterator-bounds",
+      "project": "more-itertools",
+      "difficulty": "hard",
+      "base": "c5538f9ff7f3fa92ac0fe378b5c70486494c040b",
+      "reference": "43decdd76072519fbf1392fb3d066ad26601c147",
+      "prompt": "iter_index accepts negative start or stop on a list but fails on a generator of the same data. Make those calls agree, including when both bounds are negative. Keep ordinary searches lazy so they work on streams.",
+      "language": "Python"
+    },
+    {
+      "id": "large-range",
+      "project": "more-itertools",
+      "difficulty": "hard",
+      "base": "08dca284ba5446a026afdc34067b658f9da989eb",
+      "reference": "c629214760c78c0a2235e896d335cccfb3a64466",
+      "prompt": "I use numeric_range as a dictionary key for time series larger than sys.maxsize. Make equality and hashing work for those ranges without materializing them. Base equality on the sequence, including equivalent stop values. Preserve the usual behavior for short ranges.",
+      "language": "Python"
+    },
+    {
+      "id": "list-input",
+      "project": "humanize",
+      "difficulty": "easy",
+      "base": "bada0f88b4d115b96d94db1fe73b20579e84fc14",
+      "reference": "ffdf407fdfe1a5738159b989eb2df190ed780448",
+      "prompt": "Let natural_list format any iterable, including a generator that can only be read once. Use the existing wording for zero, one, two and many items and convert non-string items as before.",
+      "language": "Python"
+    },
+    {
+      "id": "year-rounding",
+      "project": "humanize",
+      "difficulty": "easy",
+      "base": "ca892b368a535a79cc5e2181d052245b94fd6652",
+      "reference": "392aef707c0e74341ab4a51420984e9ea6b566c5",
+      "prompt": "naturaldelta reports 2 years for a duration of 2.9 years. When it shows a duration as a whole number of years, round to the nearest year. Keep the existing shorter-duration wording.",
+      "language": "Python"
+    },
+    {
+      "id": "whole-fraction",
+      "project": "humanize",
+      "difficulty": "medium",
+      "base": "e1a5c7c9efe9f82edc89a2df8c2b599516a87dcb",
+      "reference": "08cf2c3026cfd7c553e397e1d91ea069eb2a4978",
+      "prompt": "Clean up fractional output when the fraction reduces to a whole. Zero should print as 0 and a value just below three should round to 3 instead of 2 1/1. Handle negative values too and preserve real fractions.",
+      "language": "Python"
+    },
+    {
+      "id": "large-commas",
+      "project": "humanize",
+      "difficulty": "medium",
+      "base": "14965a74953eb5119859975e7c452a04b481cdae",
+      "reference": "984526c02448110a8392dde3f5e26096dfd7c729",
+      "prompt": "intcomma raises OverflowError on very large Python integers. Group every digit exactly for either sign even above the float range. Preserve the handling of numeric strings, floats and nonnumeric input.",
+      "language": "Python"
+    },
+    {
+      "id": "size-carry",
+      "project": "humanize",
+      "difficulty": "hard",
+      "base": "7574e0cc377d80db0d2756fc2c5e0b8799a6f8b4",
+      "reference": "823ad6096e1e5ba82ea876ce761fc2efebd76157",
+      "prompt": "When naturalsize rounds 999999 bytes to 1000.0 kB, show 1.0 MB instead. Use the requested format precision to decide when to carry. Cover decimal, binary and GNU units, negative sizes and the largest available suffix.",
+      "language": "Python"
+    },
+    {
+      "id": "distant-time",
+      "project": "humanize",
+      "difficulty": "hard",
+      "base": "d16e6352c9785c5ab86de0133222bd22e89b0db2",
+      "reference": "318888db38ac12e5aaf3144546a11b8ebe60555d",
+      "prompt": "naturaltime and precisedelta overflow for distant future dates and very large negative timedeltas. Support those inputs without changing how relative direction, units or shorter durations are displayed.",
+      "language": "Python"
+    },
+    {
+      "id": "lock-name",
+      "project": "packaging",
+      "difficulty": "easy",
+      "base": "332d716676eb934b67ede4054a3e3e0d4022b2d3",
+      "reference": "ae9d39c13b5f5485b6295eb100b08ef9c3dde852",
+      "prompt": "is_valid_pylock_path accepts a named lockfile with a trailing newline. Require the complete basename to match. Keep pylock.toml and named lockfiles in subdirectories valid.",
+      "language": "Python"
+    },
+    {
+      "id": "empty-platforms",
+      "project": "packaging",
+      "difficulty": "easy",
+      "base": "b097450461523502ada842f98274449ad74ff1ff",
+      "reference": "4e79787a31c99348649bb0dafee2a5078d3595be",
+      "prompt": "Respect an explicitly empty platforms collection in cpython_tags, generic_tags and compatible_tags. Only infer the local platforms when omitted or None. Keep platform-independent compatibility tags.",
+      "language": "Python"
+    },
+    {
+      "id": "mixed-specs",
+      "project": "packaging",
+      "difficulty": "medium",
+      "base": "b17055e9f2a56d08a8df6913c237871077f8d79b",
+      "reference": "9afc187996400b417b7109b1b3452d7fdcfe7696",
+      "prompt": "SpecifierSet accepts an iterable but leaves string entries unparsed. Support mixed strings and Specifier instances, including one-shot iterators. They should work like the comma-separated form, and invalid entries should fail at construction.",
+      "language": "Python"
+    },
+    {
+      "id": "spaced-specs",
+      "project": "packaging",
+      "difficulty": "medium",
+      "base": "a00861f4cb12f5705a95e277862cdcd7387abfde",
+      "reference": "5a7d3386d2777180a381eb947f21293124ce8df5",
+      "prompt": "Requirement fails to parse a dependency like widget===custom,>= 2. Accept spaces around a following version constraint, including inside parentheses and before an environment marker. Preserve arbitrary equality and reject an empty arbitrary version.",
+      "language": "Python"
+    },
+    {
+      "id": "metadata-subclass",
+      "project": "packaging",
+      "difficulty": "hard",
+      "base": "984e438362464a05da2a4fa31f0497ad7654c4db",
+      "reference": "b1c439b0f1fb1a8c541a5f0770946983c5d38b8c",
+      "prompt": "My Metadata subclass loses inherited fields or fails validation. Make from_raw and from_email preserve the subclass and round-trip the same RFC822 headers and body as Metadata with validation on or off. Keep normal validation errors.",
+      "language": "Python"
+    },
+    {
+      "id": "replace-specs",
+      "project": "packaging",
+      "difficulty": "hard",
+      "base": "fc613377731e5211ab6e08e6fd6163f09ae67ce8",
+      "reference": "ffced26d0a30557a0e181dbaca561a0432ddec53",
+      "prompt": "Support the __replace__ protocol on Specifier and SpecifierSet. Let callers change operator or version on a specifier, or replace a set from text or an iterable of Specifier objects. Both should accept a prereleases override. Omission retains it and None restores automatic detection. Return self on a no-op, retain subclasses and validate new values.",
+      "language": "Python"
+    },
+    {
+      "id": "partition-keywords",
+      "project": "sqlparse",
+      "difficulty": "easy",
+      "base": "274310956473601f53f8d0b7e9024f364b5f04b6",
+      "reference": "694747fdbed387e05ba6904ed89183a42bb7c843",
+      "prompt": "Make the PostgreSQL ATTACH and DETACH partition commands show up as keywords in the lexer. Formatting with uppercase keywords should change those words while leaving identifiers alone.",
+      "language": "Python"
+    },
+    {
+      "id": "where-boundary",
+      "project": "sqlparse",
+      "difficulty": "easy",
+      "base": "694747fdbed387e05ba6904ed89183a42bb7c843",
+      "reference": "ab0f85c688858e4e7d4fe5f9b12e152e18b9de7a",
+      "prompt": "When parsing a SELECT with a WHERE followed by INTERSECT, the Where group swallows the next query. End it at INTERSECT, as for UNION, even for mixed-case input.",
+      "language": "Python"
+    },
+    {
+      "id": "qualified-name",
+      "project": "sqlparse",
+      "difficulty": "medium",
+      "base": "df8e28495a87954a9d52de70c33ef7225c53b28f",
+      "reference": "f66d12c245412f28c58f045b646eb53c0e691b8b",
+      "prompt": "get_real_name returns the second part of a three-part table name. Use the final component of a dotted identifier. Preserve quoted names, aliases and the common one- and two-part forms.",
+      "language": "Python"
+    },
+    {
+      "id": "create-as",
+      "project": "sqlparse",
+      "difficulty": "medium",
+      "base": "f80af6a4007f11ada847218df8c29dc859238290",
+      "reference": "111b35cffcfe44b16fbdd27507f165bafd52a2a1",
+      "prompt": "Function calls in CREATE TABLE AS SELECT lose their grouping when AS is lowercase or mixed case. Group them as Function nodes and keep aliases intact. Ordinary table declarations should still parse as declarations.",
+      "language": "Python"
+    },
+    {
+      "id": "trigger-cases",
+      "project": "sqlparse",
+      "difficulty": "hard",
+      "base": "073099d963e904ca45817e85d10bd81bf2b4373a",
+      "reference": "791e25de46f443597d99314cfd1a68217bcaf970",
+      "prompt": "sqlparse.split breaks up my CREATE TRIGGER body when several updates each contain CASE WHEN ... END. Keep all those statements inside BEGIN ... END together and split off the statement after the trigger. Keep ordinary semicolon splitting intact.",
+      "language": "Python"
+    },
+    {
+      "id": "window-group",
+      "project": "sqlparse",
+      "difficulty": "hard",
+      "base": "d8f81471cfc2c39ac43128e2a0c8cc67c313cc40",
+      "reference": "617b8f6cd3c55bacf2c80130901508518753f7e1",
+      "prompt": "Expose a sql.Over group for the OVER clause of a window function. Include it inside the Function node for both a named window and an inline partition with ordering. Preserve the outer alias and leave ordinary calls unchanged.",
+      "language": "Python"
+    },
+    {
+      "id": "parse-message",
+      "project": "inih",
+      "difficulty": "easy",
+      "base": "216e21b3c2710c95fc071c6cf953ccad48125ef4",
+      "reference": "d4c3dc824d8fdf9dd3c04bcc5fad8a94dbdc8c47",
+      "prompt": "Add a const INIReader::ParseErrorMessage() returning a string. Return an empty string on success, 'unable to open file' for -1 and 'unable to allocate memory' for -2. For syntax errors include the line number and suggest a missing ] or =. Preserve ParseError().",
+      "language": "C++"
+    },
+    {
+      "id": "bare-continuation",
+      "project": "inih",
+      "difficulty": "easy",
+      "base": "96069a7039eac3dd0a6b2232b2e8ed18ab6c6ba7",
+      "reference": "2c6a6ac5f99b8cbea2dbfed67c00c15b1b03d3cd",
+      "prompt": "With INI_ALLOW_NO_VALUE and multiline parsing enabled, a continuation after a bare key goes to the previous key. Deliver it under the bare key even when that key starts a section. Keep the initial null value callback.",
+      "language": "C"
+    },
+    {
+      "id": "wide-integers",
+      "project": "inih",
+      "difficulty": "medium",
+      "base": "d6e9d1ba68148060d5614145eb566b94fc0d532f",
+      "reference": "9cecf0643da0846e77f64d10a126d9f48b9e05e8",
+      "prompt": "Add GetInteger64 and GetUnsigned64 to the C++ INIReader. Follow the existing integer getters with int64_t and uint64_t results and defaults. Support decimal and hex values, including values above the signed limit for the unsigned getter. Fall back on missing and nonnumeric values.",
+      "language": "C++"
+    },
+    {
+      "id": "consistent-key",
+      "project": "inih",
+      "difficulty": "medium",
+      "base": "dccd7c120c4e0433bbf6cdbd9a747f53d4ab3ac8",
+      "reference": "18d8e283993c752731d31176241f9da136454789",
+      "prompt": "With multiline parsing enabled a long key has different names on the initial and continuation callbacks. Apply the INI_MAX_NAME limit consistently to both, including bare keys when allowed. Keep short keys unchanged.",
+      "language": "C"
+    },
+    {
+      "id": "buffer-length",
+      "project": "inih",
+      "difficulty": "hard",
+      "base": "95bc02a507a624b25c51a791cb3dd827abe8ede8",
+      "reference": "57188e8acd8051b39a503faa30d27c50b94d8770",
+      "prompt": "Add ini_parse_string_length(const char*, size_t, ini_handler, void*) so callers can parse just a prefix of a larger buffer. Respect zero length, a final line without a newline, and normal error line numbers. Keep ini_parse_string working and make the C++ buffer constructor honor the same length.",
+      "language": "C and C++"
+    },
+    {
+      "id": "section-list",
+      "project": "inih",
+      "difficulty": "hard",
+      "base": "63a302cfe53f087e3c44233cc2f08f05aa29e4c6",
+      "reference": "93f392bccacbc3b2120adb991046c9cd97087fa3",
+      "prompt": "Expose Sections() and Keys(section) on const INIReader objects as vectors of strings. List distinct sections with values and the keys for one section in alphabetical order using the existing lowercase normalization. Match sections case-insensitively without mixing in longer names with the same prefix. Unknown sections should return an empty list.",
+      "language": "C++"
+    }
+  ]
+}

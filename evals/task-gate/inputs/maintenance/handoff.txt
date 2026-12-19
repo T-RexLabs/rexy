@@ -1,0 +1,2 @@
+Two benches operate from 08:00. Tasks are nonpreemptive. Bench A runs prep, then fitting, then polish. Bench B runs wiring then test. Each bench starts its next task as soon as possible. Wiring requires completed prep. Fitting requires completed prep. Test requires both wiring and fitting. Polish requires completed test.
+Durations in minutes: prep 20, wiring 50, fitting 30, test 25, polish 15.

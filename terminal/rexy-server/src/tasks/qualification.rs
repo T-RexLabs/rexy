@@ -194,7 +194,7 @@ mod tests {
         let mut jobs = Qualifications::default();
         let lane = jobs
             .prepare("session", 1, None, || {
-                collect::Baseline::capture(&workspace, &|| false)
+                collect::Baseline::capture(&workspace, &[], &|| false)
             })
             .map_err(|error| error.code)?;
 

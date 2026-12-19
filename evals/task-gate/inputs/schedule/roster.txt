@@ -1,0 +1,10 @@
+Four exhibit installations, one per slot. Each technician must take two installations.
+Slots run in order at 09, 10, 11, 12. Each job lasts one slot.
+Technicians
+- Jo can install Sound, Lighting or Panels. Unavailable at 11.
+- Mei can install Panels, Lighting or Video. Unavailable at 09.
+Dependencies
+- Panels before Lighting.
+- Sound before Video.
+- Lighting immediately before Video for calibration.
+The curator needs Panels finished before the 11 slot starts. The sound kit arrives at 10.

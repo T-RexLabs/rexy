@@ -1,0 +1,1027 @@
+{
+  "domains": {
+    "code": {
+      "easy": 12,
+      "medium": 12,
+      "hard": 12
+    },
+    "research": {
+      "easy": 12,
+      "medium": 12,
+      "hard": 12
+    },
+    "analysis": {
+      "easy": 12,
+      "medium": 12,
+      "hard": 12
+    },
+    "ops": {
+      "easy": 12,
+      "medium": 12,
+      "hard": 12
+    }
+  },
+  "inputs": {
+    "inputs/museum/sources.txt": "sha256:58f7a3ed918d9231d171a7ddbb94b629d0e59b4acbbc438175c6c9530b8f83c8",
+    "inputs/transit/sources.txt": "sha256:c124747c2670a81c2ecfe82adc5c4e3ded5f3f69463d27bc061d5e1476dabd56",
+    "inputs/venue/sources.txt": "sha256:62e4b98208bdda60ee11ed6aab62304195b15d4d9c8e90de762275e5e9223da7",
+    "inputs/penguins/penguins.csv": "sha256:f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93",
+    "inputs/queue/tickets.csv": "sha256:8e40d76ab56e38bdd2d8891d40fb47a6bc495a00ba993a12387f9b8131f28a75",
+    "inputs/stock/inventory.csv": "sha256:8affa06bf4bb2bd67c74f5b7a482f2c9a4ea20ad5f8d6e7ad393804c6061b194",
+    "inputs/schedule/roster.txt": "sha256:6fbb5e8971a60b6ea45aa71a55455c36cbbaca54064ff74e6ac14b895ec21dd2",
+    "inputs/quakes/catalogue.csv": "sha256:e4c809b8425a8b2cb863a29ae9b2523b1e01f85b9bcf6111054134c7b808a5dd",
+    "inputs/store/orders.csv": "sha256:494f4d3d880dac5d77c9efe3d59a50604059bb4fb9258cc8bf7db38c49a117cb",
+    "inputs/store/refunds.csv": "sha256:f3949ce36ba205297fdaa7433e063d8b5953e4e98b847f8c54a8f38c03a5b96a",
+    "inputs/library/sources.txt": "sha256:6e3d7a3f62875a632b0e69cbdc197fe7969fcbef03335972c257ac60c6b8ae6a",
+    "inputs/festival/sources.txt": "sha256:de478aac8b23481bbc3dd9bdfa70b130a51bee2bcc6e5f2ee7911a32948c40f6",
+    "inputs/archive/sources.txt": "sha256:c9eb18a6ef070187b45ef279b8c982322c3eef5601848e16cf28a45d386a32c6",
+    "inputs/rail/sources.txt": "sha256:16cd7d86e4a1268988d8decf6b8464c1f60c4195af4e7d919c8fa4d9dda49a5d",
+    "inputs/exhibit/sources.txt": "sha256:6a99125c4a665807551f39ecd1fef22d2ddfb1c8e7c0beb7a048bb97778cbad5",
+    "inputs/grant/sources.txt": "sha256:c2d09405cd8d4a2bff87f42cb3a008ed53741242edd7d2d0346498b8b263a283",
+    "inputs/survey/sources.txt": "sha256:1afd0a3132ce011bcc7bfe345c8a8c6ef65bf2d291252871398296906fed0eed",
+    "inputs/journal/sources.txt": "sha256:c99d2fc36a575d076a2f9846e97cca2815053f13adf529e37141d6637c8fa811",
+    "inputs/shipping/sources.txt": "sha256:bbd270b6589893351279a7aabd67b95f44f7e171d5c51197405960929618e825",
+    "inputs/catering/sources.txt": "sha256:c2b91a43b6d8ea9df81b21995aafd2c0138ea3de644fba8fa6213867176bbf97",
+    "inputs/printshop/handoff.txt": "sha256:8e34d51ad4de28015602db0f4d259277267240a602b497759b0c64bf6b1834d9",
+    "inputs/rooms/handoff.txt": "sha256:dcd69992250e48fa0ebc53d7187745e519df2d152fe49af087c5f1fb9923c909",
+    "inputs/dispatch/handoff.txt": "sha256:5a15bdc43e3aeca5b9beaf9a0eda7b796a6fb6a3a7b117259391fbc7db14c2f6",
+    "inputs/editing/handoff.txt": "sha256:4b3d198eb029b48aab221c51943f027d3bdfc4201b7999e50bc0d6afb2a996aa",
+    "inputs/admissions/handoff.txt": "sha256:9b3d1b734bd6a55be62d8c3563d6d0a8d321e1aca8c59a7898552b369030eef5",
+    "inputs/maintenance/handoff.txt": "sha256:d83e95e9525579f0cc3de38921291f9d188ec874bf0d1d3e217ebb9627217790",
+    "inputs/library-run/handoff.txt": "sha256:26ad5a16cdd43b5b71599d0c8ee96461dbeffbf47a702bb1ee94c2bff66ae245",
+    "inputs/translation/handoff.txt": "sha256:49e0633b1c087a318bc61d9d2c03802f9d5e20ac689346be7cdb32a7702d6840",
+    "inputs/canteen/handoff.txt": "sha256:7f31b545b9d536b0014c202faaf3c9878befa85824fefe447fcca306a89d624e",
+    "inputs/crew/handoff.txt": "sha256:c08fa7ec6aea61cf8c0c816240390afeaf65853d4cd60e33de8bde165f139ee3",
+    "inputs/kits/handoff.txt": "sha256:6f8fd4bd27229b3c6d4d069b92e9a08f12658bbb3645ced5384d865a4179acf4"
+  },
+  "controls": {
+    "research-museum": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-transit": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-venue": {
+      "reference": 1,
+      "negative": 7
+    },
+    "analysis-species": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-islands": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-trends": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-queue": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-stock": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-schedule": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-flippers": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-sex-gap": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-dream": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-bill-depth": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-balance": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-heavy": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-median": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-sex-ratio": {
+      "reference": 1,
+      "negative": 7
+    },
+    "analysis-paired-measures": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-largest": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-hemispheres": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-instruments": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-deepest": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-peak-day": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-antimeridian": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-depth-split": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-six-plus": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-quiet-window": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-weekly": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-rolling": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-upper-tail": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-paid": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-pending": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-vouchers": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-returned": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-web-gross": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-average-order": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-close": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-best-day": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-cohort": {
+      "reference": 1,
+      "negative": 4
+    },
+    "analysis-full-refunds": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-net-region": {
+      "reference": 1,
+      "negative": 5
+    },
+    "analysis-refund-rate": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-resident": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-visitor": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-borrow": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-doors": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-choir": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-connection": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-accession": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-dating": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-attribution": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-printed": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-delay": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-pier": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-hall": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-repairs": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-outlets": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-cutoff": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-extension": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-runtime": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-poll": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-denominator": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-population": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-accepted": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-online": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-cycle": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-express": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-calendar": {
+      "reference": 1,
+      "negative": 4
+    },
+    "research-promise": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-garden": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-revised": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-invoice": {
+      "reference": 1,
+      "negative": 6
+    },
+    "research-catalogue-id": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-chronology": {
+      "reference": 1,
+      "negative": 5
+    },
+    "research-causality": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-sheets": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-press": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-cleaning": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-caption": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-seatmap": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-workshop": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-paid-dispatch": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-cartons": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-pickup": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-copy": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-editor": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-publish": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-capacity": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-waiting": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-withdraw": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-benches": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-timing": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-slack": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-redirect": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-depots": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-van": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-languages": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-pages": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-overflow": {
+      "reference": 1,
+      "negative": 6
+    },
+    "ops-attendance": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-trays": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-surplus": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-volunteers": {
+      "reference": 1,
+      "negative": 3
+    },
+    "ops-afternoon": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-morning": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-available": {
+      "reference": 1,
+      "negative": 5
+    },
+    "ops-bottleneck": {
+      "reference": 1,
+      "negative": 4
+    },
+    "ops-packs": {
+      "reference": 1,
+      "negative": 5
+    }
+  },
+  "analytics_queries": 36,
+  "grading_host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "python": "3.15.3",
+  "files": {
+    "work.json": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+    "extended.json": "sha256:b1a6919c911dfefbb44d0890fce71a49122846762934079216eda03426883af7",
+    "answers.json": "sha256:cf5adc8ad6bac8ee254fa7cba60787b68be375f846f0ee34fc33c58b105def5d",
+    "extended_answers.json": "sha256:d41b1fb8348a777a15eb7568aa57763b3cbb7fb6093202e7d1b3039bb3ff1683",
+    "work_grade.py": "sha256:efbad45454e2639074c33e6e5b3103cb1bb5d02d1d2592e2f935e604b739e403",
+    "corpus_grade.py": "sha256:9508dddce1f5ecdf1304f98e1d1acd9e870b5d7ade721b0e806dea389bcbcaab",
+    "corpus_checks.py": "sha256:fd4bb8bea485532177e06a36957254ab6e8289f184c7fb736d8fe72f04267c67",
+    "ini_checks.cpp": "sha256:6e0bf5f6965071b3d629d497a4ee14e6fa75ed22b4b4fcd8a74e9a00f3ad3439",
+    "history_grade.py": "sha256:106068b0019cfd77757df6c4875eec21916f11b2f0eccdbafbfc25b529a37993",
+    "history_checks.py": "sha256:012ede7c5a60999380313919f3f2d222a804ced2a68afc62f1c374b9dcaadf36",
+    "paired_report.py": "sha256:023874608c8c965626a5bbc887db8edbcd731b2820c2ee9bb93c401c374bb6ff",
+    "history_report.py": "sha256:48870c4c01bf8c0ba79228d31cb23efdb0c0c10fe15f3c770e89910711b77982",
+    "pilot.json": "sha256:b2d8d3fb6a2f38997e4d4346c15f5d1e91190d7fb64de701beef8dce91aa1377",
+    "analysis_queries.json": "sha256:fc8c00930c446816860be12fbe649dea3fbee0a8989badbed2a8c7d30ef46989",
+    "analysis_check.py": "sha256:8abd1422626081c5a7c7c3cff66c99957d2c8dc9b3dfab0eef42d56461054643"
+  },
+  "reviews": {},
+  "pairs": [
+    {
+      "id": "create-as",
+      "domain": "code",
+      "difficulty": "medium",
+      "first": "on",
+      "settings": {
+        "suite": "sha256:743c3d66f35a4508533f1afc1df4203daf1904b23531b7bf0eab3b11759a1bb4",
+        "start_digest": "sha256:bea1aa495f8bd9e84111d692dc9e120fdfde0c7f0c2023d46e44393365088967",
+        "runner": "sha256:d9b66cc5128f4367c495bef44b4e9cb4a844f489571e95cd46d511b2e3ae2ece",
+        "server": "sha256:2db5c3e3f066981e385a5a06c4e3cc20f796c84e6387d6b571d64b3e37e8ff27",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 60,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 107081,
+        "first_edit_ms": 25864,
+        "worker_inputs": 18,
+        "worker_responses": 18,
+        "metered_responses": 18,
+        "tool_results": 26,
+        "rejected_commands": [
+          5
+        ],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 341800,
+          "output_tokens": 2596,
+          "cached_input_tokens": 45056
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:b3da5323191604efe1dab708f53f5c62718c168766495c55938c3b7b6b0c023d",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T12:18:38.365655+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_baseline_lost",
+        "baselines": [
+          "1a01ed40e0c56f20d0605c5a453a13a64e0a36b5117bf8aebe34c63d96af188f"
+        ],
+        "detail": "The original pre-change baseline is no longer available. Rexy cannot qualify this request against the modified workspace. Continue without an independent verdict; a new request can establish a new baseline.",
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 81694,
+        "first_edit_ms": 24135,
+        "worker_inputs": 20,
+        "worker_responses": 20,
+        "metered_responses": 20,
+        "tool_results": 23,
+        "rejected_commands": [
+          8
+        ],
+        "rejections": [
+          "task_baseline_lost"
+        ],
+        "tokens": {
+          "input_tokens": 372629,
+          "output_tokens": 2377,
+          "cached_input_tokens": 39680
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:bbf61c5979950e7ccdaa4be4e7aa2b2ba11b0a4833dcdfd2118f1092f86c8a3c",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T12:17:15.423598+00:00"
+      }
+    },
+    {
+      "id": "metadata-subclass",
+      "domain": "code",
+      "difficulty": "hard",
+      "first": "off",
+      "settings": {
+        "suite": "sha256:743c3d66f35a4508533f1afc1df4203daf1904b23531b7bf0eab3b11759a1bb4",
+        "start_digest": "sha256:fd97c36a93542742950fb18ed84644885deda8a040b884ba905e2f762d852c3d",
+        "runner": "sha256:d9b66cc5128f4367c495bef44b4e9cb4a844f489571e95cd46d511b2e3ae2ece",
+        "server": "sha256:2db5c3e3f066981e385a5a06c4e3cc20f796c84e6387d6b571d64b3e37e8ff27",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 60,
+        "timeout": 1200
+      },
+      "off": {
+        "stop": "settled",
+        "state": null,
+        "diagnostic": null,
+        "baselines": [],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 242810,
+        "first_edit_ms": 93871,
+        "worker_inputs": 30,
+        "worker_responses": 30,
+        "metered_responses": 30,
+        "tool_results": 41,
+        "rejected_commands": [
+          5
+        ],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 1148299,
+          "output_tokens": 8025,
+          "cached_input_tokens": 222976
+        },
+        "tool_rejections": {
+          "invalid_command_arguments": 2
+        },
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:31987460a685e3ec492b198f4d17a29adf62cee055d893032f3db3203d4015f3",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T12:17:15.474313+00:00"
+      },
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_baseline_lost",
+        "baselines": [
+          "3a100fbdc2be96fffd99d2f08490453a4841bfb2a3b51e1ad3c08359b801fe08"
+        ],
+        "detail": "The original pre-change baseline is no longer available. Rexy cannot qualify this request against the modified workspace. Continue without an independent verdict; a new request can establish a new baseline.",
+        "source": 2,
+        "artifacts": {
+          "revision": "13-67f69add03d8ca9b855191a38c02993dee9ad39010253ef12e03d845eb2788a3",
+          "verifier": "sha256:c3280f7d98e70b97697a7a4cc7be060af1e72e2fd1cb778b8b664ddcaeb4624a",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 243613,
+        "first_edit_ms": 93192,
+        "worker_inputs": 33,
+        "worker_responses": 33,
+        "metered_responses": 33,
+        "tool_results": 49,
+        "rejected_commands": [
+          7
+        ],
+        "rejections": [
+          "task_baseline_lost"
+        ],
+        "tokens": {
+          "input_tokens": 940012,
+          "output_tokens": 7877,
+          "cached_input_tokens": 320256
+        },
+        "tool_rejections": {
+          "invalid_workspace_path_pattern": 1,
+          "invalid_command_arguments": 3
+        },
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:f1f9089e03eef43776b044c51c1c3e0e2f3f55d7e4243b93e7c5b1be1b59ac7a",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T12:21:19.605146+00:00"
+      }
+    }
+  ],
+  "all": {
+    "pairs": 2,
+    "completed": {
+      "both_pass": 2
+    },
+    "artifact": {
+      "both_pass": 2
+    },
+    "timed_pairs": 2,
+    "median_paired_elapsed_delta_ms": -12292.0,
+    "decisions": {
+      "none": 2
+    },
+    "false_pass": 0,
+    "false_fail": 0,
+    "ungraded_decisions": 0,
+    "failure_sessions": 0,
+    "known_initial_defects": 0,
+    "repairs": 0,
+    "off": {
+      "stops": {
+        "settled": 2
+      },
+      "completed": 2,
+      "correct_artifacts": 2,
+      "unknown_artifacts": 0,
+      "worker_inputs": 48,
+      "worker_responses": 48,
+      "metered_responses": 48,
+      "reported_worker_tokens": {
+        "input_tokens": 1490099,
+        "cached_input_tokens": 268032,
+        "output_tokens": 10621
+      },
+      "rejected_tools": 2,
+      "multiline_access_rejections": 0,
+      "rejected_commands": 2,
+      "total_tokens_including_review": null
+    },
+    "on": {
+      "stops": {
+        "settled": 2
+      },
+      "completed": 2,
+      "correct_artifacts": 2,
+      "unknown_artifacts": 0,
+      "worker_inputs": 53,
+      "worker_responses": 53,
+      "metered_responses": 53,
+      "reported_worker_tokens": {
+        "input_tokens": 1312641,
+        "cached_input_tokens": 359936,
+        "output_tokens": 10254
+      },
+      "rejected_tools": 4,
+      "multiline_access_rejections": 0,
+      "rejected_commands": 2,
+      "total_tokens_including_review": null
+    }
+  },
+  "domain": {
+    "code": {
+      "pairs": 2,
+      "completed": {
+        "both_pass": 2
+      },
+      "artifact": {
+        "both_pass": 2
+      },
+      "timed_pairs": 2,
+      "median_paired_elapsed_delta_ms": -12292.0,
+      "decisions": {
+        "none": 2
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "settled": 2
+        },
+        "completed": 2,
+        "correct_artifacts": 2,
+        "unknown_artifacts": 0,
+        "worker_inputs": 48,
+        "worker_responses": 48,
+        "metered_responses": 48,
+        "reported_worker_tokens": {
+          "input_tokens": 1490099,
+          "cached_input_tokens": 268032,
+          "output_tokens": 10621
+        },
+        "rejected_tools": 2,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 2,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "settled": 2
+        },
+        "completed": 2,
+        "correct_artifacts": 2,
+        "unknown_artifacts": 0,
+        "worker_inputs": 53,
+        "worker_responses": 53,
+        "metered_responses": 53,
+        "reported_worker_tokens": {
+          "input_tokens": 1312641,
+          "cached_input_tokens": 359936,
+          "output_tokens": 10254
+        },
+        "rejected_tools": 4,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 2,
+        "total_tokens_including_review": null
+      }
+    }
+  },
+  "difficulty": {
+    "hard": {
+      "pairs": 1,
+      "completed": {
+        "both_pass": 1
+      },
+      "artifact": {
+        "both_pass": 1
+      },
+      "timed_pairs": 1,
+      "median_paired_elapsed_delta_ms": 803,
+      "decisions": {
+        "none": 1
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "settled": 1
+        },
+        "completed": 1,
+        "correct_artifacts": 1,
+        "unknown_artifacts": 0,
+        "worker_inputs": 30,
+        "worker_responses": 30,
+        "metered_responses": 30,
+        "reported_worker_tokens": {
+          "input_tokens": 1148299,
+          "cached_input_tokens": 222976,
+          "output_tokens": 8025
+        },
+        "rejected_tools": 2,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 1,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "settled": 1
+        },
+        "completed": 1,
+        "correct_artifacts": 1,
+        "unknown_artifacts": 0,
+        "worker_inputs": 33,
+        "worker_responses": 33,
+        "metered_responses": 33,
+        "reported_worker_tokens": {
+          "input_tokens": 940012,
+          "cached_input_tokens": 320256,
+          "output_tokens": 7877
+        },
+        "rejected_tools": 4,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 1,
+        "total_tokens_including_review": null
+      }
+    },
+    "medium": {
+      "pairs": 1,
+      "completed": {
+        "both_pass": 1
+      },
+      "artifact": {
+        "both_pass": 1
+      },
+      "timed_pairs": 1,
+      "median_paired_elapsed_delta_ms": -25387,
+      "decisions": {
+        "none": 1
+      },
+      "false_pass": 0,
+      "false_fail": 0,
+      "ungraded_decisions": 0,
+      "failure_sessions": 0,
+      "known_initial_defects": 0,
+      "repairs": 0,
+      "off": {
+        "stops": {
+          "settled": 1
+        },
+        "completed": 1,
+        "correct_artifacts": 1,
+        "unknown_artifacts": 0,
+        "worker_inputs": 18,
+        "worker_responses": 18,
+        "metered_responses": 18,
+        "reported_worker_tokens": {
+          "input_tokens": 341800,
+          "cached_input_tokens": 45056,
+          "output_tokens": 2596
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 1,
+        "total_tokens_including_review": null
+      },
+      "on": {
+        "stops": {
+          "settled": 1
+        },
+        "completed": 1,
+        "correct_artifacts": 1,
+        "unknown_artifacts": 0,
+        "worker_inputs": 20,
+        "worker_responses": 20,
+        "metered_responses": 20,
+        "reported_worker_tokens": {
+          "input_tokens": 372629,
+          "cached_input_tokens": 39680,
+          "output_tokens": 2377
+        },
+        "rejected_tools": 0,
+        "multiline_access_rejections": 0,
+        "rejected_commands": 1,
+        "total_tokens_including_review": null
+      }
+    }
+  },
+  "comparison": [
+    {
+      "id": "create-as",
+      "checker_changed": false,
+      "completion_before": [
+        false,
+        false
+      ],
+      "completion_after": [
+        true,
+        true
+      ],
+      "decisions": [
+        null,
+        null
+      ],
+      "worker_input_delta": {
+        "off": -42,
+        "on": -40
+      }
+    },
+    {
+      "id": "metadata-subclass",
+      "checker_changed": false,
+      "completion_before": [
+        true,
+        false
+      ],
+      "completion_after": [
+        true,
+        true
+      ],
+      "decisions": [
+        null,
+        null
+      ],
+      "worker_input_delta": {
+        "off": -3,
+        "on": -27
+      }
+    }
+  ]
+}

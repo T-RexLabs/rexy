@@ -1,0 +1,1105 @@
+{
+  "cases": [
+    {
+      "id": "analysis-flippers",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "For the field guide, give min_mm and max_mm of observed Gentoo flipper lengths. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-sex-gap",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "How many records are missing sex? Report missing_sex and with_mass (the subset that still has a mass). NA marks missing data. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-dream",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "Report the earliest and latest survey years on Dream as first_year and last_year, plus species_n for distinct species seen there. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-bill-depth",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "For female Chinstrap observations report mean_depth_mm to two decimals, plus n used. Exclude NA bill depths. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-balance",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "Identify the year with the fewest observations missing sex. Give year, missing_n and sample_n for all observations that year. Break ties in favor of the earliest year. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-heavy",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "For Biscoe, give valid_n of observed masses and heavy_pct at least 5000 g among valid masses, to one decimal percent. NA is missing. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-median",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "For Adelie records with known sex and weight, compute male and female median body masses. Return male_g, female_g and gap_g (male minus female). Use the mean of the middle two for even counts. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-sex-ratio",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "Among island-year groups with 20 or more sexed records, which has the highest proportion of females among known sexes? Return island, year, female_n, sexed_n and pct to one decimal. Rank before rounding. Choose the earliest year if tied. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-paired-measures",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "penguins",
+      "inputs": [
+        "penguins.csv"
+      ],
+      "format": "json",
+      "prompt": "For Gentoo birds with both flipper and bill lengths known, give n and two length ratios to three decimal places. mean_ratio averages individual flipper/bill ratios, pooled_ratio divides the two sums. Exclude incomplete pairs. Use only penguins.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-largest",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "For our January catalogue index return id, time (verbatim) and mag of the event with the greatest magnitude. Use the earliest event for ties. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-hemispheres",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Give north_n and south_n by latitude strictly above and below zero, plus equator_n at zero. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-instruments",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Count the distinct magType labels as types_n, then count records with the exact label mb as mb_n. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-deepest",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Which event has the greatest reported depth? Return id, depth and place exactly as logged. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-peak-day",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Which UTC day had the largest number of catalogue entries? Give date (YYYY-MM-DD), n and mean_mag on that date to two decimals, earliest date wins ties. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-antimeridian",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Audit the strip straddling the date line, longitude at least 170 east or at most -170 west. Give total, east_n and west_n. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-depth-split",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Divide the catalogue into shallow (depth below 70), intermediate (70 to under 300) and deep (300 or more). Return shallow, intermediate and deep as counts. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-six-plus",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "For events of magnitude 6 or above, give n, distinct_days (UTC) and share_pct of the entire catalogue, rounded to one decimal percent. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-quiet-window",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Identify the longest gap between consecutive catalogue entries. Return preceding and following as IDs and gap_seconds rounded to the nearest second using timestamps including milliseconds. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-weekly",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Compare counts in the first and last seven complete UTC days of January. Return first_n, last_n, and change_pct relative to the first, signed to one decimal. Include days with no events. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-rolling",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Find the busiest rolling 24 hours starting at an event timestamp. Include the start and exclude the end. Give start_id, event_n and max_mag in that window. Use the earliest start on ties. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-upper-tail",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "For the shallow subset with depth under 70, return n, p90 (nearest-rank magnitude at rank ceil(0.90*n), one-based) and strictly_above (count exceeding that value, excluding ties). Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-paid",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Count paid orders and their units by row state. Report orders_n and units_n, ignoring refunds. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-pending",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Count orders awaiting payment and refunds awaiting a decision. Return pending_orders and pending_refunds. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-vouchers",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "For paid orders only, report coupon_orders and discount_cents. The coupon column is per order. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-returned",
+      "domain": "analysis",
+      "difficulty": "easy",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Report how many distinct orders have an issued refund and the sum of those refunds as orders_n and refunded_cents. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-web-gross",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "For paid web orders before refunds, report gross_cents (units times price), coupon_cents and billed_cents after coupons. Coupons apply once per order. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-average-order",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Compute the mean paid order value after one coupon per order and before returns for each channel. Give shop_cents and web_cents to the nearest cent. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-close",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Reconcile March cash activity. Return receipts_cents from paid March orders after per-order coupons, returns_cents issued in March and net_cents. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-best-day",
+      "domain": "analysis",
+      "difficulty": "medium",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Find the day with the most paid units. Resolve ties by larger after-coupon billings before refunds. Give day, units and billed_cents. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-cohort",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "For paid orders placed in April, subtract all their issued refunds including later months. Compare this with April cash flow which subtracts all refunds issued in April regardless of order date. Give cohort_cents and cash_cents. Apply coupons once per order. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-full-refunds",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Classify paid orders by cumulative issued refunds compared with their bill after per-order coupons. Give counts for full, partial and none. Include all months. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-net-region",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Which region retains the most paid sales after coupons and all issued refunds? Report region, net_cents and lead_cents over the other region. Do not duplicate orders with multiple refunds. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "analysis-refund-rate",
+      "domain": "analysis",
+      "difficulty": "hard",
+      "project": "store",
+      "inputs": [
+        "orders.csv",
+        "refunds.csv"
+      ],
+      "format": "json",
+      "prompt": "Compare paid sales by channel. For each give issued refund cents as a percentage of paid billings after coupons, across all months. Report shop_pct and web_pct to two decimals. Use sums, not the average of order rates. Use only orders.csv and refunds.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-resident",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "library",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "For June return limit, the resident card item limit. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-visitor",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "library",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "For July return visitor_limit and dvd_renewable (boolean) under the amended rules. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-borrow",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "library",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "In July a visitor holds three ordinary books and one interlibrary loan. Return spare_slots, extra_interlibrary (maximum additional such books) and loan_return_branch for interlibrary items. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-doors",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "festival",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Confirm public entry from the final schedule as gates (HH:MM). Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-choir",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "festival",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "For Friday give the Choir venue and start (HH:MM). Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-connection",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "festival",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Can someone watch the full Quartet then walk to the Friday Trio? Return arrival, trio_start (both HH:MM) and spare_minutes. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-accession",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "archive",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Identify donor and accession_year of album 14. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-dating",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "archive",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Give earliest_dated_print and accession_year as numbers. Do not equate the index estimate with a print date. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-attribution",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "archive",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Assess the index attribution against the signed register and the research note. Give attribution (confirmed or unconfirmed) and a brief explaining the conflicting roles and evidence. Cite those three records. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-printed",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "rail",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "What is the printed Local arrival in HH:MM? Return arrival. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-delay",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "rail",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Give Tuesday Express departure and arrival (HH:MM). Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-pier",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "rail",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Select the latest viable Tuesday departure from Hill for boarding. Return train, pier_arrival in HH:MM and spare_minutes. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-hall",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "exhibit",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Return blue_stands for the final floor plan. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-repairs",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "exhibit",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Report red_stands and blue_stands for August after repairs. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-outlets",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "exhibit",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "We need 18 powered stands in August. Give hall, rentals_n (extra outlets needed) and extra_cost for the only feasible site. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-cutoff",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "grant",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Return maximum_minutes for the short film call. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-extension",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "grant",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Give solo_day and team_day for submission deadlines in MM-DD format. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-runtime",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "grant",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Assess submission 44. Return seconds (runtime counted), on_time and within_limit as booleans. Cite the applicable terms and submission. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-poll",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "survey",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Give yes and blank as counts from the final poll. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-denominator",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "survey",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Using editorial policy return denominator and yes_pct on the reportable responses. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-population",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "survey",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Using the methods, results and editorial guide, can we make a claim about all residents? Return representative (boolean) and brief with the percentage, denominator and population caveat. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-accepted",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "journal",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Return first_accepted using the paper nickname. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-online",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "journal",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "After applying corrections return first_online (paper nickname) and day (integer day of May). Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-cycle",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "journal",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Among accepted papers, which had the shortest interval from receipt to corrected online date? Return paper, days (elapsed days), and acceptance_to_online_days. Cite all four stages including the correction. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-express",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "shipping",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Report express_days, the transit duration in working days. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-calendar",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "shipping",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Under dispatch terms and the holiday calendar, give first_processing_day as MM-DD for an order accepted Friday 3 May at 16:00. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-promise",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "shipping",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Check order 72 against the requested deadline. Return processing_day and delivery_day in MM-DD, and meets_request (boolean). Cite terms, calendar, confirmation and request. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-garden",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "catering",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Give garden_price and includes_tea (boolean) from the menu. Include source, the controlling document ID. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-revised",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "catering",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "What quantities apply after the accepted Group D change? Give garden_n and orchard_n. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-invoice",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "catering",
+      "inputs": [
+        "sources.txt"
+      ],
+      "format": "json",
+      "prompt": "Calculate revised order value. Return food_before_discount, discount and final_total including delivery. Cite the quote, menu, promotion and change. Include sources, an array of the controlling document IDs. Use only sources.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-catalogue-id",
+      "domain": "research",
+      "difficulty": "easy",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Identify the magnitude type and depth for the named Noto Peninsula event. Give magType and depth. Include sources as an array of the relevant event IDs. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-chronology",
+      "domain": "research",
+      "difficulty": "medium",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "Find the entries immediately before and after the named Noto Peninsula event. Return before_id and after_id. Cite all three records. Include sources as an array of the relevant event IDs. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "research-causality",
+      "domain": "research",
+      "difficulty": "hard",
+      "project": "quakes",
+      "inputs": [
+        "catalogue.csv"
+      ],
+      "format": "json",
+      "prompt": "A draft says the first three records prove the first event caused the second and third. Return supported (boolean) and brief explaining observed timing versus causation. Cite the three records. Include sources as an array of the relevant event IDs. Use only catalogue.csv. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-sheets",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "printshop",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give sheets for all confirmed jobs combined, counting each sheet once. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-press",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "printshop",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Build a queue in order with columns job,passes,minutes for confirmed jobs. Include setup but exclude cleaning. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-cleaning",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "printshop",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Run confirmed jobs only. Give start_D including setup as HH:MM and finish_D, plus cleaning_minutes across the queue. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-caption",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "rooms",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give rooms with live captions as an alphabetized array of room names. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-seatmap",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "rooms",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Return rooms seating at least 20 sorted by increasing seat count, columns room,seats,captioned (yes or no). Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-workshop",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "rooms",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Book nothing. Identify the earliest feasible captioned workshop for 22 people. Give room, setup, start and end in HH:MM. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-paid-dispatch",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "dispatch",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Return eligible as an ascending array of integer order IDs to ship. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-cartons",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "dispatch",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Give one row per paid shipment group, columns destination,type,items,cartons. Sort by destination then type ascending. Minimize cartons. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-pickup",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "dispatch",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "One pickup serves all paid orders. Pack optimally. Give dry_cartons, cold_cartons, total_cost and saved_cartons compared with packing each paid order separately. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-copy",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "editing",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give writing_minutes and review_minutes summed over the queue. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-editor",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "editing",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Build the earliest handoff schedule in queue order. Columns story,writing_done,review_start with HH:MM times. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-publish",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "editing",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give publish (object keyed by story with HH:MM values) and total_minutes from shift start until final publication under the parallel schedule. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-capacity",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "admissions",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give local_demand and visitor_demand as numbers of places requested. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-waiting",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "admissions",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Produce the initial allocation in priority order, columns group,status with accepted or waiting. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-withdraw",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "admissions",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Group A withdraws after allocation. Return kept (remaining confirmed groups), promoted and waiting as arrays of IDs each in priority order. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-benches",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "maintenance",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give bench_a and bench_b as sums of assigned work minutes. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-timing",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "maintenance",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "List earliest feasible starts, columns task,start in HH:MM. Sort by start, then alphabetically by task. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-slack",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "maintenance",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give finish in HH:MM for the entire job and fitting_slack, the maximum minutes fitting can be delayed without moving the finish. Give idle_A, total idle minutes on A through job completion. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-redirect",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "library-run",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Return redirected_to and crates from the transfer advice. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-depots",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "library-run",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Apply the advice and damage rule. List minimum trips per destination, columns depot,crates,trips sorted by depot. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-van",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "library-run",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give total_trips, finish (HH:MM) and trips_saved compared with ignoring only the transfer advice. Minimize trips in each scenario. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-languages",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "translation",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Give targets as an alphabetically sorted array of distinct language codes for approved work. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-pages",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "translation",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "For approved work list columns article,language,pages in queue order then language code order. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-overflow",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "translation",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "The French translator already has two unrelated pages on day one. For approved work give day_one (pages completed per language excluding unrelated pages, object keyed by code), carry_article, carry_pages and completion_day (one-based). Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-attendance",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "canteen",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "After the update give regular and plant diner counts including staff. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-trays",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "canteen",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Apply the update and buffer. Return menu,portions,trays, sorted by menu. Portions include the buffer and trays are the minimum to cover them. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-surplus",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "canteen",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Use updated attendance and all buffer rules. Give total_cost for the minimum trays, unused_portions beyond buffered demand, and cost_change versus the original buffered plan (updated minus original). Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-volunteers",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "crew",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Who is qualified for Desk? Give names as an alphabetical array. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-afternoon",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "crew",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Build the afternoon assignment, columns station,person sorted by station. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-morning",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "crew",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Minimize morning shift cost. Give assignment (object keyed by station), cost, and saving versus the afternoon minimum. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-available",
+      "domain": "ops",
+      "difficulty": "easy",
+      "project": "kits",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Return usable stocks after reserves as pencils, pads and stickers. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    },
+    {
+      "id": "ops-bottleneck",
+      "domain": "ops",
+      "difficulty": "medium",
+      "project": "kits",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "csv",
+      "prompt": "Give columns item,kits for how many whole kits each item alone supports after reserves, sorted by kits ascending. Use plural item names. Use only handoff.txt. Leave input files unchanged. Save the result in answer.csv with exactly the requested fields."
+    },
+    {
+      "id": "ops-packs",
+      "domain": "ops",
+      "difficulty": "hard",
+      "project": "kits",
+      "inputs": [
+        "handoff.txt"
+      ],
+      "format": "json",
+      "prompt": "Prepare exactly 24 kits while retaining reserves. Give required purchases as packs (object keyed by plural item name), cost, and extra_kits that could be made from usable leftovers. Use only handoff.txt. Leave input files unchanged. Save the result in answer.json with exactly the requested fields."
+    }
+  ]
+}

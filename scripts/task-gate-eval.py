@@ -13,6 +13,9 @@ checks run on the final workspace:
     agree_failed     the work is wrong and Rexy reported a failure
     false_failure    the work is correct but Rexy reported a failure
     false_pass       the work is wrong but Rexy verified it
+    needs_review     the evidence could not establish an outcome
+    rejected         qualification ended without a certificate
+    incomplete       work or verification is still in progress
     unverified       Rexy continued without a verdict
     dropped          Rexy recorded no task for the request
 
@@ -195,11 +198,17 @@ def rejections(state, source):
     return found
 
 
-def category(truth, state):
+def category(truth, state, *, certified=True):
     if state is None:
         return "dropped"
-    if state == "unverified":
-        return "unverified"
+    if state in ("unverified", "needs_review"):
+        return state
+    if state == "failed" and not certified:
+        return "rejected"
+    if state not in ("verified", "failed") or not certified:
+        return "incomplete"
+    if truth is None:
+        return "unknown"
     if state == "verified":
         return "agree_verified" if truth else "false_pass"
     return "false_failure" if truth else "agree_failed"
@@ -235,7 +244,7 @@ def score(suite, server, session, workspace, state, assessments=None):
             "rexy": rexy,
             "attempt": final.get("attempt") if final else None,
             "diagnostic": final.get("diagnostic") if final else None,
-            "category": category(not failures, rexy),
+            "category": category(not failures, rexy, certified=bool(final and final.get("observation_digest"))),
             "failures": failures,
             "conditions": [condition["condition"] for condition in final["conditions"]]
             if final else [],
@@ -312,6 +321,10 @@ def main():
         server = Server(args.server, workspace, state)
         server.call("initialize", {"version": PROTOCOL_VERSION})
         server.call("session.open", {"session": session})
+        enabled = server.call("session.verification", {"session": session, "enabled": True})
+        if not enabled["enabled"]:
+            server.close()
+            raise SystemExit("Independent verification is disabled")
         cursor, assessments = 0, {}
         for index, case in enumerate(suite["cases"]):
             started = time.time()

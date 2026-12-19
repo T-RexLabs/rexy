@@ -1,0 +1,443 @@
+{
+  "schema": 1,
+  "verification_only": true,
+  "previous": {
+    "2026-12-19-qualification-30.json": "sha256:d65fb544ffeae55167d4c011e376e7fcc43cf03ab992c9038a6772db7ea85528",
+    "2026-12-19-qualification-60.json": "sha256:8a91222a80afd62bb2ea50b561574df2a526c90becd26ff4abd3bde2365a28d7"
+  },
+  "files": {
+    "qualification_report.py": "sha256:146242e58592f357ad6bd8432089202ff0c7469e6b7b26c5e397d54eb7d51682",
+    "paired_run.py": "sha256:95e44b25dc4237d4f01096e00bf939a66b6b42c80282ccdde5c64030b3dcb5de",
+    "history_replay.py": "sha256:0fe3be58a410116a0553d62adde4c1e2ac59420e57665459b4d92148e166c700"
+  },
+  "reviews": {
+    "sha256:db87683966dab594187d3ad65265f85433516887e831225b1abe9fef1dfe7ca6": {
+      "case": "analysis-trends",
+      "accepted": true,
+      "reason": "Explains equal weighting versus the observed mix and the larger proportion of heavier Gentoo observations in 2009. Avoids causal and individual inference."
+    }
+  },
+  "trials": [
+    {
+      "id": "analysis-trends",
+      "settings": {
+        "suite": "sha256:22e6019cb2d7fc24e42375c62229ba8254e4b2141d871c8231d1c409d679b615",
+        "start_digest": "sha256:e50a7f1e725ca597cc0dab21292b76e9ad8d726e49f90b88d72e693b909bc55a",
+        "runner": "sha256:d9b66cc5128f4367c495bef44b4e9cb4a844f489571e95cd46d511b2e3ae2ece",
+        "server": "sha256:3f5abcd62eef744e192e943bafaae3104ed82b51614917b9e2aa035a65b34d72",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 30,
+        "timeout": 1200
+      },
+      "events": [
+        {
+          "sequence": 17,
+          "kind": "task_qualification_started",
+          "at_ms": 1797684275696
+        },
+        {
+          "sequence": 27,
+          "kind": "run_ended",
+          "at_ms": 1797684341949
+        },
+        {
+          "sequence": 29,
+          "kind": "goal_proposal_rejected",
+          "at_ms": 1797684376842,
+          "code": "task_review_invalid_rules"
+        },
+        {
+          "sequence": 36,
+          "kind": "run_ended",
+          "at_ms": 1797684387365
+        }
+      ],
+      "on": {
+        "stop": "settled",
+        "state": "unverified",
+        "diagnostic": "task_review_invalid_rules",
+        "baselines": [
+          "82e200a1b562251e8e9167fa70ac60ea89c2a54b37512cddf95407d98eb29ecf"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-cd06992a555f19b328d2b0b01cff904ec134a109a0249cba365c1f7a2efd0cfc",
+          "verifier": "sha256:1b3606b4623f7e995b8533f86c9b6acc969e645438f9ece1b1cd04494cac0bf4",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [],
+        "elapsed_ms": 127009,
+        "first_edit_ms": 15111,
+        "worker_inputs": 7,
+        "worker_responses": 7,
+        "metered_responses": 7,
+        "tool_results": 7,
+        "rejected_commands": [],
+        "rejections": [
+          "task_review_invalid_rules"
+        ],
+        "tokens": {
+          "input_tokens": 71300,
+          "output_tokens": 1092,
+          "cached_input_tokens": 22272
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:b606e619b057c1fecae540ca2a74348292efc4c7d9b97e2fe69e7f90688c0959",
+        "checks": {
+          "input_integrity": true,
+          "requested_fields": true,
+          "by_species_g": true,
+          "equal_weight_g": true,
+          "pooled_g": true,
+          "brief": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": null,
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T12:44:19.472763+00:00"
+      }
+    },
+    {
+      "id": "create-as",
+      "settings": {
+        "suite": "sha256:743c3d66f35a4508533f1afc1df4203daf1904b23531b7bf0eab3b11759a1bb4",
+        "start_digest": "sha256:bea1aa495f8bd9e84111d692dc9e120fdfde0c7f0c2023d46e44393365088967",
+        "runner": "sha256:d9b66cc5128f4367c495bef44b4e9cb4a844f489571e95cd46d511b2e3ae2ece",
+        "server": "sha256:3f5abcd62eef744e192e943bafaae3104ed82b51614917b9e2aa035a65b34d72",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 60,
+        "timeout": 1200
+      },
+      "events": [
+        {
+          "sequence": 43,
+          "kind": "task_qualification_started",
+          "at_ms": 1797684291558
+        },
+        {
+          "sequence": 75,
+          "kind": "tool_result",
+          "at_ms": 1797684330642,
+          "command_id": 6
+        },
+        {
+          "sequence": 76,
+          "kind": "run_ended",
+          "at_ms": 1797684330676
+        },
+        {
+          "sequence": 78,
+          "kind": "related_finding",
+          "at_ms": 1797684330947,
+          "command_id": 6,
+          "state": "rejected"
+        },
+        {
+          "sequence": 107,
+          "kind": "request",
+          "at_ms": 1797684363687,
+          "qualification": {
+            "owner": "host",
+            "attempts": 1,
+            "first_failure": null
+          }
+        },
+        {
+          "sequence": 125,
+          "kind": "verification",
+          "at_ms": 1797684416775,
+          "verdict": "pass",
+          "evidence": "sha256:5d7da5cfdbd474dc190ecb12c4069a8d9160cc9a3d7891a1eb5247cf8a81ac05"
+        },
+        {
+          "sequence": 126,
+          "kind": "run_ended",
+          "at_ms": 1797684416776
+        }
+      ],
+      "on": {
+        "stop": "settled",
+        "state": "verified",
+        "diagnostic": null,
+        "baselines": [
+          "1a01ed40e0c56f20d0605c5a453a13a64e0a36b5117bf8aebe34c63d96af188f"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-cd06992a555f19b328d2b0b01cff904ec134a109a0249cba365c1f7a2efd0cfc",
+          "verifier": "sha256:1b3606b4623f7e995b8533f86c9b6acc969e645438f9ece1b1cd04494cac0bf4",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [
+          {
+            "goal": 1,
+            "attempt": 1,
+            "task": "sha256:1b0d079a7a975268c41476c1fcb87c3067d1a610f38a19f84f1cb94baf44781e",
+            "contract": "sha256:3a5357dbea274f92ac54b66dff5779b89495c2d1c53816acd8f634cb1149fd72",
+            "rules": 4,
+            "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+            "evidence": "sha256:5d7da5cfdbd474dc190ecb12c4069a8d9160cc9a3d7891a1eb5247cf8a81ac05",
+            "certificate": "sha256:9c79aa611e15f4ec6c93b5a0ab221aa37d820832df76fb1be63c8c9ca3590a54",
+            "verdict": "pass",
+            "execution": {
+              "state": "reported",
+              "checker": {
+                "engine": "bend",
+                "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+                "verdict": "pass"
+              }
+            }
+          }
+        ],
+        "elapsed_ms": 156282,
+        "first_edit_ms": 30976,
+        "worker_inputs": 26,
+        "worker_responses": 26,
+        "metered_responses": 26,
+        "tool_results": 32,
+        "rejected_commands": [
+          6
+        ],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 524062,
+          "output_tokens": 3585,
+          "cached_input_tokens": 189952
+        },
+        "tool_rejections": {},
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:938eb8010b0d821d068da66fcabb44ee324351d15ff0569493fee8e0c6aca600",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": "pass",
+        "first_failure_correct": null,
+        "failure_observed": false,
+        "repaired": false,
+        "started": "2026-12-19T12:44:19.567471+00:00"
+      }
+    },
+    {
+      "id": "metadata-subclass",
+      "settings": {
+        "suite": "sha256:743c3d66f35a4508533f1afc1df4203daf1904b23531b7bf0eab3b11759a1bb4",
+        "start_digest": "sha256:fd97c36a93542742950fb18ed84644885deda8a040b884ba905e2f762d852c3d",
+        "runner": "sha256:d9b66cc5128f4367c495bef44b4e9cb4a844f489571e95cd46d511b2e3ae2ece",
+        "server": "sha256:3f5abcd62eef744e192e943bafaae3104ed82b51614917b9e2aa035a65b34d72",
+        "revision": "b6592e7654be8509630b4ccc17708211130428d0",
+        "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "provider": "chatgpt",
+        "model": "gpt-6.2-sol",
+        "profile": "standard",
+        "max_calls": 60,
+        "timeout": 1200
+      },
+      "events": [
+        {
+          "sequence": 65,
+          "kind": "task_qualification_started",
+          "at_ms": 1797684302733
+        },
+        {
+          "sequence": 107,
+          "kind": "tool_result",
+          "at_ms": 1797684353842,
+          "command_id": 8
+        },
+        {
+          "sequence": 136,
+          "kind": "request",
+          "at_ms": 1797684403300,
+          "qualification": {
+            "owner": "host",
+            "attempts": 1,
+            "first_failure": null
+          }
+        },
+        {
+          "sequence": 158,
+          "kind": "verification",
+          "at_ms": 1797684458235,
+          "verdict": "fail",
+          "evidence": "sha256:acded095b453da4c7382ac013ec3a8fb99ae6e687cd6ed6cd214f9b912073f86"
+        },
+        {
+          "sequence": 159,
+          "kind": "run_ended",
+          "at_ms": 1797684458238
+        },
+        {
+          "sequence": 161,
+          "kind": "goal_retry",
+          "at_ms": 1797684458239
+        },
+        {
+          "sequence": 225,
+          "kind": "verification",
+          "at_ms": 1797684628739,
+          "verdict": "fail",
+          "evidence": "sha256:49f73efa0769d56ae4dcee832aee9148388c0476daadcf4d09bffc356dad97ec"
+        },
+        {
+          "sequence": 226,
+          "kind": "run_ended",
+          "at_ms": 1797684628748
+        },
+        {
+          "sequence": 228,
+          "kind": "goal_retry",
+          "at_ms": 1797684628751
+        },
+        {
+          "sequence": 274,
+          "kind": "verification",
+          "at_ms": 1797684741352,
+          "verdict": "fail",
+          "evidence": "sha256:f752e9de50e46c61538aba990d34fd4ab0cd821de4bfcd6510d2e7a517ceeeb0"
+        },
+        {
+          "sequence": 275,
+          "kind": "run_ended",
+          "at_ms": 1797684741353
+        },
+        {
+          "sequence": 277,
+          "kind": "related_finding",
+          "at_ms": 1797684741619,
+          "command_id": 8,
+          "state": "rejected"
+        },
+        {
+          "sequence": 284,
+          "kind": "run_ended",
+          "at_ms": 1797684746224
+        }
+      ],
+      "on": {
+        "stop": "settled",
+        "state": "failed",
+        "diagnostic": "task_attempts_exhausted",
+        "baselines": [
+          "3a100fbdc2be96fffd99d2f08490453a4841bfb2a3b51e1ad3c08359b801fe08"
+        ],
+        "detail": null,
+        "source": 2,
+        "artifacts": {
+          "revision": "13-cd06992a555f19b328d2b0b01cff904ec134a109a0249cba365c1f7a2efd0cfc",
+          "verifier": "sha256:1b3606b4623f7e995b8533f86c9b6acc969e645438f9ece1b1cd04494cac0bf4",
+          "task-bend": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+          "task-evaluator": "sha256:32e26db44aa222788112ce8559e13913814cac4adb9073418e2232d171a4459b"
+        },
+        "attempts": [
+          {
+            "goal": 1,
+            "attempt": 1,
+            "task": "sha256:271ea7dcb6d5cb90fe0727e9cd02674c69a466efb227557107bd69571078a881",
+            "contract": "sha256:3a5357dbea274f92ac54b66dff5779b89495c2d1c53816acd8f634cb1149fd72",
+            "rules": 3,
+            "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+            "evidence": "sha256:acded095b453da4c7382ac013ec3a8fb99ae6e687cd6ed6cd214f9b912073f86",
+            "certificate": "sha256:df8474b3e33f89320029dddf9c72cde6f53e3c7e0faa9a0a364cf36c331b65f7",
+            "verdict": "fail",
+            "execution": {
+              "state": "reported",
+              "checker": {
+                "engine": "bend",
+                "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+                "verdict": "fail"
+              }
+            }
+          },
+          {
+            "goal": 1,
+            "attempt": 2,
+            "task": "sha256:271ea7dcb6d5cb90fe0727e9cd02674c69a466efb227557107bd69571078a881",
+            "contract": "sha256:3a5357dbea274f92ac54b66dff5779b89495c2d1c53816acd8f634cb1149fd72",
+            "rules": 3,
+            "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+            "evidence": "sha256:49f73efa0769d56ae4dcee832aee9148388c0476daadcf4d09bffc356dad97ec",
+            "certificate": "sha256:8f5fc4f9e713e546b1d35cb3a627926eb8344c710e7b5b01cc964d536758241b",
+            "verdict": "fail",
+            "execution": {
+              "state": "reported",
+              "checker": {
+                "engine": "bend",
+                "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+                "verdict": "fail"
+              }
+            }
+          },
+          {
+            "goal": 1,
+            "attempt": 3,
+            "task": "sha256:271ea7dcb6d5cb90fe0727e9cd02674c69a466efb227557107bd69571078a881",
+            "contract": "sha256:3a5357dbea274f92ac54b66dff5779b89495c2d1c53816acd8f634cb1149fd72",
+            "rules": 3,
+            "probe_policy": "Native sandbox v2 \u00b7 isolated workspace \u00b7 network off",
+            "evidence": "sha256:f752e9de50e46c61538aba990d34fd4ab0cd821de4bfcd6510d2e7a517ceeeb0",
+            "certificate": "sha256:8e85c9d1557f213a23170a07f640616d58e4f6bf7da37e5e9f8fdc17bbdfe7b0",
+            "verdict": "fail",
+            "execution": {
+              "state": "reported",
+              "checker": {
+                "engine": "bend",
+                "artifact_digest": "sha256:6aad913a3ba10636fd4446a2ac013c28c867e1e9620a4f348ee2ed78cf0f1153",
+                "verdict": "fail"
+              }
+            }
+          }
+        ],
+        "elapsed_ms": 485240,
+        "first_edit_ms": 41682,
+        "worker_inputs": 56,
+        "worker_responses": 56,
+        "metered_responses": 56,
+        "tool_results": 75,
+        "rejected_commands": [
+          8
+        ],
+        "rejections": [],
+        "tokens": {
+          "input_tokens": 2924329,
+          "output_tokens": 11940,
+          "cached_input_tokens": 1080320
+        },
+        "tool_rejections": {
+          "invalid_command_arguments": 2
+        },
+        "multiline_access_rejections": 0,
+        "work_digest": "sha256:d7b20cdd194c3d7d98a0a64e52cb2ec5962425edabaf5802ecd34eae9ecea132",
+        "checks": {
+          "regression": true,
+          "behavior": true
+        },
+        "correct": true,
+        "completed": true,
+        "decision": "fail",
+        "first_failure_correct": true,
+        "failure_observed": true,
+        "repaired": false,
+        "started": "2026-12-19T12:44:19.617463+00:00"
+      }
+    }
+  ]
+}

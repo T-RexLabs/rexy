@@ -25,6 +25,9 @@ mod native;
 mod openai_responses;
 #[path = "providers/programs.rs"]
 mod programs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "providers/qualification.rs"]
+mod qualification;
 #[path = "providers/routing.rs"]
 mod routing;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

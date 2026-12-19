@@ -1,0 +1,6 @@
+Press runs in queue order beginning at 09:00. No jobs can overlap.
+A: 120 sheets, 2 colors, confirmed
+B: 60 sheets, 1 color, cancelled
+C: 240 sheets, 1 color, confirmed
+D: 90 sheets, 2 colors, confirmed
+A single pass prints one color on 30 sheets per minute. Jobs need 5 minutes setup each. Add a 10 minute cleaning break before changing color count.

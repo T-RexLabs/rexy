@@ -626,6 +626,11 @@ impl Arguments {
         let args: Self =
             serde_json::from_value(value.clone()).map_err(|_| "invalid_command_arguments")?;
         let multiline = args.multiline();
+        let access_error = if multiline {
+            "multiline_command_use_single_line_or_script"
+        } else {
+            "invalid_command_access"
+        };
         if (args.user_config || multiline)
             && (args.background
                 || args
@@ -635,7 +640,7 @@ impl Arguments {
                 || args.access == Some(AccessRequest::Loopback)
                 || is_service(&args.argv))
         {
-            return Err("invalid_command_access");
+            return Err(access_error);
         }
         let service = is_service(&args.argv);
         if (service || args.user_config || multiline || args.access.is_some())
@@ -647,7 +652,7 @@ impl Arguments {
                 || (service && (args.background || args.access.is_some() || args.directory != "."))
                 || rexy_server::permissions::git::write(&args.argv).is_some())
         {
-            return Err("invalid_command_access");
+            return Err(access_error);
         }
         if args.argv.is_empty()
             || args.argv[0].trim().is_empty()
@@ -1035,6 +1040,24 @@ mod tests {
         assert!(!command.user_config && command.access.is_none());
         assert_eq!(command.argv, ["example", "--network"]);
         Ok(())
+    }
+
+    #[test]
+    fn multiline_interpreters_report_how_to_recover_without_granting_access() {
+        for program in ["python3", "bash", "sh"] {
+            let rejected = json!({"argv":[program,"-c","first\nsecond"],"preview":false});
+            assert_eq!(
+                Arguments::parse(&rejected).err(),
+                Some("multiline_command_use_single_line_or_script")
+            );
+            let retry = json!({"argv":[program,"script"],"preview":false});
+            assert!(Arguments::parse(&retry).is_ok());
+            let denied = json!({"argv":[program,"script"],"user_config":true});
+            assert_eq!(
+                Arguments::parse(&denied).err(),
+                Some("invalid_command_access")
+            );
+        }
     }
 
     #[test]

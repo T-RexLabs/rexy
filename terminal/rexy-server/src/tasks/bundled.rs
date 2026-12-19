@@ -265,7 +265,7 @@ pub(super) fn evaluate(
         .connect(None)
         .map_err(|_| "task_evaluator_unavailable")?;
     let text = String::from_utf8(input).map_err(|_| "invalid_task_rules")?;
-    if text.len() > 65_536 {
+    if text.len() > super::MAX_REVIEW_BYTES {
         return Err(Rejection {
             class: super::RejectionClass::Qualification,
             code: "task_coverage_context_limit",
@@ -293,9 +293,14 @@ pub(super) fn evaluate(
         max_output_tokens: if mapped { 16_384 } else { 8_192 },
         response_cache: None,
     };
-    let response = provider
-        .complete(&request, timeout)
-        .map_err(|_| "task_evaluator_unavailable")?;
+    let response = provider.complete(&request, timeout).map_err(|error| {
+        let mut rejection = Rejection::from("task_evaluator_unavailable");
+        if error.code == "provider_deadline" {
+            rejection.detail =
+                Some("The independent reviewer reached its model call deadline.".into());
+        }
+        rejection
+    })?;
     let text = match response.content {
         Content::Reply { text } => text,
         Content::Limit => {
