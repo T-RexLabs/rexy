@@ -117,6 +117,7 @@ fn recovery_hint(code: &str) -> Option<&'static str> {
         "program_output_limit" | "lua_output_limit" => "Return fewer fields, counts or a small excerpt. Retrieve saved reads by sequence.",
         "program_instruction_limit" | "program_memory_limit" | "lua_deadline" => "Reduce the number of lines processed. Search first and read only matching ranges.",
         "lua_call_limit" | "program_call_limit" | "program_read_byte_limit" => "Split the scan. Count each page and batch member as a read. Continue from saved pages.",
+        "program_tool_denied" | "program_tool_not_offered" => "Check rexy.tools.describe for allowed reads. Use a direct tool outside Lua only if offered and authorized.",
         "program_read_failed" => "Check the failed read and its cause. Reuse earlier reads by sequence and isolate uncertain paths.",
         _ => return None,
     })

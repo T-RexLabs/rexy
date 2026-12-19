@@ -79,6 +79,15 @@ pub(crate) enum Revert {
     InvalidRequest,
 }
 
+const INVALID_REVISION: &str = "invalid_revision_use_64_lowercase_hex_from_workspace.read";
+
+fn valid_revision(revision: &str) -> bool {
+    revision.len() == 64
+        && revision
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 pub(crate) struct Edits {
     ledger: Ledger,
     database: PathBuf,

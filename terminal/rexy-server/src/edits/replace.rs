@@ -62,13 +62,6 @@ fn unique_match(text: &str, expected: &str) -> Result<usize, EntryFailure> {
     Ok(start)
 }
 
-fn valid_revision(revision: &str) -> bool {
-    revision.len() == 64
-        && revision
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 impl Arguments {
     pub(super) fn parse(value: &Value) -> Result<Self, &'static str> {
         let raw: Raw =
@@ -124,8 +117,8 @@ impl Arguments {
         {
             return Err("invalid_replace_arguments");
         }
-        if !valid_revision(&self.revision) {
-            return Err("invalid_revision_use_64_lowercase_hex_from_workspace.read");
+        if !super::valid_revision(&self.revision) {
+            return Err(super::INVALID_REVISION);
         }
         let mut total = 0;
         for (index, entry) in self.entries.iter().enumerate() {

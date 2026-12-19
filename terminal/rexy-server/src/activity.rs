@@ -338,6 +338,9 @@ fn result_activity(
     let summary = match outcome {
         ToolOutcome::Failed | ToolOutcome::Unknown => {
             result["code"].as_str().map(|code| match code {
+                "invalid_revision_use_64_lowercase_hex_from_workspace.read" => {
+                    "Invalid file revision · read the file again".into()
+                }
                 "program_read_failed" => "A nested read failed".into(),
                 "program_lua_syntax" => "Invalid Lua syntax".into(),
                 "program_invalid_escape" => "Invalid Lua escape sequence".into(),

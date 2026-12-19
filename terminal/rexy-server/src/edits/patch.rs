@@ -11,11 +11,14 @@ const MAX_FILES: usize = 8;
 const MAX_PATCH_BYTES: usize = 16 * 1024;
 const AMBIGUOUS: [&str; 32] = indexed_codes!("edit_text_ambiguous_hunk_");
 const NOT_FOUND: [&str; 32] = indexed_codes!("edit_text_not_found_hunk_");
+const CONTEXT_ONLY: [&str; 32] = indexed_codes!("patch_needs_addition_or_removal_in_hunk_");
+const BAD_PREFIX: [&str; 32] =
+    indexed_codes!("patch_prefix_each_line_with_space_plus_or_minus_in_hunk_");
 const BEGIN: &str = "*** Begin Patch";
 const END: &str = "*** End Patch";
 const EOF: &str = "*** End of File";
 
-pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Each hunk must match exactly once. Include distinct neighboring lines. For ambiguous or missing matches, hunk indexes start at zero and count @@ headers across all files. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
+pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Each hunk must change at least one line and match exactly once. Use @@ followed by a space and a unique anchor on the same line instead of a separate context-only hunk. Include distinct neighboring lines. For ambiguous or missing matches, hunk indexes start at zero and count @@ headers across all files. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
 
 pub(super) fn schema() -> Value {
     json!({
@@ -60,15 +63,15 @@ impl Arguments {
         {
             return Err(FILE_LIMIT);
         }
-        if !workspace::valid_text(&args.patch)
-            || args.revisions.values().any(|digest| {
-                digest.len() != 64
-                    || !digest
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            })
-        {
+        if !workspace::valid_text(&args.patch) {
             return Err(INVALID);
+        }
+        if args
+            .revisions
+            .values()
+            .any(|digest| !super::valid_revision(digest))
+        {
+            return Err(super::INVALID_REVISION);
         }
         Ok(args)
     }
@@ -229,7 +232,7 @@ fn update(original: &str, body: &[&str], first_hunk: usize) -> Result<String, &'
         let (hunk, eof) = hunk
             .strip_suffix(&[EOF])
             .map_or((hunk, false), |items| (items, true));
-        let marks = Hunk::parse(hunk)?;
+        let marks = Hunk::parse(hunk, first_hunk + index)?;
         let start = marks.locate(&lines, cursor, anchor, eof).map_err(|code| {
             let position = first_hunk + index;
             match code {
@@ -255,18 +258,18 @@ struct Hunk<'a> {
 }
 
 impl<'a> Hunk<'a> {
-    fn parse(lines: &[&'a str]) -> Result<Self, &'static str> {
+    fn parse(lines: &[&'a str], index: usize) -> Result<Self, &'static str> {
         let mut hunk = Self {
             lines: Vec::new(),
             before: Vec::new(),
         };
         for line in lines {
-            let Some(&kind) = line.as_bytes().first() else {
-                return Err(INVALID);
+            let Some(&kind @ (b' ' | b'+' | b'-')) = line.as_bytes().first() else {
+                return Err(BAD_PREFIX
+                    .get(index)
+                    .copied()
+                    .unwrap_or("patch_invalid_line_prefix"));
             };
-            if !matches!(kind, b' ' | b'+' | b'-') {
-                return Err(INVALID);
-            }
             let text = &line[1..];
             hunk.lines.push((kind, text));
             if kind != b'+' {
@@ -274,7 +277,10 @@ impl<'a> Hunk<'a> {
             }
         }
         if !hunk.lines.iter().any(|(kind, _)| *kind != b' ') {
-            return Err(INVALID);
+            return Err(CONTEXT_ONLY
+                .get(index)
+                .copied()
+                .unwrap_or("patch_needs_addition_or_removal"));
         }
         Ok(hunk)
     }
@@ -356,6 +362,27 @@ mod tests {
     use crate::edits::Edits;
     use rexy_protocol::EditState;
     use std::{fmt::Write as _, fs, sync::Arc};
+
+    #[test]
+    fn malformed_patches_identify_the_repair() {
+        for size in [62, 70] {
+            let input = json!({"patch":"*** Begin Patch\n*** End Patch","preview":false,
+                "revisions":{"file":"a".repeat(size)}});
+            assert_eq!(
+                Arguments::parse(&input).err(),
+                Some(super::super::INVALID_REVISION)
+            );
+        }
+        assert_eq!(
+            update("first\nlast", &["@@", " first", "@@", "-last", "+end"], 3),
+            Err("patch_needs_addition_or_removal_in_hunk_3")
+        );
+        assert_eq!(update("first", &["@@", "first"], 2), Err(BAD_PREFIX[2]));
+        assert_eq!(
+            update("first\nlast", &["@@ first", "-last", "+end"], 0).as_deref(),
+            Ok("first\nend")
+        );
+    }
 
     #[test]
     fn patch_limits_match_the_advertised_contract() {
