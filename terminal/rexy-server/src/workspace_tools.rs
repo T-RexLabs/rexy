@@ -267,10 +267,12 @@ impl Kind {
                         && value.len() <= bytes
                         && !value.chars().any(char::is_control)
                 };
+                if input.context > MAX_CONTEXT {
+                    return Err("workspace_search_context_must_be_0_to_10");
+                }
                 if queries.is_empty()
                     || queries.len() > 8
                     || queries.iter().any(|query| !valid(query, 256))
-                    || input.context > MAX_CONTEXT
                     || input
                         .suffix
                         .as_ref()
@@ -841,9 +843,12 @@ mod tests {
                 .count(),
             21
         );
-        assert!(Kind::Search
-            .parse(&json!({"path":".","query":"row","context":11}))
-            .is_err());
+        assert_eq!(
+            Kind::Search
+                .parse(&json!({"path":".","query":"row","context":11}))
+                .err(),
+            Some("workspace_search_context_must_be_0_to_10")
+        );
         Ok(())
     }
 
