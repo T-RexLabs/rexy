@@ -1311,6 +1311,28 @@ fn rename_command_preserves_the_session_and_picker_tag_edits_apply_on_reply() ->
 }
 
 #[test]
+fn replacing_a_palette_command_keeps_the_original_draft_and_cursor() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::from_draft("original draft".into(), 4);
+
+    for (command, expected) in [("revert-edit", "/revert-edit "), ("switch", "/switch ")] {
+        app.open_command_palette();
+        app.input(Input::Paste(command.into()), &connection)?;
+        app.key(KeyCode::Enter.into(), &connection)?;
+        assert_eq!(app.composer.text, expected);
+    }
+
+    app.key(KeyCode::Esc.into(), &connection)?;
+    assert_eq!(app.composer.text, "original draft");
+    assert_eq!(app.composer.cursor, 4);
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn recent_switch_completion_inserts_a_path_without_switching_until_submit() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let temp = tempfile::tempdir()?;

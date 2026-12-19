@@ -230,7 +230,10 @@ impl App {
                     return Ok(());
                 };
                 let palette = self.palette.take();
-                if entry.takes_arguments && !self.composer.text.is_empty() {
+                if entry.takes_arguments
+                    && self.command_draft.is_none()
+                    && !self.composer.text.is_empty()
+                {
                     self.command_draft = Some(std::mem::take(&mut self.composer));
                 }
                 self.activate_entry(entry, connection)?;
