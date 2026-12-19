@@ -150,6 +150,23 @@ fn bare_server_name_is_not_treated_as_a_relative_file() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn dangling_state_link_cannot_be_created_on_startup() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = root.path().join("broken");
+    std::os::unix::fs::symlink("missing", &state)?;
+    let output = rexy(root.path())
+        .args(["--state-dir", "broken", "doctor", "--json"])
+        .output()?;
+    let report = report(&output)?;
+    assert_eq!(check(&report, "state_dir")["status"], "unavailable");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(state.is_symlink());
+    assert!(!root.path().join("missing").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn does_not_run_helpers_evaluate_lua_or_change_trust() -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 

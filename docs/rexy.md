@@ -24,7 +24,7 @@ rexy --workspace /path/to/project --ui-config /path/to/ui.lua doctor
 rexy --offline doctor --json
 ```
 
-Doctor reports the workspace, state directory, server binary, terminal UI configuration, and any explicit server `--config` file. Put startup flags before `doctor`. A missing default `ui.lua` is normal, as is a state directory that has not been created. `--offline` skips the default `ui.lua` but still honors `--ui-config`. A bare `--server` program name is not looked up; pass an absolute path to inspect the file. With `--attach`, doctor reports the target without connecting to it or trying to inspect that server's local paths.
+Doctor reports the workspace, state directory, server binary, terminal UI configuration, and any explicit server `--config` file. Put startup flags before `doctor`. A missing default `ui.lua` is normal, as is a state directory that has not been created. A symbolic link to a missing target is a path problem. `--offline` skips the default `ui.lua` but still honors `--ui-config`. A bare `--server` program name is not looked up; pass an absolute path to inspect the file. With `--attach`, doctor reports the target without connecting to it or trying to inspect that server's local paths.
 
 This is a path and file-type check, not a readiness test. It does not start helpers, load Lua, inspect credentials, change trust, write state, or contact the network. A file marked present is not necessarily readable, valid, or runnable. Implicit server settings, provider access, sandbox execution, and verification are not checked.
 

@@ -79,6 +79,10 @@ impl Check {
                 (Status::Present, format!("Found a {expected}."))
             }
             Ok(_) => (Status::WrongType, format!("Expected a {expected}. {hint}")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && path.is_symlink() => (
+                Status::Unavailable,
+                "The symbolic link has no target. Repair the link or select another path.".into(),
+            ),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 (when_missing, hint.to_owned())
             }
