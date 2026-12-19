@@ -359,7 +359,7 @@ Press Ctrl+T or run `/activity` to inspect turns in the current session. Select 
 
 Use `/rename TITLE` to name the active session. Run `/rename` or select **Rename session** in the command palette to open the title editor. The session ID stays the same. Before you save a title, Rexy uses a short label from the first few delivered prompts. It skips greetings and marked code blocks. The picker shows a short prompt excerpt below the title.
 
-Run `/recall-prompt` to put the latest sent prompt back in the composer for editing. Rexy does not send it until you press Enter. It does not replace another unsent draft. Run `/copy-reply` to send the latest saved assistant reply as displayed in the transcript to the terminal clipboard (OSC 52 support is required). A reply that exceeds the transcript display limit includes the display-limit marker.
+Run `/recall-prompt` to put the latest sent prompt back in the composer for editing. Rexy does not send it until you press Enter. It does not replace another unsent draft. Run `/copy-reply` to send the full text of the latest saved assistant reply to the terminal clipboard, including Markdown and text outside the visible area. The terminal must support OSC 52 and can set its own clipboard size limit.
 
 Run `/revert-edit ID` in Work mode to prepare a new reverse edit for an applied edit in this session. Review the new diff in F3 before applying it. If a file no longer matches the original edit's result, Rexy refuses the reverse edit or marks it stale at approval. The original edit record remains unchanged. Reversing file creation does not remove its parent directories.
 

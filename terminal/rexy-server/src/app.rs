@@ -28,7 +28,8 @@ type SourcedEvent = (Option<String>, harness_store::Event);
 
 pub(crate) const ACTOR: &str = "rexy-user";
 const PAGE_SIZE: u32 = 16;
-const DISPLAY_BYTES: usize = 24 * 1024;
+// Auxiliary previews have separate limits from conversation text.
+const PREVIEW_BYTES: usize = 24 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Drafts(Mutex<Option<Draft>>);
@@ -41,12 +42,12 @@ struct Draft {
 
 impl Drafts {
     pub(crate) fn set(&self, session: &str, input: i64, text: Option<&str>) {
-        let mut draft = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *draft = text.filter(|text| !text.is_empty()).map(|text| Draft {
+        let next = text.filter(|text| !text.is_empty()).map(|text| Draft {
             session: session.into(),
             input,
-            text: display_text(text),
+            text: text.to_owned(),
         });
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = next;
     }
 
     fn get(&self, session: &str) -> Option<(i64, String)> {
@@ -401,7 +402,7 @@ impl Server {
             Call::Events { session, after } => self.events(&session, after),
             Call::Earlier { session, through } => {
                 self.require_owner(&session)?;
-                encode(self.earlier_history(&session, through)?)
+                history_window(|limit| encode(self.earlier_history(&session, through, limit)?))
             }
             Call::ToolOutput { session, sequence } => self.tool_output(&session, sequence),
             Call::Interrupt { session } => {
@@ -864,11 +865,13 @@ impl Server {
         self.pin_session(session)?;
 
         if recent {
-            let history = self.recent_history(session)?;
-            return Ok(
-                json!({ "session": session, "created": created, "model": history.page.model,
-                "model_provider": history.page.model_provider, "recent": history }),
-            );
+            return history_window(|limit| {
+                let history = self.recent_history(session, limit)?;
+                Ok(
+                    json!({ "session": session, "created": created, "model": history.page.model,
+                    "model_provider": history.page.model_provider, "recent": history }),
+                )
+            });
         }
         let model = self
             .workspace
@@ -1167,8 +1170,8 @@ impl Server {
                 if !response.update.is_empty() {
                     updates.push(rexy_protocol::ModelUpdate {
                         sequence: event.sequence,
-                        commentary: display_text(&response.update.commentary),
-                        summary: display_text(&response.update.summary),
+                        commentary: preview_text(&response.update.commentary),
+                        summary: preview_text(&response.update.summary),
                     });
                 }
                 Ok(
@@ -1486,24 +1489,27 @@ impl Server {
         if after < 0 {
             return Err(rpc_error(-32602, "Event cursor must be nonnegative"));
         }
-        let page = self.conversation_events(session, after, PAGE_SIZE)?;
-        let more = page.len() >= PAGE_SIZE as usize;
-        encode(self.event_page(session, after, page, more)?)
+        history_window(|limit| {
+            let page = self.conversation_events(session, after, limit)?;
+            let more = page.len() >= limit as usize;
+            encode(self.event_page(session, after, page, more)?)
+        })
     }
 
     fn backward_page(
         &self,
         session: &str,
         through: i64,
+        limit: u32,
     ) -> Result<(i64, Vec<SourcedEvent>), RemoteError> {
         if through <= 0 {
             return Err(rpc_error(-32602, "History boundary must be positive"));
         }
         let earlier_through = self
             .store
-            .earlier_cursor(session, through, PAGE_SIZE)
+            .earlier_cursor(session, through, limit)
             .map_err(|error| store_error(&error))?;
-        let mut events = self.conversation_events(session, earlier_through, PAGE_SIZE)?;
+        let mut events = self.conversation_events(session, earlier_through, limit)?;
         events.retain(|(_, event)| event.sequence <= through);
         Ok((earlier_through, events))
     }
@@ -1512,8 +1518,9 @@ impl Server {
         &self,
         session: &str,
         through: i64,
+        limit: u32,
     ) -> Result<rexy_protocol::EarlierHistory, RemoteError> {
-        let (after, events) = self.backward_page(session, through)?;
+        let (after, events) = self.backward_page(session, through, limit)?;
         let mut history = self.project_history(session, after, events)?;
         history.replies = self
             .store
@@ -1522,8 +1529,12 @@ impl Server {
         Ok(history)
     }
 
-    fn recent_history(&self, session: &str) -> Result<rexy_protocol::RecentHistory, RemoteError> {
-        let (earlier_through, events) = self.backward_page(session, i64::MAX)?;
+    fn recent_history(
+        &self,
+        session: &str,
+        limit: u32,
+    ) -> Result<rexy_protocol::RecentHistory, RemoteError> {
+        let (earlier_through, events) = self.backward_page(session, i64::MAX, limit)?;
         let mut page = self.event_page(session, earlier_through, events, false)?;
         if earlier_through > 0 {
             let delivered = page
@@ -1839,7 +1850,7 @@ impl Server {
                     while !diff.is_char_boundary(end) {
                         end -= 1;
                     }
-                    let mut preview = display_text(&diff[..end]);
+                    let mut preview = preview_text(&diff[..end]);
                     if end < diff.len() {
                         preview.push_str("\n… Open F3 for the full diff.");
                     }
@@ -1904,7 +1915,7 @@ impl Server {
                 else {
                     return Ok(None);
                 };
-                let text = display_text(&message.text);
+                let text = message.text;
                 if message.assistant {
                     if let Some(output_tokens) = output_tokens {
                         let duration_ms = self
@@ -1990,11 +2001,11 @@ fn project_suspension(bytes: &[u8]) -> EventItem {
         other => other,
     };
     EventItem::Suspended {
-        reason: display_text(reason),
+        reason: preview_text(reason),
         detail: suspension
             .detail
             .filter(|detail| reason != "provider_deadline" || *detail != reason)
-            .map(display_text),
+            .map(preview_text),
     }
 }
 
@@ -2012,8 +2023,8 @@ fn validate_prompt(text: &str) -> Result<(), RemoteError> {
     Ok(())
 }
 
-fn display_text(text: &str) -> String {
-    let mut end = DISPLAY_BYTES.min(text.len());
+fn preview_text(text: &str) -> String {
+    let mut end = PREVIEW_BYTES.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -2047,6 +2058,33 @@ fn require_id(id: &str) -> Result<(), RemoteError> {
         Ok(())
     } else {
         Err(rpc_error(-32602, "Invalid session or message ID"))
+    }
+}
+
+// Keep messages intact when several large replies would overflow one frame.
+// Rebuild at the same boundary so cursors, activity and reply anchors agree.
+// The caller performs any session mutations once, before entering this loop.
+fn history_window(
+    mut read: impl FnMut(u32) -> Result<Value, RemoteError>,
+) -> Result<Value, RemoteError> {
+    let mut limit = PAGE_SIZE;
+    loop {
+        let reply = Reply {
+            jsonrpc: JSON_RPC.into(),
+            id: Some(u64::MAX),
+            body: ReplyBody::Success {
+                result: read(limit)?,
+            },
+        };
+        // Include JSON escaping and the longest possible request ID.
+        let fits = write_frame(&mut io::sink(), &reply);
+        if let (Ok(()), ReplyBody::Success { result }) = (fits, reply.body) {
+            return Ok(result);
+        }
+        if limit == 1 {
+            return Err(rpc_error(-32603, "Session history exceeds the frame limit"));
+        }
+        limit /= 2;
     }
 }
 

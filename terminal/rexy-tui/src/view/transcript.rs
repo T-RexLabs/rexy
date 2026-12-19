@@ -132,7 +132,7 @@ pub(super) fn empty_transcript(frame: &mut Frame, app: &App, area: Rect) {
 
 pub(super) struct TranscriptBlock {
     files: Vec<crate::markdown::FileLink>,
-    pub(super) paragraph: Paragraph<'static>,
+    paragraphs: Vec<(usize, Paragraph<'static>)>,
     pub(super) rows: usize,
     pub(super) width: u16,
     pub(super) padding: usize,
@@ -165,15 +165,21 @@ impl TranscriptBlock {
             Alignment::Left
         };
         let width = transcript_width(kind, area, ui.max_width);
-        let mut rows = lines.len();
-        let mut paragraph = Paragraph::new(lines).style(style).alignment(text_alignment);
-        if kind != LineKind::AppliedEdit {
-            paragraph = paragraph.wrap(Wrap { trim: false });
-            rows = paragraph.line_count(width);
+        let mut paragraphs = Vec::new();
+        let mut rows = 0;
+        for group in paragraph_groups(lines) {
+            let mut height = group.len();
+            let mut paragraph = Paragraph::new(group).style(style).alignment(text_alignment);
+            if kind != LineKind::AppliedEdit {
+                paragraph = paragraph.wrap(Wrap { trim: false });
+                height = paragraph.line_count(width);
+            }
+            rows += height;
+            paragraphs.push((height, paragraph));
         }
         Self {
             files: Vec::new(),
-            paragraph,
+            paragraphs,
             rows,
             width,
             padding,
@@ -433,14 +439,52 @@ impl TranscriptBlock {
         text.y += blank;
         text.height = (area.height - blank)
             .min(u16::try_from(self.rows.saturating_sub(offset)).unwrap_or(u16::MAX));
-        if !text.is_empty() {
+        let mut skip_rows = offset;
+        for (height, paragraph) in self.paragraphs {
+            if text.is_empty() {
+                break;
+            }
+            if skip_rows >= height {
+                skip_rows -= height;
+                continue;
+            }
+            let shown = text
+                .height
+                .min(u16::try_from(height - skip_rows).unwrap_or(u16::MAX));
+            let scroll = u16::try_from(skip_rows).unwrap_or(u16::MAX);
             frame.render_widget(
-                self.paragraph
-                    .scroll((u16::try_from(offset).unwrap_or(u16::MAX), 0)),
-                text,
+                paragraph.scroll((scroll, 0)),
+                Rect {
+                    height: shown,
+                    ..text
+                },
             );
+            text.y += shown;
+            text.height -= shown;
+            skip_rows = 0;
         }
     }
+}
+
+// Ratatui scroll offsets are u16. Split on logical line boundaries so
+// wrapping stays the same and only visible groups need to be rendered.
+fn paragraph_groups(mut lines: Vec<Line<'static>>) -> impl Iterator<Item = Vec<Line<'static>>> {
+    let mut groups = Vec::new();
+    let mut bytes = 0;
+    for index in (0..lines.len()).rev() {
+        let size = lines[index]
+            .spans
+            .iter()
+            .map(|span| span.content.len())
+            .sum::<usize>()
+            .max(1);
+        if bytes > 0 && bytes + size > usize::from(u16::MAX) {
+            groups.push(lines.split_off(index + 1));
+            bytes = 0;
+        }
+        bytes += size;
+    }
+    std::iter::once(lines).chain(groups.into_iter().rev())
 }
 
 pub(super) fn transcript_width(kind: LineKind, area: Rect, max_width: Option<u16>) -> u16 {

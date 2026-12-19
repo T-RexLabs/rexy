@@ -1453,6 +1453,23 @@ fn wide_transcript_leaves_room_for_the_composer_gap() -> io::Result<()> {
 }
 
 #[test]
+fn a_long_reply_can_scroll_past_the_terminal_row_limit() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let reply = format!("```\n{}last visible line\n```", "x\n".repeat(66_000));
+    app.transcript.push(TranscriptLine::message(
+        1,
+        1,
+        LineKind::Assistant,
+        reply,
+        MessageMetadata::default(),
+    ));
+    let display = screen(&app, 80, 20)?;
+    assert!(display.contains("last visible line"), "{display}");
+    Ok(())
+}
+
+#[test]
 fn layout_width_controls_reply_and_composer_wrapping() -> io::Result<()> {
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Ready;

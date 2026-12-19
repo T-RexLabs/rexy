@@ -313,6 +313,110 @@ fn recent_open_restores_the_last_exchange_before_earlier_pages() -> Result<()> {
     Ok(())
 }
 
+fn save_large_replies(root: &Path, session: &str) -> Result<Vec<i64>> {
+    use harness_runtime::model::{Content, Response, Usage};
+    use harness_store::{RunOutcome, Store};
+
+    Server::start(root, 0)?.open(session)?;
+
+    // Eight replies fit in a normal event window but overflow a protocol frame
+    // after JSON escapes the newlines. Write through the store without a provider.
+    let database = std::fs::read_dir(root.join("state"))?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+        .ok_or("missing session database")?;
+    let mut store = Store::open(database)?;
+    store.enqueue_owned(
+        &harness_store::Message {
+            session,
+            actor: "rexy-user",
+            id: "request",
+            payload: b"Write a long reply",
+        },
+        1,
+    )?;
+    store.activate(session, 1)?;
+    let lease = store.claim_next(1, 1000)?.ok_or("missing lease")?;
+    store.import_inbox(&lease, 2)?;
+    let (source, _) = store
+        .latest_user_message(session)?
+        .ok_or("missing prompt")?;
+    let mut expected = Vec::new();
+    for index in 0..12 {
+        let input = store.begin_model_turn(&lease, source, b"{}", 3)?;
+        let text = format!("{}End of reply {index} — complete", "a\n".repeat(220_000));
+        let reply = Response::new(
+            "fixture",
+            "fixture",
+            Content::Reply { text },
+            Usage::default(),
+        );
+        let bytes = serde_json::to_vec(&reply)?;
+        let sequence = store.record_model_response(&lease, input, &bytes, false, 3)?;
+        store.finish_model_turn(&lease, input, index < 11, 3)?;
+        expected.push(sequence);
+    }
+    store.finish_run(&lease, RunOutcome::Succeeded, 5)?;
+    Ok(expected)
+}
+
+#[test]
+fn large_replies_survive_forward_and_backward_pagination() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let session = "long-replies";
+    let expected = save_large_replies(root.path(), session)?;
+    let mut server = Server::start(root.path(), 0)?;
+    let mut after = 0;
+    let mut forward = Vec::new();
+    loop {
+        let page = server.history(session, after)?;
+        assert!(page.through > after || !page.more);
+        after = page.through;
+        for event in page.events {
+            if let EventItem::Assistant { text } = event.item {
+                let index = forward.len();
+                assert!(text.ends_with(&format!("End of reply {index} — complete")));
+                forward.push(event.sequence);
+            }
+        }
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(forward, expected);
+
+    let mut opening = server.call(&Call::Open {
+        session: session.into(),
+        inherit_from: None,
+        recent: true,
+    })?;
+    let recent: rexy_protocol::RecentHistory = serde_json::from_value(opening["recent"].take())?;
+    let mut through = recent.earlier_through;
+    let mut events = recent.page.events;
+    while through > 0 {
+        let earlier: rexy_protocol::EarlierHistory =
+            serde_json::from_value(server.call(&Call::Earlier {
+                session: session.into(),
+                through,
+            })?)?;
+        assert_eq!(earlier.through, through);
+        assert!(earlier.earlier_through < through);
+        through = earlier.earlier_through;
+        events.extend(earlier.events);
+    }
+    let mut backward = Vec::new();
+    for event in events {
+        if let EventItem::Assistant { text } = event.item {
+            assert!(text.len() > 440_000);
+            backward.push(event.sequence);
+        }
+    }
+    backward.sort_unstable();
+    assert_eq!(backward, expected);
+    Ok(())
+}
+
 #[test]
 fn earlier_pages_cross_sparse_fork_history_without_reading_later_source_turns() -> Result<()> {
     let root = tempfile::tempdir()?;

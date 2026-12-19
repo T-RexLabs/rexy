@@ -2,9 +2,11 @@
 """Scroll a long reply while a loopback provider is still streaming it."""
 
 import argparse
+import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
+import shlex
 from pathlib import Path
 import tempfile
 import threading
@@ -19,6 +21,12 @@ SPEC.loader.exec_module(TERMINAL)
 
 def lines(first, last):
     return "".join(f"Streaming row {number:02}\n\n" for number in range(first, last + 1))
+
+
+# Keep the viewport assertions on short rows, beyond the old 24 KiB cutoff.
+PREFIX = "".join(f"Section {i} — A long reply with Unicode and Markdown. **Read this row.**\n\n"
+                 for i in range(900))
+FINAL = "Final streamed reply."
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -37,13 +45,13 @@ class Provider(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            first = lines(1, 40)
+            first = PREFIX + lines(1, 40)
             self.chunk([{"index": 0, "delta": {"content": first}}])
             assert self.server.release_more.wait(30), "The next chunk was not requested"
             self.chunk([{"index": 0, "delta": {"content": lines(41, 55)}}])
             self.server.more_sent.set()
             assert self.server.release_final.wait(30), "The final chunk was not requested"
-            self.chunk([{"index": 0, "delta": {"content": "Final streamed reply."}, "finish_reason": "stop"}])
+            self.chunk([{"index": 0, "delta": {"content": FINAL}, "finish_reason": "stop"}])
             self.chunk([], {"prompt_tokens": 10, "completion_tokens": 160})
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
@@ -106,9 +114,24 @@ def check(fixture, provider):
     assert "Final streamed reply." not in finished
     fixture.key("C-End")
     latest = fixture.screen("Final streamed reply.")
+    fixture.key("C-q")
+    fixture.wait(lambda: fixture.tm("display-message", "-p", "#{pane_dead}").strip() == "1",
+                 "standalone client shutdown")
+    fixture.tm("respawn-pane")
+    reopened = fixture.screen(FINAL)
+    assert "[Display limit reached]" not in reopened
+
+    # Capture the actual OSC 52 write in this isolated, detached tmux session.
+    capture = fixture.project.parent / "terminal-output"
+    fixture.tm("pipe-pane", "cat > " + shlex.quote(str(capture)))
+    fixture.submit("/copy-reply")
+    expected = (PREFIX + lines(1, 55) + FINAL).encode()
+    clipboard = b"\x1b]52;c;" + base64.b64encode(expected) + b"\x07"
+    fixture.wait(lambda: capture.exists() and clipboard in capture.read_bytes(),
+                 "the complete saved reply in the terminal clipboard sequence")
     assert not provider.errors, provider.errors
     return {"first-draft": initial, "scrolled": scrolled, "page-up": older,
-            "stream-followed": updated, "completed-while-scrolled": finished, "latest": latest}
+            "stream-followed": updated, "completed-while-scrolled": finished, "latest": latest, "reopened": reopened}
 
 
 def main():
@@ -143,7 +166,7 @@ def main():
                 args.evidence.mkdir(parents=True, exist_ok=True)
                 for name, screen in screens.items():
                     (args.evidence / f"{name}.txt").write_text(screen)
-            print("Mouse wheel and page keys scroll a live draft; new chunks and completion preserve the viewport; Ctrl+End follows the final reply.")
+            print("Scrolled a long draft, followed completion, reopened the session and copied the full reply.")
         finally:
             provider.release_more.set()
             provider.release_final.set()

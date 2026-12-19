@@ -470,7 +470,14 @@ impl ParserState {
 impl TextRow {
     fn wrap(&self, width: usize, marker: Style, layout: &mut Layout) {
         let linked = self.text.iter().any(|run| run.target.is_some());
-        if self.prefix.is_empty() && !linked {
+        // An exceptionally long plain paragraph can exceed the widget's
+        // scroll range on its own. Wrap it at grapheme boundaries here.
+        let bytes = self
+            .text
+            .iter()
+            .map(|run| run.span.content.len())
+            .sum::<usize>();
+        if self.prefix.is_empty() && !linked && u16::try_from(bytes).is_ok() {
             layout.push_runs(self.text.clone(), Style::new());
             return;
         }
