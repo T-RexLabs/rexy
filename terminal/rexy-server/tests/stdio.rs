@@ -487,7 +487,10 @@ fn only_the_latest_queued_revisions_are_delivered_after_restart() -> Result<()> 
         session: session.clone(),
     })?;
     assert_eq!(pause["accepted"], true);
-    let (paused_at, _) = server.until(&session, 0, |_, events| ended(events))?;
+    let (paused_at, paused) = server.until(&session, 0, |_, events| ended(events))?;
+    assert!(paused.iter().any(|event| matches!(&event.item,
+        EventItem::Suspended { reason, .. } if reason == "user_paused")
+        && event.turn_elapsed_ms.is_some()));
     server.send(&session, "one", "Original text")?;
     server.send(&session, "two", "Withdraw this")?;
     let queue = Call::SessionQueue {

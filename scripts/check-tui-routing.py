@@ -39,6 +39,8 @@ STEPS = [
             "revisions": {}, "preview": False,
         }},
     ]}),
+    ("deep-fixture", {"finish": "reply", "text": "Premature report one."}),
+    ("deep-fixture", {"finish": "reply", "text": "Premature report two."}),
     ("deep-fixture", {"finish": "work", "progress": {
         "objective": "Create the requested README", "findings": [],
         "next_step": "Report the result",
@@ -167,7 +169,14 @@ def run(root, client, server):
         fixture.start()
         fixture.screen("Auto · Fast · fast-fixture · Inspect")
         fixture.submit("Create a README.md for this fixture.")
-        fixture.screen("Second routed reply.")
+        stopped = fixture.screen("Ctrl+R Retry")
+        (root / "screen-stopped.txt").write_text(stopped)
+        assert "Premature report" not in stopped, stopped
+        assert fixture.rows(DATABASE, "SELECT count(*) FROM model_turns WHERE suppressed=1") == [(2,)]
+        fixture.key("C-r")
+        resumed = fixture.screen("Second routed reply.")
+        assert "Premature report" not in resumed, resumed
+        assert fixture.rows(DATABASE, "SELECT count(*) FROM actions WHERE tool='workspace.apply_patch'") == [(1,)]
         assert (project / "README.md").read_text() == "# Routed fixture\n"
         fixture.screen("Auto · Deep · deep-fixture · Change")
         fixture.wait(lambda: fixture.rows(DATABASE,
@@ -193,7 +202,7 @@ def run(root, client, server):
                                       ("manual", provider.requests[-1])]}
         assert schemas["inspect"][1] < schemas["manual"][1]
         assert schemas["change"][1] < schemas["manual"][1]
-        print("TUI selected Auto, narrowed Inspect tools across a tool call and restart, routed Deep with Change tools, and switched to manual.")
+        print("TUI selected Auto, narrowed Inspect tools across a tool call and restart, retried a stopped review without repeating the edit, and switched to manual.")
         print(json.dumps({"native_tool_definitions": schemas, "fields": ["count", "serialized_bytes"]}))
     finally:
         try:

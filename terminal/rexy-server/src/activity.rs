@@ -87,9 +87,16 @@ pub(crate) fn elapsed(
     if !reply && !paused {
         return Ok(None);
     }
-    let started = store
+    let mut started = store
         .turn_started_at(session, event.sequence)
         .map_err(|error| store_error(&error))?;
+    if paused && started.is_none() {
+        // A provider can finish while the pause is in flight. If a reply
+        // immediately precedes the stop, include the turn it just closed.
+        started = store
+            .turn_started_at(session, event.sequence - 1)
+            .map_err(|error| store_error(&error))?;
+    }
     Ok(started
         .and_then(|start| event.at_ms.checked_sub(start))
         .and_then(|elapsed| u64::try_from(elapsed).ok()))

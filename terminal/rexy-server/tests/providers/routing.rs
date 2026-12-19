@@ -549,6 +549,16 @@ fn latest_result_sequence(request: &Value) -> Result<i64, Failure> {
 
 #[test]
 fn deep_change_requires_a_plan_in_plain_work_before_the_first_edit() -> Result<(), Failure> {
+    planned_change(false)
+}
+
+#[test]
+fn retry_after_a_stopped_review_delivers_one_request_and_hides_rejected_replies(
+) -> Result<(), Failure> {
+    planned_change(true)
+}
+
+fn planned_change(stop: bool) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
     fs::create_dir(&workspace)?;
@@ -607,6 +617,17 @@ fn deep_change_requires_a_plan_in_plain_work_before_the_first_edit() -> Result<(
     write_openai_stream(socket, "deep-fixture", "Premature completion")?;
     let (socket, _, request) = read_provider_request(&listener)?;
     assert!(request.to_string().contains("work_review_required"));
+    let socket = if stop {
+        write_openai_stream(socket, "deep-fixture", "Second premature reply")?;
+        wait_for_suspensions(&mut call, "work_review_required", 1)?;
+        assert!(visible_replies(&mut call)?.is_empty());
+        call("session.resume", json!({"session":"shared"}))?;
+        let (resumed, _, request) = read_provider_request(&listener)?;
+        assert!(request.to_string().contains("work_review_required"));
+        resumed
+    } else {
+        socket
+    };
     // Reuse the edit observation; no extra workspace.read or quality checklist.
     write_openai_stream(
         socket,
@@ -617,10 +638,28 @@ fn deep_change_requires_a_plan_in_plain_work_before_the_first_edit() -> Result<(
     assert!(request.to_string().contains("Recorded edit result"));
     write_openai_stream(socket, "deep-fixture", "Planned implementation")?;
     wait_for_reply(&mut call, "Planned implementation")?;
+    assert_eq!(visible_replies(&mut call)?, ["Planned implementation"]);
     let saved = call("session.roadmap", json!({"session":"shared"}))?;
     let task = &saved["roadmap"]["tasks"][0];
     assert_eq!(task["status"], "done");
     assert_eq!(task["evidence"], json!([evidence]));
     assert_eq!(saved["roadmap"]["source"], state["roadmap"]["source"]);
     Ok(())
+}
+
+fn visible_replies(call: &mut Call) -> Result<Vec<String>, Failure> {
+    let mut replies = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = call("session.events", json!({"session":"shared","after":after}))?;
+        for event in page["events"].as_array().ok_or("missing events")? {
+            if event["kind"] == "assistant" {
+                replies.push(event["text"].as_str().ok_or("missing text")?.into());
+            }
+        }
+        if page["more"] != true {
+            return Ok(replies);
+        }
+        after = page["through"].as_i64().ok_or("no cursor")?;
+    }
 }

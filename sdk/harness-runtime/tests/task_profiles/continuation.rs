@@ -203,3 +203,119 @@ fn a_command_receipt_needs_a_confirmed_successful_exit() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn retry_after_exhausted_review_reopens_only_the_saved_request() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.sqlite");
+    let mut store = Store::open(&path)?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "one", b"Finish both tasks", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    let mut calls = 0;
+    let mut provider = Probe(|_: &Request| {
+        calls += 1;
+        assert!(calls <= 3);
+        if calls == 1 {
+            update(None, Some(tasks(0..2)), true)
+        } else {
+            report()
+        }
+    });
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Suspended("work_review_required")
+    );
+    drop(store);
+    let mut store = Store::open(&path)?;
+    assert!(store.resume_worker(SESSION, 1000)?);
+    let mut resumed = 0;
+    let mut retry = Probe(|request: &Request| {
+        resumed += 1;
+        assert!(resumed <= 2);
+        if resumed == 1 {
+            assert!(request
+                .messages
+                .iter()
+                .any(|m| m.kind == "work_review_required"));
+            update(None, Some(review(request, 0..2, false)), false)
+        } else {
+            report()
+        }
+    });
+    assert_eq!(
+        worker.run_next(&mut store, &mut retry, &mut gateway, &|| 1001)?,
+        Outcome::Finished
+    );
+    assert_eq!(resumed, 2);
+    let latest = store.latest_model_turn(SESSION)?.ok_or("missing turn")?;
+    assert_eq!(
+        store.turn_started_at(SESSION, latest.output_sequence.ok_or("no reply")?)?,
+        Some(1001)
+    );
+    let goal = session_roadmap(&store, SESSION, None)?.ok_or("missing goal")?;
+    assert_eq!(goal["tasks"][1]["status"], "done");
+    assert_eq!(store.succeeded_tool_outputs(SESSION, READ.name)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_applied_change_and_passing_check_can_extend_one_pending_task() -> TestResult {
+    let edit = Capability {
+        name: "workspace.apply_patch",
+        version: "1",
+    };
+    let check = Capability {
+        name: "workspace.command",
+        version: "1",
+    };
+    // A failed command stops at the second review. An identical patch
+    // earns no further retry. Distinct edits exhaust the two-step allowance.
+    for (exit, repeat, expected) in [(1, false, 6), (0, true, 9), (0, false, 12)] {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path().join("session.sqlite"))?;
+        store.open_session(SESSION, "owner")?;
+        store.pin_session_tools(SESSION, "owner", &[READ, edit, check])?;
+        enqueue(&mut store, "one", b"Finish both tasks", 1)?;
+        let mut gateway = Gateway::new();
+        gateway.set_host_status(json!({"workspace_mode":"work"}));
+        gateway.register_turn_tool(Fixture(READ))?;
+        gateway.register_turn_tool(Command(edit, json!({"edit_id":1,"state":"applied"})))?;
+        gateway.register_turn_tool(Command(
+            check,
+            json!({"command_id":1,"state":"succeeded","output":{"exit_code":exit}}),
+        ))?;
+        let mut calls = 0;
+        let mut provider = Probe(|request: &Request| {
+            calls += 1;
+            assert!(calls <= expected);
+            match calls {
+                1 => update(None, Some(tasks(0..2)), true),
+                2 => update(None, Some(review(request, 0..1, false)), false),
+                4 | 7 | 10 => {
+                    let change = if repeat { 1 } else { calls };
+                    call(edit.name, json!({"patch":format!("change {change}")}))
+                }
+                5 | 8 | 11 => call(check.name, json!({"argv":["cargo","test"]})),
+                _ => report(),
+            }
+        });
+        let worker = Worker::new(Limits {
+            model_calls: 16,
+            ..Limits::default()
+        })?
+        .with_continuous_context();
+        assert_eq!(
+            worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+            Outcome::Suspended("work_review_required")
+        );
+        assert_eq!(calls, expected);
+        let goal = session_roadmap(&store, SESSION, None)?.ok_or("missing goal")?;
+        assert_eq!(goal["tasks"][1]["status"], "pending");
+    }
+    Ok(())
+}

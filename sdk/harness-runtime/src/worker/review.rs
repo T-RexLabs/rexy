@@ -8,6 +8,25 @@ use crate::{
 use harness_store::ModelTurn;
 
 impl Run<'_, '_> {
+    /// A draft is visible before a reply can be reviewed. Hold it when
+    /// the current request has planned work, including replay after restart.
+    pub(super) fn hold_review_draft(&self, request: &crate::model::Request) -> bool {
+        if self.finalizer.is_some() || self.on_draft.is_none() {
+            return false;
+        }
+        self.route_requires_plan
+            || request
+                .messages
+                .iter()
+                .rev()
+                .find(|message| message.kind == super::work::WORK_STATE)
+                .is_some_and(|message| {
+                    serde_json::from_str::<serde_json::Value>(&message.text).map_or(true, |state| {
+                        state["roadmap"].is_object() || state["task_intent"].is_object()
+                    })
+                })
+    }
+
     /// Allows the reply only after current planned-outcome coverage.
     /// Further repairs require progress on the initially open work.
     pub(super) fn review_reply(&mut self, turn: &ModelTurn) -> Result<Option<Step>, Error> {

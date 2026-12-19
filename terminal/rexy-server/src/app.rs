@@ -1773,7 +1773,20 @@ impl Server {
                 .store
                 .events_page(session, after, limit - consumed)
                 .map_err(|error| store_error(&error))?;
-            events.extend(own.into_iter().map(|event| (None, event)));
+            // The output and its review are separate commits. Never advance
+            // the cursor past an undecided reply, even for a recent-history read.
+            let pending = if own.iter().any(|e| e.kind == EventKind::ModelOutput) {
+                self.store
+                    .pending_reply(session)
+                    .map_err(|error| store_error(&error))?
+            } else {
+                None
+            };
+            events.extend(
+                own.into_iter()
+                    .take_while(|event| pending.is_none_or(|seq| event.sequence < seq))
+                    .map(|event| (None, event)),
+            );
         }
         Ok(events)
     }

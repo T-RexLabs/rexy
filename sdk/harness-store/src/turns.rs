@@ -1267,7 +1267,7 @@ impl Store {
         )
     }
 
-    /// Records a bounded repair instruction under the same one-retry rule.
+    /// Records a bounded repair instruction without task evidence.
     /// # Errors
     /// Returns an error for a stale lease or storage failure.
     pub fn reject_work_reply_with_detail(
@@ -1282,7 +1282,8 @@ impl Store {
     }
 
     /// Rejects a premature reply and records the repair decision with the turn.
-    /// After one repair the same request must advance its original open tasks.
+    /// After one repair the same request must complete an original task
+    /// or make a bounded intermediate change with a successful command.
     /// # Errors
     /// Returns an error for a stale lease, invalid review record or storage failure.
     pub fn reject_work_reply_with_progress(
@@ -1296,30 +1297,49 @@ impl Store {
     ) -> Result<bool, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
-        let previous: Option<Option<String>> = transaction
+        let previous: Option<(i64, Option<String>, u32)> = transaction
             .query_row(
-                "SELECT json_extract(CAST(p.bytes AS TEXT), '$.progress')
+                "SELECT e.sequence, json_extract(CAST(p.bytes AS TEXT), '$.progress'),
+                        COALESCE(json_extract(CAST(p.bytes AS TEXT), '$.partial_retries'), 0)
              FROM events e JOIN payloads p ON p.digest = e.payload_digest
              WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'work_review_required'
                AND json_extract(CAST(p.bytes AS TEXT), '$.code') = 'work_review_required'
              ORDER BY e.sequence DESC LIMIT 1",
                 params![lease.session(), source],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
+        let mut partial_retries = 0;
         let retry = match previous {
             None => true,
             // Older diagnostics lack task IDs. Preserve their original limit.
-            Some(None) => {
+            Some((_, None, _)) => {
                 progress = None;
                 false
             }
-            Some(Some(saved)) => {
+            Some((after, Some(saved), used)) => {
                 let mut prior: ReviewProgress =
                     serde_json::from_str(&saved).map_err(|_| Error::TurnState)?;
-                let advanced = progress.is_some_and(|current| prior.advance(current));
+                partial_retries = used;
+                let mut retry = false;
+                if let Some(current) = progress {
+                    let still_open = prior.goal == current.goal
+                        && prior.done.is_subset(&current.done)
+                        && current.pending.iter().any(|id| prior.pending.contains(id));
+                    retry = prior.advance(current);
+                    // Partial steps can extend the request twice. Neither a new
+                    // plan nor a command status poll can replenish this allowance.
+                    if !retry
+                        && still_open
+                        && used < 2
+                        && changed_then_checked(&transaction, lease.session(), source, after)?
+                    {
+                        partial_retries += 1;
+                        retry = true;
+                    }
+                }
                 progress = Some(prior);
-                advanced
+                retry
             }
         };
         let mut payload = serde_json::json!({
@@ -1328,6 +1348,7 @@ impl Store {
         });
         if let Some(progress) = progress {
             payload["progress"] = serde_json::json!(progress);
+            payload["partial_retries"] = partial_retries.into();
         }
         record_work_review(&transaction, lease, input, &payload, retry, now_ms)?;
         transaction.commit()?;
@@ -1636,6 +1657,21 @@ impl Store {
         let transaction = self.write()?;
         let cleared =
             transaction.execute("DELETE FROM worker_pauses WHERE session_id = ?1", [session])?;
+        // An explicit retry resumes the rejected reply, never its preceding tools.
+        // Leave the review history intact so a retry cannot reset the automatic budget.
+        transaction.execute(
+            "UPDATE model_turns SET followup = 1
+             WHERE session_id = ?1 AND handled = 1 AND suppressed = 1 AND followup = 0
+               AND input_sequence = (SELECT MAX(input_sequence) FROM model_turns WHERE session_id = ?1)
+               AND EXISTS (
+                 SELECT 1 FROM events output
+                 JOIN events stop ON stop.session_id = output.session_id AND stop.run_id = output.run_id
+                 JOIN payloads reason ON reason.digest = stop.payload_digest
+                 WHERE output.session_id = ?1 AND output.sequence = model_turns.output_sequence
+                   AND stop.sequence > output.sequence AND stop.kind = 'run_suspended'
+                   AND CAST(reason.bytes AS TEXT) = 'work_review_required')",
+            [session],
+        )?;
         // Older workers settled standalone plans as empty tool batches. Restore the
         // follow-up before routing so an explicit resume uses the original request.
         transaction.execute(
@@ -1698,6 +1734,39 @@ fn map_context(row: &Row<'_>) -> rusqlite::Result<ContextRecord> {
         action_id: row.get(6)?,
         action_state: row.get(7)?,
     })
+}
+
+// Only an applied edit followed by a fresh successful process qualifies.
+// These receipts allow more work, never a completion verdict.
+fn changed_then_checked(
+    transaction: &rusqlite::Transaction<'_>,
+    session: &str,
+    source: i64,
+    after: i64,
+) -> Result<bool, Error> {
+    Ok(transaction.query_row(
+        "WITH results AS (
+           SELECT e.sequence, a.tool, a.input_digest, CAST(p.bytes AS TEXT) AS body
+           FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+           JOIN payloads p ON p.digest=e.payload_digest
+           WHERE e.session_id=?1 AND e.sequence>?3 AND e.kind='tool_result'
+             AND a.state='succeeded' AND a.turn_input_sequence IS NOT NULL
+             AND a.tool IN ('workspace.edit','workspace.apply_patch','workspace.replace','workspace.command')
+             AND json_valid(CAST(p.bytes AS TEXT))
+         )
+         SELECT EXISTS (
+           SELECT 1 FROM results edit JOIN results cmd ON cmd.sequence>edit.sequence
+           WHERE edit.tool!='workspace.command' AND json_extract(edit.body,'$.state')='applied'
+             AND cmd.tool='workspace.command' AND json_extract(cmd.body,'$.state')='succeeded'
+             AND json_extract(cmd.body,'$.output.exit_code')=0
+             AND NOT EXISTS (
+               SELECT 1 FROM actions prior
+               WHERE prior.session_id=?1 AND prior.tool=edit.tool AND prior.state='succeeded'
+                 AND prior.turn_input_sequence>?2 AND prior.turn_input_sequence<?3
+                 AND prior.input_digest=edit.input_digest))",
+        params![session,source,after],
+        |row| row.get(0),
+    )?)
 }
 
 fn record_work_review(

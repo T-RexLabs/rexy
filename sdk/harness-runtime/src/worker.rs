@@ -1147,6 +1147,17 @@ impl Run<'_, '_> {
     fn advance(&mut self) -> Result<Outcome, Error> {
         loop {
             if let Some(reason) = self.stop_requested()? {
+                // A provider can finish while the operator pauses. Decide the
+                // saved text before appending the stop so history readers can
+                // reach it. Never start a model call or tool during a pause.
+                if let Some(output) = self.store.pending_reply(self.lease.session())? {
+                    let turn = self
+                        .store
+                        .latest_model_turn(self.lease.session())?
+                        .filter(|turn| turn.output_sequence == Some(output))
+                        .ok_or(harness_store::Error::TurnState)?;
+                    self.resume_turn(&turn)?;
+                }
                 return self.suspend(reason);
             }
             self.renew_operation(self.limits.duration_ms)?;
@@ -2102,7 +2113,8 @@ impl Run<'_, '_> {
         request: &Request,
         timeout: Duration,
     ) -> Result<model::Response, model::Error> {
-        let publish = self.gateway.reply_guard(request) == gateway::ReplyGuard::Publish;
+        let publish = self.gateway.reply_guard(request) == gateway::ReplyGuard::Publish
+            && !self.hold_review_draft(request);
         let monitored = self.stream_ceiling_ms.is_some();
         if !monitored && self.on_draft.is_none() {
             return self.provider.complete(request, timeout);

@@ -311,3 +311,38 @@ fn program_reads_keep_their_parent_and_stay_out_of_model_history(
     assert_eq!(observations[0].tool, program.name);
     Ok(())
 }
+
+#[test]
+fn live_reader_waits_for_acceptance_or_suppression_before_advancing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("turns.sqlite");
+    let mut store = Store::open(&path)?;
+    let pin = ToolPin {
+        name: "read",
+        version: "1",
+    };
+    let (lease, input) = start_turn(
+        &mut store,
+        pin,
+        ToolPin {
+            version: "2",
+            ..pin
+        },
+    )?;
+    let reader = Store::open_read_only(&path)?;
+    let reply = br#"{"content":{"finish":"reply","text":"done"}}"#;
+    let first = store.record_model_response(&lease, input, reply, false, 4)?;
+    assert_eq!(reader.pending_reply("workspace")?, Some(first));
+    assert!(store.reject_work_reply(&lease, input, input - 1, 5)?);
+    assert_eq!(reader.pending_reply("workspace")?, None);
+    assert!(reader.model_output_suppressed("workspace", first)?);
+
+    let next = store.begin_model_turn(&lease, input - 1, b"{}", 6)?;
+    let second = store.record_model_response(&lease, next, reply, false, 7)?;
+    assert_eq!(reader.pending_reply("workspace")?, Some(second));
+    store.finish_model_turn(&lease, next, false, 8)?;
+    assert_eq!(reader.pending_reply("workspace")?, None);
+    assert!(!reader.model_output_suppressed("workspace", second)?);
+    Ok(())
+}
