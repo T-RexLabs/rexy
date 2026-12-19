@@ -487,6 +487,35 @@ fn offline_command_completion<'a>(
     Some((finding, id))
 }
 
+// A new :exec can arrive while a previous approval is being resolved.
+// A late lookup for that command cannot answer the new request.
+fn earlier_command_result(
+    messages: &[model::Message],
+    source: i64,
+    result: &model::Message,
+) -> bool {
+    let Some(id) = serde_json::from_str::<serde_json::Value>(&result.text)
+        .ok()
+        .and_then(|value| value["command_id"].as_i64())
+    else {
+        return false;
+    };
+    messages.iter().rev().any(|entry| {
+        if entry.sequence >= source
+            || !matches!(entry.kind.as_str(), "related_finding" | "tool_result")
+        {
+            return false;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&entry.text) else {
+            return false;
+        };
+        if entry.kind == "related_finding" {
+            return value["command_completion"]["id"].as_i64() == Some(id);
+        }
+        value["approval_required"] == true && value["command_id"].as_i64() == Some(id)
+    })
+}
+
 fn offline_dispatch(
     request: &model::Request,
     message: &model::Message,
@@ -495,6 +524,9 @@ fn offline_dispatch(
     if let Some(result) = request.messages.iter().rev().find(|entry| {
         entry.sequence > message.sequence
             && matches!(entry.kind.as_str(), "tool_result" | "tool_rejected")
+            && !(proposal.0 == "workspace.command"
+                && entry.kind == "tool_result"
+                && earlier_command_result(&request.messages, message.sequence, entry))
     }) {
         if proposal.0 == "workspace.command" {
             if let Some((finding, id)) = offline_command_completion(request, result) {
@@ -667,4 +699,35 @@ fn offline_tool_reply(message: &model::Message) -> String {
         lines.push("Results limited.".into());
     }
     lines.join("\n")
+}
+
+#[test]
+fn a_delayed_approval_lookup_cannot_consume_the_next_offline_command() {
+    let record = |sequence, kind: &str, text: &str| model::Message {
+        sequence,
+        kind: kind.into(),
+        text: text.into(),
+        goal_id: None,
+        truncated: false,
+        action_id: None,
+        action_state: None,
+    };
+    let approval = record(
+        12,
+        "tool_result",
+        r#"{"command_id":2,"approval_required":true}"#,
+    );
+    let completion = record(
+        16,
+        "related_finding",
+        r#"{"command_completion":{"id":2,"state":"succeeded"}}"#,
+    );
+    let lookup = record(21, "tool_result", r#"{"command_id":2,"state":"succeeded"}"#);
+    let current = record(26, "tool_result", r#"{"command_id":3,"state":"succeeded"}"#);
+    for marker in [approval, completion] {
+        let messages = &[marker];
+        assert!(earlier_command_result(messages, 19, &lookup));
+        assert!(!earlier_command_result(messages, 10, &lookup));
+        assert!(!earlier_command_result(messages, 19, &current));
+    }
 }
