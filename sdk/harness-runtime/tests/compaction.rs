@@ -752,7 +752,10 @@ fn tool_followups_keep_the_reduced_context_and_deadline_budget() -> TestResult {
     assert_eq!(stopped, Outcome::Suspended("provider_deadline"));
     assert_eq!(requests.len(), 3);
     let retained = results(&requests[0]);
-    assert!(retained.len() < 12);
+    assert!((4..12).contains(&retained.len()));
+    for (number, item) in (9..=12).rev().zip(retained.iter().rev()) {
+        assert!(item.text.contains(&format!("RESULT-{number}-")));
+    }
     for (offset, request) in requests.iter().enumerate().skip(1) {
         let next = results(request);
         assert_eq!(next.len(), retained.len() + offset);
@@ -797,6 +800,35 @@ fn tool_followups_keep_the_reduced_context_and_deadline_budget() -> TestResult {
         .activations(SESSION)?
         .last()
         .is_some_and(|wake| wake.status == ActivationStatus::Pending));
+    Ok(())
+}
+
+#[test]
+fn progress_earns_a_retry_but_does_not_remove_the_delivery_cap() -> TestResult {
+    let mut session = Session::start()?;
+    session.deadline_after_reads()?;
+    let read = session.read_call();
+    for round in 1..=3 {
+        let mut steps = 0;
+        let outcome = session.run(100_000, 12 + (round - 1) * 3, &mut |_| {
+            steps += 1;
+            if steps <= 3 {
+                Ok(read.clone())
+            } else {
+                Err(model::Error::new("provider_deadline"))
+            }
+        })?;
+        if round == 3 {
+            assert_eq!(outcome, Outcome::Suspended("provider_deadline"));
+        } else {
+            assert_eq!(
+                outcome,
+                Outcome::Suspended(harness_runtime::worker::DEADLINE_RETRY_SCHEDULED)
+            );
+            session.now_ms += 1_000;
+            session.store = Store::open(session.dir.path().join("harness.db"))?;
+        }
+    }
     Ok(())
 }
 

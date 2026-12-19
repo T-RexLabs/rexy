@@ -362,6 +362,7 @@ impl Activity {
                 Record::Dispatch(call) => {
                     calls.insert(call.id.as_str(), turn.tools.len());
                     turn.tools.push(Tool {
+                        failed_read: false,
                         name: &call.name,
                         label: call.label.as_deref(),
                         result: None,
@@ -374,6 +375,9 @@ impl Activity {
                         call_id,
                         summary,
                     } => {
+                        if matches!(outcome, ToolOutcome::Failed) {
+                            turn.link_failed_read(&calls, call_id.as_deref());
+                        }
                         let result = Some(ToolResult {
                             sequence,
                             outcome: *outcome,
@@ -383,6 +387,7 @@ impl Activity {
                             turn.tools[index].result = result;
                         } else {
                             turn.tools.push(Tool {
+                                failed_read: false,
                                 name,
                                 label: None,
                                 result,
@@ -410,11 +415,7 @@ impl Activity {
 
     pub(crate) fn transcript(&self, turn: &Turn<'_>, partial: bool) -> Vec<Detail> {
         let mut lines = if self.tools == ToolVisibility::Hidden {
-            turn.tools
-                .iter()
-                .filter(|tool| tool.has_issue())
-                .map(Tool::detail)
-                .collect()
+            turn.issues()
         } else if partial && !turn.tools.is_empty() {
             let mut lines = vec![Detail::text(
                 "Earlier tool activity · Alt+T Load".into(),
@@ -435,12 +436,11 @@ impl Activity {
                 format!("{marker} {summary} · Alt+T Toggle"),
                 summary_tone(&turn.tools),
             )];
-            lines.extend(
-                turn.tools
-                    .iter()
-                    .filter(|tool| expanded || (turn.end.is_none() && tool.has_issue()))
-                    .map(Tool::detail),
-            );
+            if expanded {
+                lines.extend(turn.tools.iter().map(Tool::detail));
+            } else if turn.end.is_none() {
+                lines.extend(turn.issues());
+            }
             lines
         } else {
             Vec::new()
@@ -480,6 +480,7 @@ pub(crate) struct Turn<'a> {
 }
 
 struct Tool<'a> {
+    failed_read: bool,
     name: &'a str,
     label: Option<&'a str>,
     result: Option<ToolResult<'a>>,
@@ -530,7 +531,11 @@ impl Tool<'_> {
     fn has_issue(&self) -> bool {
         self.result
             .as_ref()
-            .is_some_and(|result| !matches!(result.outcome, ToolOutcome::Succeeded))
+            .is_some_and(|result| match result.outcome {
+                ToolOutcome::Succeeded => false,
+                ToolOutcome::Failed => !self.failed_read,
+                ToolOutcome::Unknown => true,
+            })
     }
 
     fn text(&self) -> String {
@@ -561,6 +566,44 @@ impl Tool<'_> {
 }
 
 impl Turn<'_> {
+    /// Protocol 7 program read IDs append a read index to the dispatch ID.
+    /// Keep the specific read failure in collapsed views, and both records in details.
+    fn link_failed_read(&mut self, calls: &BTreeMap<&str, usize>, id: Option<&str>) {
+        let Some((parent, _)) = id.and_then(|id| id.rsplit_once(":read:")) else {
+            return;
+        };
+        if let Some(program) = calls
+            .get(parent)
+            .and_then(|index| self.tools.get_mut(*index))
+        {
+            if program.name == "tools.execute" {
+                program.failed_read = true;
+            }
+        }
+    }
+
+    fn issues(&self) -> Vec<Detail> {
+        let mut lines: Vec<Detail> = Vec::new();
+        let mut groups = BTreeMap::new();
+        for tool in self.tools.iter().filter(|tool| tool.has_issue()) {
+            let detail = tool.detail();
+            if tool.name != "tools.execute" || detail.tone != Tone::Error {
+                lines.push(detail);
+                continue;
+            }
+            let (index, repeats) = groups
+                .entry(detail.text.clone())
+                .or_insert((lines.len(), 0));
+            *repeats += 1;
+            if *repeats == 1 {
+                lines.push(detail);
+            } else {
+                lines[*index] = Detail::text(format!("{} ×{repeats}", detail.text), Tone::Error);
+            }
+        }
+        lines
+    }
+
     pub(crate) fn tool_count(&self) -> usize {
         self.tools.len()
     }
@@ -573,6 +616,7 @@ impl Turn<'_> {
         let mut parts: Vec<_> = counts
             .into_iter()
             .map(|(name, amount)| match name {
+                "tools.execute" => count(amount, "Lua program", "Lua programs"),
                 "workspace.read" => count(amount, "file read", "file reads"),
                 "workspace.list" => count(amount, "directory listing", "directory listings"),
                 "workspace.search" => count(amount, "search", "searches"),
@@ -659,7 +703,7 @@ fn issue_counts(tools: &[Tool<'_>]) -> Vec<String> {
     for tool in tools {
         match tool.result.as_ref().map(|result| result.outcome) {
             Some(ToolOutcome::Succeeded) => {}
-            Some(ToolOutcome::Failed) => failed += 1,
+            Some(ToolOutcome::Failed) => failed += usize::from(!tool.failed_read),
             Some(ToolOutcome::Unknown) => unknown += 1,
             None => pending += 1,
         }
@@ -677,6 +721,7 @@ fn issue_counts(tools: &[Tool<'_>]) -> Vec<String> {
 
 fn tool_label(name: &str) -> &str {
     match name {
+        "tools.execute" => "Run Lua program",
         "workspace.read" => "Read workspace file",
         "workspace.list" => "Listed workspace files",
         "workspace.search" => "Searched workspace files",

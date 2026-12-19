@@ -195,7 +195,7 @@ fn serve_workspace(
         config
             .run_budget_ms
             .is_none()
-            .then(|| model_timeout(config.worker))
+            .then(|| review_timeout(config.worker))
             .flatten(),
     )?;
     // Even without task verification, isolated development checks can use the
@@ -550,7 +550,31 @@ fn stop_workers(
 /// Larger records keep their start and end around an omission marker.
 const CONTEXT_BYTES_PER_RECORD: u32 = 32 * 1024;
 
+// Long streaming replies can still be active after two minutes. Transport
+// phase limits stop stalled calls independently of this hard ceiling.
 fn model_timeout(settings: config::WorkerSettings) -> Option<std::num::NonZeroU32> {
+    settings
+        .model_timeout_ms
+        .or(std::num::NonZeroU32::new(300_000))
+}
+
+#[test]
+fn streaming_budget_preserves_explicit_deadlines_and_review_limits() {
+    let mut settings = config::WorkerSettings::default();
+    assert_eq!(
+        model_timeout(settings).map(std::num::NonZeroU32::get),
+        Some(300_000)
+    );
+    assert_eq!(
+        review_timeout(settings).map(std::num::NonZeroU32::get),
+        Some(120_000)
+    );
+    settings.model_timeout_ms = std::num::NonZeroU32::new(1_500);
+    assert_eq!(model_timeout(settings), settings.model_timeout_ms);
+    assert_eq!(review_timeout(settings), settings.model_timeout_ms);
+}
+
+fn review_timeout(settings: config::WorkerSettings) -> Option<std::num::NonZeroU32> {
     settings
         .model_timeout_ms
         .or(std::num::NonZeroU32::new(120_000))

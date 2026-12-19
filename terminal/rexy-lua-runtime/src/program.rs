@@ -108,11 +108,12 @@ impl TurnTool for LuaProgram {
 
     fn description(&self) -> &'static str {
         r"Read-only Lua. Return selected JSON, counts and gaps.
-rexy.tools.search(query), rexy.tools.list(namespace,0) return .tools (max 10), .total. rexy.tools.describe(name) returns .arguments and metadata or nil. Reads and lookups share 32 host requests.
-rexy.call('workspace.list',{path='.'}). Check truncated, incomplete and next. rexy.batch({{name='workspace.read',arguments={path='a'}}}) preserves order. Read MCP sequentially until nil or rexy.json.null cursor. Use one source or shared group.
-rexy.lines('a') returns lines. files=rexy.lines({'a','b'}) reads in parallel. files[1] holds lines of a, files[2] of b. For whole files or program_use_paged_read use for line,n in rexy.each_line(path) do ... end (revision checked).
-rexy.regex.is_match, find_all, captures take (Rust pattern,text). captures returns nil or array m with m[1] full match, m[2] first group.
-rexy.json.decode(line), rexy.json.encode(value). rexy.json.null is truthy, missing is nil. Return dense arrays or string-keyed objects. Empty {} returns an array. Use rexy.json.object() for {}.
+rexy.tools.search(query), rexy.tools.list(namespace,0) return .tools (max 10), .total. rexy.tools.describe(name) returns metadata or nil. 32 host requests including lookups.
+rexy.call('workspace.list',{path='.'}).items has {path,directory}. workspace.search uses .items with {path,line,text}. Check truncated, incomplete and next. Use long regex strings e.g. query=[=[a\.b]=],regex=true.
+rexy.batch({{name='workspace.read',arguments={path='a'}}}) preserves order. Use one source or shared group. Read MCP sequentially.
+rexy.lines('a') returns lines. files=rexy.lines({'a','b'}) reads in parallel into files[1], files[2]. rexy.each_line(path) yields text,n across revision-checked pages.
+rexy.regex.is_match, find_all, captures take (Rust pattern,text). captures returns nil or m with m[1] full match, m[2] first group.
+rexy.json.decode(line), encode(value). null is rexy.json.null (truthy), missing is nil. Return dense arrays or string-keyed objects. {} is an array. rexy.json.object() makes an object.
 Lua string, table, math, utf8. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Cite saved observations."
     }
 
@@ -130,7 +131,7 @@ Lua string, table, math, utf8. No pcall, xpcall, require, load, commands, edits 
         json!({
             "type":"object", "additionalProperties":false, "required":["code"],
             "properties":{"code":{"type":"string","minLength":1,"maxLength":self.limits.max_source_bytes,
-                "description":"Lua body ending in return. No function wrapper or markdown."}}
+                "description":"Multiline Lua body ending in return. No function wrapper or markdown."}}
         })
     }
 

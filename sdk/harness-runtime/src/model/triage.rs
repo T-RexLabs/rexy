@@ -104,7 +104,7 @@ impl Classifier {
                 reasoning_effort: None,
             },
             transport: Transport::Decisions {
-                agent: ureq::AgentBuilder::new().redirects(0).build(),
+                agent: wire::agent(),
                 endpoint,
                 credential,
             },
@@ -170,16 +170,16 @@ impl Classifier {
                         "choices": choices}]});
                 let bytes = serde_json::to_vec(&fields).map_err(|_| invalid())?;
                 let response = agent
-                    .post(endpoint)
-                    .timeout(timeout)
-                    .set("authorization", &format!("Bearer {credential}"))
-                    .set("content-type", "application/json")
-                    .send_bytes(&bytes)
+                    .post(endpoint.as_str())
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .header("authorization", &format!("Bearer {credential}"))
+                    .header("content-type", "application/json")
+                    .send(&bytes)
                     .map_err(wire::http_error)?;
-                if response.status() != 200 {
-                    return Err(Error::new("provider_http_status"));
-                }
-                decode(&wire::response_bytes(response.into_reader())?)
+                let response = wire::checked_response(response)?;
+                decode(&wire::response_bytes(response.into_body().into_reader())?)
             }
             Transport::Structured(provider) => {
                 let request = structured_request(input, provider.as_ref());

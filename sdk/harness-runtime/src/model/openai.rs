@@ -65,7 +65,7 @@ impl OpenAi {
         {
             return Err(Error::new("provider_configuration"));
         }
-        let agent = ureq::AgentBuilder::new().redirects(0).build();
+        let agent = wire::agent();
         Ok(Self {
             model,
             credential,
@@ -131,7 +131,10 @@ impl OpenAi {
     ) -> Result<Response, Error> {
         let catalog = Catalog::of(request);
         let response = self.send(endpoint, request, &catalog, timeout, false)?;
-        let mut reply = parse_response(&wire::response_bytes(response.into_reader())?, &catalog)?;
+        let mut reply = parse_response(
+            &wire::response_bytes(response.into_body().into_reader())?,
+            &catalog,
+        )?;
         reply.prompt_revision = Some(wire::prompt_revision(&self.system_prompt, request));
         Ok(reply)
     }
@@ -145,7 +148,7 @@ impl OpenAi {
     ) -> Result<Response, Error> {
         let catalog = Catalog::of(request);
         let response = self.send(endpoint, request, &catalog, timeout, true)?;
-        let mut reply = stream::read(response.into_reader(), &catalog, on_draft)?;
+        let mut reply = stream::read(response.into_body().into_reader(), &catalog, on_draft)?;
         reply.prompt_revision = Some(wire::prompt_revision(&self.system_prompt, request));
         Ok(reply)
     }
@@ -193,7 +196,7 @@ impl OpenAi {
         catalog: &Catalog,
         timeout: Duration,
         streaming: bool,
-    ) -> Result<ureq::Response, Error> {
+    ) -> Result<wire::HttpResponse, Error> {
         if request.schema != SCHEMA || request.selection != self.selection() {
             return Err(Error::new("provider_request_mismatch"));
         }
@@ -203,14 +206,14 @@ impl OpenAi {
         let response = self
             .agent
             .post(endpoint)
-            .timeout(timeout)
-            .set("Content-Type", "application/json")
-            .set("Authorization", &authorization)
-            .send_bytes(&payload)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Content-Type", "application/json")
+            .header("Authorization", &authorization)
+            .send(&payload)
             .map_err(wire::http_error)?;
-        if response.status() != 200 {
-            return Err(Error::new("provider_http_status"));
-        }
+        let response = wire::checked_response(response)?;
         Ok(response)
     }
 }

@@ -30,6 +30,63 @@ pub(super) fn row_counts(app: &App, auxiliary: bool, editor_rows: u16, height: u
     }
 }
 
+fn stopped_feedback<'a>(app: &'a App, reason: &str) -> Cow<'a, str> {
+    let description = match reason {
+        "provider_unauthorized" | "chatgpt_account_needs_attention" => {
+            "Sign-in needs attention. Check Workspace details (F1)."
+        }
+        "provider_rate_limit" => "Provider usage limit reached. Retry when available.",
+        "provider_deadline" => "The model request timed out. Press Ctrl+R to retry it.",
+        "provider_output_shape" => {
+            "The provider returned an invalid response. Press Ctrl+R to retry."
+        }
+        "provider_model_unavailable" => {
+            "The provider does not offer this model. Press Ctrl+L to choose another."
+        }
+        "provider_endpoint_not_found" => {
+            "The provider URL was not found. Check OPENAI_BASE_URL or ANTHROPIC_BASE_URL."
+        }
+        "provider_connection_unavailable" => {
+            "Connection unavailable. Press Ctrl+L to select a connection, then Ctrl+R."
+        }
+        "model_routing_unavailable" if app.suspension_detail.is_some() => {
+            "Ctrl+L Select model · Ctrl+R Retry"
+        }
+        "model_routing_unavailable" => {
+            "Automatic routing unavailable. Press Ctrl+L for a manual model, then Ctrl+R."
+        }
+        "provider_unavailable" => "The provider had a server error. Press Ctrl+R to retry.",
+        "provider_http_status" if app.suspension_detail.is_some() => "· Ctrl+R Retry",
+        "provider_http_status" => "The provider rejected the request. Press Ctrl+R to retry.",
+        "provider_response_failed" | "provider_transport" => {
+            "Provider request failed. Press Ctrl+R to retry."
+        }
+        "tool_call_limit" => "Run reached its tool-call limit. Press Ctrl+R to continue.",
+        "model_call_limit" => "Run reached its model-call limit. Press Ctrl+R to continue.",
+        "token_limit" => "Run reached its token limit. Press Ctrl+R to continue.",
+        "provider_token_overrun" => {
+            "Provider exceeded the token allowance. Ctrl+R starts a fresh model call."
+        }
+        "model_context_limit" => {
+            "Remaining context is too large. Use a shorter prompt or a model with a larger context window."
+        }
+        "provider_context_overflow" => "The provider rejected the reduced context. Switch models or start a new session.",
+        "model_request_budget" => "Request exceeds the run budget. Check worker.tokens.",
+        "time_limit" => "An operation reached its time limit. Press Ctrl+R to continue.",
+        "provider_selection_changed" => {
+            "The saved request uses a different model configuration. Select a model with Ctrl+L, then retry."
+        }
+        _ => "Request stopped. Press Ctrl+R to retry.",
+    };
+    match &app.suspension_detail {
+        Some(detail) if reason == "provider_deadline" => {
+            Cow::Owned(format!("Ctrl+R Resume · {detail}"))
+        }
+        Some(detail) => Cow::Owned(format!("{detail} {description}")),
+        None => Cow::Borrowed(description),
+    }
+}
+
 fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
     let surface = &app.ui.theme.surface;
     let error = app.error.as_deref().or(app.ui.error.as_deref());
@@ -46,57 +103,7 @@ fn feedback(app: &App) -> Option<(Cow<'_, str>, Style)> {
         ));
     }
     if let Phase::Stopped(reason) = &app.phase {
-        let description = match reason.as_str() {
-            "provider_unauthorized" | "chatgpt_account_needs_attention" => {
-                "Sign-in needs attention. Check Workspace details (F1)."
-            }
-            "provider_rate_limit" => "Provider usage limit reached. Retry when available.",
-            "provider_deadline" => "The model request timed out. Press Ctrl+R to retry it.",
-            "provider_output_shape" => {
-                "The provider returned an invalid response. Press Ctrl+R to retry."
-            }
-            "provider_model_unavailable" => {
-                "The provider does not offer this model. Press Ctrl+L to choose another."
-            }
-            "provider_endpoint_not_found" => {
-                "The provider URL was not found. Check OPENAI_BASE_URL or ANTHROPIC_BASE_URL."
-            }
-            "provider_connection_unavailable" => {
-                "Connection unavailable. Press Ctrl+L to select a connection, then Ctrl+R."
-            }
-            "model_routing_unavailable" if app.suspension_detail.is_some() => {
-                "Ctrl+L Select model · Ctrl+R Retry"
-            }
-            "model_routing_unavailable" => {
-                "Automatic routing unavailable. Press Ctrl+L for a manual model, then Ctrl+R."
-            }
-            "provider_unavailable" => "The provider had a server error. Press Ctrl+R to retry.",
-            "provider_http_status" if app.suspension_detail.is_some() => "· Ctrl+R Retry",
-            "provider_http_status" => "The provider rejected the request. Press Ctrl+R to retry.",
-            "provider_response_failed" | "provider_transport" => {
-                "Provider request failed. Press Ctrl+R to retry."
-            }
-            "tool_call_limit" => "Run reached its tool-call limit. Press Ctrl+R to continue.",
-            "model_call_limit" => "Run reached its model-call limit. Press Ctrl+R to continue.",
-            "token_limit" => "Run reached its token limit. Press Ctrl+R to continue.",
-            "provider_token_overrun" => {
-                "Provider exceeded the token allowance. Ctrl+R starts a fresh model call."
-            }
-            "model_context_limit" => {
-                "Remaining context is too large. Use a shorter prompt or a model with a larger context window."
-            }
-            "provider_context_overflow" => "The provider rejected the reduced context. Switch models or start a new session.",
-            "model_request_budget" => "Request exceeds the run budget. Check worker.tokens.",
-            "time_limit" => "An operation reached its time limit. Press Ctrl+R to continue.",
-            "provider_selection_changed" => {
-                "The saved request uses a different model configuration. Select a model with Ctrl+L, then retry."
-            }
-            _ => "Request stopped. Press Ctrl+R to retry.",
-        };
-        let text = match &app.suspension_detail {
-            Some(detail) => Cow::Owned(format!("{detail} {description}")),
-            None => Cow::Borrowed(description),
-        };
+        let text = stopped_feedback(app, reason);
         return Some((text, activity_style(Tone::Error, &app.ui.theme.activity)));
     }
     let edit_notice = if app.activity.notices {

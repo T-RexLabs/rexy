@@ -70,7 +70,7 @@ impl Default for Limits {
 ///
 /// A failing call is repeated inside the activation with exponential backoff. When those
 /// repeats run out, the session wakes again later, a bounded number of times, without a user
-/// message. A model deadline is not repeated in place: the session wakes once, and the next
+/// message. A model deadline is not repeated in place: the worker may schedule a wake, and the next
 /// call is a smaller request when the history can be compacted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProviderRetry {
@@ -1034,6 +1034,25 @@ struct Settled {
     started: Instant,
 }
 
+impl Settled {
+    /// Time only the final attempt, excluding any earlier backoff.
+    fn timed_response(self) -> (Result<model::Response, model::Error>, Option<u32>) {
+        let elapsed = self.started.elapsed().as_millis();
+        let response = self.response.map_err(|mut error| {
+            if error.code == "provider_deadline" {
+                let phase = error
+                    .detail
+                    .as_deref()
+                    .unwrap_or("The model request timed out.");
+                error.detail = Some(format!("{phase} Elapsed {elapsed} ms."));
+            }
+            error
+        });
+        let duration_ms = u32::try_from(elapsed).ok();
+        (response, duration_ms)
+    }
+}
+
 /// What to do with the session after a provider failure.
 enum Recovery {
     WakeLater {
@@ -1314,43 +1333,44 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Chooses between a delayed retry and a stop. A transient failure wakes the session
-    /// again while the budget for this model input lasts. An interactive deadline
-    /// gets one automatic wake per delivered request, including its tool follow-ups.
+    /// Reopen the automatic retry budget only after sustained progress.
+    /// The delivery cap also bounds loops that alternate tool calls and timeouts.
+    fn deadline_retry(&self, input: i64) -> Result<bool, Error> {
+        if self.retry.attempts == 0 {
+            return Ok(false);
+        }
+        let session = self.lease.session();
+        let delivery = if self.continuous {
+            self.store
+                .latest_model_turn(session)?
+                .filter(|turn| turn.input_sequence == input && turn.source_through > 0)
+                .map_or(input, |turn| turn.source_through)
+        } else {
+            input
+        };
+        let (wakes, completed) = self.store.deadline_progress(session, delivery)?;
+        Ok(completed.is_none()
+            || (self.continuous && wakes < 3 && completed.is_some_and(|count| count >= 3)))
+    }
+
+    /// Chooses between a delayed retry and a stop.
     fn provider_recovery(&self, input: i64, error: &model::Error) -> Result<Recovery, Error> {
         let session = self.lease.session();
         let cause = error.detail.as_deref().unwrap_or(error.code);
         if error.code == "provider_deadline" {
-            // Replacement inputs and tool follow-ups have new event sequences
-            // but still serve the same delivery. Only new work resets this budget.
-            let boundary = if self.continuous {
-                self.store
-                    .latest_model_turn(session)?
-                    .filter(|turn| turn.input_sequence == input && turn.source_through > 0)
-                    .map_or(input, |turn| turn.source_through)
-            } else {
-                input
-            };
-            // Older sessions recorded the same reason for a retry and a stop.
-            if self.retry.attempts > 0
-                && self
-                    .store
-                    .count_suspensions(session, boundary, DEADLINE_RETRY_SCHEDULED)?
-                    == 0
-                && self
-                    .store
-                    .count_suspensions(session, boundary, "provider_deadline")?
-                    == 0
-            {
+            let reason = error
+                .detail
+                .as_deref()
+                .unwrap_or("The model request timed out.");
+            if self.deadline_retry(input)? {
                 return Ok(Recovery::WakeLater {
                     delay: self.retry.base,
                     reason: DEADLINE_RETRY_SCHEDULED,
-                    detail: "The model request timed out. Rexy will retry once automatically."
-                        .to_owned(),
+                    detail: format!("Retrying automatically. {reason}"),
                 });
             }
             return Ok(Recovery::Stop {
-                detail: cause.to_owned(),
+                detail: reason.to_owned(),
             });
         }
         if !error.is_transient() {
@@ -1892,8 +1912,7 @@ impl Run<'_, '_> {
             Ok(settled) => settled,
             Err(reason) => return Ok(Step::Stop(reason)),
         };
-        let response = settled.response;
-        let duration_ms = u32::try_from(settled.started.elapsed().as_millis()).ok();
+        let (response, duration_ms) = settled.timed_response();
         let response = match response {
             Ok(response) => response,
             Err(error)

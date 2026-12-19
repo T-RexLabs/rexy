@@ -370,6 +370,7 @@ fn program_diagnostics_exclude_script_text_and_identify_failed_reads() -> Result
             "return rexy.lines({'alpha','missing'})",
             "return rexy.call('workspace.read',{path='alpha',revision='stale'})",
             "return {bad",
+            r"return 'a\.b'",
         ];
         send_programs(connection, &cases.map(program))?;
         let (connection, _, body) = read_provider_request(listener)?;
@@ -380,12 +381,39 @@ fn program_diagnostics_exclude_script_text_and_identify_failed_reads() -> Result
             json!({"code":"program_function_unavailable","line":2})
         );
         assert_eq!(observed[1]["code"], "program_instruction_limit");
-        assert_eq!(observed[2], json!({"code":"lua_script_failed","line":1}));
+        assert_eq!(observed[2]["code"], "lua_script_failed");
+        assert_eq!(observed[2]["line"], 1);
+        assert!(observed[2]["hint"]
+            .as_str()
+            .is_some_and(|text| text.contains(".items")));
+        assert!(!observed[2].to_string().contains("incomplete file size"));
+        assert_eq!(observed[6]["code"], "program_invalid_escape");
+        assert!(observed[6]["hint"]
+            .as_str()
+            .is_some_and(|text| text.contains("long strings")));
+        assert_eq!(observed[3]["reads"].as_array().map(Vec::len), Some(1));
         assert_eq!(observed[3]["cause"], "workspace_path_unavailable");
         assert_eq!(observed[3]["read_index"], 2);
         assert!(observed[3]["sequence"].is_number());
         assert_eq!(observed[4]["cause"], "workspace_read_changed");
         assert_eq!(observed[5]["code"], "program_lua_syntax");
+        Ok(connection)
+    })
+}
+
+#[test]
+fn different_programs_report_repeated_reads_without_inlining_them() -> Result<(), Failure> {
+    run_session_with_programs("extensions={}", "plan", |listener, connection, _| {
+        send_programs(connection, &[program("return rexy.lines('alpha')[1]")])?;
+        let (connection, _, first) = read_provider_request(listener)?;
+        let prior = results(&first)?[0]["reads"][0].clone();
+        assert!(prior.is_number());
+        send_programs(connection, &[program("return #rexy.lines('alpha')")])?;
+        let (connection, _, body) = read_provider_request(listener)?;
+        let state = work_state(&model_projection(&body)?)?;
+        assert_eq!(state["repeated_results"][0]["tool"], "workspace.read");
+        assert_eq!(state["repeated_results"][0]["prior_result_sequence"], prior);
+        assert!(!body.to_string().contains("never-inline-this"));
         Ok(connection)
     })
 }

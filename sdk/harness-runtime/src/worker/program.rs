@@ -86,6 +86,12 @@ impl Run<'_, '_> {
         };
         if let Outcome::Failed(code) = outcome {
             details["code"] = json!(code);
+            if let Some(hint) = recovery_hint(code) {
+                details["hint"] = json!(hint);
+            }
+            if !reads.sequences.is_empty() {
+                details["reads"] = json!(reads.sequences);
+            }
             self.store.record_turn_action_outcome(
                 &self.lease,
                 parent,
@@ -100,6 +106,20 @@ impl Run<'_, '_> {
         })?;
         Ok(action.state == ActionState::Unknown)
     }
+}
+
+/// Only static advice crosses the program boundary. Never echo interpreter errors.
+fn recovery_hint(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "program_invalid_escape" => r"Use Lua long strings for regex escapes, e.g. [=[a\.b]=], or use a direct search.",
+        "program_lua_syntax" => "Check delimiters and quotes. Split the Lua body into lines or use a direct tool.",
+        "lua_script_failed" => "Check missing fields and types. workspace.search and workspace.list return .items. Use a direct call to inspect the shape.",
+        "program_output_limit" | "lua_output_limit" => "Return fewer fields, counts or a small excerpt. Retrieve saved reads by sequence.",
+        "program_instruction_limit" | "program_memory_limit" | "lua_deadline" => "Reduce the number of lines processed. Search first and read only matching ranges.",
+        "lua_call_limit" | "program_call_limit" | "program_read_byte_limit" => "Split the scan. Count each page and batch member as a read. Continue from saved pages.",
+        "program_read_failed" => "Check the failed read and its cause. Reuse earlier reads by sequence and isolate uncertain paths.",
+        _ => return None,
+    })
 }
 
 impl ProgramHost for Reads<'_, '_, '_> {

@@ -53,9 +53,11 @@ pub fn openai_models(
         return Ok(None);
     };
     let request = agent()
-        .get(&address)
-        .timeout(timeout)
-        .set("Authorization", &format!("Bearer {}", checked(credential)?));
+        .get(address.as_str())
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .header("Authorization", &format!("Bearer {}", checked(credential)?));
     let Some(mut page) = fetch(request)? else {
         return Ok(None);
     };
@@ -84,11 +86,13 @@ pub fn anthropic_models(
         return Ok(None);
     };
     let request = agent()
-        .get(&address)
+        .get(address.as_str())
         .query("limit", "1000")
-        .timeout(timeout)
-        .set("x-api-key", checked(credential)?)
-        .set("anthropic-version", ANTHROPIC_VERSION);
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .header("x-api-key", checked(credential)?)
+        .header("anthropic-version", ANTHROPIC_VERSION);
     let Some(page) = fetch(request)? else {
         return Ok(None);
     };
@@ -117,7 +121,7 @@ struct Entry {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().redirects(0).build()
+    wire::agent()
 }
 
 fn checked(credential: &str) -> Result<&str, Error> {
@@ -151,13 +155,15 @@ fn models_address(endpoint: &str, suffix: &[&str]) -> Result<Option<String>, Err
 }
 
 /// Reads one page of models; `None` when the endpoint does not list models.
-fn fetch(request: ureq::Request) -> Result<Option<Page>, Error> {
+fn fetch(
+    request: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+) -> Result<Option<Page>, Error> {
     let response = match request.call() {
-        Ok(response) => response,
-        Err(ureq::Error::Status(404 | 405, _)) => return Ok(None),
+        Ok(response) if matches!(response.status().as_u16(), 404 | 405) => return Ok(None),
+        Ok(response) => wire::checked_response(response)?,
         Err(error) => return Err(wire::http_error(error)),
     };
-    let body = wire::response_bytes(response.into_reader())?;
+    let body = wire::response_bytes(response.into_body().into_reader())?;
     serde_json::from_slice(&body)
         .map(Some)
         .map_err(|_| Error::new("provider_output_shape"))
@@ -306,9 +312,10 @@ mod tests {
         )?;
         let lines = server.join().map_err(|_| "fixture failed")??;
         assert_eq!(lines[0], "GET /gateway/v1/models HTTP/1.1");
-        assert!(lines
-            .iter()
-            .any(|line| line == "Authorization: Bearer fixture-key"));
+        assert!(lines.iter().any(|line| line
+            .split_once(": ")
+            .is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization")
+                && value == "Bearer fixture-key")));
         let ids: Vec<_> = models
             .ok_or("no list")?
             .into_iter()
