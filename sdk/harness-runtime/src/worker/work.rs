@@ -10,6 +10,33 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const WORK_STATE: &str = "work_state";
 
+// Source inspection can be unavailable on an implementation turn. Allow
+// one question to reopen it, without granting credit or another plan after it.
+pub(super) fn reopens_investigation(
+    request: &Request,
+    previous: &WorkProgress,
+    progress: &WorkProgress,
+) -> bool {
+    let (Some(before), Some(next)) = (&previous.focus, &progress.focus) else {
+        return false;
+    };
+    if before.task != next.task
+        || before.decision.trim().is_empty()
+        || !before.question.trim().is_empty()
+        || next.question.trim().is_empty()
+    {
+        return false;
+    }
+    let Some(state) = crate::model::work_state(request) else {
+        return false;
+    };
+    let step = &state["continuation"];
+    state["host"]["workspace_mode"] == "work"
+        && step["task"] == next.task
+        && step["memory"]["phase"] == "implement"
+        && step["memory"]["question"] == ""
+}
+
 pub(super) struct WorkState {
     pub(super) message: Message,
     pub(super) stalled: bool,

@@ -19,6 +19,7 @@ pub mod work_review;
 pub use anthropic::Anthropic;
 pub use openai::OpenAi;
 pub use responses::{Responses, Responses as ChatGpt};
+pub(crate) use wire::work_state;
 
 /// Version of the persisted worker request and response format.
 pub const SCHEMA: u32 = 1;

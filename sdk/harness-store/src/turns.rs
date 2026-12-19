@@ -1858,8 +1858,8 @@ impl Store {
                    AND CAST(reason.bytes AS TEXT) = 'work_review_required')",
             [session],
         )?;
-        // Older workers settled standalone plans as empty tool batches. Restore the
-        // follow-up before routing so an explicit resume uses the original request.
+        // An explicit retry after a stopped standalone plan should use the
+        // original request. Older workers called these empty tool batches.
         transaction.execute(
             "UPDATE model_turns SET followup = 1
              WHERE session_id = ?1 AND handled = 1 AND followup = 0 AND suppressed = 0
@@ -1870,7 +1870,7 @@ impl Store {
                JOIN payloads reason ON reason.digest = stop.payload_digest
                WHERE output.session_id = ?1 AND output.sequence = model_turns.output_sequence
                AND stop.sequence > output.sequence AND stop.kind = 'run_suspended'
-               AND CAST(reason.bytes AS TEXT) = 'empty_tool_response'
+               AND CAST(reason.bytes AS TEXT) IN ('empty_tool_response','repeated_plan_without_action')
                AND CASE WHEN json_valid(CAST(body.bytes AS TEXT)) THEN
                  json_extract(CAST(body.bytes AS TEXT), '$.content.finish') = 'work'
                  AND json_array_length(CAST(body.bytes AS TEXT), '$.content.calls') = 0 END)",

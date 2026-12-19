@@ -612,3 +612,84 @@ fn a_new_decision_supersedes_an_older_check_and_unrelated_stale_finding() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn one_question_can_reopen_a_decision_but_a_third_plan_still_stops() -> TestResult {
+    for repeat in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path().join("session.sqlite"))?;
+        store.open_session(SESSION, "owner")?;
+        store.pin_session_tools(SESSION, "owner", &[READ])?;
+        enqueue(&mut store, "one", b"Build three features", 1)?;
+        let mut gateway = Gateway::new();
+        gateway.set_host_status(json!({"workspace_mode":"work"}));
+        gateway.register_turn_tool(Fixture(READ))?;
+        let mut calls = 0;
+        let mut provider = Probe(|request: &Request| {
+            calls += 1;
+            assert!(calls <= 5);
+            if calls == 3 {
+                assert_eq!(
+                    state(request)["continuation"]["memory"]["phase"],
+                    "investigate"
+                );
+                if !repeat {
+                    return call(READ.name, json!({}));
+                }
+            }
+            if calls == 4 {
+                return update(None, Some(review(request, 0..3, false)), false);
+            }
+            if calls == 5 {
+                return report();
+            }
+            let mut answer = select_task(2, "Connect the finalizer", "Wire child replies");
+            if let Content::Work {
+                progress,
+                calls: tools,
+            } = &mut answer.content
+            {
+                tools.clear();
+                if calls > 1 {
+                    if let Some(focus) = &mut progress.focus {
+                        focus.question = "Which helper owns the transaction?".into();
+                        focus.decision.clear();
+                    }
+                }
+            }
+            answer
+        });
+        let result = Worker::new(Limits::default())?
+            .with_continuous_context()
+            .run_next(&mut store, &mut provider, &mut gateway, &|| 2)?;
+        if repeat {
+            assert_eq!(calls, 3);
+            assert_eq!(result, Outcome::Suspended("repeated_plan_without_action"));
+            assert!(store.resume_worker(SESSION, 3)?);
+            let mut resumed = 0;
+            let mut retry = Probe(|request: &Request| {
+                resumed += 1;
+                match resumed {
+                    1 => {
+                        let focus = &state(request)["continuation"];
+                        assert_eq!(focus["task"], 2);
+                        assert_eq!(focus["memory"]["phase"], "investigate");
+                        call(READ.name, json!({}))
+                    }
+                    2 => update(None, Some(review(request, 0..3, false)), false),
+                    _ => report(),
+                }
+            });
+            let retry_result = Worker::new(Limits::default())?
+                .with_continuous_context()
+                .run_next(&mut store, &mut retry, &mut gateway, &|| 4)?;
+            assert_eq!(resumed, 3);
+            assert_eq!(retry_result, Outcome::Finished);
+            assert_eq!(store.succeeded_tool_outputs(SESSION, READ.name)?.len(), 1);
+        } else {
+            assert_eq!(calls, 5);
+            assert_eq!(result, Outcome::Finished);
+        }
+    }
+    Ok(())
+}

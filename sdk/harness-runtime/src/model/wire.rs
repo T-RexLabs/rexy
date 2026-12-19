@@ -9,7 +9,7 @@ use url::Url;
 pub(super) const MAX_RESPONSE_BYTES: u64 = 1_048_576;
 
 /// Parses the host's `work_state` record from a request, when present.
-pub(super) fn work_state(request: &Request) -> Option<serde_json::Value> {
+pub(crate) fn work_state(request: &Request) -> Option<serde_json::Value> {
     request
         .messages
         .iter()
