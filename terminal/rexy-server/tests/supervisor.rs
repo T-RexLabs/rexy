@@ -150,13 +150,22 @@ fn ready(reply: Reply) -> Result<PathBuf> {
 }
 
 fn initialize(endpoint: &Path) -> Result<ReplyBody> {
+    let mut client = connect(endpoint)?;
+    client_call(&mut client, 1, Call::Initialize { version: VERSION })
+}
+
+fn connect(endpoint: &Path) -> Result<BufReader<UnixStream>> {
     let stream = UnixStream::connect(endpoint)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut request = serde_json::to_value(Call::Initialize { version: VERSION })?;
+    Ok(BufReader::new(stream))
+}
+
+fn client_call(client: &mut BufReader<UnixStream>, id: i64, call: Call) -> Result<ReplyBody> {
+    let mut request = serde_json::to_value(call)?;
     request["jsonrpc"] = JSON_RPC.into();
-    request["id"] = 1.into();
-    write_frame(&mut &stream, &request)?;
-    let frame = read_frame(&mut BufReader::new(&stream))?.ok_or("Server closed the connection")?;
+    request["id"] = id.into();
+    write_frame(client.get_mut(), &request)?;
+    let frame = read_frame(client)?.ok_or("Server closed the connection")?;
     Ok(serde_json::from_slice::<rexy_protocol::Reply>(&frame)?.body)
 }
 
@@ -223,6 +232,62 @@ fn clients_share_one_server_per_workspace_until_it_is_stopped() -> Result<()> {
     ));
     assert!(supervisor.servers()?.is_empty());
     assert!(!endpoint.exists(), "a stopped server removes its socket");
+    Ok(())
+}
+
+#[test]
+fn reopening_a_workspace_retains_its_own_sessions_after_restart() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let first = root.join("first");
+    let second = root.join("second");
+    workspace(&first)?;
+    workspace(&second)?;
+    let supervisor = Supervisor::start(root, &[])?;
+
+    let first_endpoint = ready(supervisor.open(&first, Settings::default(), false)?)?;
+    let mut original = connect(&first_endpoint)?;
+    assert!(matches!(
+        client_call(&mut original, 1, Call::Initialize { version: VERSION })?,
+        ReplyBody::Success { .. }
+    ));
+    let open = || Call::Open {
+        session: "review".into(),
+        inherit_from: None,
+        recent: false,
+    };
+    assert!(matches!(
+        client_call(&mut original, 2, open())?,
+        ReplyBody::Success { result } if result["created"] == true
+    ));
+    drop(original);
+
+    let second_endpoint = ready(supervisor.open(&second, Settings::default(), false)?)?;
+    assert_ne!(second_endpoint, first_endpoint);
+    let mut other = connect(&second_endpoint)?;
+    assert!(matches!(
+        client_call(&mut other, 1, Call::Initialize { version: VERSION })?,
+        ReplyBody::Success { .. }
+    ));
+    assert!(matches!(
+        client_call(&mut other, 2, Call::List)?,
+        ReplyBody::Success { result } if result == serde_json::json!([])
+    ));
+
+    let restarted = ready(supervisor.open(&first, Settings::default(), true)?)?;
+    let mut resumed = connect(&restarted)?;
+    assert!(matches!(
+        client_call(&mut resumed, 1, Call::Initialize { version: VERSION })?,
+        ReplyBody::Success { .. }
+    ));
+    assert!(matches!(
+        client_call(&mut resumed, 2, open())?,
+        ReplyBody::Success { result } if result["created"] == false
+    ));
+    assert!(matches!(
+        client_call(&mut other, 3, Call::List)?,
+        ReplyBody::Success { result } if result == serde_json::json!([])
+    ));
     Ok(())
 }
 
