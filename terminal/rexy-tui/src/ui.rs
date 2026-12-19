@@ -244,10 +244,10 @@ pub(crate) struct ActionRequest {
 
 impl Ui {
     pub(crate) fn load(explicit: Option<&Path>, offline: bool) -> Self {
-        let implicit = (!offline).then(default_path).flatten();
-        let Some(path) = explicit.or(implicit.as_deref()) else {
+        let Some(selected) = startup_path(explicit, offline) else {
             return Self::default();
         };
+        let path = selected.as_ref();
         let runtime = Runtime::default();
         let mut ui = match Script::load(path, &runtime) {
             Ok(script) => Self::with_script(script, runtime),
@@ -951,6 +951,18 @@ fn key_spelling(shortcut: &str) -> String {
         }
         _ => shortcut.to_owned(),
     }
+}
+
+pub(crate) fn startup_path(
+    explicit: Option<&Path>,
+    offline: bool,
+) -> Option<std::borrow::Cow<'_, Path>> {
+    explicit.map(std::borrow::Cow::Borrowed).or_else(|| {
+        (!offline)
+            .then(default_path)
+            .flatten()
+            .map(std::borrow::Cow::Owned)
+    })
 }
 
 fn default_path() -> Option<PathBuf> {

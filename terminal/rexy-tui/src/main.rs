@@ -8,6 +8,7 @@ mod commands;
 mod composer;
 mod connection;
 mod diff;
+mod doctor;
 mod drafts;
 mod editor;
 mod edits;
@@ -127,6 +128,12 @@ enum ClientCommand {
     },
     #[command(flatten)]
     Account(AccountCommand),
+    /// Inspect local startup paths without launching Rexy or loading Lua.
+    Doctor {
+        /// Emit a structured JSON report instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage the shared workspace servers.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[command(subcommand)]
@@ -336,6 +343,7 @@ fn check(mut command: Command) -> io::Result<()> {
 
 fn run(args: &Args) -> io::Result<()> {
     match &args.command {
+        Some(ClientCommand::Doctor { json }) => return doctor::run(args, *json),
         Some(ClientCommand::EditorPane {
             workspace,
             path,

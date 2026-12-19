@@ -1,6 +1,6 @@
 # Rexy terminal client
 
-[Install](#install-and-uninstall) · [Try offline](#try-rexy-locally) · [Choose a model](#choose-a-model) · [Keyboard shortcuts](#keyboard-shortcuts) · [Code Mode](#code-mode) · [Workspace modes](#workspace-modes) · [Where commands run](#where-commands-run) · [TUI architecture](terminal/architecture.md)
+[Install](#install-and-uninstall) · [Troubleshoot startup](#troubleshoot-startup) · [Try offline](#try-rexy-locally) · [Choose a model](#choose-a-model) · [Keyboard shortcuts](#keyboard-shortcuts) · [Code Mode](#code-mode) · [Workspace modes](#workspace-modes) · [Where commands run](#where-commands-run) · [TUI architecture](terminal/architecture.md)
 
 The screenshots show a sample project and a scripted local provider. The available models depend on your connection.
 
@@ -13,6 +13,22 @@ Run `rexy` from the directory you want to work in. To run from the Rexy checkout
 - **ChatGPT** uses your saved sign-in or opens the browser when needed. Return to Rexy to pick a model available to your account. If the list fails to load, you can retry it, sign in again, or enter a model ID. Press Esc to cancel setup.
 
 Rexy saves the provider choice in `provider.json` next to the user `init.lua`. A conversation defined in Lua takes precedence. If an existing configuration needs repair, follow the message on the setup screen and press Ctrl+R after saving the correction.
+
+## Troubleshoot startup
+
+Run `rexy doctor` if the terminal client cannot open a workspace, cannot find its server, or is looking in the wrong place for configuration. It works without an interactive terminal or provider account.
+
+```sh
+rexy doctor
+rexy --workspace /path/to/project --ui-config /path/to/ui.lua doctor
+rexy --offline doctor --json
+```
+
+Doctor reports the workspace, state directory, server binary, terminal UI configuration, and any explicit server `--config` file. Put startup flags before `doctor`. A missing default `ui.lua` is normal, as is a state directory that has not been created. `--offline` skips the default `ui.lua` but still honors `--ui-config`. A bare `--server` program name is not looked up; pass an absolute path to inspect the file. With `--attach`, doctor reports the target without connecting to it or trying to inspect that server's local paths.
+
+This is a path and file-type check, not a readiness test. It does not start helpers, load Lua, inspect credentials, change trust, write state, or contact the network. A file marked present is not necessarily readable, valid, or runnable. Implicit server settings, provider access, sandbox execution, and verification are not checked.
+
+Doctor exits with status `1` for path problems and `0` when it finds none, even if some checks were skipped. `--json` writes the full report to stdout on either outcome; each check has an `id`, `source`, `status`, `path` (or `null`), and explanatory `detail`.
 
 ## Install and uninstall
 
