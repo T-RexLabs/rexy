@@ -6,6 +6,16 @@ use crate::{
 };
 use rusqlite::{params, OptionalExtension, Row};
 
+/// Current execution activity for an advisory work review.
+pub struct ReviewActivity {
+    /// Rejected replies for this owner request, including previous runs.
+    pub rejections: u32,
+    /// True on the first follow-up after a rejected reply.
+    pub retrying: bool,
+    /// Responses in this run since the latest progress or rejection.
+    pub calls: u32,
+}
+
 /// Stable task IDs from the worker's advisory review of one session goal.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct ReviewProgress {
@@ -1275,6 +1285,57 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok(true)
+    }
+
+    /// Counts rejected replies for one request and model calls in this run
+    /// since the most recent checkpoint, rejection or applied edit.
+    /// Reading the ledger keeps recovery independent of context compaction.
+    ///
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn work_review_activity(
+        &self,
+        lease: &Lease,
+        source: i64,
+        checkpoint: i64,
+    ) -> Result<ReviewActivity, Error> {
+        let session = lease.session();
+        let (rejections, last): (u32, i64) = self.connection.query_row(
+            "SELECT count(*), coalesce(max(e.sequence), 0)
+             FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'work_review_required'
+               AND json_extract(CAST(p.bytes AS TEXT), '$.source_sequence') = ?2
+               AND json_extract(CAST(p.bytes AS TEXT), '$.code') = 'work_review_required'",
+            params![session, source],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let since = source.max(checkpoint).max(last);
+        let retrying = last > 0
+            && self
+                .latest_model_turn(session)?
+                .and_then(|turn| turn.output_sequence)
+                .is_some_and(|output| output < last);
+        let calls = self.connection.query_row(
+            "SELECT count(*) FROM events
+             WHERE session_id = ?1 AND run_id = ?2 AND kind = 'model_output'
+               AND sequence > coalesce((
+                 SELECT e.sequence FROM events e JOIN actions a ON a.id = e.action_id
+                   AND a.session_id = e.session_id JOIN payloads p ON p.digest = e.payload_digest
+                 WHERE e.session_id = ?1 AND e.run_id = ?2 AND e.sequence > ?3
+                   AND e.kind = 'tool_result' AND a.state = 'succeeded'
+                   AND a.tool IN ('workspace.edit','workspace.apply_patch','workspace.replace')
+                   AND json_valid(CAST(p.bytes AS TEXT))
+                   AND json_extract(CAST(p.bytes AS TEXT), '$.state') = 'applied'
+                 ORDER BY e.sequence DESC LIMIT 1
+               ), ?3)",
+            params![session, lease.run_id(), since],
+            |row| row.get(0),
+        )?;
+        Ok(ReviewActivity {
+            rejections,
+            retrying,
+            calls,
+        })
     }
 
     /// Suppresses a premature ordinary work reply and records the review diagnostic.

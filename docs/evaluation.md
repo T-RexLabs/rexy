@@ -39,6 +39,19 @@ XDG_CONFIG_HOME=/path/to/scratch-config \
 
 The report counts agreement, false failures on correct work, false passes on wrong work, unverified requests, requests needing review, rejected plans, incomplete work, and dropped requests. For each settled request, the live runner also retains the same trajectory assessment displayed by `/train`: first applied edit, elapsed time, model responses and usage, first recorded failure, and the exact final task verdict when available. Older servers may not supply this assessment; it remains unknown rather than inferred. It also reports whether the project's own tests pass and the worker's recorded token usage. `score` re-scores an earlier session at its original workspace path. Use the same suite for each candidate so that a change to rule guidance or to the reviewer policy can be judged by agreement rather than by the verified count alone.
 
+## Resume a suspended development request
+
+With approval for up to 12 live calls per provider, run each command separately.
+The fixture writes one file, submits two premature replies with the second task
+pending, and reopens the temporary session. Only the recovery uses the live
+provider. The test checks both file contents, the edit count and the two reported
+task outcomes. It uses the default ChatGPT account or an official OpenAI API key.
+
+```sh
+REXY_TRIAL_PROVIDER=chatgpt cargo test --locked -p rexy-server --bin rexy-server live_resume_after_review -- --ignored --nocapture
+REXY_TRIAL_PROVIDER=openai REXY_TRIAL_ENV_FILE="$PWD/.env" cargo test --locked -p rexy-server --bin rexy-server live_resume_after_review -- --ignored --nocapture
+```
+
 ## Request trajectory baseline
 
 `scripts/trajectory-baseline.py` gives each change a repeatable before and after measurement. It builds a temporary git workspace with a seeded bug and temporary XDG directories, starts `rexy-server` over JSON-RPC, and sends four fixed prompts in one session: a repo question, an investigation, a bug fix and a small feature. For each request it prints a table and JSON from the trajectory assessment that `/train` also shows. The assessment reads only the request's saved events and reports, in milliseconds from the request, the first model output, first visible reply, first tool call, first applied edit and settle time. It also reports model calls, summed input, output and cached input tokens, tool calls, compactions, and suspensions by reason. Cached input tokens are the part of the input that the provider reports as served from its prompt cache (`prompt_tokens_details.cached_tokens`, `input_tokens_details.cached_tokens` or `cache_read_input_tokens`), and zero when it reports none.

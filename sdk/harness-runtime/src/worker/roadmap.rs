@@ -40,7 +40,9 @@ pub(super) struct Roadmap {
     tasks: Vec<Task>,
     next_step: String,
     #[serde(skip)]
-    reviewed: bool,
+    first_plan: i64,
+    #[serde(skip)]
+    checkpoint: i64,
 }
 
 #[derive(Serialize)]
@@ -62,6 +64,8 @@ struct Task {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     evidence: Vec<i64>,
     updated_at: i64,
+    #[serde(skip)]
+    completed_once: bool,
 }
 
 impl Roadmaps {
@@ -137,7 +141,8 @@ impl Roadmaps {
             attempts: Vec::new(),
             tasks: Vec::new(),
             next_step: String::new(),
-            reviewed: false,
+            first_plan: update.sequence,
+            checkpoint: 0,
         });
         let change = progress.goal_change.as_deref();
         if update.source != goal.source
@@ -191,7 +196,9 @@ impl Roadmap {
         }
         let mut checks = HashMap::new();
         if let Some(review) = plan.review {
-            self.reviewed = true;
+            if self.checkpoint == 0 {
+                self.checkpoint = sequence;
+            }
             for check in review.coverage {
                 checks
                     .entry(check.requirement)
@@ -223,6 +230,7 @@ impl Roadmap {
                         note: String::new(),
                         evidence: vec![],
                         updated_at: sequence,
+                        completed_once: false,
                     });
                     id
                 });
@@ -243,6 +251,10 @@ impl Roadmap {
             let task = &mut self.tasks[id];
             if task.scope.active() {
                 task.review(store, session, self.source, sequence, check.as_ref())?;
+                if task.status == Disposition::Done && !task.completed_once {
+                    task.completed_once = true;
+                    self.checkpoint = sequence;
+                }
             }
         }
         Ok(())
@@ -285,7 +297,7 @@ impl Roadmap {
 
     fn remaining(&self) -> Option<(String, ReviewProgress)> {
         // Preserve the lightweight path for simple one-outcome edits without a review.
-        if self.tasks.len() < 2 && !self.reviewed {
+        if self.tasks.len() < 2 && self.checkpoint == 0 {
             return None;
         }
         let task = self.pending().next()?;
@@ -300,8 +312,8 @@ impl Roadmap {
                 .collect(),
         };
         let mut detail = format!(
-            "Goal #{} task {} remains open: {}. Continue independent work before replying even with an empty next_step. Reuse original tool_result IDs in update_plan. Mark done only with checked=true and successful results. Explain specific blockers. Open task IDs: ",
-            self.source, task.id, task.outcome.chars().take(105).collect::<String>()
+            "Goal #{} task {} remains open: {}. Follow work_state.continuation even with an empty next_step. Reuse original tool_result IDs in update_plan. Mark done only with checked=true and successful results. Explain specific blockers. Open task IDs: ",
+            self.source, task.id, task.outcome.chars().take(240).collect::<String>()
         );
         let ids = progress
             .pending
@@ -380,13 +392,28 @@ impl Task {
 }
 
 impl Run<'_, '_> {
-    pub(super) fn roadmap_context(&mut self, message: &[u8]) -> Result<Context<'_>, Error> {
+    pub(super) fn roadmap_context(
+        &mut self,
+        message: &[u8],
+        executing: Option<i64>,
+    ) -> Result<Context<'_>, Error> {
         self.roadmaps.refresh(self.store, self.lease.session())?;
         let plans = &self.roadmaps;
-        let selected = match plans.select(message) {
+        let selection = plans.select(message);
+        let selected = match selection {
             Selection::Resume(source) => plans.goals.get(&source),
             Selection::Unresolved => None,
             _ => plans.current(),
+        };
+        let continuation = match (executing, selected) {
+            (Some(source), Some(goal))
+                if !goal.proposed
+                    && (goal.last_request == source
+                        || matches!(selection, Selection::Resume(_))) =>
+            {
+                goal.continuation(self.store, &self.lease, source)?
+            }
+            _ => None,
         };
         let mut others: Vec<_> = plans
             .goals
@@ -400,6 +427,7 @@ impl Run<'_, '_> {
         })).collect();
         Ok(Context {
             roadmap: selected,
+            continuation,
             other_goals,
         })
     }
@@ -436,8 +464,74 @@ impl Run<'_, '_> {
 pub(super) struct Context<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) roadmap: Option<&'a Roadmap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) continuation: Option<Continuation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     other_goals: Vec<serde_json::Value>,
+}
+
+// Limit requests for another action when a provider repeats reads or plans.
+// Give a revised approach the same opportunity as the initial approach.
+const REPLAN_AFTER: u32 = 12;
+const STOP_AFTER: u32 = 2 * REPLAN_AFTER;
+
+/// One actionable outcome from the original roadmap. Never a permission grant.
+#[derive(Serialize)]
+pub(super) struct Continuation {
+    task: usize,
+    outcome: String,
+    action: &'static str,
+    rejections: u32,
+    instruction: &'static str,
+    #[serde(skip)]
+    pub(super) stalled: bool,
+}
+
+impl Roadmap {
+    fn continuation(
+        &self,
+        store: &Store,
+        lease: &harness_store::Lease,
+        source: i64,
+    ) -> Result<Option<Continuation>, Error> {
+        let Some(task) = self.pending().next() else {
+            return Ok(None);
+        };
+        let since = self.first_plan.max(self.checkpoint);
+        let activity = store.work_review_activity(lease, source, since)?;
+        if self.checkpoint == 0 && activity.rejections == 0 && self.tasks.len() < 2 {
+            return Ok(None);
+        }
+        let retry = activity.rejections >= 2 && activity.retrying;
+        let (action, instruction) = if activity.calls == REPLAN_AFTER || retry {
+            (
+                "replan",
+                "The last approach stalled. Use update_plan to split this outcome into smaller \
+                 testable steps. Keep the original acceptance outcomes. Start a different concrete step now.",
+            )
+        } else if task.needs_review {
+            (
+                "repair",
+                "Correct this task's coverage using original results. Check the review issues \
+                 before repeating any work.",
+            )
+        } else {
+            (
+                "execute",
+                "Take the next unfinished step for this task now. Use its note, saved evidence \
+                 and roadmap.next_step. Record each result in findings and keep next_step to one action. \
+                 Update coverage as each outcome is checked. Continue other tasks past blockers.",
+            )
+        };
+        Ok(Some(Continuation {
+            task: task.id,
+            outcome: task.outcome.chars().take(480).collect(),
+            action,
+            rejections: activity.rejections,
+            instruction,
+            stalled: activity.calls >= STOP_AFTER,
+        }))
+    }
 }
 
 /// Return the latest roadmap, or a specific owner's request in the supplied session.

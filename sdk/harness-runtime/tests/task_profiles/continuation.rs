@@ -26,6 +26,106 @@ fn call(tool: &str, arguments: Value) -> Response {
 }
 
 #[test]
+fn partial_review_drives_the_next_task_before_a_final_reply() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "one", b"Build all four features", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        let work = state(request);
+        let focus = &work["continuation"];
+        match calls {
+            1 => update(None, Some(tasks(0..4)), true),
+            2 => {
+                assert_eq!(focus["task"], 0);
+                update(None, Some(review(request, 0..2, false)), false)
+            }
+            3 => {
+                assert_eq!(focus["task"], 2);
+                assert_eq!(focus["action"], "execute");
+                assert_eq!(focus["outcome"], "Task 2");
+                report()
+            }
+            4 => {
+                assert_eq!(focus["task"], 2);
+                assert_eq!(focus["rejections"], 1);
+                call(READ.name, json!({}))
+            }
+            5 => update(None, Some(review(request, 2..3, false)), false),
+            6 => {
+                assert_eq!(focus["task"], 3);
+                assert_eq!(work["roadmap"]["tasks"][0]["status"], "done");
+                update(None, Some(review(request, 3..4, false)), false)
+            }
+            _ => {
+                assert_eq!(calls, 7);
+                assert!(focus.is_null());
+                report()
+            }
+        }
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    assert_eq!(calls, 7);
+    Ok(())
+}
+
+#[test]
+fn repeated_reads_replan_then_stop_and_a_status_question_stays_separate() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "one", b"Build both features", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        assert!(calls <= 26);
+        match calls {
+            1 => update(None, Some(tasks(0..2)), true),
+            2 => update(None, Some(review(request, 0..1, false)), false),
+            _ => {
+                let focus = &state(request)["continuation"];
+                assert_eq!(focus["task"], 1);
+                if calls == 15 {
+                    assert_eq!(focus["action"], "replan");
+                }
+                call(READ.name, json!({}))
+            }
+        }
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Suspended("work_review_required")
+    );
+    assert_eq!(calls, 26);
+    enqueue(&mut store, "status", b"Where are we?", 3)?;
+    let mut status = Probe(|request: &Request| {
+        assert!(state(request)["continuation"].is_null());
+        assert_eq!(state(request)["roadmap"]["tasks"][1]["status"], "pending");
+        report()
+    });
+    assert_eq!(
+        worker.run_next(&mut store, &mut status, &mut gateway, &|| 4)?,
+        Outcome::Finished
+    );
+    Ok(())
+}
+
+#[test]
 fn correcting_a_lookup_reference_allows_the_next_independent_task() -> TestResult {
     let root = tempfile::tempdir()?;
     let path = root.path().join("session.sqlite");
@@ -238,6 +338,8 @@ fn retry_after_exhausted_review_reopens_only_the_saved_request() -> TestResult {
         resumed += 1;
         assert!(resumed <= 2);
         if resumed == 1 {
+            assert_eq!(state(request)["continuation"]["action"], "replan");
+            assert_eq!(state(request)["continuation"]["rejections"], 2);
             assert!(request
                 .messages
                 .iter()

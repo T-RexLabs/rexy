@@ -185,7 +185,11 @@ impl Run<'_, '_> {
             max_output_tokens: output_limit,
             response_cache: self.provider.response_cache(),
         };
-        request.messages.push(self.work_state(&request, delivered)?);
+        let work = self.work_state(&request, delivered)?;
+        if work.stalled {
+            return Ok(Err("work_review_required"));
+        }
+        request.messages.push(work.message);
         let compaction = match self.extend_conversation(
             cursor,
             delivered,
@@ -441,6 +445,24 @@ fn append_context(saved: &Request, current: &mut Request) {
         || !current.memory.is_empty()
     {
         return;
+    }
+    // Keep a single authoritative plan. Reuse an unchanged prefix, but never
+    // carry older roadmap snapshots across a revision or a recovered session.
+    let mut previous = saved
+        .messages
+        .iter()
+        .filter(|item| item.kind == super::work::WORK_STATE);
+    if let Some(state) = current
+        .messages
+        .iter()
+        .find(|item| item.kind == super::work::WORK_STATE)
+    {
+        if (previous.next() != Some(state) || previous.next().is_some())
+            && serde_json::from_str::<serde_json::Value>(&state.text)
+                .is_ok_and(|value| value["roadmap"].is_object())
+        {
+            return;
+        }
     }
     // Retry and triage notes are scoped to the request that supplied them. Do
     // not resurrect a removed note to get a cache hit.
@@ -852,6 +874,19 @@ mod tests {
         let mut next = request(vec![user, result, latest]);
         append_context(&current, &mut next);
         assert_eq!(next, current);
+    }
+
+    #[test]
+    fn a_recovered_roadmap_has_one_current_state_and_keeps_saved_results() {
+        let user = note(1, "message", "Build");
+        let old = note(0, "work_state", r#"{"roadmap":{"next_step":"old"}}"#);
+        let result = note(4, "tool_result", "saved");
+        let latest = note(0, "work_state", r#"{"roadmap":{"next_step":"new"}}"#);
+        let saved = request(vec![user.clone(), old, result.clone(), latest.clone()]);
+        let mut current = request(vec![user, result, latest]);
+        let expected = current.clone();
+        append_context(&saved, &mut current);
+        assert_eq!(current, expected);
     }
 
     #[test]

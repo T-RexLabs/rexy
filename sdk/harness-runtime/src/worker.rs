@@ -1909,7 +1909,7 @@ impl Run<'_, '_> {
             .any(|item| item.kind == work::WORK_STATE);
         if missing_state {
             let state = self.work_state(request, turn.source_through)?;
-            request.messages.insert(0, state);
+            request.messages.insert(0, state.message);
         }
         let timed_out = self
             .store

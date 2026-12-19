@@ -79,6 +79,36 @@ fn body_of(provider: &Responses, request: &Request) -> Value {
 }
 
 #[test]
+fn recovery_requires_a_tool_only_while_an_active_work_task_remains() -> TestResult {
+    let provider = api_provider()?;
+    let recovery = message(
+        0,
+        "work_state",
+        r#"{"host":{"workspace_mode":"work"},"continuation":{"task":2}}"#,
+    );
+    let mut input = request(&provider, vec![recovery]);
+    let body = body_of(&provider, &input);
+    assert_eq!(body["tool_choice"], "required");
+    let tools = body["tools"].as_array().ok_or("missing tools")?;
+    for name in ["update_plan", "request_user_input"] {
+        assert!(tools.iter().any(|tool| tool["name"] == name));
+    }
+    input.messages.push(message(
+        0,
+        "work_state",
+        r#"{"host":{"workspace_mode":"work"}}"#,
+    ));
+    assert_eq!(body_of(&provider, &input)["tool_choice"], "auto");
+    input.messages.push(message(
+        0,
+        "work_state",
+        r#"{"host":{"workspace_mode":"plan"},"continuation":{"task":2}}"#,
+    ));
+    assert_eq!(body_of(&provider, &input)["tool_choice"], "auto");
+    Ok(())
+}
+
+#[test]
 fn explicit_session_effort_overrides_connection_effort_and_is_saved() -> TestResult {
     let mut provider = api_provider()?.with_reasoning_effort(Some("low"))?;
     provider.set_session_effort("high")?;

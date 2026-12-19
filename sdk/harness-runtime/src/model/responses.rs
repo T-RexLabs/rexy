@@ -291,7 +291,11 @@ impl Responses {
         }
         if !catalog.definitions().is_empty() {
             body["tools"] = catalog.definitions().iter().map(function_tool).collect();
-            body["tool_choice"] = json!("auto");
+            body["tool_choice"] = json!(if native::requires_action(request) {
+                "required"
+            } else {
+                "auto"
+            });
             body["parallel_tool_calls"] = json!(true);
         }
         if let Some(effort) = reasoning_effort {

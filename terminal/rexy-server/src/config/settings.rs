@@ -1,4 +1,6 @@
 mod catalog_cache;
+#[cfg(test)]
+mod continuation;
 mod credential;
 mod openai_protocol;
 mod routing;

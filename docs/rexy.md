@@ -181,6 +181,10 @@ Rexy recognizes short continuations and exact goal names directly. The model int
 
 Rexy keeps the task list when the conversation is summarized or the session reopens. A later plan can add tasks. Omitting a task from a progress note leaves its previous state intact. **Done** means the model reported completion with a saved observation. **Pending** means work remains. **Needs review** identifies an older check without a completion decision or a task with invalid references. Open the progress row to inspect the reason. Commands can support completion only after a successful exit with code zero. **Blocked** and **Needs decision** include a reason. Independent task verification and `/goals` file checks have separate results.
 
+When a Work session has an active multi-task plan or a reviewed task with work left, Rexy selects the first pending outcome in priority order. It asks the model to take one concrete step, correct invalid evidence, or record a specific blocker. The model can ask for a decision if all useful work depends on it. A status question does not resume a task. The current roadmap replaces older snapshots in the model input. The original observations stay in session history.
+
+Rexy asks for a revised approach after repeated rejected replies or 12 model responses without an applied edit or a review checkpoint. After 24 such responses in one run, it suspends work. The initial review and the first accepted completion of each task count as checkpoints. A rejected reply starts another interval only if work resumes. The separate retry limits for rejected replies still apply. Use `/roadmap` to see the remaining work and Ctrl+R to retry the saved request.
+
 ### Model settings
 
 Rexy reads `rexy/init.lua` from `$XDG_CONFIG_HOME` on Unix, `~/.config` when that variable is unset, or `%APPDATA%` on Windows. Pass `--config PATH` to the TUI or server to select another file. The file returns a Lua table.

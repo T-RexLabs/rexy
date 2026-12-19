@@ -10,6 +10,11 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const WORK_STATE: &str = "work_state";
 
+pub(super) struct WorkState {
+    pub(super) message: Message,
+    pub(super) stalled: bool,
+}
+
 #[derive(Serialize)]
 struct State<'a> {
     goal_proposals_available: bool,
@@ -48,6 +53,18 @@ struct State<'a> {
 }
 
 impl State<'_> {
+    fn project(self, window: u32, current: Option<i64>) -> Result<WorkState, Error> {
+        let stalled = self
+            .goals
+            .continuation
+            .as_ref()
+            .is_some_and(|step| step.stalled);
+        Ok(WorkState {
+            message: note(0, WORK_STATE, &self.encode(window, current)?),
+            stalled,
+        })
+    }
+
     fn encode(mut self, window: u32, current: Option<i64>) -> Result<String, Error> {
         let full = serde_json::to_string(&self)?;
         let Some(goal) = self.goals.roadmap else {
@@ -266,7 +283,11 @@ impl Run<'_, '_> {
             .is_some_and(super::Finalizer::accepts_goal_proposals)
     }
 
-    pub(super) fn work_state(&mut self, request: &Request, through: i64) -> Result<Message, Error> {
+    pub(super) fn work_state(
+        &mut self,
+        request: &Request,
+        through: i64,
+    ) -> Result<WorkState, Error> {
         let waiting = self.saved_prerequisite(request)?;
         let repeated_results = self.repeated_results()?;
         let owner = self
@@ -327,17 +348,13 @@ impl Run<'_, '_> {
                 .finalizer
                 .as_deref()
                 .is_some_and(super::Finalizer::task_rules_available);
-        let task_draft = match current {
-            Some(source) if task_rules_available => {
-                let inline_limit = (self.context_window() as usize / 2).min(12_000);
-                self.store
-                    .pending_task_draft(self.lease.session(), source)?
-                    .map(|draft| TaskDraft::project(&draft, inline_limit))
-                    .transpose()?
-            }
-            _ => None,
-        };
+        let task_draft = self.saved_draft(current.filter(|_| task_rules_available))?;
         let window = self.context_window();
+        let executing = !verifying
+            && !request.turn_tools.is_empty()
+            && host
+                .as_ref()
+                .is_some_and(|status| status["workspace_mode"] == "work");
         let state = State {
             goal_proposals_available: !restricted && self.proposal_support(),
             planning_required,
@@ -360,11 +377,24 @@ impl Run<'_, '_> {
             host,
             // Reading a saved plan is independent of permission to carry it out.
             goals: match owner {
-                Some((_, message)) => self.roadmap_context(&message)?,
+                Some((source, message)) => {
+                    self.roadmap_context(&message, executing.then_some(source))?
+                }
                 None => super::roadmap::Context::default(),
             },
         };
-        Ok(note(0, WORK_STATE, &state.encode(window, current)?))
+        state.project(window, current)
+    }
+
+    fn saved_draft(&self, source: Option<i64>) -> Result<Option<TaskDraft>, Error> {
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let inline_limit = (self.context_window() as usize / 2).min(12_000);
+        self.store
+            .pending_task_draft(self.lease.session(), source)?
+            .map(|draft| TaskDraft::project(&draft, inline_limit))
+            .transpose()
     }
 
     /// The route is tied to the current user request and does not widen tool authority.
