@@ -135,6 +135,7 @@ impl Args {
     pub(crate) fn resolve(self) -> Result<Config, super::Failure> {
         let workspace = workspace_directory(&self.workspace)?;
         let mut settings = self.settings(&workspace)?;
+        let config_sources = settings.sources;
         let memory_policy = settings
             .memory()
             .map_err(|error| Issue::repair(error.as_ref()))?;
@@ -173,14 +174,10 @@ impl Args {
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
             (provider, triage, Some(profile))
         };
-        let mut model = provider.selection().model;
-        if let Some(account) = model_profile
+        let account = model_profile
             .as_ref()
-            .and_then(ModelProfile::chatgpt_account)
-        {
-            use std::fmt::Write as _;
-            write!(model, " (ChatGPT: {account})")?;
-        }
+            .and_then(ModelProfile::chatgpt_account);
+        let model = model_label(provider.as_ref(), account);
         let memory_scope = workspace_identity(&workspace);
         let mode = if self.offline { "offline" } else { "workspace" };
         let database = state_dir.join(format!("{mode}-{memory_scope}.sqlite3"));
@@ -202,13 +199,11 @@ impl Args {
                         .map_or("Offline", ModelProfile::provider_name)
                         .into(),
                 ),
-                account: model_profile
-                    .as_ref()
-                    .and_then(ModelProfile::chatgpt_account)
-                    .map(str::to_owned),
+                account: account.map(str::to_owned),
                 version: VERSION,
                 workspace: workspace.to_string_lossy().into_owned(),
                 project_config: Some(self.workspace_config),
+                config_sources: Some(config_sources),
                 model,
                 commands_unavailable: sandbox.unavailable.clone(),
                 sandbox,
@@ -232,6 +227,14 @@ impl Args {
             listen: self.listen,
             supervision: self.supervision,
         })
+    }
+}
+
+fn model_label(provider: &dyn Provider, account: Option<&str>) -> String {
+    let model = provider.selection().model;
+    match account {
+        Some(account) => format!("{model} (ChatGPT: {account})"),
+        None => model,
     }
 }
 

@@ -12,6 +12,7 @@ use harness_runtime::model::{
     catalog, routing::Policy, triage::Classifier, Anthropic, OpenAi, Provider, Responses,
 };
 use rexy_lua::mlua::LuaSerdeExt;
+use rexy_protocol::{ConfigSources, UserConfigSource};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -25,6 +26,8 @@ use std::{
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
+    #[serde(skip)]
+    pub(super) sources: ConfigSources,
     conversation: Option<ModelSettings>,
     #[serde(default)]
     connections: Vec<ModelSettings>,
@@ -231,16 +234,20 @@ impl Settings {
         use_workspace: bool,
     ) -> Result<Self, Failure> {
         let user_path = default_path();
-        let mut settings = if let Some(path) = user {
-            read(path)?
+        let (mut settings, user_source) = if let Some(path) = user {
+            (read(path)?, UserConfigSource::ExplicitFile)
         } else {
-            user_path
+            let loaded = user_path
                 .as_deref()
                 .map(read_optional)
                 .transpose()?
-                .flatten()
-                .unwrap_or_default()
+                .flatten();
+            match loaded {
+                Some(settings) => (settings, UserConfigSource::DefaultFile),
+                None => (Self::default(), UserConfigSource::None),
+            }
         };
+        settings.sources.user = user_source;
         let project = if use_workspace {
             read_optional(&workspace.join(".rexy").join("config.lua"))?
         } else {
@@ -250,6 +257,7 @@ impl Settings {
         settings.knowledge_roots =
             crate::knowledge::Roots::resolve(workspace, &settings.knowledge, project_knowledge)?;
         if let Some(project) = project {
+            settings.sources.project = true;
             if project.routing.is_some()
                 || project
                     .conversation
@@ -304,6 +312,7 @@ impl Settings {
         if user.is_none() && settings.conversation.is_none() {
             if let Some(path) = user_path {
                 let choice = super::setup::read_choice(&path.with_file_name("provider.json"))?;
+                settings.sources.saved_provider = choice.is_some();
                 settings.apply_setup_choice(choice);
             }
         }
@@ -1425,6 +1434,41 @@ pub(super) fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_permission_does_not_imply_a_settings_file_loaded() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let user = root.path().join("user.lua");
+        std::fs::write(&user, "return {}")?;
+
+        let settings = Settings::load(Some(&user), root.path(), true)?;
+        assert_eq!(settings.sources.user, UserConfigSource::ExplicitFile);
+        assert!(!settings.sources.project);
+        assert!(!settings.sources.saved_provider);
+        Ok(())
+    }
+
+    #[test]
+    fn project_sources_only_record_files_loaded_with_permission() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let user = root.path().join("user.lua");
+        std::fs::write(&user, "return {}")?;
+        let project_dir = root.path().join(".rexy");
+        std::fs::create_dir(&project_dir)?;
+        std::fs::write(project_dir.join("config.lua"), "return {}")?;
+
+        assert!(
+            !Settings::load(Some(&user), root.path(), false)?
+                .sources
+                .project
+        );
+        assert!(
+            Settings::load(Some(&user), root.path(), true)?
+                .sources
+                .project
+        );
+        Ok(())
+    }
 
     #[test]
     fn only_the_user_can_set_code_mode_limits() -> Result<(), Failure> {

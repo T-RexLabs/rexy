@@ -746,12 +746,39 @@ pub struct ServerInfo {
     /// Whether project configuration was enabled for this server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_config: Option<bool>,
+    /// Settings files loaded by the server, when reported by this protocol peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_sources: Option<ConfigSources>,
     /// Selected model.
     pub model: String,
     /// Reason command execution is unavailable, if any.
     pub commands_unavailable: Option<String>,
     /// Native sandbox status.
     pub sandbox: SandboxInfo,
+}
+
+/// Startup configuration provenance without file paths or contents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ConfigSources {
+    /// Which user Lua file was loaded, if any.
+    pub user: UserConfigSource,
+    /// Whether `.rexy/config.lua` was loaded.
+    pub project: bool,
+    /// Whether a saved provider choice was loaded as a fallback.
+    pub saved_provider: bool,
+}
+
+/// Where the server loaded its user Lua settings from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserConfigSource {
+    /// No user Lua settings were loaded.
+    #[default]
+    None,
+    /// The default user `init.lua` was loaded.
+    DefaultFile,
+    /// The file selected by `--config` was loaded.
+    ExplicitFile,
 }
 
 /// Reported status of the platform sandbox.

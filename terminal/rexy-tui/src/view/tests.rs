@@ -2184,6 +2184,7 @@ fn workspace_details_explain_a_rejected_sign_in() -> io::Result<()> {
         app.info = Some(rexy_protocol::ServerInfo {
             version: rexy_protocol::VERSION,
             project_config: None,
+            config_sources: None,
             workspace: "/local/project".into(),
             model: "gpt".into(),
             account: None,
@@ -2214,6 +2215,7 @@ fn workspace_view_wraps_sandbox_reason_on_a_narrow_terminal() -> io::Result<()> 
     app.info = Some(rexy_protocol::ServerInfo {
         version: rexy_protocol::VERSION,
         project_config: None,
+        config_sources: None,
         workspace: "/local/project".into(),
         model: "Offline".into(),
         account: None,
@@ -2260,6 +2262,7 @@ fn workspace_diagnostics_scroll_in_a_short_terminal() -> io::Result<()> {
     app.info = Some(rexy_protocol::ServerInfo {
         version: rexy_protocol::VERSION,
         project_config: Some(true),
+        config_sources: None,
         workspace: "/local/project".into(),
         model: "Offline".into(),
         account: None,
@@ -2312,6 +2315,48 @@ fn workspace_diagnostics_scroll_in_a_short_terminal() -> io::Result<()> {
     key(&mut app, KeyCode::Esc)?;
     key(&mut app, KeyCode::F(1))?;
     assert_eq!(render(&mut app)?, top);
+    Ok(())
+}
+
+#[test]
+fn workspace_diagnostics_show_reported_configuration_sources() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.show_workspace = true;
+    let mut info: rexy_protocol::ServerInfo = serde_json::from_value(serde_json::json!({
+        "version": rexy_protocol::VERSION,
+        "workspace": "/local/project",
+        "model": "Fixture",
+        "project_config": true,
+        "sandbox": { "backend": "Fixture" }
+    }))?;
+    assert!(info.config_sources.is_none());
+    info.config_sources = Some(rexy_protocol::ConfigSources {
+        user: rexy_protocol::UserConfigSource::DefaultFile,
+        project: true,
+        saved_provider: true,
+    });
+    app.info = Some(info);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| {
+            draw(frame, &app);
+        })
+        .map_err(io::Error::other)?;
+    let display = screen_text(&terminal, 80);
+    assert!(
+        display.contains("Project settings  loaded .rexy/config.lua"),
+        "{display}"
+    );
+    assert!(
+        display.contains("User Lua  loaded default init.lua"),
+        "{display}"
+    );
+    assert!(
+        display.contains("Provider setup  loaded saved choice"),
+        "{display}"
+    );
     Ok(())
 }
 

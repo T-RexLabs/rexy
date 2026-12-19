@@ -16,6 +16,7 @@ use ratatui_core::{
     text::Line,
 };
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
+use rexy_protocol::{ServerInfo, UserConfigSource};
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
@@ -105,11 +106,7 @@ pub(super) fn workspace_view(
     if let Some(tokens) = app.context_window_tokens {
         lines.push(Line::raw(format!("Context window  {tokens} tokens")));
     }
-    lines.push(Line::raw(match info.project_config {
-        Some(true) => "Project settings  enabled",
-        Some(false) => "Project settings  disabled (use --workspace-config or --trust-workspace)",
-        None => "Project settings  not reported by server",
-    }));
+    lines.extend(config_lines(info));
     if let Some(id) = &app.session {
         lines.push(Line::styled(
             format!("Session  {}", clean(id)),
@@ -178,6 +175,31 @@ pub(super) fn workspace_view(
         scroll,
         page_height: body.height,
     })
+}
+
+fn config_lines(info: &ServerInfo) -> impl Iterator<Item = Line<'static>> {
+    let project = match (info.project_config, info.config_sources) {
+        (_, Some(sources)) if sources.project => "Project settings  loaded .rexy/config.lua",
+        (Some(true), Some(_)) => "Project settings  enabled; no .rexy/config.lua loaded",
+        (Some(true), None) => "Project settings  enabled; loaded files not reported",
+        (Some(false), _) => {
+            "Project settings  disabled (use --workspace-config or --trust-workspace)"
+        }
+        (None, _) => "Project settings  not reported by server",
+    };
+    let user = info.config_sources.map(|sources| match sources.user {
+        UserConfigSource::None => "User Lua  no file loaded",
+        UserConfigSource::DefaultFile => "User Lua  loaded default init.lua",
+        UserConfigSource::ExplicitFile => "User Lua  loaded --config file",
+    });
+    let saved_provider = info
+        .config_sources
+        .is_some_and(|sources| sources.saved_provider)
+        .then_some("Provider setup  loaded saved choice from provider.json");
+    [Some(project), user, saved_provider]
+        .into_iter()
+        .flatten()
+        .map(Line::raw)
 }
 
 /// Explains a sign-in stop using the provider the server reported.
