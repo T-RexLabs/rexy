@@ -435,6 +435,43 @@ fn shift_tab_cycles_modes_and_lua_can_remap_it() -> io::Result<()> {
 }
 
 #[test]
+fn verify_task_tab_offers_choices_without_changing_the_session() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/verify-task ".into());
+
+    app.key(KeyCode::Tab.into(), &connection)?;
+    let picker = app
+        .references
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no choices"))?;
+    let choices: Vec<_> = picker
+        .entries
+        .iter()
+        .map(|choice| choice.insertion.as_str())
+        .collect();
+    assert_eq!(choices, ["on", "off"]);
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn knowledge_tab_completes_init_without_creating_anything() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/knowledge in".into());
+
+    app.key(KeyCode::Tab.into(), &connection)?;
+    assert_eq!(app.composer.text.trim_end(), "/knowledge init");
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());

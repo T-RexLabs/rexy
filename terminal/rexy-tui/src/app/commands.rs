@@ -2,13 +2,51 @@
 
 use super::{App, Phase, Unanswered};
 use crate::{
-    actions, actions::Action, actions::Priority, commands::Action as CommandAction,
-    composer::Composer, connection::Connection, references, references::Suggestion,
-    references::Target, ui::CommandResult,
+    actions,
+    actions::Action,
+    actions::Priority,
+    commands::Action as CommandAction,
+    composer::Composer,
+    connection::Connection,
+    references,
+    references::Suggestion,
+    references::Target,
+    ui::{Choice, CommandResult},
 };
 use crossterm::event::KeyCode;
 use rexy_protocol::Call;
 use std::io;
+
+const VERIFICATION_CHOICES: [(&str, &str, bool); 2] = [
+    ("on", "Enable task verification from the next run", true),
+    ("off", "Disable task verification from the next run", false),
+];
+const KNOWLEDGE_INIT: &str = "init";
+
+fn builtin_choices(name: &str, arguments: &str) -> Option<Vec<Choice>> {
+    let prefix = arguments.trim_start();
+    match name {
+        "verify-task" => Some(
+            VERIFICATION_CHOICES
+                .iter()
+                .filter(|(value, _, _)| value.starts_with(prefix))
+                .map(|&(value, description, _)| Choice {
+                    value: value.into(),
+                    description: description.into(),
+                })
+                .collect(),
+        ),
+        "knowledge" => Some(if KNOWLEDGE_INIT.starts_with(prefix) {
+            vec![Choice {
+                value: KNOWLEDGE_INIT.into(),
+                description: "Initialize the workspace knowledge directory".into(),
+            }]
+        } else {
+            Vec::new()
+        }),
+        _ => None,
+    }
+}
 
 impl App {
     pub(super) fn command_action(
@@ -55,8 +93,7 @@ impl App {
         Ok(())
     }
 
-    /// Offers the choices a `ui.lua` command returns for the arguments typed
-    /// so far. A choice replaces those arguments.
+    /// Offers built-in or `ui.lua` choices for arguments without running the command.
     pub(super) fn complete_arguments(&mut self) {
         let text = &self.composer.text;
         let Some((name, start)) = text.strip_prefix('/').and_then(|rest| {
@@ -76,7 +113,11 @@ impl App {
         };
         let mut choices = if name == "permissions" {
             crate::permissions::choices(arguments)
-        } else if let Some(choices) = self.ui.complete(&name, arguments) {
+        } else if let Some(choices) = self
+            .ui
+            .complete(&name, arguments)
+            .or_else(|| builtin_choices(&name, arguments))
+        {
             choices
         } else {
             return;
@@ -256,13 +297,12 @@ impl App {
         arguments: &str,
         connection: &Connection,
     ) -> io::Result<bool> {
-        let enabled = match arguments {
-            "on" => true,
-            "off" => false,
-            _ => {
-                self.error = Some("Use /verify-task on or /verify-task off.".into());
-                return Ok(false);
-            }
+        let Some(&(_, _, enabled)) = VERIFICATION_CHOICES
+            .iter()
+            .find(|&&(value, _, _)| value == arguments)
+        else {
+            self.error = Some("Use /verify-task on or /verify-task off.".into());
+            return Ok(false);
         };
         self.session_call(
             |session| Call::SessionVerification { session, enabled },
@@ -283,7 +323,7 @@ impl App {
     }
 
     fn knowledge_command(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
-        if arguments != "init" {
+        if arguments != KNOWLEDGE_INIT {
             self.error = Some("Usage: /knowledge init".into());
             return Ok(false);
         }

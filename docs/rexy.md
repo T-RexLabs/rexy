@@ -30,6 +30,10 @@ This is a path and file-type check, not a readiness test. It does not start help
 
 Doctor exits with status `1` for path problems and `0` when it finds none, even if some checks were skipped. `--json` writes the full report to stdout on either outcome; each check has an `id`, `source`, `status`, `path` (or `null`), and explanatory `detail`.
 
+## Discover commands
+
+Press Ctrl+P to search for actions by name or intent, such as `approve`, `undo`, or `switch project`. You can also type `/` in the composer to browse slash commands. After typing `/permissions `, `/verify-task `, or `/knowledge ` (including the space), press Tab to complete an argument. Choosing a suggestion only edits the composer; press Enter to run the completed command.
+
 ## Install and uninstall
 
 ### Install a release
