@@ -6,6 +6,35 @@ use crate::{
 };
 use rusqlite::{params, OptionalExtension, Row};
 
+/// Stable task IDs from the worker's advisory review of one session goal.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ReviewProgress {
+    /// Original owner message for the goal.
+    pub goal: i64,
+    /// Active tasks still awaiting completion at the first rejection.
+    pub pending: Vec<usize>,
+    /// Active tasks with accepted completion observations.
+    pub done: std::collections::BTreeSet<usize>,
+}
+
+impl ReviewProgress {
+    fn advance(&mut self, current: Self) -> bool {
+        // Freeze the first set so adding, renaming or cycling tasks cannot
+        // replenish retries. Only newly completed work earns another turn.
+        if self.goal != current.goal || !self.done.is_subset(&current.done) {
+            return false;
+        }
+        let advanced = self
+            .pending
+            .iter()
+            .any(|id| current.done.contains(id) && !self.done.contains(id));
+        if advanced {
+            self.done = current.done;
+        }
+        advanced
+    }
+}
+
 /// A handled work update or the first handled turn for an owner request.
 pub struct PlanUpdate {
     /// Stable source message in the same session.
@@ -1249,19 +1278,57 @@ impl Store {
         detail: &str,
         now_ms: i64,
     ) -> Result<bool, Error> {
+        self.reject_work_reply_with_progress(lease, input, source, detail, None, now_ms)
+    }
+
+    /// Rejects a premature reply and records the repair decision with the turn.
+    /// After one repair the same request must advance its original open tasks.
+    /// # Errors
+    /// Returns an error for a stale lease, invalid review record or storage failure.
+    pub fn reject_work_reply_with_progress(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        source: i64,
+        detail: &str,
+        mut progress: Option<ReviewProgress>,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
-        let retry = !transaction.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events e JOIN payloads p ON p.digest = e.payload_digest
-               WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'work_review_required'
-               AND json_extract(CAST(p.bytes AS TEXT), '$.code') = 'work_review_required')",
-            params![lease.session(), source],
-            |row| row.get::<_, bool>(0),
-        )?;
-        let payload = serde_json::json!({
+        let previous: Option<Option<String>> = transaction
+            .query_row(
+                "SELECT json_extract(CAST(p.bytes AS TEXT), '$.progress')
+             FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'work_review_required'
+               AND json_extract(CAST(p.bytes AS TEXT), '$.code') = 'work_review_required'
+             ORDER BY e.sequence DESC LIMIT 1",
+                params![lease.session(), source],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let retry = match previous {
+            None => true,
+            // Older diagnostics lack task IDs. Preserve their original limit.
+            Some(None) => {
+                progress = None;
+                false
+            }
+            Some(Some(saved)) => {
+                let mut prior: ReviewProgress =
+                    serde_json::from_str(&saved).map_err(|_| Error::TurnState)?;
+                let advanced = progress.is_some_and(|current| prior.advance(current));
+                progress = Some(prior);
+                advanced
+            }
+        };
+        let mut payload = serde_json::json!({
             "code": "work_review_required", "source_sequence": source, "retrying": retry,
-            "detail": detail.chars().take(512).collect::<String>()
+            "detail": detail.chars().take(1024).collect::<String>()
         });
+        if let Some(progress) = progress {
+            payload["progress"] = serde_json::json!(progress);
+        }
         record_work_review(&transaction, lease, input, &payload, retry, now_ms)?;
         transaction.commit()?;
         Ok(retry)
@@ -1721,5 +1788,28 @@ impl<'a> Suspension<'a> {
             Some((reason, detail)) => Self::with_detail(reason, detail),
             None => Self::new(payload),
         }
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::ReviewProgress;
+
+    #[test]
+    fn only_new_completions_from_the_initial_backlog_extend_repairs() {
+        let snapshot = |goal, pending: &[usize], done: &[usize]| ReviewProgress {
+            goal,
+            pending: pending.to_vec(),
+            done: done.iter().copied().collect(),
+        };
+        let mut saved = snapshot(12, &[1, 2, 3], &[0]);
+        assert!(!saved.advance(snapshot(12, &[1, 2], &[0])));
+        assert!(!saved.advance(snapshot(12, &[1, 2, 3], &[0, 4])));
+        assert!(!saved.advance(snapshot(88, &[2, 3], &[0, 1])));
+        assert!(saved.advance(snapshot(12, &[2, 3, 4], &[0, 1])));
+        assert!(!saved.advance(snapshot(12, &[1, 3, 4], &[0, 2])));
+        assert!(!saved.advance(snapshot(12, &[2, 3], &[0, 1, 4])));
+        assert!(saved.advance(snapshot(12, &[3], &[0, 1, 2])));
+        assert!(!saved.advance(snapshot(12, &[3], &[0, 1, 2])));
     }
 }

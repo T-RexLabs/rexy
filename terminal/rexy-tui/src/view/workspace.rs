@@ -99,6 +99,7 @@ pub(super) fn goal_row(frame: &mut Frame, app: &App, header: Rect) -> Option<Rec
         (goal.blocked, "blocked"),
         (goal.decisions, "need input"),
         (goal.deferred, "deferred"),
+        (goal.needs_review, "to review"),
     ] {
         if count > 0 {
             let item = format!(" · {count} {label}");

@@ -12,6 +12,8 @@ pub struct RoadmapSummary {
     pub total: usize,
     /// Tasks reported done with observations.
     pub done: usize,
+    /// Open tasks with observations still awaiting review.
+    pub needs_review: usize,
     /// Tasks awaiting a prerequisite.
     pub blocked: usize,
     /// Tasks awaiting the user.
@@ -56,10 +58,11 @@ impl Roadmap {
             objective: self.objective.chars().take(160).collect(),
             next: self
                 .pending()
-                .next()
+                .find(|task| !task.needs_review)
                 .map(|task| task.outcome.chars().take(160).collect()),
             total: 0,
             done: 0,
+            needs_review: 0,
             blocked: 0,
             decisions: 0,
             deferred: 0,
@@ -78,7 +81,7 @@ impl Roadmap {
                 Disposition::Done => summary.done += 1,
                 Disposition::Blocked => summary.blocked += 1,
                 Disposition::NeedsDecision => summary.decisions += 1,
-                Disposition::Pending => {}
+                Disposition::Pending => summary.needs_review += usize::from(task.needs_review),
             }
         }
         (summary.total > 0 || summary.deferred > 0).then_some(summary)

@@ -1598,6 +1598,7 @@ impl Server {
             next: goal.next,
             total: goal.total,
             done: goal.done,
+            needs_review: goal.needs_review,
             blocked: goal.blocked,
             decisions: goal.decisions,
             deferred: goal.deferred,

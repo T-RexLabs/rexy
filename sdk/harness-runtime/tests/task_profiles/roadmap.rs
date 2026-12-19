@@ -388,4 +388,5 @@ fn compact_view_prioritizes_late_pending_work_and_keeps_the_full_inspector() -> 
     Ok(())
 }
 
+mod continuation;
 mod conversation;

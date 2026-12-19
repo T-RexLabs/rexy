@@ -1,0 +1,205 @@
+use super::{
+    enqueue, report, response, review, session_roadmap, state, tasks, update, Content, Fixture,
+    Gateway, Limits, Outcome, Probe, Request, Response, Store, TestResult, TurnProposal, Worker,
+    READ, SESSION,
+};
+use harness_runtime::gateway::{
+    Capability, Outcome as ToolOutcome, SavedToolResult, TurnContext, TurnTool, SAVED_TOOL_RESULT,
+};
+use serde_json::{json, Value};
+
+fn result(request: &Request) -> i64 {
+    request
+        .messages
+        .iter()
+        .find(|m| m.kind == "tool_result")
+        .map_or(0, |m| m.sequence)
+}
+
+fn call(tool: &str, arguments: Value) -> Response {
+    response(Content::TurnTools {
+        calls: vec![TurnProposal {
+            name: tool.into(),
+            arguments,
+        }],
+    })
+}
+
+#[test]
+fn correcting_a_lookup_reference_allows_the_next_independent_task() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("session.sqlite");
+    let mut store = Store::open(&path)?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ, SAVED_TOOL_RESULT])?;
+    enqueue(
+        &mut store,
+        "continue",
+        b"Continue until all tasks are done",
+        1,
+    )?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    gateway.register_turn_tool(SavedToolResult)?;
+    let mut turn = 0;
+    let mut provider = Probe(|request: &Request| {
+        turn += 1;
+        assert!(turn <= 9);
+        match turn {
+            1 => update(None, Some(tasks([0, 1, 11].into_iter())), true),
+            2 => call(SAVED_TOOL_RESULT.name, json!({"sequence":result(request)})),
+            3 => update(
+                None,
+                Some(review(request, [0, 11].into_iter(), true)),
+                false,
+            ),
+            5 => {
+                let original = result(request);
+                let goal = &state(request)["roadmap"];
+                assert_eq!(goal["tasks"][0]["status"], "pending");
+                assert_eq!(goal["tasks"][2]["status"], "blocked");
+                assert!(request
+                    .messages
+                    .iter()
+                    .any(|m| m.kind == "work_review_required"
+                        && m.text.contains(&format!("check original #{original}"))
+                        && m.text.contains("Open task IDs: 0, 1")));
+                let mut fixed = review(request, 0..1, false);
+                if let Some(review) = &mut fixed.review {
+                    review.coverage[0].evidence = vec![original];
+                }
+                update(None, Some(fixed), false)
+            }
+            7 => {
+                assert_eq!(state(request)["roadmap"]["tasks"][0]["status"], "done");
+                call(READ.name, json!({}))
+            }
+            8 => update(None, Some(review(request, 1..2, false)), false),
+            _ => report(),
+        }
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    assert_eq!(turn, 9);
+    drop(store);
+    let reopened = Store::open_read_only(&path)?;
+    let saved = session_roadmap(&reopened, SESSION, None)?.ok_or("lost roadmap")?;
+    assert_eq!(saved["tasks"][0]["status"], "done");
+    assert_eq!(saved["tasks"][1]["status"], "done");
+    assert_eq!(saved["tasks"][2]["status"], "blocked");
+    Ok(())
+}
+
+struct Command(Capability<'static>, Value);
+
+impl TurnTool for Command {
+    fn capability(&self) -> Capability<'_> {
+        self.0
+    }
+    fn description(&self) -> &'static str {
+        "Return a command receipt"
+    }
+    fn argument_schema(&self) -> Value {
+        json!({"type":"object"})
+    }
+    fn validate(&self, _: &Value) -> Result<(), &'static str> {
+        Ok(())
+    }
+    fn execute(&mut self, _: &TurnContext<'_>, _: &Value) -> ToolOutcome {
+        ToolOutcome::Succeeded(self.1.clone())
+    }
+}
+
+#[test]
+fn a_command_receipt_needs_a_confirmed_successful_exit() -> TestResult {
+    for (name, receipt, success) in [
+        (
+            "workspace.command",
+            json!({"state":"failed","output":{"exit_code":101}}),
+            false,
+        ),
+        (
+            "workspace.command",
+            json!({"approval_required":true}),
+            false,
+        ),
+        (
+            "workspace.command",
+            json!({"state":"running","output":null}),
+            false,
+        ),
+        (
+            "workspace.command_result",
+            json!({"state":"succeeded","output":{"exit_code":1}}),
+            false,
+        ),
+        (
+            "workspace.command_result",
+            json!({"state":"succeeded","output":{}}),
+            false,
+        ),
+        (
+            "workspace.command_result",
+            json!({"state":"failed","output":{"exit_code":0}}),
+            false,
+        ),
+        (
+            "workspace.command_result",
+            json!({"state":"succeeded","output":{"exit_code":0}}),
+            true,
+        ),
+        (
+            "workspace.command",
+            json!({"state":"succeeded","output":{"exit_code":0}}),
+            true,
+        ),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(root.path().join("session.sqlite"))?;
+        store.open_session(SESSION, "owner")?;
+        let capability = Capability { name, version: "1" };
+        store.pin_session_tools(SESSION, "owner", &[capability])?;
+        enqueue(&mut store, "run", b"Run the checks", 1)?;
+        let mut gateway = Gateway::new();
+        gateway.set_host_status(json!({"workspace_mode":"work"}));
+        gateway.register_turn_tool(Command(capability, receipt))?;
+        let mut turn = 0;
+        let mut provider = Probe(|request: &Request| {
+            turn += 1;
+            assert!(turn <= 4);
+            match turn {
+                1 => call(name, json!({})),
+                2 => update(None, Some(review(request, 0..1, false)), false),
+                4 => {
+                    assert!(request
+                        .messages
+                        .iter()
+                        .any(|m| m.kind == "work_review_required"
+                            && m.text.contains("command lacks a successful exit")));
+                    report()
+                }
+                _ => report(),
+            }
+        });
+        let worker = Worker::new(Limits::default())?.with_continuous_context();
+        let outcome = worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?;
+        assert_eq!(
+            outcome,
+            if success {
+                Outcome::Finished
+            } else {
+                Outcome::Suspended("work_review_required")
+            }
+        );
+        let saved = session_roadmap(&store, SESSION, None)?.ok_or("missing roadmap")?;
+        assert_eq!(
+            saved["tasks"][0]["status"],
+            if success { "done" } else { "pending" }
+        );
+    }
+    Ok(())
+}

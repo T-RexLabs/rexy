@@ -3,19 +3,20 @@
 
 mod selection;
 mod summary;
-use super::{Error, Run};
-use crate::{
-    gateway::SAVED_TOOL_RESULT,
-    model::{
-        task_profile::TaskProfile,
-        work_review::{Disposition, GoalChange, ReviewCheck},
-        WorkIntent, WorkProgress,
-    },
+use super::{
+    review::{observation, Observation},
+    Error, Run,
 };
-use harness_store::{PlanUpdate, Store};
+use crate::model::{
+    task_profile::TaskProfile,
+    work_review::{Disposition, GoalChange, ReviewCheck},
+    WorkIntent, WorkProgress,
+};
+use harness_store::{PlanUpdate, ReviewProgress, Store};
 use selection::{Scope, Selection};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 pub use summary::{RoadmapSummary, RoadmapTracker};
 
 #[derive(Default)]
@@ -54,6 +55,8 @@ struct Task {
     // Legacy reviews recorded an observation without a completion decision.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     needs_review: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    review_issues: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     note: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -216,6 +219,7 @@ impl Roadmap {
                         scope_source: None,
                         status: Disposition::Pending,
                         needs_review: false,
+                        review_issues: Vec::new(),
                         note: String::new(),
                         evidence: vec![],
                         updated_at: sequence,
@@ -279,16 +283,48 @@ impl Roadmap {
         }))
     }
 
-    fn remaining(&self) -> Option<String> {
+    fn remaining(&self) -> Option<(String, ReviewProgress)> {
         // Preserve the lightweight path for simple one-outcome edits without a review.
         if self.tasks.len() < 2 && !self.reviewed {
             return None;
         }
         let task = self.pending().next()?;
-        Some(format!(
-            "Goal #{} task {} remains open: {}. Continue authorized work even with an empty next_step. Reuse saved results. Refresh update_plan with the original outcomes. Set status to done only with checked=true and saved tool_result references. For each blocked or needs_decision item give the specific prerequisite in note. Continue independent tasks.",
-            self.source, task.id, task.outcome.chars().take(140).collect::<String>()
-        ))
+        let progress = ReviewProgress {
+            goal: self.source,
+            pending: self.pending().map(|t| t.id).collect(),
+            done: self
+                .tasks
+                .iter()
+                .filter(|t| t.scope.active() && t.status == Disposition::Done)
+                .map(|t| t.id)
+                .collect(),
+        };
+        let mut detail = format!(
+            "Goal #{} task {} remains open: {}. Continue independent work before replying even with an empty next_step. Reuse original tool_result IDs in update_plan. Mark done only with checked=true and successful results. Explain specific blockers. Open task IDs: ",
+            self.source, task.id, task.outcome.chars().take(105).collect::<String>()
+        );
+        let ids = progress
+            .pending
+            .iter()
+            .take(24)
+            .map(usize::to_string)
+            .collect::<Vec<_>>();
+        detail.push_str(&ids.join(", "));
+        if progress.pending.len() > ids.len() {
+            detail.push_str(" and more");
+        }
+        for item in self.pending().filter(|t| !t.review_issues.is_empty()) {
+            if detail.len() >= 950 {
+                break;
+            }
+            let _ = write!(
+                detail,
+                ". Task {}: {}",
+                item.id,
+                item.review_issues.join(", ")
+            );
+        }
+        Some((detail, progress))
     }
 }
 
@@ -308,6 +344,7 @@ impl Task {
         self.updated_at = sequence;
         self.status = Disposition::Pending;
         self.needs_review = false;
+        self.review_issues.clear();
         self.evidence.clear();
         self.note.clear();
         let Some(check) = check.filter(|item| !item.note.trim().is_empty()) else {
@@ -316,21 +353,20 @@ impl Task {
         self.note = check.note.chars().take(400).collect();
         let mut observed_success = false;
         for &reference in &check.evidence {
-            if reference <= source || reference >= sequence {
-                continue;
+            let result = observation(store, session, source, sequence, reference)?;
+            if let Some(reason) = result.problem(check.status) {
+                self.review_issues.push(format!("#{reference} {reason}"));
             }
-            let Some(result) =
-                store.tool_result_page(session, SAVED_TOOL_RESULT.name, reference, 0, 0)?
-            else {
-                continue;
-            };
-            self.evidence.push(reference);
-            observed_success |= result.state == "succeeded";
+            if !matches!(result, Observation::Invalid(_)) {
+                self.evidence.push(reference);
+            }
+            observed_success |= matches!(result, Observation::Success);
         }
         self.needs_review = check.status.is_none() && check.checked && !self.evidence.is_empty();
-        // Preserve eligible observations even when another reference is stale.
-        // Partial evidence cannot discharge a task.
-        if self.evidence.len() != check.evidence.len() {
+        // Keep eligible observations for inspection even when another citation
+        // is invalid or a command has no confirmed successful exit.
+        if !self.review_issues.is_empty() {
+            self.needs_review = true;
             return Ok(());
         }
         self.status = match check.status {
@@ -372,7 +408,7 @@ impl Run<'_, '_> {
         &mut self,
         source: i64,
         message: &[u8],
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Option<(String, ReviewProgress)>, Error> {
         let session = self.lease.session();
         self.roadmaps.refresh(self.store, session)?;
         let goal = match self.roadmaps.select(message) {

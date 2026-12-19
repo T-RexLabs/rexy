@@ -128,7 +128,7 @@ fn update_plan(host_owned: bool) -> NativeTool {
                                         "requirement": {"type": "integer"},
                                         "status": {"type":"string","enum":["pending","done","blocked","needs_decision"],"description":"Pending while work remains. Done only with checked=true and a successful saved tool result. Blocked or needs_decision requires the specific obstacle or user decision in note. An empty next_step alone cannot excuse unfinished tasks."},
                                         "checked": {"type": "boolean"},
-                                        "evidence": {"type": "array", "items": {"type": "integer"}},
+                                        "evidence": {"type": "array", "items": {"type": "integer"}, "description":"Use original tool_result sequences after the goal began. For session.tool_result cite the sequence inside the returned page. A command supports done only if it succeeded with exit code 0."},
                                         "note": {"type": "string"}
                                     },
                                     "required": ["requirement", "status", "checked", "evidence", "note"],

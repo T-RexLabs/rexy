@@ -111,6 +111,11 @@ pub(super) fn describe(goal: &Value) -> String {
             "  {status}  {}",
             task["outcome"].as_str().unwrap_or_default()
         );
+        if let Some(issues) = task["review_issues"].as_array() {
+            for reason in issues.iter().filter_map(Value::as_str) {
+                let _ = writeln!(text, "     {reason}");
+            }
+        }
         if let Some(note) = task["note"].as_str() {
             let _ = write!(text, "     {note}");
             if let Some(evidence) = task["evidence"].as_array() {
@@ -140,7 +145,7 @@ mod tests {
             "source": 13, "objective":"Ship", "attempts":[2,5],
             "tasks":[
                 {"id":0,"milestone":"Build","status":"done","outcome":"Pack","note":"Saved","evidence":[18]},
-                {"id":1,"milestone":"Build","status":"pending","outcome":"Check"},
+                {"id":1,"milestone":"Build","status":"pending","outcome":"Check","needs_review":true,"review_issues":["#19 lookup, check original #18"]},
                 {"id":2,"milestone":"Release","status":"blocked","outcome":"Upload","note":"Offline"},
                 {"id":3,"milestone":"Release","status":"needs_decision","outcome":"Publish"}
             ]
@@ -152,7 +157,8 @@ mod tests {
             "Build",
             "Release",
             "#18",
-            "Pending",
+            "Needs review",
+            "check original #18",
             "Blocked",
             "Offline",
             "Needs decision",

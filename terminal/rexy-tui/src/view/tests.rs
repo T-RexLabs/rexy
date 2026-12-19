@@ -2545,6 +2545,20 @@ fn preset_frames_and_activity_indicators_work_at_two_widths() -> io::Result<()> 
 }
 
 #[test]
+fn unfinished_work_explains_the_stop_and_shows_how_to_inspect_it() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Stopped("work_review_required".into());
+    let display = screen(&app, 92, 24)?;
+    assert!(
+        display.contains("Work remains open")
+            && display.contains("Ctrl+R")
+            && display.contains("/roadmap"),
+        "{display}"
+    );
+    Ok(())
+}
+
+#[test]
 fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Result<()> {
     use crate::connection::{Connection, Notice};
     use rexy_protocol::Call;
@@ -2557,7 +2571,7 @@ fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Resu
     let page = json!({
         "through":0,"more":false,"paused":false,"events":[],"commands":[],"edits":[],
         "work_goal":{"objective":"Daily development", "next":"Recover drafts", "total":12,
-            "done":7,"blocked":1,"deferred":2,"decisions":0,"proposed":false}
+            "done":7,"blocked":1,"deferred":2,"needs_review":2,"decisions":0,"proposed":false}
     });
     app.notice(
         Notice::Reply(
@@ -2575,6 +2589,7 @@ fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Resu
         "7/12 done",
         "1 blocked",
         "2 deferred",
+        "2 to review",
         "Daily development",
         "Recover drafts",
     ] {

@@ -925,6 +925,9 @@ pub struct WorkGoal {
     pub total: usize,
     /// Number reported done.
     pub done: usize,
+    /// Tasks with prior observations or invalid references to review.
+    #[serde(default)]
+    pub needs_review: usize,
     /// Number blocked on prerequisites.
     pub blocked: usize,
     /// Number waiting for decisions.
