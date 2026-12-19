@@ -59,6 +59,8 @@ impl Snapshot {
             key: key.to_owned(),
             transport: "http".to_owned(),
             incremental: false,
+            first_event_ms: None,
+            stream_events: 0,
             input_items: input.len(),
             wire_bytes: body.to_string().len(),
             previous_response_id: previous.map(|snapshot| snapshot.response_id.clone()),

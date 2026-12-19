@@ -47,7 +47,7 @@ impl Anthropic {
             model,
             reasoning_effort: None,
         };
-        let agent = ureq::AgentBuilder::new().redirects(0).build();
+        let agent = wire::agent();
         Ok(Self {
             selection,
             credential,
@@ -90,7 +90,7 @@ impl Anthropic {
         catalog: &Catalog,
         timeout: Duration,
         stream: bool,
-    ) -> Result<ureq::Response, Error> {
+    ) -> Result<wire::HttpResponse, Error> {
         if request.schema != SCHEMA || request.selection != self.selection {
             return Err(Error::new("provider_request_mismatch"));
         }
@@ -98,16 +98,16 @@ impl Anthropic {
             .map_err(|_| Error::new("provider_request_encoding"))?;
         let response = self
             .agent
-            .post(&self.endpoint)
-            .timeout(timeout)
-            .set("x-api-key", &self.credential)
-            .set("anthropic-version", API_VERSION)
-            .set("content-type", "application/json")
-            .send_bytes(&bytes)
+            .post(self.endpoint.as_str())
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("x-api-key", &self.credential)
+            .header("anthropic-version", API_VERSION)
+            .header("content-type", "application/json")
+            .send(&bytes)
             .map_err(wire::http_error)?;
-        if response.status() != 200 {
-            return Err(Error::new("provider_http_status"));
-        }
+        let response = wire::checked_response(response)?;
         Ok(response)
     }
 }
@@ -228,7 +228,10 @@ impl Provider for Anthropic {
     fn complete(&mut self, request: &Request, timeout: Duration) -> Result<Response, Error> {
         let catalog = Catalog::of(request);
         let response = self.send(request, &catalog, timeout, false)?;
-        let mut reply = parse_response(&wire::response_bytes(response.into_reader())?, &catalog)?;
+        let mut reply = parse_response(
+            &wire::response_bytes(response.into_body().into_reader())?,
+            &catalog,
+        )?;
         reply.prompt_revision = Some(wire::prompt_revision(&self.prompt, request));
         Ok(reply)
     }
@@ -241,7 +244,7 @@ impl Provider for Anthropic {
     ) -> Result<Response, Error> {
         let catalog = Catalog::of(request);
         let response = self.send(request, &catalog, timeout, true)?;
-        let mut reply = read_stream(response.into_reader(), &catalog, on_draft)?;
+        let mut reply = read_stream(response.into_body().into_reader(), &catalog, on_draft)?;
         reply.prompt_revision = Some(wire::prompt_revision(&self.prompt, request));
         Ok(reply)
     }

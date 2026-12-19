@@ -34,11 +34,12 @@ const RESTRICTED_TOOL_USE: &str = r"Use targeted reads and searches, cite saved 
 
 /// Only when the host can confine a program and the current request offers it.
 const READ_PROGRAMS: &str = r"## Read-only programs
-Use direct tools for simple lookups and whenever the user requests direct calls or forbids Lua. Otherwise follow these rules.
-Choose tools_execute first for dependent reads, multi-page MCP queries and filtering or counting records. Do the full scan inside one Lua call. Batch independent reads. Return only relevant fields, counts and coverage gaps.
-- For a whole file always use for line,n in rexy.each_line(path) do ... end. This yields plain text and line number. workspace.read returns numbered text and only one page. Any pending_pages means a continuation remains. Resolve it before claiming complete coverage.
-- For JSON Lines use local row = rexy.json.decode(line). Inspect the keys in Lua before filtering. Follow the exact nested object named by the user. For example, a field in a named section belongs at row.section.field. Validate that the expected fields exist in the data. If the structure differs, return just the relevant keys and correct the query. Missing fields are nil. Literal null is rexy.json.null.
-- For MCP use rexy.call with the advertised dotted Lua name. Follow each returned cursor until it is nil or rexy.json.null. Filter inside the loop.";
+Use direct tools for simple lookups, known line ranges or when requested. Respect bans on Lua. Start broad reviews with workspace.search.
+Choose tools_execute for bounded dependent reads, MCP pagination or filtering. Batch independent reads. Split large scans by file or range to fit read, instruction and output limits. Each page costs a read. Check #rexy.json.encode(result) before returning a large selection. Report gaps.
+- On failure follow the hint, retrieve saved reads by sequence or narrow the query. Avoid rescanning.
+- For whole files use for line,n in rexy.each_line(path) do ... end. Resolve pending_pages before claiming complete coverage.
+- For JSON Lines inspect keys before filtering with rexy.json.decode(line). Verify nested paths such as row.section.field. If unexpected, return relevant keys and correct the query.
+- For MCP use rexy.call with the dotted name. Filter each page until the cursor is nil or rexy.json.null.";
 
 /// Working practice for sessions that carry a work state.
 const WORK_COMMON: &str = r"Treat the latest work_state as working notes and capability status for this session. Earlier work_state records are historical and confer no current capability. User instructions can redirect the task. When asked to continue, use the findings already recorded. Before using tools, check the previous reply and work_state for any still-required prerequisite. propose_goal is offered only when work_state.goal_proposals_available is true.

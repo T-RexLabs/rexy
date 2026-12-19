@@ -396,6 +396,12 @@ pub struct CacheTrace {
     /// Whether the request sent only new input items.
     #[serde(default)]
     pub incremental: bool,
+    /// Time from transport dispatch to the first parsed provider event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_event_ms: Option<u64>,
+    /// Number of parsed provider events including completion.
+    #[serde(default)]
+    pub stream_events: u64,
 }
 
 /// Public interim text, kept separate from replies and opaque provider history.

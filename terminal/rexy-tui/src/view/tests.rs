@@ -891,6 +891,44 @@ fn clipped_message_padding_does_not_leave_an_empty_user_card() -> io::Result<()>
 }
 
 #[test]
+fn collapsed_program_issues_keep_causes_and_expansion_keeps_each_record() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    let page = serde_json::from_value(serde_json::json!({
+        "tool_calls":[{"sequence":1,"turn":1,"name":"tools.execute","id":"p","label":"Run Lua program"}],
+        "records":[
+            {"sequence":2,"turn":1,"kind":"tool","name":"workspace.list","call_id":"p:read:0","outcome":"failed","summary":"Path unavailable"},
+            {"sequence":3,"turn":1,"kind":"tool","name":"tools.execute","call_id":"p","outcome":"failed","summary":"A nested read failed"},
+            {"sequence":4,"turn":1,"kind":"tool","name":"tools.execute","outcome":"failed","summary":"Invalid Lua syntax"},
+            {"sequence":5,"turn":1,"kind":"tool","name":"tools.execute","outcome":"failed","summary":"Invalid Lua syntax"}
+        ]
+    }))?;
+    app.activity.ingest(page, 0, 5);
+    let summary = screen(&app, 100, 24)?;
+    assert!(
+        summary.contains("3 failed") && summary.contains("Path unavailable"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("Invalid Lua syntax ×2") && !summary.contains("A nested read failed"),
+        "{summary}"
+    );
+    app.activity.toggle_turn(1);
+    let expanded = screen(&app, 100, 24)?;
+    assert!(expanded.contains("A nested read failed"), "{expanded}");
+    assert_eq!(expanded.matches("Invalid Lua syntax").count(), 2);
+
+    app.phase = Phase::Stopped("provider_deadline".into());
+    app.suspension_detail = Some("Timed out waiting for stream data. Elapsed 60000 ms.".into());
+    let stopped = screen(&app, 72, 24)?;
+    assert!(
+        stopped.contains("Ctrl+R Resume") && stopped.contains("waiting for stream data"),
+        "{stopped}"
+    );
+    Ok(())
+}
+
+#[test]
 fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<()> {
     use crate::activity::ToolVisibility;
     use rexy_protocol::{

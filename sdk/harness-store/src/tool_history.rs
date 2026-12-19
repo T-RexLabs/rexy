@@ -144,7 +144,8 @@ impl Store {
              JOIN events previous ON previous.action_id = prior.id AND previous.session_id = a.session_id
                  AND previous.kind = 'tool_result'
              WHERE a.session_id = ?1 AND a.turn_input_sequence IN (SELECT input_sequence FROM recent)
-                 AND a.program_parent IS NULL AND prior.program_parent IS NULL
+                 AND ((a.program_parent IS NULL AND prior.program_parent IS NULL)
+                      OR a.tool IN ('workspace.read', 'workspace.search', 'workspace.list'))
                  AND a.tool <> ?2 AND prior.turn_input_sequence < a.turn_input_sequence
                  AND a.state = 'succeeded' AND prior.state = 'succeeded'
              GROUP BY a.tool, a.tool_version, a.input_digest ORDER BY MAX(previous.sequence) DESC LIMIT 5",

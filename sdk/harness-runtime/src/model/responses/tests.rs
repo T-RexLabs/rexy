@@ -2,7 +2,7 @@ use super::*;
 use crate::model::{Message, TurnProposal, TurnToolDefinition};
 use std::{
     fmt::Write as _,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     thread,
 };
@@ -772,6 +772,50 @@ fn chatgpt_plan_returns_a_deadline_when_the_provider_does_not_start_streaming() 
 }
 
 #[test]
+fn response_header_and_idle_limits_stop_before_the_overall_deadline() -> TestResult {
+    use std::sync::mpsc;
+
+    for started in [false, true] {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+        let (release, hold) = mpsc::channel();
+        let server = thread::spawn(move || -> std::io::Result<()> {
+            let (mut socket, _) = listener.accept()?;
+            read_responses_request(&socket)?;
+            if started {
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.created\"}\n\n")?;
+            }
+            hold.recv_timeout(Duration::from_secs(4))
+                .map_err(std::io::Error::other)
+        });
+        let mut provider = Responses::with_api_key_at("fixture", "private-key", &endpoint, "")?;
+        provider.agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_recv_response(Some(Duration::from_millis(200)))
+            .timeout_per_read(Some(Duration::from_millis(400)))
+            .build()
+            .into();
+        let asked = request(&provider, Vec::new());
+        let result = provider.complete(&asked, Duration::from_secs(3));
+        release.send(())?;
+        server.join().map_err(|_| "timeout fixture panicked")??;
+        let error = result.err().ok_or("missing timeout")?;
+        assert_eq!(error.code, "provider_deadline");
+        let detail = error.detail.ok_or("missing phase")?;
+        assert!(!detail.contains("private-key"));
+        if started {
+            assert!(
+                detail.contains("stream data") && detail.contains("Events received 1"),
+                "{detail}"
+            );
+        } else {
+            assert!(detail.contains("response headers"), "{detail}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn chatgpt_plan_completes_without_api_key_or_response_content_type() -> TestResult {
     responses_fixture(false)
 }
@@ -843,6 +887,9 @@ fn responses_fixture(api_key: bool) -> TestResult {
     let asked = request(&provider, vec![message(1, "message", "Read the README")]);
     let result = provider.complete_with_progress(&asked, Duration::from_secs(3), &mut |_| {})?;
     worker.join().map_err(|_| "Response fixture panicked")??;
+    let trace = result.cache_trace.as_ref().ok_or("missing stream trace")?;
+    assert_eq!(trace.stream_events, 1);
+    assert!(trace.first_event_ms.is_some());
     assert_eq!(
         result.content,
         Content::TurnTools {

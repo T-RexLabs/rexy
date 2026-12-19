@@ -1,7 +1,6 @@
 use super::{Error, Request};
 use sha2::{Digest, Sha256};
 use std::{
-    error::Error as _,
     io::{self, BufRead, BufReader, Read},
     time::Duration,
 };
@@ -111,29 +110,75 @@ const MAX_DETAIL_CHARS: usize = 300;
 /// Longest wait a provider's `Retry-After` header can ask for.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 
+pub(super) type HttpResponse = ureq::http::Response<ureq::Body>;
+
+pub(super) const CONNECT: Duration = Duration::from_secs(15);
+pub(super) const FIRST_RESPONSE: Duration = Duration::from_secs(45);
+pub(super) const IDLE: Duration = Duration::from_secs(60);
+
+/// Each request also supplies the remaining worker budget as its global deadline.
+pub(super) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_resolve(Some(CONNECT))
+        .timeout_connect(Some(CONNECT))
+        .timeout_recv_response(Some(FIRST_RESPONSE))
+        .timeout_per_read(Some(IDLE))
+        .timeout_per_write(Some(IDLE))
+        .build()
+        .into()
+}
+
+pub(super) fn deadline(phase: &str) -> Error {
+    let mut error = Error::new("provider_deadline");
+    error.detail = Some(format!("Timed out {phase}."));
+    error
+}
+
 pub(super) fn http_error(error: ureq::Error) -> Error {
+    use ureq::Timeout;
     match error {
-        ureq::Error::Status(status, response) => status_error(status, response),
-        ureq::Error::Transport(transport) => {
-            let mut cause = transport.source();
-            while let Some(error) = cause {
-                if error
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
-                {
-                    return Error::new("provider_deadline");
-                }
-                cause = error.source();
-            }
-            Error::new("provider_transport")
+        ureq::Error::Timeout(phase) => deadline(match phase {
+            Timeout::Resolve => "resolving host",
+            Timeout::Connect => "connecting",
+            Timeout::RecvResponse => "waiting for response headers",
+            Timeout::PerRead => "waiting for stream data",
+            Timeout::PerWrite | Timeout::SendBody | Timeout::SendRequest => "sending request",
+            _ => "at the overall deadline",
+        }),
+        ureq::Error::Io(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            deadline("during network I/O")
         }
+        _ => Error::new("provider_transport"),
+    }
+}
+
+pub(super) fn checked_response(response: HttpResponse) -> Result<HttpResponse, Error> {
+    match response.status().as_u16() {
+        200 => Ok(response),
+        status @ 400..=599 => Err(status_error(status, response)),
+        _ => Err(Error::new("provider_http_status")),
     }
 }
 
 /// Classifies a rejected request and keeps the status and the provider's own message.
-fn status_error(status: u16, response: ureq::Response) -> Error {
+fn status_error(status: u16, response: HttpResponse) -> Error {
     let retry_after = matches!(status, 429 | 503)
-        .then(|| response.header("retry-after").and_then(parse_retry_after))
+        .then(|| {
+            response
+                .headers()
+                .get("retry-after")?
+                .to_str()
+                .ok()
+                .and_then(parse_retry_after)
+        })
         .flatten();
     let body = error_body(response);
     Error {
@@ -150,9 +195,10 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
 }
 
 /// Reads a bounded JSON error body. Only the classification and a cropped message survive.
-fn error_body(response: ureq::Response) -> Option<serde_json::Value> {
+fn error_body(response: HttpResponse) -> Option<serde_json::Value> {
     let mut body = Vec::new();
     response
+        .into_body()
         .into_reader()
         .take(16 * 1024)
         .read_to_end(&mut body)
@@ -259,19 +305,15 @@ pub(super) fn response_bytes(reader: impl Read) -> Result<Vec<u8>, Error> {
     reader
         .take(MAX_RESPONSE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| transport_read_error(error.kind()))?;
+        .map_err(transport_read_error)?;
     if bytes.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(Error::new("provider_response_size"));
     }
     Ok(bytes)
 }
 
-fn transport_read_error(kind: io::ErrorKind) -> Error {
-    Error::new(if kind == io::ErrorKind::TimedOut {
-        "provider_deadline"
-    } else {
-        "provider_transport"
-    })
+fn transport_read_error(error: io::Error) -> Error {
+    http_error(error.into())
 }
 
 const MAX_STREAM_BYTES: u64 = 8 * 1024 * 1024;
@@ -300,7 +342,7 @@ impl<R: Read> Events<R> {
             let used = self
                 .reader
                 .read_until(b'\n', &mut self.line)
-                .map_err(|error| transport_read_error(error.kind()))?;
+                .map_err(transport_read_error)?;
             if used == 0 {
                 return Err(Error::new("provider_stream_incomplete"));
             }
@@ -328,6 +370,18 @@ mod tests {
     use super::{error_detail, parse_retry_after, status_code, MAX_DETAIL_CHARS};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn connection_and_global_limits_remain_distinguishable() {
+        for (limit, label) in [
+            (ureq::Timeout::Connect, "connecting"),
+            (ureq::Timeout::Global, "overall deadline"),
+        ] {
+            let error = super::http_error(ureq::Error::Timeout(limit));
+            assert_eq!(error.code, "provider_deadline");
+            assert!(error.detail.is_some_and(|text| text.contains(label)));
+        }
+    }
 
     #[test]
     fn plaintext_endpoints_require_a_local_ip_or_loopback() {

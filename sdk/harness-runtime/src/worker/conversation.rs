@@ -524,6 +524,46 @@ pub(super) fn fits_window(provider: &dyn Provider, request: &Request, window: u3
     estimate(provider, request).saturating_add(request.max_output_tokens) <= window
 }
 
+/// Keep the latest distinct observations and the selections that would cost
+/// the most reads to rebuild. Compaction also protects the matching intents.
+fn retry_results(messages: &[Message]) -> Vec<i64> {
+    #[derive(Deserialize)]
+    struct ProgramSelection {
+        reads: Vec<i64>,
+        #[serde(rename = "result")]
+        _result: serde::de::IgnoredAny,
+    }
+
+    let mut seen = HashSet::new();
+    let mut recent = Vec::new();
+    let mut scans = Vec::new();
+    for item in messages
+        .iter()
+        .rev()
+        .filter(|item| item.kind == "tool_result")
+    {
+        if !seen.insert(&item.text) {
+            continue;
+        }
+        if recent.len() < 4 {
+            recent.push(item.sequence);
+        } else if let Ok(selection) = serde_json::from_str::<ProgramSelection>(&item.text) {
+            if selection.reads.len() > 1 {
+                scans.push((selection.reads.len(), item.sequence));
+            }
+        }
+    }
+    scans.sort_unstable();
+    recent.extend(
+        scans
+            .into_iter()
+            .rev()
+            .take(4)
+            .map(|(_, sequence)| sequence),
+    );
+    recent
+}
+
 pub(super) fn reduce_timed_out_request(
     provider: &dyn Provider,
     request: &mut Request,
@@ -536,7 +576,7 @@ pub(super) fn reduce_timed_out_request(
     {
         return Ok(false);
     }
-    let protected: Vec<_> = request
+    let mut protected: Vec<_> = request
         .messages
         .iter()
         .filter(|message| {
@@ -553,6 +593,7 @@ pub(super) fn reduce_timed_out_request(
         })
         .map(|message| message.sequence)
         .collect();
+    protected.extend(retry_results(&request.messages));
     let mut reduced = request.clone();
     if let Some(latest) = reduced
         .messages
@@ -575,9 +616,11 @@ pub(super) fn reduce_timed_out_request(
     reduced.messages.push(note(
         0,
         DEADLINE_RETRY,
-        "The preceding model call timed out. This retry retains the user's instructions, earlier replies, and working notes. Consult saved outcomes when needed.",
+        "The model call timed out. Continue from the latest results and working notes. Retrieve missing details by result sequence with session.tool_result. Avoid repeating completed scans.",
     ));
-    if serde_json::to_vec(&reduced)?.len() >= serde_json::to_vec(request)?.len() {
+    if serde_json::to_vec(&reduced)?.len() >= serde_json::to_vec(request)?.len()
+        || !fits_window(provider, &reduced, window)
+    {
         return Ok(false);
     }
     *request = reduced;
@@ -760,6 +803,26 @@ mod tests {
             max_output_tokens: 100,
             response_cache: Some(ResponseCache::AppendOnly),
         }
+    }
+
+    #[test]
+    fn repeated_pages_do_not_displace_a_saved_multi_page_selection() {
+        let mut results = vec![note(
+            1,
+            "tool_result",
+            r#"{"reads":[1,2,3,4,5,6,7,8,9,10,11],"result":"headings"}"#,
+        )];
+        for i in 2..=6 {
+            results.push(note(
+                i,
+                "tool_result",
+                &format!(r#"{{"reads":[1,2],"result":{i}}}"#),
+            ));
+        }
+        for (i, text) in (7..).zip(["a", "b", "c", "d", "d"]) {
+            results.push(note(i, "tool_result", text));
+        }
+        assert_eq!(super::retry_results(&results), [11, 9, 8, 7, 1, 6, 5, 4]);
     }
 
     #[test]

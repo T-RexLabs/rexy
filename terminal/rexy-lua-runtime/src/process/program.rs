@@ -45,6 +45,9 @@ fn category(error: &Error) -> ProgramError {
     match error {
         Error::CallbackError { cause, .. } => category(cause),
         Error::MemoryError(_) => ProgramError::Memory,
+        Error::SyntaxError { message, .. } if message.contains("invalid escape sequence") => {
+            ProgramError::InvalidEscape
+        }
         Error::SyntaxError { .. } => ProgramError::Syntax,
         Error::RuntimeError(text) if text.contains("attempt to call a nil value") => {
             ProgramError::UnavailableFunction

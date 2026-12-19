@@ -62,6 +62,8 @@ pub struct Request {
 pub enum ProgramError {
     /// Invalid Lua source.
     Syntax,
+    /// Backslash escape unsupported by the Lua parser.
+    InvalidEscape,
     /// Attempted to call an unavailable function.
     UnavailableFunction,
     /// Lua allocator limit.
@@ -200,6 +202,7 @@ impl Failure {
             Self::Unavailable => "lua_runner_unavailable",
             Self::Program(kind, _) => match kind {
                 ProgramError::Syntax => "program_lua_syntax",
+                ProgramError::InvalidEscape => "program_invalid_escape",
                 ProgramError::UnavailableFunction => "program_function_unavailable",
                 ProgramError::Memory => "program_memory_limit",
                 ProgramError::Instructions => "program_instruction_limit",

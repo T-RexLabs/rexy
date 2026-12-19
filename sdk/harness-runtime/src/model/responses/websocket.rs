@@ -1,7 +1,7 @@
 //! One connection-local Responses stream. No provider state is authoritative;
 //! every continuation has a full locally reconstructed fallback.
 
-use super::{consume_events, continuation::Snapshot, shape, Catalog, Event};
+use super::{continuation::Snapshot, measured_stream, shape, wire, Catalog, Event};
 use crate::model::{CacheTrace, Error, Response};
 use serde_json::{json, Value};
 use std::{
@@ -106,10 +106,27 @@ impl Connection {
         set_timeout(socket, remaining(deadline)?)
     }
 
-    fn event(&mut self, deadline: Instant) -> Result<Event, Error> {
+    fn event(&mut self, deadline: Instant, first: bool) -> Result<Event, Error> {
+        let limit = if first {
+            wire::FIRST_RESPONSE
+        } else {
+            wire::IDLE
+        };
+        let until = (Instant::now() + limit).min(deadline);
         loop {
-            self.deadline(deadline)?;
-            match self.socket.read().map_err(|error| transport(&error))? {
+            self.deadline(until)?;
+            match self.socket.read().map_err(|error| {
+                let failure = transport(&error);
+                if failure.code != "provider_deadline" {
+                    failure
+                } else if until == deadline {
+                    wire::deadline("at the overall deadline")
+                } else if first {
+                    wire::deadline("waiting for first event")
+                } else {
+                    wire::deadline("waiting for stream data")
+                }
+            })? {
                 Message::Text(text) => {
                     return serde_json::from_str(text.as_str()).map_err(|_| shape())
                 }
@@ -131,7 +148,7 @@ impl Connection {
     ) -> Result<(Response, CacheTrace), Error> {
         let mut trace = Snapshot::trace(self.previous.as_ref(), body);
         let mut event = create_event(body, &trace)?;
-        match self.exchange(&event, catalog, deadline, on_draft) {
+        match self.exchange(&event, catalog, deadline, on_draft, &mut trace) {
             Err(error)
                 if error.code == "provider_previous_response_missing"
                     && event.get("previous_response_id").is_some() =>
@@ -139,7 +156,7 @@ impl Connection {
                 self.previous = None;
                 trace = Snapshot::trace(None, body);
                 event = create_event(body, &trace)?;
-                let response = self.exchange(&event, catalog, deadline, on_draft)?;
+                let response = self.exchange(&event, catalog, deadline, on_draft, &mut trace)?;
                 self.save(body, &response, &event, &mut trace);
                 Ok((response, trace))
             }
@@ -157,12 +174,21 @@ impl Connection {
         catalog: &Catalog,
         deadline: Instant,
         on_draft: &mut dyn FnMut(&str),
+        trace: &mut CacheTrace,
     ) -> Result<Response, Error> {
+        let started = Instant::now();
         self.deadline(deadline)?;
         self.socket
             .send(Message::Text(event.to_string().into()))
             .map_err(|error| transport(&error))?;
-        consume_events(|| self.event(deadline), catalog, on_draft)
+        let mut first = true;
+        measured_stream(
+            || self.event(deadline, std::mem::take(&mut first)),
+            catalog,
+            on_draft,
+            started,
+            trace,
+        )
     }
 
     fn save(&mut self, body: &Value, response: &Response, event: &Value, trace: &mut CacheTrace) {

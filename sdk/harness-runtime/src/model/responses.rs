@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    io::Read,
     time::{Duration, Instant},
 };
 
@@ -85,7 +84,7 @@ impl Responses {
             endpoint: ENDPOINT.to_owned(),
             prompt,
             access_token: Box::new(access_token),
-            agent: ureq::AgentBuilder::new().redirects(0).build(),
+            agent: wire::agent(),
             kind: ConnectionKind::Plan,
             account_context_window: None,
             reasoning_effort: None,
@@ -164,7 +163,7 @@ impl Responses {
             endpoint,
             prompt,
             access_token: Box::new(move |_| Ok(credential.clone())),
-            agent: ureq::AgentBuilder::new().redirects(0).build(),
+            agent: wire::agent(),
             account_context_window: None,
             reasoning_effort: None,
             reasoning_summaries: false,
@@ -327,8 +326,8 @@ impl Responses {
             if duration.is_zero() {
                 return Err(Error::new("provider_deadline"));
             }
-            let reply = self.http(&body, &catalog, &token, duration, on_draft)?;
-            let trace = continuation::Snapshot::trace(self.last_wire.as_ref(), &body);
+            let mut trace = continuation::Snapshot::trace(self.last_wire.as_ref(), &body);
+            let reply = self.http(&body, &catalog, &token, duration, on_draft, &mut trace)?;
             (reply, trace)
         };
         reply.prompt_revision = Some(wire::prompt_revision(&self.prompt, request));
@@ -363,7 +362,12 @@ impl Responses {
             .take()
             .filter(|connection| connection.matches(key));
         if connection.is_none() {
-            if let Ok(opened) = websocket::Connection::open(&self.endpoint, token, key, deadline) {
+            if let Ok(opened) = websocket::Connection::open(
+                &self.endpoint,
+                token,
+                key,
+                deadline.min(Instant::now() + wire::CONNECT),
+            ) {
                 connection = Some(opened);
             } else {
                 // No request was submitted. Only then may HTTP take over.
@@ -384,30 +388,39 @@ impl Responses {
         token: &str,
         duration: Duration,
         on_draft: &mut dyn FnMut(&str),
+        trace: &mut super::CacheTrace,
     ) -> Result<Response, Error> {
+        let started = Instant::now();
         let response = self
             .agent
-            .post(&self.endpoint)
-            .timeout(duration)
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Content-Type", "application/json")
-            .set("Accept", "text/event-stream")
-            .send_string(&body.to_string())
+            .post(self.endpoint.as_str())
+            .config()
+            .timeout_global(Some(duration))
+            .build()
+            .header("Authorization", &format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .send(&body.to_string())
             .map_err(wire::http_error)?;
-        if response.status() != 200 {
-            return Err(Error::new("provider_http_status"));
-        }
+        let response = wire::checked_response(response)?;
         // ChatGPT plan responses can omit this header. The stream parser still
         // requires a well-formed response.completed event and valid reply data.
-        if response.header("Content-Type").is_some()
-            && !response
-                .content_type()
-                .trim()
-                .eq_ignore_ascii_case("text/event-stream")
+        if response.headers().contains_key("Content-Type")
+            && response
+                .body()
+                .mime_type()
+                .is_none_or(|mime| !mime.trim().eq_ignore_ascii_case("text/event-stream"))
         {
             return Err(Error::new("provider_response_format"));
         }
-        read_stream(response.into_reader(), catalog, on_draft)
+        let mut events = wire::Events::new(response.into_body().into_reader());
+        measured_stream(
+            || serde_json::from_slice(events.next()?).map_err(|_| shape()),
+            catalog,
+            on_draft,
+            started,
+            trace,
+        )
     }
 }
 
@@ -792,8 +805,46 @@ impl Stream {
     }
 }
 
+/// Keep only timings and counts. Event data can contain untrusted text and opaque items.
+fn measured_stream(
+    mut next: impl FnMut() -> Result<Event, Error>,
+    catalog: &Catalog,
+    on_draft: &mut dyn FnMut(&str),
+    started: Instant,
+    trace: &mut super::CacheTrace,
+) -> Result<Response, Error> {
+    let mut last = started;
+    consume_events(
+        || {
+            let event = next().map_err(|mut error| {
+                if matches!(
+                    error.code,
+                    "provider_deadline" | "provider_transport" | "provider_stream_incomplete"
+                ) {
+                    let reason = error.detail.as_deref().unwrap_or("Stream interrupted.");
+                    error.detail = Some(format!(
+                        "{reason} Events received {}. Last activity {} ms ago.",
+                        trace.stream_events,
+                        last.elapsed().as_millis()
+                    ));
+                }
+                error
+            })?;
+            last = Instant::now();
+            if trace.stream_events == 0 {
+                trace.first_event_ms = u64::try_from(last.duration_since(started).as_millis()).ok();
+            }
+            trace.stream_events += 1;
+            Ok(event)
+        },
+        catalog,
+        on_draft,
+    )
+}
+
+#[cfg(test)]
 fn read_stream(
-    reader: impl Read,
+    reader: impl std::io::Read,
     catalog: &Catalog,
     on_draft: &mut dyn FnMut(&str),
 ) -> Result<Response, Error> {

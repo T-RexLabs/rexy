@@ -27,6 +27,8 @@ def report(database, session):
                 "cached": usage.get("cached_input_tokens", 0),
                 "wire_bytes": trace.get("wire_bytes"),
                 "transport": trace.get("transport"),
+                "first_event_ms": trace.get("first_event_ms"),
+                "stream_events": trace.get("stream_events"),
                 "incremental": trace.get("incremental"),
                 "previous_items": trace.get("previous_items"),
                 "matching_items": trace.get("matching_items"),

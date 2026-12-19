@@ -1382,6 +1382,37 @@ impl Store {
         self.pause_worker(lease, suspension, now_ms, Some(ready_at_ms), false)
     }
 
+    /// Counts automatic deadline retries since delivery and completed model steps
+    /// since the most recent deadline, if any. Replacement inputs do not count.
+    ///
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn deadline_progress(
+        &self,
+        session: &str,
+        delivery: i64,
+    ) -> Result<(u32, Option<u32>), Error> {
+        Ok(self.connection.query_row(
+            "WITH pauses AS (
+                SELECT e.sequence, CAST(p.bytes AS TEXT) || char(10) AS note
+                FROM events e JOIN payloads p ON p.digest = e.payload_digest
+                WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'run_suspended'
+             ), deadlines AS (
+                SELECT sequence, instr(note, ?3 || char(10)) = 1 AS scheduled
+                FROM pauses WHERE instr(note, ?3 || char(10)) = 1
+                   OR instr(note, 'provider_deadline' || char(10)) = 1
+             )
+             SELECT (SELECT count(*) FROM deadlines WHERE scheduled),
+                    CASE WHEN EXISTS(SELECT 1 FROM deadlines) THEN
+                       (SELECT count(*) FROM model_turns WHERE session_id = ?1
+                       AND input_sequence > (SELECT max(sequence) FROM deadlines)
+                       AND handled = 1 AND suppressed = 0 AND output_sequence IS NOT NULL)
+                    END",
+            params![session, delivery, DEADLINE_RETRY_SCHEDULED],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     /// Counts suspensions with this reason recorded after a sequence.
     ///
     /// # Errors

@@ -811,6 +811,8 @@ fn program_guidance_requires_an_offered_tool_and_keeps_the_mode() {
         }
         let after = prompt::system(prompt::BASE, &asked);
         assert!(after.contains("Choose tools_execute"));
+        assert!(after.contains("Split large scans"));
+        assert!(!after.contains("Do the full scan inside one Lua call"));
         assert!(after.contains("Use direct tools for simple lookups"));
         assert_eq!(
             before.split("## Mode").nth(1),

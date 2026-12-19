@@ -329,6 +329,13 @@ fn result_activity(
     let summary = match outcome {
         ToolOutcome::Failed | ToolOutcome::Unknown => {
             result["code"].as_str().map(|code| match code {
+                "program_read_failed" => "A nested read failed".into(),
+                "program_lua_syntax" => "Invalid Lua syntax".into(),
+                "program_invalid_escape" => "Invalid Lua escape sequence".into(),
+                "lua_script_failed" => "Lua execution error".into(),
+                "program_instruction_limit" => "Lua instruction limit reached".into(),
+                "program_call_limit" | "lua_call_limit" => "Read limit reached".into(),
+                "program_output_limit" | "lua_output_limit" => "Result too large".into(),
                 "workspace_path_unavailable" => "Path unavailable".into(),
                 "workspace_file_too_large" => "File exceeds the read limit".into(),
                 "workspace_file_not_text" => "File is not supported text".into(),

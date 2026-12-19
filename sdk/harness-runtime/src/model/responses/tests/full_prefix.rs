@@ -99,6 +99,8 @@ fn serve(listener: &TcpListener) -> std::io::Result<Vec<WireTurn>> {
                 Err(error) => return Err(error),
             }
         };
+        // Accepted sockets can inherit non-blocking mode on macOS.
+        connection.set_nonblocking(false)?;
         let (_, body) = read_responses_request(&connection)?;
         let output = fixture_output(step, &body)?;
         let mut event = completed(&output, &usage());
