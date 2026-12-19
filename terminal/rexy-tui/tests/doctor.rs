@@ -54,6 +54,26 @@ fn reports_platform_defaults_without_creating_state() -> io::Result<()> {
 }
 
 #[test]
+fn reports_the_default_server_config_without_evaluating_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("config/rexy");
+    fs::create_dir_all(&config)?;
+    let path = config.join("init.lua");
+    fs::write(&path, "error('do not evaluate or report this text')")?;
+    let output = rexy(root.path())
+        .args(["--server", "server", "doctor", "--json"])
+        .output()?;
+
+    assert!(output.status.success());
+    let report = report(&output)?;
+    let check = check(&report, "server_config");
+    assert_eq!(check["path"], path.to_string_lossy().as_ref());
+    assert_eq!(check["status"], "present");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("do not evaluate"));
+    Ok(())
+}
+
+#[test]
 fn offline_skips_default_ui_but_inspects_an_explicit_file() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     fs::create_dir_all(root.path().join("config/rexy/ui.lua"))?;
@@ -64,7 +84,9 @@ fn offline_skips_default_ui_but_inspects_an_explicit_file() -> io::Result<()> {
         .args(["--offline", "--server", "./server", "doctor", "--json"])
         .output()?;
     assert!(output.status.success());
-    assert_eq!(check(&report(&output)?, "ui_config")["status"], "disabled");
+    let offline = report(&output)?;
+    assert_eq!(check(&offline, "ui_config")["status"], "disabled");
+    assert_eq!(check(&offline, "server_config")["status"], "disabled");
 
     let output = rexy(root.path())
         .args([

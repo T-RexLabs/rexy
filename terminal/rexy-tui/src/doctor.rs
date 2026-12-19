@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use rexy_protocol::state::default_state_dir;
+use rexy_protocol::state::{default_server_config_path, default_state_dir};
 use serde::Serialize;
 
 use crate::{ui, Args};
@@ -256,22 +256,39 @@ fn server(args: &Args) -> Check {
 }
 
 fn server_config(args: &Args) -> Check {
-    match &args.config {
-        Some(path) => Check::new("server_config", "Server user configuration", "--config").inspect(
+    let label = "Server user configuration";
+    if let Some(path) = &args.config {
+        return Check::new("server_config", label, "--config").inspect(
             path,
             Kind::File,
             Status::Missing,
             "Pass an existing Lua file or omit --config.",
-        ),
-        None => Check::new(
-            "server_config",
-            "Server user configuration",
-            "server defaults",
-        )
-        .finding(
-            Status::NotChecked,
+        );
+    }
+    if args.offline && !args.workspace_trust.workspace_config {
+        return Check::new("server_config", label, "--offline").finding(
+            Status::Disabled,
             None,
-            "Doctor does not resolve implicit server configuration paths.",
+            "Offline startup skips init.lua unless --config or --workspace-config is set.",
+        );
+    }
+
+    let check = Check::new(
+        "server_config",
+        label,
+        "platform default (client environment)",
+    );
+    match default_server_config_path() {
+        Some(path) => check.inspect(
+            &path,
+            Kind::File,
+            Status::OptionalMissing,
+            "The default init.lua is optional; use --config to select another file.",
+        ),
+        None => check.finding(
+            Status::OptionalMissing,
+            None,
+            "No default path could be resolved; use --config to select a file.",
         ),
     }
 }

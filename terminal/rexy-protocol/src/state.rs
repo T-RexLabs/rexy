@@ -1,4 +1,4 @@
-//! Location of local Rexy state shared by the client and server.
+//! Local Rexy state and configuration paths shared by the client and server.
 
 use std::{env, io, path::PathBuf};
 
@@ -27,4 +27,18 @@ pub fn default_state_dir() -> io::Result<PathBuf> {
         ".local/state/rexy"
     };
     Ok(home.join(subdir))
+}
+
+/// Returns the default server settings path in the current process environment.
+/// This does not inspect the file or resolve the environment of a running server.
+pub fn default_server_config_path() -> Option<PathBuf> {
+    let directory = if cfg!(windows) {
+        PathBuf::from(env::var_os("APPDATA")?)
+    } else {
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?
+    };
+    Some(directory.join("rexy").join("init.lua"))
 }

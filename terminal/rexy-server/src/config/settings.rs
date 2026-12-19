@@ -1419,15 +1419,7 @@ pub(super) fn read_optional(path: &Path) -> Result<Option<Settings>, Failure> {
 }
 
 pub(super) fn default_path() -> Option<PathBuf> {
-    let directory = if cfg!(windows) {
-        PathBuf::from(env::var_os("APPDATA")?)
-    } else {
-        env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?
-    };
-    Some(directory.join("rexy").join("init.lua"))
+    rexy_protocol::state::default_server_config_path()
 }
 
 #[cfg(test)]
