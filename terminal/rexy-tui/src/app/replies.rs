@@ -8,14 +8,25 @@ use std::{fmt::Write as _, io};
 
 impl App {
     pub(super) fn send_reply(&mut self, reply: &Value, connection: &Connection) -> io::Result<()> {
+        let submitted = self.submission;
         self.submission = if reply["added"] == true {
             Submission::Acknowledged
         } else {
             Submission::Idle
         };
-        self.composer = Composer::default();
-        self.pending_send = None;
-        self.restore_command_draft();
+        if let Submission::SendingAnswer(sequence) = submitted {
+            if self
+                .question
+                .as_ref()
+                .is_some_and(|dock| dock.sequence == sequence)
+            {
+                self.question = None;
+            }
+        } else {
+            self.composer = Composer::default();
+            self.pending_send = None;
+            self.restore_command_draft();
+        }
         self.follow_latest();
         if !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
             self.phase = Phase::Queued;

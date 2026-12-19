@@ -304,6 +304,9 @@ pub enum Content {
         /// Required tool, if one is unavailable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         missing_tool: Option<String>,
+        /// Suggested answers for a decision, without a default selection.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<String>,
     },
     /// The model asks the host to consider a saved user request for a new goal.
     GoalRequest {

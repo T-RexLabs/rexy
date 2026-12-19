@@ -1159,9 +1159,21 @@ pub struct Event {
     /// Transcript detail for a command submitted by the operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_command: Option<OperatorCommandDisplay>,
+    /// An assistant reply that requires user input, not tool approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
     /// The UI-relevant part of this event.
     #[serde(flatten)]
     pub item: EventItem,
+}
+
+/// Suggested answers supplement the assistant's request in the transcript.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Question {
+    /// Short description of the outstanding decision or input.
+    pub prerequisite: String,
+    /// Optional choices. Clients should always offer a free-text answer.
+    pub choices: Vec<String>,
 }
 
 /// Provider measurements for one completed reply.

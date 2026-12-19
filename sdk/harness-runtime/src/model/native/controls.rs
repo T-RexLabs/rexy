@@ -138,7 +138,8 @@ fn request_user_input() -> NativeTool {
             "properties": {
                 "text": {"type": "string", "description": "Explanation and request for the user."},
                 "prerequisite": {"type": "string", "description": "The outstanding prerequisite."},
-                "missing_tool": {"type": "string", "description": "Name of the unavailable tool. Omit when the need is user input or a decision."}
+                "missing_tool": {"type": "string", "description": "Name of the unavailable tool. Omit when the need is user input or a decision."},
+                "choices": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "Up to four short answer choices for one decision. Omit for open-ended requests, permissions, or missing tools. The user can always write their own answer."}
             },
             "required": ["text", "prerequisite"],
             "additionalProperties": false
@@ -284,6 +285,8 @@ struct Waiting {
     prerequisite: String,
     #[serde(default)]
     missing_tool: Option<String>,
+    #[serde(default)]
+    choices: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -317,6 +320,7 @@ pub(super) fn ending(kind: Ending, arguments: Value) -> Result<Content, Error> {
                 text: waiting.text,
                 prerequisite: waiting.prerequisite,
                 missing_tool: waiting.missing_tool,
+                choices: waiting.choices,
             }
         }
         Ending::Goal => Content::GoalRequest {

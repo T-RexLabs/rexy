@@ -87,6 +87,10 @@ impl App {
                 }
                 Ok(false)
             }
+            Input::Paste(text) if self.question_active() => {
+                self.paste_answer(&text);
+                Ok(false)
+            }
             Input::Paste(text)
                 if self.phase != Phase::Connecting
                     && self.phase != Phase::Disconnected
@@ -115,6 +119,9 @@ impl App {
             return Ok(false);
         }
         if self.modal_key(key, connection)? {
+            return Ok(false);
+        }
+        if self.question_active() && self.question_key(key, connection)? {
             return Ok(false);
         }
         if composer::is_word_erase(key) {

@@ -40,6 +40,7 @@ pub(crate) enum Input {
 pub(crate) const HISTORY_RESULTS_TITLE: &str = "Workspace history";
 
 pub(crate) struct App {
+    pub(crate) question: Option<question::Dock>,
     pub(crate) history_findings: Vec<rexy_protocol::HistoryFinding>,
     pub(crate) pending_findings: u32,
     pub(crate) info: Option<ServerInfo>,
@@ -122,6 +123,7 @@ pub(crate) struct App {
 pub(crate) enum Submission {
     Idle,
     Sending,
+    SendingAnswer(i64),
     Acknowledged,
 }
 
@@ -282,6 +284,7 @@ mod model_picker;
 mod navigation;
 mod notices;
 mod older;
+pub(crate) mod question;
 mod queue;
 mod replies;
 mod results;
@@ -369,6 +372,7 @@ impl App {
             replaying: false,
             unanswered: BTreeSet::new(),
             pending_send: None,
+            question: None,
             paused: false,
         }
     }
@@ -431,7 +435,10 @@ impl App {
     }
 
     pub(crate) fn sending_prompt(&self) -> bool {
-        self.submission == Submission::Sending
+        matches!(
+            self.submission,
+            Submission::Sending | Submission::SendingAnswer(_)
+        )
     }
 }
 

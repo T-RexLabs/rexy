@@ -27,6 +27,7 @@ mod menu;
 mod model_menu;
 mod palette;
 mod panels;
+mod question;
 mod results;
 mod session_menu;
 mod session_popup;
@@ -146,6 +147,7 @@ pub(crate) fn draw_in(
     let area = conversation_area(outer, app.ui.max_width);
     let editor = Editor::new(&app.composer, inset_row(area).width);
     let editor_rows = editor.height(area.height);
+    let question = app.question.as_ref().filter(|_| app.question_active());
     let header_rows = if outer.height >= 15 { 2 } else { 1 };
     let scene = Rect {
         y: outer.y + header_rows,
@@ -157,34 +159,27 @@ pub(crate) fn draw_in(
     } else {
         modal_rows(app, scene)
     };
-    let suggestions = if auxiliary || dialog_rows > 0 || app.phase == Phase::Disconnected {
-        None
-    } else {
-        Suggestions::from_app(app)
-    };
-    let (composer_rows, status_rows) =
+    let suggestions =
+        if auxiliary || dialog_rows > 0 || question.is_some() || app.phase == Phase::Disconnected {
+            None
+        } else {
+            Suggestions::from_app(app)
+        };
+    let (mut composer_rows, status_rows) =
         bottom_pane::row_counts(app, auxiliary, editor_rows, area.height);
+    if let Some(dock) = question {
+        let available = area.height.saturating_sub(header_rows + status_rows);
+        composer_rows = question::height(dock, inset_row(area).width).min(available);
+    }
     let activity = activity_status(app, now_ms);
-    let available = area
-        .height
-        .saturating_sub(header_rows + composer_rows + status_rows);
-    let show_activity = composer_rows > 0 && !activity.label.is_empty();
-    let activity_padding = u16::from(show_activity && available >= 6);
-    let activity_rows =
-        u16::from(show_activity || (composer_rows > 0 && area.height >= 18)) + 2 * activity_padding;
-    let spare = available.saturating_sub(activity_rows);
-    let inline_rows = suggestions
-        .as_ref()
-        .map_or(0, |menu| menu.visible_height(spare));
-    let [header, body, inline, activity_area, composer, status] = Layout::vertical([
-        Constraint::Length(header_rows),
-        Constraint::Min(0),
-        Constraint::Length(inline_rows),
-        Constraint::Length(activity_rows),
-        Constraint::Length(composer_rows),
-        Constraint::Length(status_rows),
-    ])
-    .areas(area);
+    let ([header, body, inline, activity_area, composer, status], activity_padding) = chat_rows(
+        area,
+        header_rows,
+        composer_rows,
+        status_rows,
+        !activity.label.is_empty(),
+        suggestions.as_ref(),
+    );
     if let Some(label) = startup::label(app) {
         startup::draw(frame, outer, surface, label);
         footer(frame, app, inset_row(status), "");
@@ -220,7 +215,11 @@ pub(crate) fn draw_in(
             && app.access_review.is_none()
             && app.references.is_none()
             && !matches!(app.phase, Phase::Connecting | Phase::Disconnected);
-        editor.draw(frame, app, composer, editor_rows, focused);
+        if let Some(dock) = question {
+            question::draw(frame, app, dock, composer, focused);
+        } else {
+            editor.draw(frame, app, composer, editor_rows, focused);
+        }
         if let Some(suggestions) = suggestions {
             suggestions.draw(frame, inline, surface);
         }
@@ -234,6 +233,36 @@ pub(crate) fn draw_in(
     }
     draw_overlays(frame, app, scene, dialog_rows);
     viewport
+}
+
+fn chat_rows(
+    area: Rect,
+    header_rows: u16,
+    composer_rows: u16,
+    status_rows: u16,
+    has_activity: bool,
+    suggestions: Option<&Suggestions>,
+) -> ([Rect; 6], u16) {
+    let available = area
+        .height
+        .saturating_sub(header_rows + composer_rows + status_rows);
+    let show_activity = composer_rows > 0 && has_activity;
+    let activity_padding = u16::from(show_activity && available >= 6);
+    let activity_rows =
+        u16::from(show_activity || (composer_rows > 0 && area.height >= 18)) + 2 * activity_padding;
+    let activity_rows = activity_rows.min(available);
+    let spare = available.saturating_sub(activity_rows);
+    let inline_rows = suggestions.map_or(0, |menu| menu.visible_height(spare));
+    let areas = Layout::vertical([
+        Constraint::Length(header_rows),
+        Constraint::Min(0),
+        Constraint::Length(inline_rows),
+        Constraint::Length(activity_rows),
+        Constraint::Length(composer_rows),
+        Constraint::Length(status_rows),
+    ])
+    .areas(area);
+    (areas, activity_padding)
 }
 
 fn draw_overlays(frame: &mut Frame, app: &App, scene: Rect, dialog_rows: usize) {

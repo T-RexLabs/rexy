@@ -58,6 +58,7 @@ impl App {
         self.search = None;
         self.context = None;
         self.transcript.clear();
+        self.question = None;
         self.tasks.clear();
         self.references = None;
         self.reference_target = None;

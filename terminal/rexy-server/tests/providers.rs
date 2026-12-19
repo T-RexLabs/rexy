@@ -1990,6 +1990,63 @@ fn a_question_about_recent_work_can_use_git_commits() -> Result<(), Failure> {
 }
 
 #[test]
+fn a_blocking_question_exposes_choices_and_continues_with_the_answer() -> Result<(), Failure> {
+    const QUESTION: &str = "Which export format should I use?";
+    const REPLY: &str = "I will use CSV.";
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (connection, _, _) = read_provider_request(&listener)?;
+        let waiting = json!({
+            "finish":"waiting", "text":QUESTION,
+            "prerequisite":"Choose an export format", "choices":["JSON", "CSV"]
+        });
+        write_openai_stream(connection, "openai-fixture", &waiting.to_string())?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        assert!(model_projection(&body)?
+            .to_string()
+            .contains("Use CSV, please."));
+        let reply = json!({"finish":"reply", "text":REPLY});
+        write_openai_stream(connection, "openai-fixture", &reply.to_string())
+    });
+
+    let (_rexy, mut call) = connect(root.path(), root.path(), &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared", "message_id":"export", "text":"Plan the export."}),
+    )?;
+    let page = wait_for_reply(&mut call, QUESTION)?;
+    assert_eq!(
+        assistant_event(&page)?["question"],
+        json!({
+            "prerequisite":"Choose an export format", "choices":["JSON", "CSV"]
+        })
+    );
+    wait_for_idle(
+        &mut call,
+        page["through"].as_i64().ok_or("Missing event cursor")?,
+    )?;
+    call(
+        "session.send",
+        json!({"session":"shared", "message_id":"answer", "text":"Use CSV, please."}),
+    )?;
+    wait_for_reply(&mut call, REPLY)?;
+    fixture
+        .join()
+        .map_err(|_| "Question provider fixture failed")??;
+    Ok(())
+}
+
+#[test]
 fn a_missing_prerequisite_reports_early_and_continues_when_supplied() -> Result<(), Failure> {
     const PLAN: &str = "Update draft.txt after the required baseline check.";
     const BLOCKER: &str = "The baseline has to pass before I edit. Please provide its result.";
@@ -2053,6 +2110,9 @@ fn a_missing_prerequisite_reports_early_and_continues_when_supplied() -> Result<
             json!({"session":"shared","message_id":"edit","text":"make the changes and then let me review them"}),
         )?;
         let stopped = wait_for_reply(&mut call, BLOCKER)?;
+        assert!(stopped["events"]
+            .as_array()
+            .is_some_and(|events| { events.iter().all(|event| event["question"].is_null()) }));
         assert_eq!(stopped["edits"], json!([]));
         assert_eq!(stopped["commands"], json!([]));
         assert!(!stopped["events"]

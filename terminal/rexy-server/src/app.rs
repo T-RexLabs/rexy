@@ -1113,7 +1113,8 @@ impl Server {
                     continue;
                 }
                 let source = origin.as_deref().unwrap_or(session);
-                let Some((message, _)) = self.stored_message(event, source, &mut Vec::new())?
+                let Some(StoredMessage { message, .. }) =
+                    self.stored_message(event, source, &mut Vec::new())?
                 else {
                     continue;
                 };
@@ -1141,19 +1142,20 @@ impl Server {
         event: &harness_store::Event,
         session: &str,
         updates: &mut Vec<rexy_protocol::ModelUpdate>,
-    ) -> Result<Option<(SharedMessage, Option<u32>)>, RemoteError> {
+    ) -> Result<Option<StoredMessage>, RemoteError> {
         let bytes = self
             .store
             .payload(&event.payload_digest)
             .map_err(|error| store_error(&error))?;
         match event.kind {
-            EventKind::Message => Ok(Some((
-                SharedMessage {
+            EventKind::Message => Ok(Some(StoredMessage {
+                message: SharedMessage {
                     assistant: false,
                     text: String::from_utf8_lossy(&bytes).into_owned(),
                 },
-                None,
-            ))),
+                output_tokens: None,
+                question: None,
+            })),
             EventKind::ModelOutput => {
                 if self
                     .store
@@ -1171,21 +1173,29 @@ impl Server {
                         summary: display_text(&response.update.summary),
                     });
                 }
-                Ok(
-                    if let model::Content::Reply { text } | model::Content::Waiting { text, .. } =
-                        response.content
-                    {
-                        Some((
-                            SharedMessage {
-                                assistant: true,
-                                text,
-                            },
-                            Some(response.usage.output_tokens).filter(|tokens| *tokens > 0),
-                        ))
-                    } else {
-                        None
+                let (text, question) = match response.content {
+                    model::Content::Reply { text } => (text, None),
+                    model::Content::Waiting {
+                        text,
+                        prerequisite,
+                        missing_tool,
+                        choices,
+                    } => {
+                        let question = missing_tool
+                            .is_none()
+                            .then(|| project_question(&prerequisite, choices));
+                        (text, question)
+                    }
+                    _ => return Ok(None),
+                };
+                Ok(Some(StoredMessage {
+                    message: SharedMessage {
+                        assistant: true,
+                        text,
                     },
-                )
+                    output_tokens: Some(response.usage.output_tokens).filter(|tokens| *tokens > 0),
+                    question,
+                }))
             }
             _ => Ok(None),
         }
@@ -1885,6 +1895,7 @@ impl Server {
         let mut generation = None;
         let mut operator_command = None;
         let mut edit_diff = None;
+        let mut question = None;
         let item = match event.kind {
             EventKind::Request
             | EventKind::TaskQualificationStarted
@@ -1899,14 +1910,13 @@ impl Server {
                 item
             }
             EventKind::Message | EventKind::ModelOutput => {
-                let Some((message, output_tokens)) =
-                    self.stored_message(event, session, updates)?
-                else {
+                let Some(stored) = self.stored_message(event, session, updates)? else {
                     return Ok(None);
                 };
-                let text = display_text(&message.text);
-                if message.assistant {
-                    if let Some(output_tokens) = output_tokens {
+                let text = display_text(&stored.message.text);
+                question = stored.question;
+                if stored.message.assistant {
+                    if let Some(output_tokens) = stored.output_tokens {
                         let duration_ms = self
                             .store
                             .model_response_duration(session, event.sequence)
@@ -1969,6 +1979,7 @@ impl Server {
             edit_diff,
             edit_diff_id,
             operator_command,
+            question,
             item,
         }))
     }
@@ -1977,6 +1988,29 @@ impl Server {
 struct ToolResult {
     item: EventItem,
     edit_diff: Option<(i64, String)>,
+}
+
+struct StoredMessage {
+    message: SharedMessage,
+    output_tokens: Option<u32>,
+    question: Option<rexy_protocol::Question>,
+}
+
+fn project_question(prerequisite: &str, choices: Vec<String>) -> rexy_protocol::Question {
+    let mut shown = Vec::new();
+    for choice in choices {
+        let choice = choice.trim();
+        if !choice.is_empty() && choice.len() <= 240 && !shown.iter().any(|item| item == choice) {
+            shown.push(choice.to_owned());
+        }
+        if shown.len() == 4 {
+            break;
+        }
+    }
+    rexy_protocol::Question {
+        prerequisite: display_text(prerequisite),
+        choices: shown,
+    }
 }
 
 fn project_suspension(bytes: &[u8]) -> EventItem {

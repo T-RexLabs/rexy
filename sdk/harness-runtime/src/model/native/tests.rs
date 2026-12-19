@@ -551,6 +551,7 @@ fn control_tools_map_to_their_finishes() {
             text: "Need a path".to_owned(),
             prerequisite: "path".to_owned(),
             missing_tool: Some("workspace.command".to_owned()),
+            choices: Vec::new(),
         })
     );
     assert_eq!(
