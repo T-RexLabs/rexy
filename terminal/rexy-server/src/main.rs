@@ -550,8 +550,16 @@ fn stop_workers(
 /// Larger records keep their start and end around an omission marker.
 const CONTEXT_BYTES_PER_RECORD: u32 = 32 * 1024;
 
-// Long streaming replies can still be active after two minutes. Transport
-// phase limits stop stalled calls independently of this hard ceiling.
+// Explicit deadlines remain absolute. By default a monitored reply may
+// continue across several five-minute windows, up to twenty minutes total.
+fn stream_ceiling(settings: config::WorkerSettings) -> Option<std::num::NonZeroU32> {
+    if settings.model_timeout_ms.is_some() {
+        None
+    } else {
+        std::num::NonZeroU32::new(1_200_000)
+    }
+}
+
 fn model_timeout(settings: config::WorkerSettings) -> Option<std::num::NonZeroU32> {
     settings
         .model_timeout_ms
@@ -569,7 +577,12 @@ fn streaming_budget_preserves_explicit_deadlines_and_review_limits() {
         review_timeout(settings).map(std::num::NonZeroU32::get),
         Some(120_000)
     );
+    assert_eq!(
+        stream_ceiling(settings).map(std::num::NonZeroU32::get),
+        Some(1_200_000)
+    );
     settings.model_timeout_ms = std::num::NonZeroU32::new(1_500);
+    assert_eq!(stream_ceiling(settings), None);
     assert_eq!(model_timeout(settings), settings.model_timeout_ms);
     assert_eq!(review_timeout(settings), settings.model_timeout_ms);
 }
@@ -605,6 +618,7 @@ fn worker_for(
         worker
             .with_continuous_context()
             .with_model_timeout(model_timeout(settings))
+            .with_stream_ceiling(stream_ceiling(settings))
     })
 }
 

@@ -627,6 +627,27 @@ pub trait Provider {
         self.complete(request, timeout)
     }
 
+    /// Whether this adapter can distinguish output progress from transport activity.
+    fn monitors_stream_progress(&self) -> bool {
+        false
+    }
+
+    /// Allows an interactive stream to continue while it makes progress.
+    /// Adapters without progress monitoring keep the original timeout.
+    ///
+    /// # Errors
+    /// Returns a credential-free diagnostic on interruption or provider failure.
+    fn complete_streaming(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+        ceiling: Duration,
+        on_draft: &mut dyn FnMut(&str),
+        _check: &mut dyn FnMut() -> Result<(), Error>,
+    ) -> Result<Response, Error> {
+        self.complete_with_progress(request, timeout.min(ceiling), on_draft)
+    }
+
     /// Returns a finalized response and reports available draft reply text.
     ///
     /// Each update replaces the previous draft. Providers can complete without

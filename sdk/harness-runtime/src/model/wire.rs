@@ -383,8 +383,18 @@ impl<R: Read> Events<R> {
     }
 
     pub(super) fn next(&mut self) -> Result<&[u8], Error> {
+        self.next_checked(|| Ok(()))
+    }
+
+    // Check between lines too. An SSE server can send comments indefinitely
+    // without producing a single data event.
+    pub(super) fn next_checked(
+        &mut self,
+        mut check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<&[u8], Error> {
         self.data.clear();
         loop {
+            check()?;
             self.line.clear();
             let used = self
                 .reader

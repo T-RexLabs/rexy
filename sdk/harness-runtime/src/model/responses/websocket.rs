@@ -1,7 +1,7 @@
 //! One connection-local Responses stream. No provider state is authoritative;
 //! every continuation has a full locally reconstructed fallback.
 
-use super::{continuation::Snapshot, measured_stream, shape, wire, Catalog, Event};
+use super::{continuation::Snapshot, measured_stream, shape, wire, Catalog, Event, StreamDeadline};
 use crate::model::{CacheTrace, Error, Response};
 use serde_json::{json, Value};
 use std::{
@@ -143,12 +143,12 @@ impl Connection {
         &mut self,
         body: &Value,
         catalog: &Catalog,
-        deadline: Instant,
+        budget: &mut StreamDeadline<'_>,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<(Response, CacheTrace), Error> {
         let mut trace = Snapshot::trace(self.previous.as_ref(), body);
         let mut event = create_event(body, &trace)?;
-        match self.exchange(&event, catalog, deadline, on_draft, &mut trace) {
+        match self.exchange(&event, catalog, budget, on_draft, &mut trace) {
             Err(error)
                 if error.code == "provider_previous_response_missing"
                     && event.get("previous_response_id").is_some() =>
@@ -156,7 +156,7 @@ impl Connection {
                 self.previous = None;
                 trace = Snapshot::trace(None, body);
                 event = create_event(body, &trace)?;
-                let response = self.exchange(&event, catalog, deadline, on_draft, &mut trace)?;
+                let response = self.exchange(&event, catalog, budget, on_draft, &mut trace)?;
                 self.save(body, &response, &event, &mut trace);
                 Ok((response, trace))
             }
@@ -172,18 +172,19 @@ impl Connection {
         &mut self,
         event: &Value,
         catalog: &Catalog,
-        deadline: Instant,
+        budget: &mut StreamDeadline<'_>,
         on_draft: &mut dyn FnMut(&str),
         trace: &mut CacheTrace,
     ) -> Result<Response, Error> {
         let started = Instant::now();
-        self.deadline(deadline)?;
+        self.deadline(budget.until())?;
         self.socket
             .send(Message::Text(event.to_string().into()))
             .map_err(|error| transport(&error))?;
         let mut first = true;
         measured_stream(
-            || self.event(deadline, std::mem::take(&mut first)),
+            |budget| self.event(budget.until(), std::mem::take(&mut first)),
+            budget,
             catalog,
             on_draft,
             started,

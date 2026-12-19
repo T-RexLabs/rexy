@@ -456,6 +456,7 @@ pub struct Worker {
     history_bytes: usize,
     window: WindowPolicy,
     model_timeout_ms: Option<NonZeroU32>,
+    stream_ceiling_ms: Option<NonZeroU32>,
     provider_retry: ProviderRetry,
     continuous: bool,
 }
@@ -482,6 +483,7 @@ impl Worker {
             history_bytes: usize::MAX,
             window: WindowPolicy::default(),
             model_timeout_ms: None,
+            stream_ceiling_ms: None,
             provider_retry: ProviderRetry::default(),
             continuous: false,
         })
@@ -535,6 +537,14 @@ impl Worker {
     #[must_use]
     pub fn with_model_timeout(mut self, millis: Option<NonZeroU32>) -> Self {
         self.model_timeout_ms = millis;
+        self
+    }
+
+    /// Allows monitored conversation streams to renew their progress window
+    /// up to this hard limit. Does not extend bounded runs or summary calls.
+    #[must_use]
+    pub fn with_stream_ceiling(mut self, millis: Option<NonZeroU32>) -> Self {
+        self.stream_ceiling_ms = millis;
         self
     }
 
@@ -822,6 +832,9 @@ impl Worker {
         let finalizer = options
             .finalizer
             .filter(|finalizer| finalizer.enabled_for(store, lease.session()));
+        let stream_ceiling_ms = self
+            .stream_ceiling_ms
+            .filter(|_| self.continuous && route.provider.monitors_stream_progress());
         let mut run = Run {
             store,
             lease,
@@ -843,6 +856,7 @@ impl Worker {
             model_timeout_ms: self
                 .model_timeout_ms
                 .map_or(self.limits.duration_ms, NonZeroU32::get),
+            stream_ceiling_ms,
             continuous: self.continuous,
             retry: self.provider_retry,
             turns_left: self.limits.model_calls,
@@ -918,6 +932,7 @@ struct Run<'a, 'tool> {
     history_bytes: usize,
     window: WindowPolicy,
     model_timeout_ms: u32,
+    stream_ceiling_ms: Option<NonZeroU32>,
     continuous: bool,
     retry: ProviderRetry,
     turns_left: u32,
@@ -1878,8 +1893,15 @@ impl Run<'_, '_> {
         result
     }
 
+    // Reserve the entire possible call before dispatch. No transaction or
+    // lease renewal is needed while the transport waits for the next event.
+    fn call_budget_ms(&self) -> u32 {
+        self.stream_ceiling_ms
+            .map_or(self.model_timeout_ms, NonZeroU32::get)
+    }
+
     fn complete_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
-        self.renew_operation(self.model_timeout_ms)?;
+        self.renew_operation(self.call_budget_ms())?;
         let remaining = self.deadline.saturating_sub((self.clock)());
         let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
         if millis == 0 {
@@ -1988,6 +2010,9 @@ impl Run<'_, '_> {
     ) -> Result<Result<Settled, &'static str>, Error> {
         let mut repeats = 0;
         while let Err(error) = &response {
+            if matches!(error.code, "user_paused" | SHUTDOWN_REQUESTED) {
+                return Ok(Err(error.code));
+            }
             // A deadline is retried with a smaller request after the run ends, not here.
             if !error.is_transient()
                 || error.code == "provider_deadline"
@@ -2004,7 +2029,7 @@ impl Run<'_, '_> {
             self.store
                 .record_model_retry(&self.lease, input, (self.clock)())?;
             repeats += 1;
-            self.renew_operation(self.model_timeout_ms)?;
+            self.renew_operation(self.call_budget_ms())?;
             let remaining = self.deadline.saturating_sub((self.clock)());
             let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
             if millis == 0 {
@@ -2040,7 +2065,7 @@ impl Run<'_, '_> {
             self.renew_operation(
                 u32::try_from(millis)
                     .unwrap_or(u32::MAX)
-                    .saturating_add(self.model_timeout_ms),
+                    .saturating_add(self.call_budget_ms()),
             )?;
         } else if (self.clock)().saturating_add(millis) >= self.deadline {
             return Ok(Wait::PastDeadline);
@@ -2065,17 +2090,47 @@ impl Run<'_, '_> {
         timeout: Duration,
     ) -> Result<model::Response, model::Error> {
         let publish = self.gateway.reply_guard(request) == gateway::ReplyGuard::Publish;
-        if let Some(observer) = &mut self.on_draft {
-            let session = self.lease.session();
-            self.provider
-                .complete_with_progress(request, timeout, &mut |text| {
-                    if publish {
-                        observer(session, input, Some(text));
-                    }
-                })
-        } else {
-            self.provider.complete(request, timeout)
+        let monitored = self.stream_ceiling_ms.is_some();
+        if !monitored && self.on_draft.is_none() {
+            return self.provider.complete(request, timeout);
         }
+        let session = self.lease.session();
+        let mut draft = |text: &str| {
+            if let Some(observer) = self.on_draft.as_mut().filter(|_| publish) {
+                observer(session, input, Some(text));
+            }
+        };
+        if !monitored {
+            return self
+                .provider
+                .complete_with_progress(request, timeout, &mut draft);
+        }
+
+        let mut next_poll = Instant::now();
+        let mut check = || {
+            if (self.stopping)() {
+                return Err(model::Error::new(SHUTDOWN_REQUESTED));
+            }
+            let now = Instant::now();
+            if now >= next_poll {
+                next_poll = now + Duration::from_millis(250);
+                if self
+                    .store
+                    .worker_pause_requested(session)
+                    .map_err(|_| model::Error::new("pause_check_failed"))?
+                {
+                    return Err(model::Error::new("user_paused"));
+                }
+            }
+            Ok(())
+        };
+        self.provider.complete_streaming(
+            request,
+            Duration::from_millis(u64::from(self.model_timeout_ms)),
+            timeout,
+            &mut draft,
+            &mut check,
+        )
     }
 
     fn handle_response(

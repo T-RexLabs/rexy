@@ -1075,3 +1075,81 @@ fn modern_official_api_keeps_reasoning_and_gateway_omits_vendor_cache_controls()
     assert!(body.get("include").is_none());
     Ok(())
 }
+
+#[test]
+fn active_plan_stream_finishes_in_one_call_beyond_the_initial_window() -> TestResult {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    let server = thread::spawn(move || -> std::io::Result<()> {
+        let (mut socket, _) = listener.accept()?;
+        read_responses_request(&socket)?;
+        socket.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        )?;
+        for part in ["a", "b", "c", "d", "e", "f"] {
+            let event = json!({"type":"response.output_text.delta","delta":part});
+            writeln!(socket, "data: {event}\n")?;
+            thread::sleep(Duration::from_millis(120));
+        }
+        let done = completed(&json!([]), &usage());
+        writeln!(socket, "data: {done}\n")
+    });
+    let mut provider = Responses::configured("fixture-model".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    provider.endpoint = endpoint;
+    let asked = request(&provider, Vec::new());
+    let reply = provider.complete_streaming(
+        &asked,
+        Duration::from_millis(500),
+        Duration::from_secs(5),
+        &mut |_| {},
+        &mut || Ok(()),
+    );
+    server.join().map_err(|_| "stream fixture panicked")??;
+    let response = reply?;
+    assert_eq!(
+        response.cache_trace.map(|trace| trace.stream_events),
+        Some(7)
+    );
+    assert_eq!(
+        response.content,
+        Content::Reply {
+            text: "abcdef".into()
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn interrupted_stream_reports_kinds_of_progress_without_partial_content() -> TestResult {
+    let mut budget = StreamDeadline::fixed(Duration::from_secs(5));
+    let mut events = [
+        Event::Other,
+        Event::Delta {
+            delta: "private".into(),
+        },
+        Event::SummaryDelta {
+            delta: "private".into(),
+        },
+    ]
+    .into_iter();
+    let result = measured_stream(
+        |_| {
+            events
+                .next()
+                .ok_or_else(|| wire::deadline("at the overall deadline"))
+        },
+        &mut budget,
+        &catalog()?,
+        &mut |_| {},
+        Instant::now(),
+        &mut continuation::Snapshot::trace(None, &json!({})),
+    );
+    let error = result.err().ok_or("expected timeout")?;
+    let detail = error.detail.ok_or("missing timeout detail")?;
+    assert!(detail.contains("Events received 3"));
+    assert!(detail.contains("1 text, 1 summary, 0 tool arguments"));
+    assert!(!detail.contains("private"));
+    Ok(())
+}
