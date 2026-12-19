@@ -14,6 +14,8 @@ pub(super) struct Notes {
     next: String,
     question: String,
     decision: String,
+    decided_at: Option<i64>,
+    decision_sources: Vec<i64>,
     findings: Vec<Finding>,
     // At most one newly answered question can extend a task's investigation.
     resolution: Option<(i64, i64)>,
@@ -76,6 +78,12 @@ impl Roadmap {
             notes.question = question;
             if !focus.decision.trim().is_empty() {
                 notes.decision = short(&focus.decision);
+                notes.decided_at = Some(sequence);
+                notes.decision_sources = findings
+                    .iter()
+                    .take(8)
+                    .map(|finding| finding.sequence)
+                    .collect();
                 if notes.question.is_empty() && notes.resolution.is_none() {
                     if let Some(asked) = notes.asked {
                         if let Some(answer) = findings
@@ -194,25 +202,31 @@ impl Notes {
                 location,
             });
         }
-        let decision = if stale.is_empty() {
-            self.decision.clone()
-        } else {
+        // Old notes stay visible as historical references. Only observations
+        // on which this decision depends can invalidate it.
+        let invalid = stale.iter().any(|id| self.decision_sources.contains(id));
+        let supported = self.decision_sources.is_empty()
+            || findings
+                .iter()
+                .any(|fact| self.decision_sources.contains(&fact.finding.sequence));
+        let decision = if invalid || !supported {
             String::new()
+        } else {
+            self.decision.clone()
         };
         let current = |event: &i64| *event > self.selected_at;
         let failed = activity.failed.filter(current);
         let passed = activity.passed.filter(current);
         let edit = activity.edit.filter(current);
-        let phase = if !self.question.is_empty() && self.asked > failed.max(passed).max(edit) {
+        let last_action = failed.max(passed).max(edit);
+        let phase = if !self.question.is_empty() && self.asked > last_action {
             "investigate"
-        } else if failed > passed {
+        } else if failed > passed || (!decision.is_empty() && self.decided_at > last_action) {
             "implement"
         } else if passed.is_some() {
             "review"
         } else if edit.is_some() {
             "verify"
-        } else if !decision.is_empty() {
-            "implement"
         } else {
             "decide"
         };
@@ -247,9 +261,16 @@ impl WorkingSet {
         }
     }
 
+    pub(super) fn has_decision(&self) -> bool {
+        self.phase == "implement" && !self.decision.is_empty()
+    }
+
     pub(super) fn instruction(&self) -> &'static str {
         if !self.stale.is_empty() && self.decision.is_empty() && self.phase == "decide" {
             return "The stale result IDs are historical. Recheck only changed prerequisites before using the proposed step. Cite current results in findings and record focus.task and focus.decision.";
+        }
+        if self.has_decision() {
+            return "Use the saved decision and next step now. Apply a focused change or run a regression. If a necessary fact is missing, call update_plan alone with focus.task and a specific focus.question to reopen source inspection. Never guess an edit.";
         }
         match self.phase {
             "investigate" => "Answer only the open question. Cite the result in findings, clear focus.question and record focus.decision. Use saved results before requesting new reads.",

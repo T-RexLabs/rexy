@@ -549,7 +549,9 @@ impl Roadmap {
             .project(store, lease.session(), self, reader, &activity)?;
         let calls = memory.idle_calls(store, lease, &activity)?;
         let recover = activity.resumed || retry || calls == REPLAN_AFTER;
-        let (action, instruction) = if recover {
+        let (action, instruction) = if recover && memory.has_decision() {
+            ("replan", memory.instruction())
+        } else if recover {
             (
                 "replan",
                 "History was reduced after a stall. Keep the original outcomes. Use update_plan with focus.task and one testable step. Use saved findings and source results. Start that step now with a failing test, an implementation or a check. If blocked by a missing fact, state one specific question and investigate only that gap.",

@@ -58,6 +58,7 @@ impl Catalog {
                 ))
             })
             .collect();
+        let implementing = implementation_step(request);
         let mut natives = HashMap::new();
         for candidate in candidates {
             let Some(native) = assigned.get(&candidate.key) else {
@@ -70,8 +71,18 @@ impl Catalog {
                 },
                 None => Route::Turn(candidate.name.clone()),
             };
-            routes.insert(native.clone(), route);
+            let scan = candidate.goal.is_none()
+                && matches!(
+                    candidate.name.as_str(),
+                    "workspace.read" | "workspace.search" | "workspace.list" | "tools.execute"
+                );
             natives.insert((candidate.goal, candidate.name), native.clone());
+            // Preserve native names for replay. A new task question reopens
+            // discovery on the next request without changing any grants.
+            if implementing && scan {
+                continue;
+            }
+            routes.insert(native.clone(), route);
             if !candidate.offered {
                 continue;
             }
@@ -224,6 +235,29 @@ fn arguments(text: &str) -> Result<Value, Error> {
         return Ok(json!({}));
     }
     serde_json::from_str(text).map_err(|_| shape())
+}
+
+fn implementation_step(request: &Request) -> bool {
+    let can_act = request.turn_tools.iter().any(|tool| {
+        !tool.deferred
+            && matches!(
+                tool.name.as_str(),
+                "workspace.edit"
+                    | "workspace.apply_patch"
+                    | "workspace.replace"
+                    | "workspace.command"
+            )
+    });
+    can_act
+        && crate::model::wire::work_state(request).is_some_and(|state| {
+            let memory = &state["continuation"]["memory"];
+            state["host"]["workspace_mode"] == "work"
+                && memory["phase"] == "implement"
+                && memory["question"] == ""
+                && memory["decision"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty())
+        })
 }
 
 fn candidates(request: &Request) -> Vec<Candidate> {

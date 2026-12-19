@@ -831,3 +831,43 @@ fn program_guidance_requires_an_offered_tool_and_keeps_the_mode() {
         );
     }
 }
+
+#[test]
+fn an_implementation_decision_requires_a_question_before_more_scans() {
+    let mut request = request(vec![state(&json!({
+        "host":{"workspace_mode":"work"},
+        "continuation":{"memory":{"phase":"implement","decision":"Add the missing finalizer","question":""}}
+    }))]);
+    let unchanged = Catalog::of(&request);
+    assert!(unchanged
+        .definitions()
+        .iter()
+        .any(|d| d.name == unchanged.native_name(None, "workspace.read")));
+    request.turn_tools.extend([
+        turn_tool("workspace.apply_patch"),
+        turn_tool("workspace.search"),
+        turn_tool("tools.execute"),
+    ]);
+    let catalog = Catalog::of(&request);
+    let offered = |tool: &str| {
+        catalog
+            .definitions()
+            .iter()
+            .any(|d| d.name == catalog.native_name(None, tool))
+    };
+    assert!(
+        offered("update_plan") && offered("request_user_input") && offered("workspace.apply_patch")
+    );
+    assert!(
+        !offered("workspace.read") && !offered("workspace.search") && !offered("tools.execute")
+    );
+    request.messages.push(state(&json!({
+        "host":{"workspace_mode":"work"},
+        "continuation":{"memory":{"phase":"investigate","question":"Where is the finalizer installed?"}}
+    })));
+    let reopened = Catalog::of(&request);
+    assert!(reopened
+        .definitions()
+        .iter()
+        .any(|d| d.name == catalog.native_name(None, "workspace.read")));
+}

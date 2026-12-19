@@ -541,3 +541,74 @@ fn only_the_first_confirmed_exit_extends_a_repeated_check() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_new_decision_supersedes_an_older_check_and_unrelated_stale_finding() -> TestResult {
+    let command = Capability {
+        name: "workspace.command",
+        version: "1",
+    };
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ, command])?;
+    enqueue(&mut store, "one", b"Build three features", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    gateway.register_turn_tool(Command(
+        command,
+        json!({"state":"succeeded","output":{"exit_code":0}}),
+    ))?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        match calls {
+            1 => select_task(2, "Investigate", ""),
+            2 => {
+                let mut reply = select_task(2, "Run the check", "Use the old source");
+                if let Content::Work { progress, calls } = &mut reply.content {
+                    progress.findings.push(harness_runtime::model::Finding {
+                        sequence: result(request),
+                        note: "Old source".into(),
+                    });
+                    calls[0].name = command.name.into();
+                }
+                reply
+            }
+            3 => {
+                let mut reply = select_task(2, "Connect the finalizer", "Missing coverage");
+                if let Content::Work { progress, calls } = &mut reply.content {
+                    let check = request
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.kind == "tool_result")
+                        .map_or(0, |m| m.sequence);
+                    progress.findings.push(harness_runtime::model::Finding {
+                        sequence: check,
+                        note: "Uncovered path".into(),
+                    });
+                    calls.clear();
+                }
+                reply
+            }
+            4 => {
+                let memory = &state(request)["continuation"]["memory"];
+                assert_eq!(memory["decision"], "Missing coverage");
+                assert_eq!(memory["phase"], "implement");
+                update(None, Some(review(request, 0..3, false)), false)
+            }
+            _ => {
+                assert_eq!(calls, 5);
+                report()
+            }
+        }
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    Ok(())
+}
