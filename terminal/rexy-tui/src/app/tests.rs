@@ -1311,6 +1311,64 @@ fn rename_command_preserves_the_session_and_picker_tag_edits_apply_on_reply() ->
 }
 
 #[test]
+fn recent_switch_completion_inserts_a_path_without_switching_until_submit() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let temp = tempfile::tempdir()?;
+    let older = temp.path().join("project with spaces");
+    let newer = temp.path().join("another project");
+    std::fs::create_dir(&older)?;
+    std::fs::create_dir(&newer)?;
+    let store = crate::recent_workspaces::Store::new(Some(temp.path()))?;
+    store.remember(&older.to_string_lossy())?;
+    store.remember(&newer.to_string_lossy())?;
+
+    let mut app = App::new(None, Ui::default());
+    app.recent_workspaces = Some(store);
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/switch ".into());
+    app.key(KeyCode::Tab.into(), &connection)?;
+    assert!(
+        app.references.is_some(),
+        "expected a recent workspace picker"
+    );
+    app.key(KeyCode::Down.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+
+    assert_eq!(app.composer.text, format!("/switch {}", older.display()));
+    assert!(app.switch.is_none());
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(app.switch, Some(Switch::Workspace(path)) if path == older));
+    Ok(())
+}
+
+#[test]
+fn recent_switch_completion_does_not_offer_local_paths_when_attached() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let temp = tempfile::tempdir()?;
+    let store = crate::recent_workspaces::Store::new(Some(temp.path()))?;
+    store.remember(&temp.path().to_string_lossy())?;
+
+    let mut app = App::new(None, Ui::default());
+    app.mode = ConnectionMode::Attached;
+    app.recent_workspaces = Some(store);
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/switch ".into());
+    app.key(KeyCode::Tab.into(), &connection)?;
+
+    assert!(app.references.is_none());
+    assert_eq!(app.composer.text, "/switch ");
+    assert!(app
+        .status
+        .as_deref()
+        .is_some_and(|text| text.contains("/attach")));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn help_opens_searchable_commands_without_sending_a_request() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());

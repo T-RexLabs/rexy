@@ -36,6 +36,8 @@ Run `/help` to open the same searchable command list as Ctrl+P. The list shows s
 
 Press Ctrl+P to search for actions by name or intent, such as `approve`, `undo`, or `switch project`. You can also type `/` in the composer to browse slash commands. After typing `/permissions `, `/verify-task `, or `/knowledge ` (including the space), press Tab to complete an argument. Choosing a suggestion only edits the composer; press Enter to run the completed command.
 
+For local workspaces, type `/switch ` and press Tab to see recent directories. Type the beginning of the absolute path before pressing Tab to narrow the list. Selecting a path fills the composer without switching; press Enter again to connect. Rexy remembers local workspace paths in its state directory after connecting successfully. This history does not grant trust, and it does not include attached endpoints. You can still enter an absolute path directly, including paths with spaces, without quotes.
+
 ## Install and uninstall
 
 ### Install a release

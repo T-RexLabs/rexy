@@ -22,6 +22,7 @@ mod models;
 mod pacing;
 mod permissions;
 mod queue;
+mod recent_workspaces;
 mod redraw;
 mod references;
 mod selection;
@@ -487,6 +488,7 @@ fn run_session(
     let ui = workspace_ui(ui, draft_store.as_ref(), None);
     let mut app = App::new(args.session.clone(), ui);
     app.draft_store = draft_store;
+    app.recent_workspaces = recent_workspaces::Store::new(args.state_dir.as_deref()).ok();
     if args.attach.is_some() {
         app.mode = ConnectionMode::Attached;
     } else if args.offline {
@@ -650,6 +652,8 @@ fn interact(
                     let mut fresh = App::new(None, ui);
                     fresh.mode = next.mode;
                     fresh.draft_store = next.draft_store;
+                    fresh.recent_workspaces =
+                        recent_workspaces::Store::new(args.state_dir.as_deref()).ok();
                     match fresh.notice(notice, &next.connection) {
                         Ok(()) if fresh.info.is_some() => {
                             *app = fresh;

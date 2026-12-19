@@ -1,6 +1,6 @@
 //! Slash commands and the command palette: completion, activation, and built-in commands.
 
-use super::{App, Phase, Unanswered};
+use super::{App, ConnectionMode, Phase, Unanswered};
 use crate::{
     actions,
     actions::Action,
@@ -78,7 +78,15 @@ impl App {
     }
 
     pub(super) fn complete(&mut self, connection: &Connection) -> io::Result<()> {
-        if let Some(target) = Target::at(&self.composer.text, self.composer.cursor) {
+        // A switch argument is a literal path, including any `@` characters.
+        let switch = self
+            .composer
+            .text
+            .strip_prefix("/switch")
+            .is_some_and(|suffix| suffix.starts_with(char::is_whitespace));
+        if switch {
+            self.complete_arguments();
+        } else if let Some(target) = Target::at(&self.composer.text, self.composer.cursor) {
             if self.reference_target.is_none() {
                 connection.send(Call::References {
                     prefix: target.prefix.clone(),
@@ -106,28 +114,42 @@ impl App {
         let Some(arguments) = text.get(start..self.composer.cursor) else {
             return;
         };
+        if name == "switch" && self.composer.cursor != text.len() {
+            return;
+        }
         let target = Target {
             start,
             end: self.composer.cursor,
             prefix: arguments.to_owned(),
         };
-        let mut choices = if name == "permissions" {
+        let mut choices = if name == "switch" && self.mode == ConnectionMode::Attached {
+            self.status = Some("Use /attach ENDPOINT to switch from an attached server.".into());
+            return;
+        } else if name == "permissions" {
             crate::permissions::choices(arguments)
         } else if let Some(choices) = self
             .ui
             .complete(&name, arguments)
             .or_else(|| builtin_choices(&name, arguments))
+            .or_else(|| (name == "switch").then(|| self.recent_workspace_choices(arguments)))
         {
             choices
         } else {
             return;
         };
         match choices.len() {
+            0 if name == "switch" => {
+                self.status = Some("No matching recent workspaces. Enter an absolute path.".into());
+            }
             0 => self.status = Some(format!("/{name} has no matching choices.")),
             1 => self.insert_suggestion(&target, &choices.remove(0).value),
             _ => {
                 self.references = Some(references::Picker {
-                    title: "Choices",
+                    title: if name == "switch" {
+                        "Workspace paths"
+                    } else {
+                        "Choices"
+                    },
                     target,
                     entries: choices
                         .into_iter()
@@ -141,6 +163,24 @@ impl App {
                 });
             }
         }
+    }
+
+    fn recent_workspace_choices(&self, arguments: &str) -> Vec<Choice> {
+        let Some(store) = &self.recent_workspaces else {
+            return Vec::new();
+        };
+        let current = self
+            .info
+            .as_ref()
+            .map_or("", |info| info.workspace.as_str());
+        store
+            .matching(current, arguments.trim_start())
+            .into_iter()
+            .map(|value| Choice {
+                value,
+                description: String::new(),
+            })
+            .collect()
     }
 
     pub(super) fn open_command_palette(&mut self) {

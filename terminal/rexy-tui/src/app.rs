@@ -52,6 +52,7 @@ pub(crate) struct App {
     composer_width: u16,
     queue_editor_width: u16,
     pub(crate) draft_store: Option<drafts::Store>,
+    pub(crate) recent_workspaces: Option<crate::recent_workspaces::Store>,
     saved_composer: Option<drafts::Saved>,
     pub(crate) phase: Phase,
     /// The provider's explanation recorded with the latest suspension.
@@ -308,6 +309,7 @@ impl App {
             composer_width: 76,
             queue_editor_width: crate::view::queue_editor_width(80),
             draft_store: None,
+            recent_workspaces: None,
             saved_composer: None,
             phase: Phase::Connecting,
             suspension_detail: None,

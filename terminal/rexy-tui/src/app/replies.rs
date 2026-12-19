@@ -1,6 +1,6 @@
 //! Replies to session, share, permission, and workspace-policy requests.
 
-use super::{App, Phase, ResultView, Submission, Unanswered};
+use super::{App, ConnectionMode, Phase, ResultView, Submission, Unanswered};
 use crate::{composer::Composer, connection::Connection, history::Context, sessions};
 use rexy_protocol::{Call, EventPage, ServerInfo, SessionSummary, VERSION};
 use serde_json::Value;
@@ -334,10 +334,19 @@ impl App {
         }
         self.info = Some(info);
         if let Some(session) = self.requested_session.clone() {
-            self.open(session, connection)
+            self.open(session, connection)?;
         } else {
-            connection.send(Call::List)
+            connection.send(Call::List)?;
         }
+        if let (false, Some(store), Some(info)) = (
+            self.mode == ConnectionMode::Attached,
+            &self.recent_workspaces,
+            &self.info,
+        ) {
+            // History is best effort; failing to save it must not prevent a connection.
+            let _ = store.remember(&info.workspace);
+        }
+        Ok(())
     }
 
     pub(super) fn update_workspace_policy(&mut self, page: &mut EventPage) {
