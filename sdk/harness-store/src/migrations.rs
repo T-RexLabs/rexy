@@ -3,7 +3,9 @@ use rusqlite::OptionalExtension;
 
 pub(crate) const EXECUTION_SCHEMA_VERSION: i64 = 30;
 
-const MIGRATIONS: [(i64, &str); 40] = [
+const GOAL_SOURCE_REPAIR: i64 = 41;
+
+const MIGRATIONS: [(i64, &str); 41] = [
     (1, include_str!("../migrations/001_sessions.sql")),
     (2, include_str!("../migrations/002_actions.sql")),
     (3, include_str!("../migrations/003_worker.sql")),
@@ -71,6 +73,10 @@ const MIGRATIONS: [(i64, &str); 40] = [
         40,
         include_str!("../migrations/040_model_owner_sources.sql"),
     ),
+    (
+        GOAL_SOURCE_REPAIR,
+        "ALTER TABLE goals ADD COLUMN owner_source INTEGER",
+    ),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 
@@ -88,9 +94,19 @@ impl Store {
 
         if version < SCHEMA_VERSION {
             for (target, sql) in MIGRATIONS {
-                if target > version {
-                    transaction.execute_batch(sql)?;
+                if target <= version {
+                    continue;
                 }
+                // The first schema 40 build only added model_turns.owner_source.
+                // Preserve any goal links already written by the second build.
+                if target == GOAL_SOURCE_REPAIR && transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('goals') WHERE name='owner_source')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    continue;
+                }
+                transaction.execute_batch(sql)?;
             }
             let broken_table = transaction
                 .query_row(

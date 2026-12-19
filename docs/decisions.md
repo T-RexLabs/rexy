@@ -449,3 +449,7 @@ A nine-outcome review lost its last outcome in the next model input. A later not
 Keep the roadmap advisory. The owner can inspect it without starting work and select a specific goal for continuation. A new request retains its own tool and verification limits. Offer direct goal admission only when the host implements it.
 
 A plan can be saved for discussion before work begins. Short continuations and exact goal names select saved work without a separate classifier call. The model handles other wording and identifies the user instruction for task changes. Keep deferred and removed tasks visible in the history. Use the existing event stream and second header row for progress so ordinary work needs no separate command or polling loop.
+
+## Preserve both schema 40 layouts
+
+The first schema 40 build recorded the owner message on model turns. A later build also recorded it on goals. Both stored the same database version. Replaying the whole migration would duplicate a column and fail. Schema 41 checks for the goal column inside the migration transaction and adds it only when missing. Existing goal links and evidence stay intact. Historical records without a link remain unassigned.

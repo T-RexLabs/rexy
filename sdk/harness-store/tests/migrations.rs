@@ -89,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 40);
+    assert_eq!(version, 41);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -108,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 40);
+    assert_eq!(upgraded.schema_version()?, 41);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -393,7 +393,7 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     )?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 40);
+    assert_eq!(store.schema_version()?, 41);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -503,5 +503,41 @@ fn schema_37_inline_snapshots_remain_readable_and_reusable(
     let db = Connection::open(path)?;
     let chunks: i64 = db.query_row("SELECT count(*) FROM snapshot_chunks", [], |row| row.get(0))?;
     assert_eq!(chunks, 0);
+    Ok(())
+}
+
+#[test]
+fn both_schema_40_layouts_resume_owner_delivery() -> Result<(), Box<dyn std::error::Error>> {
+    for legacy in [true, false] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("store.sqlite3");
+        let previous = previous_schema(&path, 40)?;
+        previous.execute_batch(
+            "INSERT INTO payload_records (digest,bytes) VALUES ('data',x'616263');
+             INSERT INTO requests VALUES (1,'session','owner','fixture','key','data',10);
+             INSERT INTO goals (id,request_id,kind,contract_id,contract_digest,status)
+                VALUES (1,1,'case','check','pinned','active');",
+        )?;
+        if legacy {
+            previous.execute_batch("ALTER TABLE goals DROP COLUMN owner_source")?;
+        } else {
+            previous.execute("UPDATE goals SET owner_source=7 WHERE id=1", [])?;
+        }
+        drop(previous);
+
+        for _ in 0..2 {
+            let store = Store::open(&path)?;
+            assert_eq!(store.model_delivery_owner_source("session", 0, 1)?, None);
+            assert_eq!(store.schema_version()?, 41);
+        }
+
+        let direct = Connection::open(&path)?;
+        let saved = direct.query_row(
+            "SELECT contract_digest, owner_source FROM goals WHERE id=1",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )?;
+        assert_eq!(saved, ("pinned".into(), (!legacy).then_some(7)));
+    }
     Ok(())
 }
