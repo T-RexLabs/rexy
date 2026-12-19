@@ -378,6 +378,11 @@ fn command_activity(result: &Value) -> (ToolOutcome, Option<String>) {
         (Some(false), Some("failed")) => {
             let detail = output["detail"].as_str();
             let summary = match (exit_code, detail) {
+                (Some(101), Some(crate::sandbox::COMMAND_EXIT_ERROR) | None)
+                    if output["recovery"]["kind"] == "cargo_offline_cache" =>
+                {
+                    Some("Cargo dependency unavailable offline".into())
+                }
                 (Some(code), Some(crate::sandbox::COMMAND_EXIT_ERROR) | None) if code != 0 => {
                     Some(format!("Exit code {code}"))
                 }
@@ -594,6 +599,25 @@ mod tests {
                 serde_json::json!({"items":[{}],"incomplete":incomplete,"truncated":truncated});
             assert_eq!(knowledge_hits(&result).as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn verification_cache_miss_identifies_why_the_check_could_not_run() {
+        let output = serde_json::json!({
+            "approval_required": false,
+            "state": "failed",
+            "output": {
+                "exit_code": 101,
+                "detail": crate::sandbox::COMMAND_EXIT_ERROR,
+                "recovery": {"kind":"cargo_offline_cache"}
+            }
+        });
+        let (outcome, summary) = command_activity(&output);
+        assert!(matches!(outcome, ToolOutcome::Failed));
+        assert_eq!(
+            summary.as_deref(),
+            Some("Cargo dependency unavailable offline")
+        );
     }
 
     #[test]

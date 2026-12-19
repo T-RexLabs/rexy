@@ -88,6 +88,13 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
         ))
     } else if text.contains("exceeded its output limit") {
         Some(("output_limit", "Use the tool’s quiet mode. Keep the original exit status. Check for partial effects before retrying."))
+    } else if text.contains("no matching package named")
+        && text.contains("offline mode (--offline)")
+    {
+        Some((
+            "cargo_offline_cache",
+            "Cargo could not resolve a dependency offline. Check the cache against Cargo.lock before retrying. For a verification guest, report the missing package and the blocked check. Host tests do not establish guest verification.",
+        ))
     } else if output.exit_code == Some(127)
         || text.contains("command not found")
         || text.contains("host_go_")
@@ -134,6 +141,13 @@ fn failure_hints_are_advisory() {
     output.exit_code = Some(1);
     output.stderr = "open .config/gh/config.yml: operation not permitted".into();
     assert_eq!(summary(&output)["recovery"]["kind"], "authentication");
+    output.exit_code = Some(101);
+    output.stderr = "error: no matching package named `ureq-proto` found".into();
+    assert!(summary(&output).get("recovery").is_none());
+    output
+        .stderr
+        .push_str("\nAs a reminder, you're using offline mode (--offline)");
+    assert_eq!(summary(&output)["recovery"]["kind"], "cargo_offline_cache");
     output.exit_code = Some(0);
     assert!(summary(&output).get("recovery").is_none());
 }
