@@ -42,17 +42,10 @@ enum EntryFailure {
     NoChange,
 }
 
-macro_rules! entry_table {
-    ($prefix:literal) => {
-        entry_table!($prefix; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-    };
-    ($prefix:literal; $($index:literal)*) => { [$(concat!($prefix, $index)),*] };
-}
-
-const INVALID_CODES: [&str; MAX_ENTRIES] = entry_table!("invalid_replace_entry_");
-const NOT_FOUND_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_text_not_found_entry_");
-const AMBIGUOUS_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_text_ambiguous_entry_");
-const NO_CHANGE_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_has_no_change_entry_");
+const INVALID_CODES: [&str; MAX_ENTRIES] = indexed_codes!("invalid_replace_entry_");
+const NOT_FOUND_CODES: [&str; MAX_ENTRIES] = indexed_codes!("edit_text_not_found_entry_");
+const AMBIGUOUS_CODES: [&str; MAX_ENTRIES] = indexed_codes!("edit_text_ambiguous_entry_");
+const NO_CHANGE_CODES: [&str; MAX_ENTRIES] = indexed_codes!("edit_has_no_change_entry_");
 
 /// Finds the only occurrence of `expected`, counting overlapping matches.
 fn unique_match(text: &str, expected: &str) -> Result<usize, EntryFailure> {

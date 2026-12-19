@@ -9,11 +9,13 @@ const SIZE_LIMIT: &str = "patch_exceeds_16384_bytes_split_into_smaller_patches";
 const FILE_LIMIT: &str = "patch_exceeds_8_files_split_into_smaller_patches";
 const MAX_FILES: usize = 8;
 const MAX_PATCH_BYTES: usize = 16 * 1024;
+const AMBIGUOUS: [&str; 32] = indexed_codes!("edit_text_ambiguous_hunk_");
+const NOT_FOUND: [&str; 32] = indexed_codes!("edit_text_not_found_hunk_");
 const BEGIN: &str = "*** Begin Patch";
 const END: &str = "*** End Patch";
 const EOF: &str = "*** End of File";
 
-pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
+pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Each hunk must match exactly once. Include distinct neighboring lines. For ambiguous or missing matches, hunk indexes start at zero and count @@ headers across all files. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
 
 pub(super) fn schema() -> Value {
     json!({
@@ -79,6 +81,7 @@ impl Arguments {
         let mut revisions = self.revisions;
         let mut seen = BTreeSet::new();
         let mut files = Vec::new();
+        let mut first_hunk = 0;
         loop {
             let header = lines.next().ok_or(INVALID)?;
             if header == END {
@@ -106,7 +109,14 @@ impl Arguments {
                 lines.next();
             }
             let revision = revisions.remove(path);
-            files.push(operation.prepare(workspace, path, &body, revision.as_deref())?);
+            files.push(operation.prepare(
+                workspace,
+                path,
+                &body,
+                revision.as_deref(),
+                first_hunk,
+            )?);
+            first_hunk += body.iter().filter(|line| line.starts_with("@@")).count();
         }
         if lines.next().is_some() || files.is_empty() || !revisions.is_empty() {
             return Err(INVALID);
@@ -148,6 +158,7 @@ impl Operation {
         path: &str,
         body: &[&str],
         revision: Option<&str>,
+        first_hunk: usize,
     ) -> Result<Patch, &'static str> {
         let before = workspace
             .edit_preimage(path, workspace::MAX_REPLACEMENT_FILE_BYTES)
@@ -160,7 +171,7 @@ impl Operation {
         }
         let after = match (self, &before) {
             (Self::Update, Some(file)) => Some(Image {
-                text: update(&file.text, body)?,
+                text: update(&file.text, body, first_hunk)?,
                 executable: file.executable,
             }),
             (Self::Add, None) => Some(Image {
@@ -196,7 +207,7 @@ fn add(lines: &[&str]) -> Result<String, &'static str> {
     Ok(text)
 }
 
-fn update(original: &str, body: &[&str]) -> Result<String, &'static str> {
+fn update(original: &str, body: &[&str], first_hunk: usize) -> Result<String, &'static str> {
     let lines: Vec<_> = original.split_inclusive('\n').collect();
     let newline = if original.contains("\r\n") {
         "\r\n"
@@ -210,7 +221,7 @@ fn update(original: &str, body: &[&str]) -> Result<String, &'static str> {
         return Err(INVALID);
     }
     let headers = body.iter().filter(|line| line.starts_with("@@"));
-    for (header, hunk) in headers.zip(hunks) {
+    for (index, (header, hunk)) in headers.zip(hunks).enumerate() {
         let anchor = header
             .strip_prefix("@@ ")
             .or_else(|| (*header == "@@").then_some(""))
@@ -219,7 +230,14 @@ fn update(original: &str, body: &[&str]) -> Result<String, &'static str> {
             .strip_suffix(&[EOF])
             .map_or((hunk, false), |items| (items, true));
         let marks = Hunk::parse(hunk)?;
-        let start = marks.locate(&lines, cursor, anchor, eof)?;
+        let start = marks.locate(&lines, cursor, anchor, eof).map_err(|code| {
+            let position = first_hunk + index;
+            match code {
+                "edit_text_ambiguous" => AMBIGUOUS.get(position).copied().unwrap_or(code),
+                "edit_text_not_found" => NOT_FOUND.get(position).copied().unwrap_or(code),
+                _ => code,
+            }
+        })?;
         output.extend(lines[cursor..start].iter().copied());
         cursor = start;
         marks.apply(&lines, &mut cursor, &mut output, newline);
@@ -516,15 +534,39 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_hunk_identifies_its_index_across_files_without_writing(
+    ) -> Result<(), crate::Failure> {
+        let project = tempfile::tempdir()?;
+        let workspace = Workspace::open(project.path())?;
+        let original = "first\nold\nold\n";
+        for path in ["one", "two"] {
+            fs::write(project.path().join(path), original)?;
+        }
+        let revision = workspace::text_revision(original);
+        let arguments = json!({
+            "patch": "*** Begin Patch\n*** Update File: one\n@@\n-first\n+new\n*** Update File: two\n@@\n-first\n+new\n@@\n-old\n+new\n*** End Patch",
+            "revisions": {"one": revision, "two": revision},
+            "preview": false
+        });
+        let result = Arguments::parse(&arguments)?.plan(&workspace);
+        assert_eq!(result.err(), Some("edit_text_ambiguous_hunk_2"));
+        for path in ["one", "two"] {
+            assert_eq!(fs::read_to_string(project.path().join(path))?, original);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn update_rejects_ambiguous_context_and_preserves_line_endings() -> Result<(), crate::Failure> {
         assert_eq!(
-            update("old\nold\n", &["@@", "-old", "+new"]),
-            Err("edit_text_ambiguous")
+            update("old\nold\n", &["@@", "-old", "+new"], 0),
+            Err("edit_text_ambiguous_hunk_0")
         );
         assert_eq!(
             update(
                 "fn x() {\r\nold\r\n}\r\ntail",
-                &["@@ fn x() {", "-old", "+new", "@@", "-tail", "+end",]
+                &["@@ fn x() {", "-old", "+new", "@@", "-tail", "+end",],
+                0
             )?,
             "fn x() {\r\nnew\r\n}\r\nend"
         );
