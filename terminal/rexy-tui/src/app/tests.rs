@@ -678,25 +678,7 @@ fn reconnect_keeps_the_session_and_draft_if_the_first_open_is_interrupted() -> i
         app.reconnect(&connection)?;
         assert!(matches!(calls.try_recv(), Ok(Call::Initialize { .. })));
 
-        let info = ServerInfo {
-            provider: None,
-            account: None,
-            version: VERSION,
-            project_config: None,
-            workspace: "workspace".into(),
-            model: "Offline".into(),
-            commands_unavailable: None,
-            sandbox: rexy_protocol::SandboxInfo {
-                backend: "fixture".into(),
-                output_publication: false,
-                external_inputs: false,
-                https_grants: false,
-                unavailable: None,
-                startup: rexy_protocol::SandboxStartup::Finished,
-                development: None,
-            },
-        };
-        app.accept_server(info, &connection)?;
+        app.accept_server(offline_server_info("workspace".into()), &connection)?;
         assert!(matches!(
             calls.try_recv(),
             Ok(Call::Open { session, inherit_from: None, .. }) if session == "original"
@@ -706,6 +688,66 @@ fn reconnect_keeps_the_session_and_draft_if_the_first_open_is_interrupted() -> i
     app.open_reply("original".into(), None, &connection)?;
     assert_eq!(app.composer.text, "my draft");
     assert_eq!(app.composer.cursor, 2);
+    Ok(())
+}
+
+fn offline_server_info(workspace: String) -> ServerInfo {
+    ServerInfo {
+        provider: None,
+        account: None,
+        version: VERSION,
+        project_config: None,
+        workspace,
+        model: "Offline".into(),
+        commands_unavailable: None,
+        sandbox: rexy_protocol::SandboxInfo {
+            backend: "fixture".into(),
+            output_publication: false,
+            external_inputs: false,
+            https_grants: false,
+            unavailable: None,
+            startup: rexy_protocol::SandboxStartup::Finished,
+            development: None,
+        },
+    }
+}
+
+#[test]
+fn returning_to_a_workspace_recovers_its_draft_from_disk() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let first = temp.path().join("project one");
+    let second = temp.path().join("project two");
+    std::fs::create_dir(&first)?;
+    std::fs::create_dir(&second)?;
+    let open = |path: &std::path::Path| -> io::Result<(App, Connection)> {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(Some("main".into()), Ui::default());
+        app.draft_store = Some(drafts::Store::new(Some(temp.path()), path, "local")?);
+        app.accept_server(offline_server_info(path.display().to_string()), &connection)?;
+        assert!(matches!(calls.try_recv(), Ok(Call::Open { session, .. }) if session == "main"));
+        app.open_reply("main".into(), None, &connection)?;
+        Ok((app, connection))
+    };
+
+    let (mut app, connection) = open(&first)?;
+    app.composer = Composer::from_draft("Review café".into(), 7);
+    app.key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &connection,
+    )?;
+    app.input(Input::Paste("switch".into()), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.input(Input::Paste(second.display().to_string()), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(&app.switch, Some(Switch::Workspace(path)) if *path == second));
+    assert!(app.error.is_none());
+    drop(app);
+
+    let (other, _) = open(&second)?;
+    assert!(other.composer.text.is_empty());
+    let (reopened, _) = open(&first)?;
+    assert_eq!(reopened.composer.text, "Review café");
+    assert_eq!(reopened.composer.cursor, 7);
     Ok(())
 }
 
