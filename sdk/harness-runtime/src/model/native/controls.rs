@@ -88,14 +88,14 @@ fn update_plan(host_owned: bool) -> NativeTool {
                         "additionalProperties": false
                     }
                 },
-                "next_step": {"type": "string", "description": "The next action that moves the objective forward."},
+                "next_step": {"type": "string", "description": "The next authorized action. Continue it before replying. When no action remains, use an empty string and explain any blockers in the review."},
                 "intent": {
                     "type": "object",
                     "properties": {
                         "profile": {"type": "string", "enum": profiles()},
                         "constraints": {"type": "array", "items": {"type": "string"}},
                         "steps": {"type": "array", "items": {"type": "string"}, "description": "Ordered implementation and validation steps"},
-                        "acceptance": {"type": "array", "items": {"type": "string"}},
+                        "acceptance": {"type": "array", "items": {"type": "string"}, "description": "Observable outcomes for the full request, including earlier tasks the user asked to continue. Keep unfinished outcomes across updates. A progress report cannot replace requested work."},
                         "review": {
                             "type": "object",
                             "properties": {

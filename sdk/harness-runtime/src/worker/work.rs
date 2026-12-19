@@ -418,14 +418,23 @@ impl Run<'_, '_> {
         Ok(progress.intent.map(crate::model::WorkIntent::bounded))
     }
 
-    fn saved_progress(&self, source: Option<i64>) -> Result<Option<WorkProgress>, Error> {
+    /// Fetch the same handled plan for projection and pre-reply review.
+    pub(super) fn latest_progress(&self) -> Result<Option<(i64, WorkProgress)>, Error> {
         let session = self.lease.session();
         let Some((sequence, bytes)) = self.store.model_work_response(session, "work")? else {
             return Ok(None);
         };
         let response = serde_json::from_slice::<Response>(&bytes)?;
-        let Content::Work { mut progress, .. } = response.content else {
+        let Content::Work { progress, .. } = response.content else {
             return Err(Error::Protocol);
+        };
+        Ok(Some((sequence, progress)))
+    }
+
+    fn saved_progress(&self, source: Option<i64>) -> Result<Option<WorkProgress>, Error> {
+        let session = self.lease.session();
+        let Some((sequence, mut progress)) = self.latest_progress()? else {
+            return Ok(None);
         };
         progress.objective = short(&progress.objective);
         progress.next_step = short(&progress.next_step);

@@ -167,3 +167,70 @@ fn saved_message_reference_can_be_repaired_with_the_edit_result() -> TestResult 
 fn repeated_message_reference_stops_after_one_repair() -> TestResult {
     exercise_repair(false)
 }
+
+fn incomplete_review(next: &str) -> Response {
+    let mut result = plan(Some(1));
+    if let Content::Work { progress, .. } = &mut result.content {
+        progress.next_step = next.into();
+        if let Some(review) = progress.intent.as_mut().and_then(|i| i.review.as_mut()) {
+            let check = &mut review.coverage[0];
+            check.checked = false;
+            check.evidence.clear();
+            check.note = "More work remains".into();
+        }
+    }
+    result
+}
+
+#[test]
+fn ordinary_work_continues_an_open_review_but_can_report_a_blocker() -> TestResult {
+    for (next, expected_turns) in [("Implement remaining change", 6), ("", 3)] {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(root.path().join("session.sqlite"))?;
+        store.open_session(SESSION, "owner")?;
+        store.pin_session_tools(SESSION, "owner", &[EDIT])?;
+        enqueue(
+            &mut store,
+            "continue",
+            b"Continue until all tasks are done",
+            1,
+        )?;
+        let mut gateway = Gateway::new();
+        gateway.set_host_status(json!({"workspace_mode":"work"}));
+        gateway.register_turn_tool(Fixture(EDIT))?;
+        let mut turn = 0;
+        let mut provider = Probe(|request: &Request| {
+            turn += 1;
+            match turn {
+                1 => plan(None),
+                2 => incomplete_review(next),
+                4 => {
+                    assert!(request
+                        .messages
+                        .iter()
+                        .any(|message| message.kind == "work_review_required"
+                            && message.text.contains("next_step")));
+                    plan(None)
+                }
+                5 => plan(
+                    request
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|message| message.kind == "tool_result")
+                        .map(|m| m.sequence),
+                ),
+                _ => response(Content::Reply {
+                    text: "Report".into(),
+                }),
+            }
+        });
+        let worker = Worker::new(Limits::default())?.with_continuous_context();
+        assert_eq!(
+            worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+            Outcome::Finished
+        );
+        assert_eq!(turn, expected_turns);
+    }
+    Ok(())
+}
