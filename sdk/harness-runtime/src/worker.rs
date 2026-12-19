@@ -1769,9 +1769,9 @@ impl Run<'_, '_> {
         }
         let selection = self.provider.selection();
         if request.selection != selection {
-            return self.retry_with_selected_model(turn.input_sequence, request, selection);
+            return self.retry_with_selected_model(turn, request, selection);
         }
-        if self.refresh_saved_request(turn.input_sequence, &mut request)? {
+        if self.refresh_saved_request(turn, &mut request)? {
             let Some(payload) = self.encode_request(&mut request)? else {
                 return Ok(Step::Stop("projection_size_limit"));
             };
@@ -1795,7 +1795,7 @@ impl Run<'_, '_> {
 
     fn retry_with_selected_model(
         &mut self,
-        input: i64,
+        turn: &ModelTurn,
         mut request: Request,
         selection: model::Selection,
     ) -> Result<Step, Error> {
@@ -1811,7 +1811,7 @@ impl Run<'_, '_> {
             return Ok(Step::Stop("provider_selection_changed"));
         }
         request.selection = selection;
-        self.refresh_saved_request(input, &mut request)?;
+        self.refresh_saved_request(turn, &mut request)?;
         if !self.continuous {
             if let Err(reason) = self.budget().check_replay(self.provider, &request) {
                 return Ok(Step::Stop(reason));
@@ -1822,7 +1822,7 @@ impl Run<'_, '_> {
         };
         let Some(sequence) = self.store.replace_model_request(
             &self.lease,
-            input,
+            turn.input_sequence,
             &request.selection.provider,
             (
                 &request.selection.model,
@@ -1837,7 +1837,11 @@ impl Run<'_, '_> {
         self.call_model(sequence, &request)
     }
 
-    fn refresh_saved_request(&mut self, input: i64, request: &mut Request) -> Result<bool, Error> {
+    fn refresh_saved_request(
+        &mut self,
+        turn: &ModelTurn,
+        request: &mut Request,
+    ) -> Result<bool, Error> {
         if !self.continuous {
             return Ok(false);
         }
@@ -1846,12 +1850,12 @@ impl Run<'_, '_> {
             .iter()
             .any(|item| item.kind == work::WORK_STATE);
         if missing_state {
-            let state = self.work_state(request)?;
+            let state = self.work_state(request, turn.source_through)?;
             request.messages.insert(0, state);
         }
         let timed_out = self
             .store
-            .model_request_timed_out(self.lease.session(), input)?;
+            .model_request_timed_out(self.lease.session(), turn.input_sequence)?;
         let reduced = timed_out
             && conversation::reduce_timed_out_request(
                 self.provider,

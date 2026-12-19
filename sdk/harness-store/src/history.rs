@@ -192,12 +192,24 @@ impl Store {
     ///
     /// Returns an error if the session history cannot be read.
     pub fn latest_user_message(&self, session: &str) -> Result<Option<(i64, Vec<u8>)>, Error> {
+        self.latest_user_message_through(session, i64::MAX)
+    }
+
+    /// Reads the newest delivered owner message at or before a session boundary.
+    ///
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn latest_user_message_through(
+        &self,
+        session: &str,
+        through: i64,
+    ) -> Result<Option<(i64, Vec<u8>)>, Error> {
         Ok(self.connection.query_row(
             "SELECT e.sequence, p.bytes FROM events e JOIN payloads p ON p.digest = e.payload_digest
-             WHERE e.session_id = ?1 AND e.kind = 'message' AND e.actor = (
+             WHERE e.session_id = ?1 AND e.sequence <= ?2 AND e.kind = 'message' AND e.actor = (
                  SELECT owner FROM sessions WHERE id = ?1
              ) ORDER BY e.sequence DESC LIMIT 1",
-            [session],
+            params![session, through],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?)
     }

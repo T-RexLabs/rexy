@@ -185,7 +185,7 @@ impl Run<'_, '_> {
             max_output_tokens: output_limit,
             response_cache: self.provider.response_cache(),
         };
-        request.messages.push(self.work_state(&request)?);
+        request.messages.push(self.work_state(&request, delivered)?);
         let compaction = match self.extend_conversation(
             cursor,
             delivered,

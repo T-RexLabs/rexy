@@ -266,10 +266,12 @@ impl Run<'_, '_> {
             .is_some_and(super::Finalizer::accepts_goal_proposals)
     }
 
-    pub(super) fn work_state(&mut self, request: &Request) -> Result<Message, Error> {
+    pub(super) fn work_state(&mut self, request: &Request, through: i64) -> Result<Message, Error> {
         let waiting = self.saved_prerequisite(request)?;
         let repeated_results = self.repeated_results()?;
-        let owner = self.store.latest_user_message(self.lease.session())?;
+        let owner = self
+            .store
+            .latest_user_message_through(self.lease.session(), through)?;
         let current = owner.as_ref().map(|(sequence, _)| *sequence);
         let progress = self.saved_progress(current)?;
         // Without a finalizer the request is plain work: no verification state reaches the model.
