@@ -310,7 +310,7 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
         "F2 Review command"
     } else if review_edit {
         "F3 Review edit"
-    } else if width < 22 && matches!(app.phase, Phase::Running | Phase::Queued) {
+    } else if width < 22 && app.phase.can_pause() {
         "Ctrl+C Pause"
     } else if width < 22 && app.phase == Phase::Paused {
         "Ctrl+R Resume"
@@ -542,7 +542,7 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool, bor
         && !app.replaying
         && app.slash.is_none()
         && width >= 42
-        && matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing)
+        && (app.phase.can_pause() || app.phase == Phase::Pausing)
     {
         "Enter queue"
     } else {

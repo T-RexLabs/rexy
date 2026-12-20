@@ -655,6 +655,29 @@ fn context_dialog_shows_summary(summary: &str) -> io::Result<()> {
 }
 
 #[test]
+fn accepted_idle_prompt_shows_starting_without_the_queue_label() -> io::Result<()> {
+    use crate::connection::{Connection, Notice};
+    use rexy_protocol::Call;
+    use serde_json::json;
+
+    let (connection, _calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("fixture".into());
+    app.phase = Phase::Ready;
+    let send = Call::Send {
+        session: "fixture".into(),
+        message_id: "first".into(),
+        text: "First prompt".into(),
+    };
+    app.notice(Notice::Reply(send, json!({"added": true})), &connection)?;
+
+    let display = screen(&app, 90, 22)?;
+    assert!(display.contains("Starting…"), "{display}");
+    assert!(!display.contains("queued"), "{display}");
+    Ok(())
+}
+
+#[test]
 fn queued_prompt_has_feedback_before_the_history_reply() -> io::Result<()> {
     use crate::{
         app::Input,

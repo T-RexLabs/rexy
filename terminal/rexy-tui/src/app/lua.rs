@@ -105,7 +105,7 @@ impl App {
                 .or_else(|| self.info.as_ref().map(|info| info.model.clone())),
             mode: self.workspace_mode.map(rexy_protocol::WorkspaceMode::name),
             phase: self.phase.label().into(),
-            working: matches!(self.phase, Phase::Queued | Phase::Running | Phase::Pausing),
+            working: self.phase.can_pause() || self.phase == Phase::Pausing,
             transcript_lines: self.transcript.len() + self.tasks.len() + self.activity.tool_events,
             columns,
             rows,

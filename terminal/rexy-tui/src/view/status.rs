@@ -121,7 +121,7 @@ pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static s
     if app.sending_prompt() {
         return ("Sending prompt…".into(), "", "");
     }
-    if app.submission == crate::app::Submission::Acknowledged {
+    if app.phase != Phase::Starting && app.submission == crate::app::Submission::Acknowledged {
         return ("Prompt queued".into(), "", "");
     }
     if app.replaying {
@@ -169,7 +169,7 @@ pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static s
                 .map_or_else(|| "Working".into(), |label| single_line(&label).into());
             (label, "Ctrl+C", "Ctrl+C Pause")
         }
-        Phase::Queued => ("Queued".into(), "Ctrl+C", "Ctrl+C Pause"),
+        Phase::Starting | Phase::Queued => (app.phase.label().into(), "Ctrl+C", "Ctrl+C Pause"),
         Phase::Paused => ("Paused".into(), "Ctrl+R", "Ctrl+R Resume"),
         _ => (app.phase.label().into(), "", ""),
     }

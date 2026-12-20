@@ -8,7 +8,8 @@ use std::{fmt::Write as _, io};
 
 impl App {
     pub(super) fn send_reply(&mut self, reply: &Value, connection: &Connection) -> io::Result<()> {
-        self.submission = if reply["added"] == true {
+        let added = reply["added"] == true;
+        self.submission = if added {
             Submission::Acknowledged
         } else {
             Submission::Idle
@@ -17,8 +18,9 @@ impl App {
         self.pending_send = None;
         self.restore_command_draft();
         self.follow_latest();
-        if !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
-            self.phase = Phase::Queued;
+        if added && !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
+            self.suspension_detail = None;
+            self.phase = Phase::Starting;
         }
         self.refresh(connection)
     }

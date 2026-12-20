@@ -1423,6 +1423,56 @@ fn messages(events: &[Event]) -> Vec<&str> {
 }
 
 #[test]
+fn reports_first_send_latency_for_cold_and_warm_server() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+
+    for session in ["cold", "warm"] {
+        assert_eq!(server.open(session)?["created"], true);
+        let sent = Instant::now();
+        assert_eq!(server.send(session, "first", "Hello")?["added"], true);
+        let acknowledged = sent.elapsed();
+        let mut claimed = None;
+        let mut first_output = None;
+        let mut cursor = 0;
+        loop {
+            let page = server.history(session, cursor)?;
+            let observed = sent.elapsed();
+            cursor = page.through;
+            if page
+                .events
+                .iter()
+                .any(|e| matches!(e.item, EventItem::Started))
+            {
+                claimed.get_or_insert(observed);
+            }
+            if page.draft.is_some()
+                || page
+                    .events
+                    .iter()
+                    .any(|e| matches!(e.item, EventItem::Assistant { .. }))
+            {
+                first_output.get_or_insert(observed);
+            }
+            if ended(&page.events) {
+                break;
+            }
+            if observed >= Duration::from_secs(8) {
+                return Err(format!("{session} prompt did not finish").into());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        let claimed = claimed.ok_or("missing start event")?;
+        let first_output = first_output.ok_or("missing first output")?;
+        assert!(claimed <= first_output);
+        eprintln!(
+            "{session} offline send: acknowledged at {acknowledged:?}, start observed at {claimed:?}, first output observed at {first_output:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn restart_replays_history_and_send_retry_cannot_duplicate_it() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::start(root.path(), 0)?;

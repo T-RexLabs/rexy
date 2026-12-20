@@ -198,7 +198,7 @@ impl App {
             Priority::Edits
         } else if matches!(self.phase, Phase::Paused | Phase::Stopped(_)) {
             Priority::Resume
-        } else if matches!(self.phase, Phase::Queued | Phase::Running) {
+        } else if self.phase.can_pause() {
             Priority::Pause
         } else {
             Priority::Regular

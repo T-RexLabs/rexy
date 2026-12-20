@@ -14,6 +14,8 @@ Run `rexy` from the directory you want to work in. To run from the Rexy checkout
 
 Rexy saves the provider choice in `provider.json` next to the user `init.lua`. A conversation defined in Lua takes precedence. If an existing configuration needs repair, follow the message on the setup screen and press Ctrl+R after saving the correction.
 
+When an idle session accepts a prompt, the status changes to **Starting…**. It changes to **Working** when the worker starts. **Prompt queued** means that the prompt is waiting behind other work or the session is paused.
+
 ## Troubleshoot startup
 
 Run `rexy doctor` if the terminal client cannot open a workspace, cannot find its server, or is looking in the wrong place for configuration. It works without an interactive terminal or provider account.

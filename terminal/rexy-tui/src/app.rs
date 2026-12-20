@@ -252,6 +252,7 @@ impl LineKind {
 pub(crate) enum Phase {
     Connecting,
     Ready,
+    Starting,
     Queued,
     Running,
     Pausing,
@@ -265,6 +266,7 @@ impl Phase {
         match self {
             Self::Connecting => "Connecting",
             Self::Ready => "Ready",
+            Self::Starting => "Starting…",
             Self::Queued => "Queued",
             Self::Running => "Working",
             Self::Pausing => "Pausing",
@@ -272,6 +274,10 @@ impl Phase {
             Self::Stopped(_) => "Stopped",
             Self::Disconnected => "Disconnected",
         }
+    }
+
+    pub(crate) fn can_pause(&self) -> bool {
+        matches!(self, Self::Starting | Self::Queued | Self::Running)
     }
 }
 

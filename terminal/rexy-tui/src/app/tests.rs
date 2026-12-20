@@ -898,6 +898,48 @@ fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
 }
 
 #[test]
+fn accepted_idle_prompt_starts_before_the_worker_claims_it() -> io::Result<()> {
+    let (connection, _requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.send_reply(&serde_json::json!({"added": true}), &connection)?;
+    assert_eq!(app.phase.label(), "Starting…");
+
+    let page = serde_json::from_value(serde_json::json!({
+        "through": 1, "more": false, "paused": false, "edits": [], "commands": [],
+        "events": [{"sequence": 1, "kind": "started"}]
+    }))?;
+    app.events(page, &connection)?;
+    assert_eq!(app.phase.label(), "Working");
+    Ok(())
+}
+
+#[test]
+fn duplicate_acknowledgment_does_not_start_an_idle_session() -> io::Result<()> {
+    let (connection, _requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.send_reply(&serde_json::json!({"added": false}), &connection)?;
+    assert!(app.phase == Phase::Ready);
+    Ok(())
+}
+
+#[test]
+fn accepted_prompt_does_not_unpause_the_session() -> io::Result<()> {
+    let (connection, _requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.paused = true;
+    app.phase = Phase::Paused;
+
+    app.send_reply(&serde_json::json!({"added": true}), &connection)?;
+
+    assert!(app.paused);
+    assert!(app.phase == Phase::Paused);
+    assert!(app.submission == Submission::Acknowledged);
+    Ok(())
+}
+
+#[test]
 fn a_scheduled_model_retry_stays_queued_until_the_final_timeout() -> io::Result<()> {
     let (connection, _) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());
