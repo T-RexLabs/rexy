@@ -18,7 +18,7 @@ const BEGIN: &str = "*** Begin Patch";
 const END: &str = "*** End Patch";
 const EOF: &str = "*** End of File";
 
-pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Each hunk must change at least one line and match exactly once. Use @@ followed by a space and a unique anchor on the same line instead of a separate context-only hunk. Include distinct neighboring lines. For ambiguous or missing matches, hunk indexes start at zero and count @@ headers across all files. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
+pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Each hunk must change at least one line and match exactly once. Use @@ followed by a space and a unique anchor on the same line instead of a separate context-only hunk. For an insertion in a nonempty file, include a space-prefixed neighboring line in the hunk body or append with *** End of File. An anchor only narrows the search. For ambiguous or missing matches, hunk indexes start at zero and count @@ headers across all files. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
 
 pub(super) fn schema() -> Value {
     json!({
@@ -313,7 +313,7 @@ impl<'a> Hunk<'a> {
             } else if lines.is_empty() {
                 Ok(0)
             } else {
-                Err(INVALID)
+                Err("patch_insertion_needs_context_line_or_end_of_file")
             };
         }
         let mut hits = (first..=last).filter(|&i| {
@@ -381,6 +381,23 @@ mod tests {
         assert_eq!(
             update("first\nlast", &["@@ first", "-last", "+end"], 0).as_deref(),
             Ok("first\nend")
+        );
+    }
+
+    #[test]
+    fn anchored_insertions_identify_the_missing_context() {
+        let original = "first\nlast\n";
+        assert_eq!(
+            update(original, &["@@ last", "+added"], 0),
+            Err("patch_insertion_needs_context_line_or_end_of_file")
+        );
+        assert_eq!(
+            update(original, &["@@ last", "+added", " last"], 0).as_deref(),
+            Ok("first\nadded\nlast\n")
+        );
+        assert_eq!(
+            update(original, &["@@ last", "+added", EOF], 0).as_deref(),
+            Ok("first\nlast\nadded\n")
         );
     }
 
