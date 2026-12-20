@@ -107,9 +107,13 @@ pub(super) fn result_view(
 
 fn result_text(frame: &mut Frame, app: &App, result: &crate::app::ResultView, body: Rect) {
     let mut content = Text::from(clean(&result.text));
-    if let Some(diff) = &result.diff {
+    if let Some(proposal) = &result.proposal {
         content.push_line("");
-        content.extend(diff.lines(body.width.into(), app.ui.theme.markdown, true));
+        content.extend(
+            proposal
+                .diff
+                .lines(body.width.into(), app.ui.theme.markdown, true),
+        );
     }
     let text = Paragraph::new(content).wrap(Wrap { trim: false });
     let limit = text

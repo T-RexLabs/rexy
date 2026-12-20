@@ -190,6 +190,7 @@ impl App {
             call @ (Call::Children { .. }
             | Call::SubAgentThread { .. }
             | Call::SubAgentProposal { .. }
+            | Call::SubAgentProposalDecide { .. }
             | Call::ChildCancel { .. }) => {
                 self.delegation_reply(&call, result)?;
             }

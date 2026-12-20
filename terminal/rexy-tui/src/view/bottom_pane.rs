@@ -258,6 +258,9 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
             );
         }
         let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
+        if result.proposal.as_ref().is_some_and(|p| p.pending) {
+            actions.extend(["A Apply", "R Reject"]);
+        }
         if let Some(suggestion) = &result.suggestion {
             if suggestion.can_draft {
                 actions.insert(0, "Enter Draft");

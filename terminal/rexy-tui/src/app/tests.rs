@@ -629,7 +629,7 @@ fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Resu
     ));
     app.reply(
         call,
-        serde_json::json!({"diff": "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-base\n+changed\n"}),
+        serde_json::json!({"state":"pending","digest": "a".repeat(64), "diff": "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-base\n+changed\n"}),
         &connection,
     )?;
     let result = app
@@ -638,7 +638,7 @@ fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Resu
         .ok_or_else(|| io::Error::other("Missing sub-agent proposal"))?;
     assert!(result
         .text
-        .contains("Sub-agent 19 · Attempt 1 · Needs review"));
+        .contains("Sub-agent 19 · Attempt 1 · Needs approval"));
 
     let colors = app.ui.theme.markdown.diff;
     for width in [44, 96] {
@@ -649,6 +649,12 @@ fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Resu
             })
             .map_err(io::Error::other)?;
         let screen = &terminal.backend().buffer().content;
+        let display = screen.iter().map(Cell::symbol).collect::<String>();
+        assert!(
+            display.contains("A Apply") && display.contains("R Reject"),
+            "{display}"
+        );
+        assert!(!display.contains(&"a".repeat(64)));
         for (text, fg, bg) in [
             ("base", colors.removed, colors.removed_background),
             ("changed", colors.added, colors.added_background),
@@ -665,6 +671,62 @@ fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Resu
     }
     assert_eq!(app.session.as_deref(), Some("parent"));
     assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn proposal_keys_decide_only_the_displayed_attempt_in_its_parent() -> io::Result<()> {
+    for (key, approve) in [('a', true), ('r', false)] {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("parent".into());
+        let inspected = Call::SubAgentProposal {
+            session: "parent".into(),
+            goal_id: 12,
+            attempt: 3,
+            child_goal_id: 19,
+            child_attempt: 1,
+        };
+        let digest = "a".repeat(64);
+        let proposal =
+            serde_json::json!({"state":"pending","digest": digest, "diff":"-base\n+changed\n"});
+        app.delegation_reply(&inspected, proposal.clone())?;
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.input(Input::Key(press(KeyCode::Esc)), &connection)?;
+        assert!(app.result.is_none());
+        assert!(calls.try_recv().is_err());
+
+        app.delegation_reply(&inspected, proposal)?;
+        let decision = press(KeyCode::Char(key));
+        app.session = Some("another".into());
+        app.input(Input::Key(decision), &connection)?;
+        app.session = Some("parent".into());
+        app.input(
+            Input::Key(KeyEvent::new(decision.code, KeyModifiers::CONTROL)),
+            &connection,
+        )?;
+        app.input(Input::Key(press(KeyCode::Enter)), &connection)?;
+        assert!(calls.try_recv().is_err());
+        app.input(Input::Key(decision), &connection)?;
+        assert!(app.result.is_none());
+        let call = calls.try_recv().map_err(io::Error::other)?;
+        assert!(matches!(
+            call,
+            Call::SubAgentProposalDecide {
+                session, goal_id:12, attempt:3, child_goal_id:19, child_attempt:1,
+                digest: saved, approve: choice,
+            } if session=="parent" && saved == digest && choice == approve
+        ));
+        let settled = if approve { "applied" } else { "rejected" };
+        app.delegation_reply(
+            &inspected,
+            serde_json::json!({"state":settled,"digest":digest,"diff":"-base\n+changed\n"}),
+        )?;
+        app.input(Input::Key(decision), &connection)?;
+        assert!(app.result.is_some());
+        assert!(calls.try_recv().is_err());
+    }
     Ok(())
 }
 
