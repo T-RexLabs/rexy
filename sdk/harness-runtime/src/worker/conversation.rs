@@ -783,6 +783,14 @@ pub(super) fn compact(
         .filter(|message| protected.contains(&message.sequence))
         .filter_map(|message| message.action_id.clone())
         .collect();
+    // The target is a preference. Once the request fits, keep the newest
+    // call and result together so the next step can cite the observation.
+    let latest_result = request
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.kind == "tool_result")
+        .and_then(|message| message.action_id.clone());
     let mut recent = request.messages.clone();
     let mut older = Vec::new();
     let summary_bytes = (target as usize / 2).min(2_400);
@@ -806,6 +814,12 @@ pub(super) fn compact(
                 Ok(!older.is_empty())
             };
         };
+        if latest_result.is_some() && recent[index].action_id == latest_result {
+            let load = compaction_load(provider, request, window);
+            if load <= threshold && (!force || load < initial) {
+                return Ok(!older.is_empty());
+            }
+        }
         let removed = recent.remove(index);
         if let Some(id) = &removed.action_id {
             recent.retain(|item| {
