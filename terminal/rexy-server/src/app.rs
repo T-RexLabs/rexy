@@ -304,6 +304,7 @@ impl Server {
             Call::List => self.list(),
             call @ (Call::Children { .. }
             | Call::SubAgentThread { .. }
+            | Call::SubAgentProposal { .. }
             | Call::ChildCancel { .. }) => self.child_call(call),
             Call::SessionCatalog => self.session_catalog(),
             Call::SessionTag {
@@ -1894,6 +1895,34 @@ impl Server {
                     "status": thread.child.status,
                     "steering": thread.steering,
                     "reply": thread.child.reply.as_deref().map(thread_preview),
+                }))
+            }
+            Call::SubAgentProposal {
+                session,
+                goal_id,
+                attempt,
+                child_goal_id,
+                child_attempt,
+            } => {
+                self.require_owner(&session)?;
+                let parent = ParentLink {
+                    session,
+                    goal_id,
+                    attempt,
+                };
+                let bytes = self
+                    .store
+                    .implementation_proposal(&parent, ACTOR, child_goal_id, child_attempt)
+                    .map_err(|error| store_error(&error))?
+                    .ok_or_else(|| rpc_error(-32004, "Sub-agent proposal unavailable"))?;
+                let (digest, diff) = crate::edits::inspect_proposal(&bytes)
+                    .ok_or_else(|| rpc_error(-32004, "Sub-agent proposal unavailable"))?;
+                Ok(json!({
+                    "parent": parent,
+                    "child_goal_id": child_goal_id,
+                    "child_attempt": child_attempt,
+                    "digest": digest,
+                    "diff": diff,
                 }))
             }
             Call::ChildCancel {

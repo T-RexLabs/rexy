@@ -461,6 +461,32 @@ fn diff(patch: &Patch) -> String {
         .to_string()
 }
 
+/// Renders the immutable plan without creating an edit ledger entry.
+pub(crate) fn inspect_proposal(bytes: &[u8]) -> Option<(String, String)> {
+    // Keep the escaped diff and its metadata comfortably within one RPC frame.
+    const MAX_REVIEW_BYTES: usize = 1024 * 1024;
+    if bytes.len() > MAX_REVIEW_BYTES {
+        return None;
+    }
+    let plan: Plan = serde_json::from_slice(bytes).ok()?;
+    if plan.files().is_empty() {
+        return None;
+    }
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    let diff = plan
+        .diff()
+        .chars()
+        .map(|ch| {
+            if ch != '\n' && ch != '\t' && crate::review_character_is_hidden(ch) {
+                '\u{fffd}'
+            } else {
+                ch
+            }
+        })
+        .collect::<String>();
+    (diff.len() <= MAX_REVIEW_BYTES).then_some((digest, diff))
+}
+
 /// Applies a saved proposal only to the private command staging directory.
 pub(crate) fn stage_edit(
     database: &Path,

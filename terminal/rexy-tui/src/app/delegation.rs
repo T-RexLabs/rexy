@@ -29,6 +29,11 @@ struct Steering {
     imported: bool,
 }
 
+#[derive(Deserialize)]
+struct SubAgentProposal {
+    diff: String,
+}
+
 impl App {
     pub(super) fn delegation_command(
         &mut self,
@@ -62,6 +67,21 @@ impl App {
                     child_goal_id: *child_goal_id,
                 }
             }
+            (
+                Action::InspectSubAgentProposal,
+                Ok([goal_id, attempt, child_goal_id, child_attempt]),
+            ) if [goal_id, attempt, child_goal_id, child_attempt]
+                .into_iter()
+                .all(|id| *id > 0) =>
+            {
+                Call::SubAgentProposal {
+                    session,
+                    goal_id: *goal_id,
+                    attempt: *attempt,
+                    child_goal_id: *child_goal_id,
+                    child_attempt: *child_attempt,
+                }
+            }
             (Action::CancelChild, Ok([goal_id, attempt, child_goal_id])) => Call::ChildCancel {
                 session,
                 goal_id: *goal_id,
@@ -72,6 +92,9 @@ impl App {
                 let usage = match action {
                     Action::Children => "/sub-agents GOAL ATTEMPT",
                     Action::InspectSubAgent => "/inspect-sub-agent GOAL ATTEMPT SUB_AGENT",
+                    Action::InspectSubAgentProposal => {
+                        "/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT"
+                    }
                     _ => "/cancel-sub-agent GOAL ATTEMPT SUB_AGENT",
                 };
                 self.error = Some(format!("Use {usage}."));
@@ -121,6 +144,21 @@ impl App {
             } if self.session.as_ref() == Some(session) => {
                 let thread: SubAgentThread = serde_json::from_value(result)?;
                 self.show_result("Sub-agent thread", thread_detail(*child_goal_id, thread));
+            }
+            Call::SubAgentProposal {
+                session,
+                child_goal_id,
+                child_attempt,
+                ..
+            } if self.session.as_ref() == Some(session) => {
+                let proposal: SubAgentProposal = serde_json::from_value(result)?;
+                self.show_result(
+                    "Sub-agent proposal",
+                    format!(
+                        "Sub-agent {child_goal_id} · Attempt {child_attempt} · Needs review\n\n{}",
+                        proposal.diff
+                    ),
+                );
             }
             Call::ChildCancel {
                 session,

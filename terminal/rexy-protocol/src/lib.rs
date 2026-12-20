@@ -464,6 +464,20 @@ pub enum Call {
         /// Sub-agent goal ID selected for inspection.
         child_goal_id: i64,
     },
+    /// Read a settled implementation proposal without approving it.
+    #[serde(rename = "session.sub_agent_proposal")]
+    SubAgentProposal {
+        /// Owned parent session.
+        session: String,
+        /// Parent goal ID.
+        goal_id: i64,
+        /// Parent attempt shown to the operator.
+        attempt: i64,
+        /// Sub-agent goal ID shown to the operator.
+        child_goal_id: i64,
+        /// Sub-agent attempt shown to the operator.
+        child_attempt: i64,
+    },
     /// List prompts that the worker has not imported.
     #[serde(rename = "session.queue")]
     SessionQueue {

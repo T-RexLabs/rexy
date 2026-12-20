@@ -26,6 +26,7 @@ pub(crate) enum Action {
     WorkspaceHistory,
     Children,
     InspectSubAgent,
+    InspectSubAgentProposal,
     CancelChild,
     OpenFinding,
     SendFinding,
@@ -218,6 +219,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         name: "inspect-sub-agent",
         description: "Inspect a sub-agent's steering and result",
         arguments: Some("GOAL ATTEMPT SUB_AGENT"),
+    },
+    Builtin {
+        action: Action::InspectSubAgentProposal,
+        name: "inspect-sub-agent-proposal",
+        description: "Read a sub-agent's settled patch without approving it",
+        arguments: Some("GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT"),
     },
     Builtin {
         action: Action::CancelChild,
@@ -463,6 +470,7 @@ impl From<&Builtin> for Entry {
             Action::WorkspaceHistory => ("Search workspace history", "Workspace", None),
             Action::Children => ("List sub-agents", "Session", None),
             Action::InspectSubAgent => ("Inspect a sub-agent", "Session", None),
+            Action::InspectSubAgentProposal => ("Inspect a sub-agent proposal", "Session", None),
             Action::CancelChild => ("Cancel a sub-agent", "Session", None),
             Action::OpenFinding => ("Open history result", "Workspace", None),
             Action::SendFinding => ("Send finding to this session", "Workspace", None),

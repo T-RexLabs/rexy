@@ -428,7 +428,10 @@ impl App {
             Action::WorkspaceHistory | Action::OpenFinding | Action::SendFinding => {
                 return self.workspace_history_call(command.action, arguments, connection);
             }
-            Action::Children | Action::InspectSubAgent | Action::CancelChild => {
+            Action::Children
+            | Action::InspectSubAgent
+            | Action::InspectSubAgentProposal
+            | Action::CancelChild => {
                 return self.delegation_command(command.action, arguments, connection);
             }
             Action::Queue => self.show_queue(connection)?,
@@ -481,13 +484,7 @@ impl App {
                 )
             }
 
-            Action::ToolActivity => {
-                self.activity.tools = self.activity.tools.cycle();
-                self.local_notice(format!(
-                    "Tool activity set to {}.",
-                    self.activity.tools.label()
-                ));
-            }
+            Action::ToolActivity => self.cycle_tool_activity(),
             Action::ExtraActivity => {
                 self.activity.notices = !self.activity.notices;
                 let setting = if self.activity.notices { "on" } else { "off" };
@@ -509,5 +506,13 @@ impl App {
             }
         }
         Ok(true)
+    }
+
+    fn cycle_tool_activity(&mut self) {
+        self.activity.tools = self.activity.tools.cycle();
+        self.local_notice(format!(
+            "Tool activity set to {}.",
+            self.activity.tools.label()
+        ));
     }
 }

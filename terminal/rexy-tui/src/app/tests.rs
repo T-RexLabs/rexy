@@ -601,6 +601,42 @@ fn sub_agent_thread_opens_a_result_without_switching_sessions() -> io::Result<()
 }
 
 #[test]
+fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("parent".into());
+    app.composer = Composer::at_end("/inspect-sub-agent-proposal 12 3 19 1".into());
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    let call = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(
+        &call,
+        Call::SubAgentProposal {
+            session, goal_id: 12, attempt: 3, child_goal_id: 19, child_attempt: 1,
+        } if session == "parent"
+    ));
+    app.reply(
+        call,
+        serde_json::json!({"diff": "-base\n+changed\n"}),
+        &connection,
+    )?;
+    let result = app
+        .result
+        .as_ref()
+        .ok_or_else(|| io::Error::other("Missing sub-agent proposal"))?;
+    assert!(result
+        .text
+        .contains("Sub-agent 19 · Attempt 1 · Needs review"));
+    assert!(result.text.contains("-base\n+changed"));
+    assert_eq!(app.session.as_deref(), Some("parent"));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn knowledge_init_is_discoverable_and_sends_only_a_local_rpc() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());

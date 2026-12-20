@@ -785,6 +785,8 @@ Use `/inspect-sub-agent GOAL ATTEMPT SUB_AGENT` from the list to see status, que
 
 Once the parent imports a settled result, its transcript shows the sub-agent's goal ID, attempt, and status alongside any advisory preview. **Needs review** means the findings have not been verified or approved. A cancelled result does not display a provisional reply.
 
+If an implementation proposal is available, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows its saved diff from the owning parent session. This command does not approve or apply changes.
+
 The parent can wait for one sub-agent from the current user message. Rexy releases the parent worker while it waits. The parent resumes when the result arrives, when you steer the parent, or after 30 seconds. A restart preserves the original deadline. A timeout leaves the sub-agent running.
 
 The parent model can queue short steering instructions for an open sub-agent it delegated for the current user message. A sub-agent can receive up to four instructions of 1,024 UTF-8 bytes each. Steering doesn't interrupt a provider call or change the sub-agent's permissions. If steering is accepted before the result is finalized, the result must come from a turn that includes that instruction.
