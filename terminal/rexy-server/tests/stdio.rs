@@ -2313,6 +2313,87 @@ fn assert_cancelled_explorer(
 }
 
 #[test]
+fn paused_implementation_can_be_cancelled_after_restart_without_sub_agents() -> Result<()> {
+    use harness_store::{
+        ClaimScope, EventKind, GoalKind, Message, RunOutcome, Store, Submission,
+        IMPLEMENTATION_CONTRACT, IMPLEMENTATION_KIND,
+    };
+
+    let root = tempfile::tempdir()?;
+    drop(Server::start(root.path(), 0)?);
+    let path = offline_database(root.path())?;
+    let mut store = Store::open(&path)?;
+    store.open_session("parent", "rexy-user")?;
+    store.enqueue_owned(
+        &Message {
+            session: "parent",
+            actor: "rexy-user",
+            id: "first",
+            payload: b"Prepare a proposal",
+        },
+        1,
+    )?;
+    store.activate("parent", 1)?;
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 1, 100)?
+        .ok_or("missing parent lease")?;
+    store.import_inbox(&parent, 2)?;
+    let (source, _) = store
+        .latest_user_message("parent")?
+        .ok_or("missing brief")?;
+    let turn = store.begin_model_turn_for_owner_source(&parent, source, Some(source), b"{}", 3)?;
+    let child = store.submit_turn_implementation(
+        &parent,
+        turn,
+        &Submission {
+            session: "implementation",
+            actor: "rexy-user",
+            source: "fixture",
+            idempotency_key: "implementation-once",
+            kind: GoalKind::new(IMPLEMENTATION_KIND),
+            contract: IMPLEMENTATION_CONTRACT,
+            payload: b"{}",
+        },
+        4,
+    )?;
+    let reply = br#"{"content":{"finish":"reply","text":"Delegated"}}"#;
+    store.record_model_response(&parent, turn, reply, false, 5)?;
+    store.finish_model_turn(&parent, turn, false, 6)?;
+    store.finish_run(&parent, RunOutcome::Succeeded, 7)?;
+    assert!(store.request_worker_pause("implementation", 8)?);
+    assert!(store.claim_implementation_cancellation(9, 100)?.is_none());
+    let link = store
+        .child_parent(child.goal_id)?
+        .ok_or("missing parent link")?;
+    drop(store);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let cancel = Call::ChildCancel {
+        session: link.session.clone(),
+        goal_id: link.goal_id,
+        attempt: link.attempt,
+        child_goal_id: child.goal_id,
+    };
+    assert_eq!(server.call(&cancel)?["accepted"], true);
+
+    let store = Store::open(&path)?;
+    let result = wait_for_explorer_result(&store)?;
+    assert_eq!(result["status"], "cancelled");
+    assert_eq!(result["child_goal"], child.goal_id);
+    assert_eq!(result["child_attempt"], 1);
+    assert_eq!(server.call(&cancel)?["accepted"], false);
+    assert!(store.worker_pause_requested("implementation")?);
+    assert!(store
+        .events("implementation", 0)?
+        .iter()
+        .all(|event| event.kind != EventKind::ModelInput));
+    assert!(store
+        .implementation_proposal(&link, "rexy-user", child.goal_id, 1)?
+        .is_none());
+    Ok(())
+}
+
+#[test]
 fn sub_agent_thread_shows_steering_and_settled_findings_only() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (mut store, goal_id) = prepare_explorer_restart(root.path(), "Offline", None)?;

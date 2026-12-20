@@ -192,6 +192,18 @@ impl Store {
         self.claim_activation(ClaimScope::Explorer, true, now_ms, duration_ms)
     }
 
+    /// Claims a cancelling implementation sub-agent for model-free recovery, even when paused.
+    /// The caller must not run a model or dispatch new tools with this lease.
+    /// # Errors
+    /// Returns an error for an invalid duration or a database failure.
+    pub fn claim_implementation_cancellation(
+        &mut self,
+        now_ms: i64,
+        duration_ms: i64,
+    ) -> Result<Option<Lease>, Error> {
+        self.claim_activation(ClaimScope::Implementation, true, now_ms, duration_ms)
+    }
+
     fn claim_activation(
         &mut self,
         scope: ClaimScope,

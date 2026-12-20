@@ -361,6 +361,13 @@ fn serve_workspace(
                     &now_ms,
                 )
                 .and_then(|outcome| match outcome {
+                    Outcome::Idle => harness_runtime::worker::settle_implementation_cancellation(
+                        &mut worker_store,
+                        &now_ms,
+                    ),
+                    _ => Ok(outcome),
+                })
+                .and_then(|outcome| match outcome {
                     Outcome::Idle => worker.run_next_with_provider_route(
                         &mut worker_store,
                         |store, lease, deadline| {
